@@ -71,7 +71,7 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   policy and no private key, and contains no signing code. It depends on no fava crate.
 - A2. **Types.** `Event`, `EventId`, `PublicKey`, `Signature`, `Kind` (a `u16` with named
   constants; `Kind::from(n)` makes any kind), `Tag`, `Tags`, `SingleLetterTag`, `Timestamp`,
-  `Coordinate`, `Filter` with its matching and `RelayUrl` (wraps `url::Url`).
+  `Coordinate`, `FilterSnapshot` with its matching and `RelayUrl` (wraps `url::Url`).
   `Event` is `{ id, pubkey, created_at, kind, tags, content, sig: Option<Signature> }`; `sig` is
   `None` until a signer answers.
 - A3. **Building.** [fava-event-builder](event-builder.md) owns `EventBuilder`, its DSL, JSON
@@ -102,14 +102,14 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   `r` tag parsing belongs to `fava-router-outbox`, not to `fava-primitives`: a tag with an unknown
   or empty marker is rejected, not read as unmarked, and an unparsable URL skips the tag.
   `Tags::identifier` reads the first `d` tag and is `None` when that tag has no value.
-- A12. **Filters.** `Filter` has no `search` field and no `Deserialize`. Matching is the existing
+- A12. **Filters.** `FilterSnapshot` has no `search` field and no `Deserialize`. Matching is the existing
   rule, moved from `fava-event-model`; A19 proposes changing its empty-set case, and A20 renaming
   it `FilterSnapshot`.
-- A19. **An empty set matches nothing (proposed 2026-11-02, awaiting the user).** A `Filter`
+- A19. **An empty set matches nothing (proposed 2026-11-02, awaiting the user).** A `FilterSnapshot`
   whose `ids`, `authors` or `kinds` is present and empty matches no event, as an empty tag set
   already does and as NIP-01 reads (the event's pubkey "must be one of these"). Today
   `matches_fields` treats an empty set as no constraint (`authors.is_empty() || ..`) and
-  `fava-event-store-sqlite` drops the condition, so `Filter::new().kind(Kind::TEXT_NOTE).authors([])`,
+  `fava-event-store-sqlite` drops the condition, so `FilterSnapshot::new().kind(Kind::TEXT_NOTE).authors([])`,
   which an app's `map` builds for a signed-out account or an empty follow list, reads every
   author's notes, and fava-subscriptions sends `"authors":[]` to relays, which read it variously.
   That breaks the user's 2026-09-06 agreement that no selected account means no matching authors,
@@ -133,8 +133,9 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   because both types are Nostr filters; `FilterValue`, because in `fava-live` a `Value` is the
   writable side, the opposite of a snapshot; `RawFilter` and `FilterSpec`, which say nothing of how
   it differs from `Filter`. Its by-value builder stays for owner crates' fixed reads and tests (a
-  `fava-feed` page bound, a store query); no app call takes a `FilterSnapshot`. Elsewhere in the
-  specs, `Filter` in text about these readers means `FilterSnapshot` once this lands.
+  `fava-feed` page bound, a store query); no app call takes a `FilterSnapshot`. Built 2026-11-02
+  (commit 638639e1): `Filter` in the specs is the app's handle (fava-observations A17), and the
+  one-instant type is always written `FilterSnapshot`.
 - A13. **Correctness oracle.** A small committed corpus of real events served by relays
   (`crates/fava-primitives/tests/corpus.jsonl`), each carrying its own `id`, whose ids the tests
   recompute and whose JSON they round-trip; unit tests for the tag and URL cases above and for

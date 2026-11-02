@@ -6,7 +6,7 @@ use fava::{Scope, Setting};
 use serde_json::json;
 
 use super::{SubscriptionCard, native, params, this};
-use crate::collect::{CollectOptions, Subscribing};
+use crate::collect::{CollectOptions, Subscribing, fixed};
 use crate::convert;
 use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{Collected, LiveView, Value, request_json};
@@ -258,14 +258,14 @@ fn scoped_type() -> TypeBinding {
             Function::sync(
                 "query",
                 Some(Receiver::Ref),
-                params![("filters", "&[FilterSnapshot]")],
-                "pub fn query(&self, filters: &[FilterSnapshot]) -> Vec<Arc<Event>>",
+                params![("filters", "impl Into<FilterInput>")],
+                "pub fn query(&self, filters: impl Into<FilterInput>) -> Vec<Arc<Event>>",
                 "The known events matching any of filters under this scope's relay admission. Requests no relay work.",
                 |call| {
                     let filters = call.convert(0, convert::filters)?;
                     Ok(Value::List(
                         this!(call, Scoped)
-                            .query(&filters)
+                            .query(fixed(filters))
                             .iter()
                             .map(|event| native!(Event, event.as_ref().clone()))
                             .collect(),

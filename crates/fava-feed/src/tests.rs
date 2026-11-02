@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Scope, Scoped};
+use fava::{Fava, Filter, Scope, Scoped};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, Kind, RelayUrl, Tag, Timestamp, matches_filter,
@@ -314,7 +314,11 @@ impl Harness {
             .scoped(Scope::new().with_exclusive_relays([Self::url(name)]))
     }
 
-    fn alice_notes(&self) -> FilterSnapshot {
+    fn alice_notes(&self) -> Filter {
+        Filter::new().authors(self.alice.public_key())
+    }
+
+    fn alice_snapshot(&self) -> FilterSnapshot {
         FilterSnapshot::new().author(self.alice.public_key())
     }
 
@@ -464,7 +468,7 @@ async fn load_older_asks_each_relay_from_its_own_oldest_event() {
         .into_iter()
         .map(|(relay, _, filters)| (relay, filters))
         .collect();
-    let base = harness.alice_notes();
+    let base = harness.alice_snapshot();
     assert_eq!(
         pages,
         [
@@ -558,7 +562,7 @@ async fn a_live_filter_change_stops_the_pages() {
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
-    let authors = fava_live::Value::new(vec![harness.alice_notes().limit(2)]);
+    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
     let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
@@ -615,7 +619,7 @@ async fn a_page_brings_in_events_the_cache_already_holds() {
         .store(harness.notes(&[105, 104, 103, 102, 101]).await);
     // Something else reads everything from the relay, so the cache holds all five.
     let everything = harness.on("a").subscribe(harness.alice_notes()).start();
-    let filters = [harness.alice_notes()];
+    let filters = harness.alice_notes();
     eventually("cache filled", || {
         harness.on("a").query(&filters).len() == 5
     })
@@ -660,7 +664,7 @@ async fn a_page_requested_during_a_filter_change_does_not_outlive_it() {
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
-    let authors = fava_live::Value::new(vec![harness.alice_notes().limit(2)]);
+    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
     let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
@@ -709,8 +713,8 @@ async fn each_filter_of_a_source_is_paged_from_its_own_cursor() {
     harness.relay("a").store([bob.note("bob", 1100).await]);
     let feed = Feed::new([harness.on("a").subscribe(vec![
         harness.alice_notes().limit(2),
-        FilterSnapshot::new()
-            .author(bob.public_key())
+        Filter::new()
+            .authors(bob.public_key())
             .since(Timestamp::from_secs(1000)),
     ])]);
     let events = feed.events();
@@ -752,7 +756,7 @@ async fn a_relay_is_paged_from_what_it_returned_to_the_feed_not_from_older_cache
         .on("a")
         .subscribe(harness.alice_notes().until(Timestamp::from_secs(105)))
         .start();
-    let old = [harness.alice_notes().until(Timestamp::from_secs(105))];
+    let old = harness.alice_notes().until(Timestamp::from_secs(105));
     eventually("cache holds the old notes", || {
         harness.on("a").query(&old).len() == 2
     })
@@ -783,7 +787,7 @@ async fn a_relay_is_paged_from_what_it_returned_to_the_feed_not_from_older_cache
         pages[0].2,
         vec![
             harness
-                .alice_notes()
+                .alice_snapshot()
                 .until(Timestamp::from_secs(203))
                 .limit(3 + 1)
         ],
@@ -826,7 +830,7 @@ async fn a_page_that_repeats_the_previous_one_is_probed_one_second_below_once_th
         harness.world.page_requests()[2].2,
         vec![
             harness
-                .alice_notes()
+                .alice_snapshot()
                 .until(Timestamp::from_secs(105))
                 .limit(2)
         ],
@@ -970,7 +974,7 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
         .cloned()
         .map(|mut request| {
             if request.relay.url() == &b {
-                request.filters = Arc::from(vec![harness.alice_notes().limit(5)]);
+                request.filters = Arc::from(vec![harness.alice_snapshot().limit(5)]);
             }
             request
         })

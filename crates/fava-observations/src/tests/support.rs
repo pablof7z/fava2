@@ -157,7 +157,7 @@ pub(super) fn observed(added: &[&Arc<Event>], removed: &[EventId]) -> Observatio
 impl TestObservations {
     pub(super) fn observe(
         &self,
-        filters: impl Into<FilterInput>,
+        filters: impl AsInput,
         admitted: Option<BTreeSet<RelayUrl>>,
     ) -> CollectedObservation {
         self.observe_with(filters, admitted, true)
@@ -165,14 +165,14 @@ impl TestObservations {
 
     pub(super) fn observe_with(
         &self,
-        filters: impl Into<FilterInput>,
+        filters: impl AsInput,
         admitted: Option<BTreeSet<RelayUrl>>,
         backfill: bool,
     ) -> CollectedObservation {
         let events = Arc::new(Value::new(Arc::<[Arc<Event>]>::from([])));
         let output = Arc::clone(&events);
         let observation = self.0.observe(
-            filters,
+            filters.input(),
             admitted,
             backfill,
             Arc::new(move |change| {
@@ -265,5 +265,35 @@ impl Source {
     pub(super) fn remove(&self, id: EventId) {
         self.views.events.stop_callback()(id);
         self.settle();
+    }
+}
+
+/// Test inputs: the plain snapshot lists these tests were written with, as fixed inputs.
+pub(super) trait AsInput {
+    fn input(self) -> FilterInput;
+}
+impl AsInput for FilterInput {
+    fn input(self) -> FilterInput {
+        self
+    }
+}
+impl AsInput for FilterSnapshot {
+    fn input(self) -> FilterInput {
+        vec![self].input()
+    }
+}
+impl AsInput for Vec<FilterSnapshot> {
+    fn input(self) -> FilterInput {
+        FilterInput::live(Live::fixed(self))
+    }
+}
+impl<const N: usize> AsInput for [FilterSnapshot; N] {
+    fn input(self) -> FilterInput {
+        Vec::from(self).input()
+    }
+}
+impl AsInput for &Filter {
+    fn input(self) -> FilterInput {
+        self.into()
     }
 }

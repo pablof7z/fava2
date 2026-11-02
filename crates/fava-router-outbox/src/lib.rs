@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, ObservationChange, Scope, Subscription};
+use fava::{Fava, Filter, ObservationChange, Scope, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag,
@@ -128,7 +128,7 @@ impl Outbox {
             let held = self
                 .shared
                 .local
-                .subscribe(FilterSnapshot::new().kind(Kind::RELAY_LIST).author(*key))
+                .subscribe(Filter::new().kinds(Kind::RELAY_LIST).authors(*key))
                 .on_change(move |change| {
                     let _ = send.send(change);
                 })
@@ -274,7 +274,7 @@ impl Lookup {
         // answer either.
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
         let subscription = on_indexer
-            .subscribe(FilterSnapshot::new().kind(Kind::RELAY_LIST).authors(keys))
+            .subscribe(Filter::new().kinds(Kind::RELAY_LIST).authors(keys))
             .on_eose(move |_, relay| answered(&on_eose, relay))
             .on_closed(move |_, relay, _| answered(&on_closed, relay))
             .start();

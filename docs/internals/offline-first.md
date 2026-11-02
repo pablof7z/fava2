@@ -21,7 +21,7 @@ keeps it only while some holder still has it.
 ```rust
 let offline = fava.scoped(Scope::new().with_use_relays(false));
 let drafts = offline
-    .subscribe(Filter::new().kind(Kind::TEXT_NOTE).author(me))
+    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(me))
     .on_change(|change| {
         for event in change.added_or_updated {
             show_event(event);
@@ -36,7 +36,7 @@ let drafts = offline
 `query` takes the same scope and answers once, synchronously, with no REQ either:
 
 ```rust
-let notes = offline.query(&[Filter::new().kind(Kind::TEXT_NOTE).author(me)]);
+let notes = offline.query(Filter::new().kinds(Kind::TEXT_NOTE).authors(me));
 ```
 
 The app supplies one event cache. Its physical reads can fail: cache status counts the failure

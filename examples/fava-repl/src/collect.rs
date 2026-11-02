@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use fava::{FilterInput, Scoped, SubscribeBuilder, Subscription};
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
 
 /// What the relays said to a subscription, as its callbacks heard it.
 #[derive(Clone, Default)]
@@ -57,6 +57,11 @@ impl Conversation {
 /// The subscription, its ordered events, and what its relays said.
 pub type Collection = (Subscription, Live<Arc<[Arc<Event>]>>, Arc<Conversation>);
 
+/// A list of filters read from JSON: data that never changes.
+pub fn fixed(filters: Vec<FilterSnapshot>) -> FilterInput {
+    FilterInput::live(Live::fixed(filters))
+}
+
 /// The settings of `fava`'s `SubscribeBuilder` the REPL sets on a collected subscription.
 #[derive(Clone)]
 pub struct CollectOptions {
@@ -95,7 +100,7 @@ impl Subscribing {
     pub fn builder(&self) -> SubscribeBuilder {
         let mut builder = self
             .scoped
-            .subscribe(self.filters.clone())
+            .subscribe(fixed(self.filters.clone()))
             .groupable(self.options.groupable);
         if let Some(staleness) = self.options.accepted_staleness {
             builder = builder.accepted_staleness(staleness);
@@ -163,16 +168,4 @@ pub fn collect_events(builder: SubscribeBuilder) -> Collection {
             });
         });
     (builder.start(), output, conversation)
-}
-
-/// Builds the current live filter input for an author set. Replacing `authors`
-/// refilters the existing subscription instead of opening another read path.
-pub fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput {
-    FilterInput::live(authors.map(move |authors| {
-        vec![
-            FilterSnapshot::new()
-                .kind(kind)
-                .authors(authors.iter().copied()),
-        ]
-    }))
 }

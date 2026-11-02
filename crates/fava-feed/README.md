@@ -7,11 +7,12 @@ merging, ordering, de-duplication and paging are the feed's.
 ```rust
 use fava::Scoped;
 use fava_feed::Feed;
-use fava_primitives::{FilterSnapshot, Kind, PublicKey};
+use fava::Filter;
+use fava_primitives::{Kind, PublicKey};
 
 # fn example(on_a: &Scoped, on_b: &Scoped, author: PublicKey) {
-let notes = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
-let feed = Feed::new([on_a.subscribe(notes.clone()), on_b.subscribe(notes)]);
+let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(author).limit(20);
+let feed = Feed::new([on_a.subscribe(&notes), on_b.subscribe(&notes)]);
 
 let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
 let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each relay stands
@@ -23,7 +24,7 @@ feed.load_older(20);                   // "load more": up to 20 older events per
 
 `Feed::new` takes unstarted `fava::SubscribeBuilder`s, the value `Scoped::subscribe` returns. Each
 builder's scope decides which relays are asked and as which account, so builders can read from
-different relay sets. A builder's filters may be several or live (`FilterInput::live`): the feed
+different relay sets. A builder's filters may be several, or live (a `Filter` with a field bound to a `Live`, or `FilterInput::live`): the feed
 opens a request for a filter that appears and ends the one of a filter that goes.
 
 The feed starts the builders itself, one request per filter. It overrides two settings of a

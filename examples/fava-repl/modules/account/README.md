@@ -126,14 +126,12 @@ no line can write. An app writes it as:
 let authors = fava
     .defaults()
     .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
-let filters = FilterInput::live(
-    authors.map(move |authors| vec![FilterSnapshot::new().kind(kind).authors(authors.iter().copied())]),
-);
+let filter = Filter::new().kinds(kind).authors(authors);
 let mine = fava
     .scoped(Scope::new().with_exclusive_relays([relay]))
-    .subscribe(filters)
+    .subscribe(&filter)
     .on_change(on_change)
     .start();
 ```
 
-It goes when fava has a reactive follows filter. `scripts/events.txt` is this column.
+The `map` closure stays until fava has a reactive follows filter. `scripts/events.txt` is this column.

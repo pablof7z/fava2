@@ -6,7 +6,7 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava::{Fava, Scope, Subscription};
+use fava::{Fava, Filter, Scope, Subscription};
 use fava_follows::follows;
 use fava_live::{Changes, Live, Value as Settable};
 use fava_primitives::{Event, Kind, PublicKey, RelayUrl};
@@ -17,7 +17,7 @@ mod subscription_card;
 pub(crate) use subscription_card::{Ending, SubscriptionCard};
 
 use super::params;
-use crate::collect::{collect_events, live_author_filters};
+use crate::collect::collect_events;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{AppObject, LiveView, Native, Value};
 
@@ -95,7 +95,7 @@ fn open_query(
                 .collect::<BTreeSet<PublicKey>>()
         });
     let (subscription, events, _) =
-        collect_events(scope.subscribe(live_author_filters(Kind::TEXT_NOTE, authors)));
+        collect_events(scope.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(authors)));
     Query {
         _subscription: subscription,
         events,

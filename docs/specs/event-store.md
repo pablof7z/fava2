@@ -1108,7 +1108,7 @@ A50.
   error as its source. fava-event-store-sqlite's own error is `SqliteEventStoreError` (`Sqlite`, `Json`,
   `InvalidDatabase`, `LockPoisoned`). The store has no recovery machinery: a failure goes to the
   caller.
-- A21. `Filter` has no `search` field ([fava-primitives](primitives.md) A12), so the store matches
+- A21. `FilterSnapshot` has no `search` field ([fava-primitives](primitives.md) A12), so the store matches
   filters through `fava-primitives`' `matches_filter` with nothing to ignore. The conformance suite
   and the benchmark have no `search` case.
 - A22. The store keeps no account: events read over AUTH as any account are in the one cache.
@@ -1173,7 +1173,7 @@ A50.
 
 ### Read-visible records and targeted metadata
 
-`EventCache::query(&[Filter]) -> Vec<EventWithRelays>` returns matching records including logical
+`EventCache::query(&[FilterSnapshot]) -> Vec<EventWithRelays>` returns matching records including logical
 pending writes. `EventCache::latest(coordinate)` returns compact winner/cutoff state and
 `is_deleted(id, author)` checks an exact marker. `Some` means success, including absent state;
 `None` means a metadata read failed. Physical backend read methods retain their

@@ -224,7 +224,7 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
 ## Assumptions
 
 - A17. **The app's filter is a handle it can change later (proposed 2026-11-02, awaiting the
-  user).** The user asked for a marker in the filter, not a new door: "the goal was to have some
+  user; built 2026-11-02 as [fava-scope](scope.md) build step 5).** The user asked for a marker in the filter, not a new door: "the goal was to have some
   kind of marker like authors: [$PEOPLE_I_FOLLOW] -- and $PEOPLE_I_FOLLOW would be a reactive value
   that recompiles the filter on changes" (2026-06-25, quoted in [Boundaries](boundaries.md));
   again `authors:[current-users-follows]` (2026-05-19), `fava.subscribe({ authors: [
@@ -298,7 +298,7 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   `Filter` cannot do that job, since it is one filter. A single filter built through
   `FilterInput::live` with a `map` (today's `live_author_filters`) still compiles; it is the
   verbose spelling of `Filter::new().authors(live)`, and the specs and examples use the handle.
-  Open, for the user: whether `FilterInput::live` stays public. The proposal is to keep it public
+  Built public, with `FilterInput::live` an associated function. Open, for the user: whether `FilterInput::live` stays public. The proposal is to keep it public
   in this crate for crates such as `fava-feed`, and not re-export it from `fava`, so an app that
   imports only `fava` reaches it only by depending on `fava-observations`. `fava` must re-export
   the `FilterInput` type, which `subscribe` names, and a re-exported type carries its associated
@@ -341,11 +341,12 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
 
   **What a filter the app keeps costs.** Today `observe` spawns its refilter task only for
   `FilterInput::Live` (lib.rs:147–157); a fixed filter spawns none. With this proposal every input
-  is live, and `observe` spawns its task for every subscription.
-  - A filter built inside the `subscribe(..).start()` statement and not kept, with plain values
-    only, is still alive while `start` runs (Rust drops temporaries at the end of the statement),
-    so its task spawns and exits when the statement ends and the handle drops: one short spawn,
-    where `FilterInput::Fixed` had none. No closed-input check is added for it.
+  is live, and `observe` spawns its task for every subscription whose input can still change.
+  - A filter built inside the `subscribe(..)` argument and not kept, with plain values only, is
+    converted to its `FilterInput` and dropped there: its field list closes and the input reads
+    closed. `observe` spawns no task for a closed input (`Live::is_closed`), as
+    `FilterInput::Fixed` had none (the build plan's "spawns nothing for a closed input", scope.md
+    step 5; this replaces an earlier draft of this paragraph that spawned one short task).
   - A filter the app keeps, or one with a field bound to a `Live`, can change: one waiting task per
     subscription built from it. A subscription that uses relays already has one
     (fava-subscriptions lib.rs:488), so it has two. A task waits on a `Changes` cursor and costs
@@ -360,6 +361,14 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
 
   fava-subscriptions A9–A10 describe a `LiveFilter` builder removed in the 2026-10-13 rewrite
   (commit `c11cde96`). It is not brought back: the handle takes its place.
+
+  *As built.* `Values<V>` is implemented for the single value of `PublicKey`, `EventId`, `Kind`,
+  `Coordinate` and `String` by a macro (a blanket `impl<V> Values<V> for V` is the E0119 overlap
+  described above), and generically for `Option<V>`, `[V; N]`, `Vec<V>` and `BTreeSet<V>`.
+  `identifier` writes the `d` tag through `FilterSnapshot::custom_tags`, because the snapshot's
+  `identifier` takes one value and the setter takes a set. `fava-feed`'s heads and pages, and the
+  REPL's JSON filters, are fixed lists of `FilterSnapshot`s read as
+  `FilterInput::live(Live::fixed(..))`: no `From<FilterSnapshot>` exists for `FilterInput`.
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
   backfilling. Every store step reaches the callback as one `ObservationChange`: a struct with
@@ -405,7 +414,7 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   decisions. The cache bounds the backfill candidates read for the new filters (A13); combining
   them with surviving held events does not trim the union back to the backfill limit. A held ID
   the cache's limited read did not return is fetched by one `ids` query
-  (`Filter::new().ids(missed).limit(missed.len())`, no relay restriction: a held event was
+  (`FilterSnapshot::new().ids(missed).limit(missed.len())`, no relay restriction: a held event was
   already admitted), so a held event older than the new limit window stays. A held ID that query
   does not return either (an ephemeral event, never stored, or one the cache evicted) is looked up
   with `FavaEvents::event` and rematched while any holder still has the event alive; otherwise it

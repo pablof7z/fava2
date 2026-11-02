@@ -1,7 +1,7 @@
 //! Release-only reproducible delivery diagnostic; run the ignored test alone. Each input goes
 //! through a real `FavaEvents`, so the timings include its worker and the cache.
 
-use super::support::{self, plain_selection};
+use super::support::{self, AsInput, plain_selection};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
@@ -260,7 +260,7 @@ async fn observation_burst() {
                 .map(|filters| {
                     let outputs = Arc::clone(&outputs);
                     registry.observe(
-                        filters.clone(),
+                        filters.clone().input(),
                         None,
                         true,
                         Arc::new(move |_| {

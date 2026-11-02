@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Scope, Scoped, SignError, Signer, SignerError, Subscription};
+use fava::{Fava, Filter, Scope, Scoped, SignError, Signer, SignerError, Subscription};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::{
     CoordinateState, DeletionTarget, EventChange, EventWithRelays, deletion_targets,
@@ -26,7 +26,7 @@ struct CollectedEvents {
 
 type Selected = Arc<Mutex<BTreeMap<EventId, Arc<Event>>>>;
 
-fn collect_events(scope: &Scoped, filter: FilterSnapshot) -> CollectedEvents {
+fn collect_events(scope: &Scoped, filter: Filter) -> CollectedEvents {
     collect_events_with(scope, filter, |builder, _| builder)
 }
 
@@ -34,7 +34,7 @@ fn collect_events(scope: &Scoped, filter: FilterSnapshot) -> CollectedEvents {
 /// collected so far.
 fn collect_events_with(
     scope: &Scoped,
-    filter: FilterSnapshot,
+    filter: Filter,
     configure: impl FnOnce(fava::SubscribeBuilder, Selected) -> fava::SubscribeBuilder,
 ) -> CollectedEvents {
     let selected = Selected::default();
@@ -194,8 +194,8 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             .with_exclusive_relays([relay.clone()]),
     );
 
-    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(account);
-    let cache_filter = FilterSnapshot::new().kind(Kind::METADATA);
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(account);
+    let cache_filter = Filter::new().kinds(Kind::METADATA);
     let bob = TestAccount::new("bob");
     let cached = Arc::new(
         bob.sign(
@@ -305,7 +305,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
 
     let visible = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let records = fava.default().query(std::slice::from_ref(&filter));
+            let records = fava.default().query(&filter);
             if matches!(
                 records.as_slice(),
                 [event] if event.id == signed.id && event.sig.is_some()
@@ -341,7 +341,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     assert_eq!(reopened_publication, accepted);
     let reopened_records = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let records = reopened.default().query(std::slice::from_ref(&filter));
+            let records = reopened.default().query(&filter);
             if !records.is_empty() {
                 return records;
             }
@@ -354,7 +354,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     assert_eq!(
         reopened
             .default()
-            .query(std::slice::from_ref(&cache_filter)),
+            .query(&cache_filter),
         vec![Arc::clone(&cached)]
     );
 }
@@ -514,7 +514,10 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         });
         let (fava, disk, _offline_sessions) = persisted_app(&root, gated, &relay);
         assert_eq!(
-            fava.default().query(std::slice::from_ref(&filter))[0].id,
+            fava
+                .default()
+                .query(Filter::new().kinds(Kind::METADATA).authors(alice.public_key()))[0]
+                .id,
             a.id
         );
         // The signer stays offline until the worker has reported the unsigned arrival.
@@ -826,9 +829,9 @@ async fn event_seen_cost_through_the_worker() {
             let mut builder = fava
                 .default()
                 .subscribe(
-                    FilterSnapshot::new()
-                        .kind(Kind::TEXT_NOTE)
-                        .author(author.public_key()),
+                    Filter::new()
+                        .kinds(Kind::TEXT_NOTE)
+                        .authors(author.public_key()),
                 )
                 .on_change(move |change| {
                     counting.fetch_add(
@@ -897,9 +900,9 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     fava.apply(Scope::new().with_exclusive_relays([relay]));
     let author = TestAccount::new("author");
-    let filter = FilterSnapshot::new()
-        .kind(Kind::TEXT_NOTE)
-        .author(author.public_key());
+    let filter = Filter::new()
+        .kinds(Kind::TEXT_NOTE)
+        .authors(author.public_key());
     let (heard, mut hear) = mpsc::unbounded_channel();
     let (seen, mut seeing) = mpsc::unbounded_channel();
     let collected = collect_events_with(&fava.default(), filter, |builder, selected| {
@@ -1025,7 +1028,7 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     let at_seen = Arc::clone(&heard);
     let _subscription = fava
         .default()
-        .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
+        .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
         .on_event_seen(move |event, _| at_seen.lock().unwrap().push(Arc::clone(event)))
         .on_eose(move |_, _| {
             let _ = caught_up.send(());
@@ -1120,7 +1123,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
             ..Default::default()
         })
         .unwrap();
-    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
     let skipping = {
         let selected = Selected::default();
         let collecting = Arc::clone(&selected);

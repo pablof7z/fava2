@@ -1284,7 +1284,7 @@ its transport and event callback.
 ```rust,ignore
 let pools = FavaRelayPools::new(transport, input);
 let relay = pools.relay("wss://relay.example".parse()?);
-let req = relay.request(vec![Filter::new().author(bob)]);
+let req = relay.request(vec![FilterSnapshot::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>
 let sent = relay.send(signed_event).await;              // Option<SendOutcome>
 let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>

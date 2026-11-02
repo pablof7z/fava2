@@ -784,7 +784,7 @@ mounts: `use relay_query_routing_explorer::seed`, then `seed(...)`.
 > yes, we don't need to make it super verbose on the repl
 
 An agent had proposed that an argument convert to the parameter's Rust type: `"wss://a"` to a
-`RelayUrl`, hex, `npub` or an account to a `PublicKey`, NIP-01 JSON to a `Filter`.
+`RelayUrl`, hex, `npub` or an account to a `PublicKey`, NIP-01 JSON to a `FilterSnapshot`.
 
 > let's park this rune experiment for now, let's stay with the exploration we were doing before
 
@@ -1352,10 +1352,11 @@ A11.
     `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
     which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
   - a number to `Kind`, `Timestamp`, or an integer type that holds it;
-  - a NIP-01 filter object to `Filter`, and an array of them to `Vec<Filter>` or `FilterInput`,
-    key by key through `Filter`'s builder (`ids`, `authors`, `kinds`, `since`, `until`, `limit`,
+  - a NIP-01 filter object to `FilterSnapshot`, and an array of them to `Vec<FilterSnapshot>`, read by
+    `subscribe` and `query` as a fixed `FilterInput` (`FilterInput::live` over `Live::fixed`),
+    key by key through `FilterSnapshot`'s builder (`ids`, `authors`, `kinds`, `since`, `until`, `limit`,
     `#<letter>`; another key is an error), each member converted to its key's type, so
-    `{"authors": [$alice]}` works. `Filter` has no reader of its own (`fava-primitives` never
+    `{"authors": [$alice]}` works. `FilterSnapshot` has no reader of its own (`fava-primitives` never
     reads one back);
   - an array of strings to a `Tag`; an array to `Vec<T>` or `impl IntoIterator<Item = T>`, item
     by item;

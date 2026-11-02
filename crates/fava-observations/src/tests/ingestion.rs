@@ -1,6 +1,6 @@
 //! File-backed full-pipeline release diagnostic. Run alone with one test thread.
 
-use super::support::plain_selection;
+use super::support::{AsInput, plain_selection};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
@@ -521,7 +521,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         let active = Arc::clone(&active);
         let corpus = Arc::clone(&corpus);
         views.push(observations.observe(
-            filters(index, keys),
+            filters(index, keys).input(),
             admission(index, a, b),
             true,
             Arc::new(move |change| {
@@ -553,7 +553,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         let active = Arc::clone(&active);
         let corpus = Arc::clone(&corpus);
         views.push(observations.observe(
-            FilterSnapshot::new().id(old.id()).limit(0),
+            FilterSnapshot::new().id(old.id()).limit(0).input(),
             None,
             true,
             Arc::new(move |change| {
@@ -569,7 +569,9 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
     }
     let (completed, visible) = mpsc::channel();
     let marker_view = observations.observe(
-        FilterSnapshot::new().ids(corpus.phases.iter().map(|phase| phase.marker.id())),
+        FilterSnapshot::new()
+            .ids(corpus.phases.iter().map(|phase| phase.marker.id()))
+            .input(),
         None,
         true,
         Arc::new(move |change| {

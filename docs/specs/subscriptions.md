@@ -1111,7 +1111,7 @@ rule: no splitting, a mixed filter is sent whole.
 
   ```rust
   pub struct SubscribeInput {
-      pub filters: Live<Vec<Filter>>,
+      pub filters: Live<Vec<FilterSnapshot>>,
       pub scope: ResolvedScope,
       /// How old a relay check may be for that relay not to be asked again; `None` asks always.
       pub accepted_staleness: Option<Duration>,
@@ -1202,7 +1202,7 @@ rule: no splitting, a mixed filter is sent whole.
   `relay_for` returned for the URL:
 
   ```rust
-  pub struct RelayRequest { pub relay: Relay, pub filters: Arc<[Filter]>, pub progress: Live<ReqProgress> }
+  pub struct RelayRequest { pub relay: Relay, pub filters: Arc<[FilterSnapshot]>, pub progress: Live<ReqProgress> }
 
   let request = &subscription.requests().snapshot()[0];
   request.relay.url();                     // &RelayUrl
@@ -1291,13 +1291,13 @@ rule: no splitting, a mixed filter is sent whole.
   reads closed once its REQ is released (A36). A CLOSED REQ remains
   its own progress result while a still-open route keeps discovering other relay demand.
   A zero-filter request is the owner's no-read representation: it selects no fava-events records and
-  holds neither a route nor a relay REQ. A `Filter` whose `authors` field is explicitly empty keeps
+  holds neither a route nor a relay REQ. A `FilterSnapshot` whose `authors` field is explicitly empty keeps
   its own meaning (proposed to change: A48).
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
   path is restored.
 
 - A1. The three reads are `query`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
-  (both through `FavaSubscriptions`). `query` takes fixed `&[Filter]` and returns at once;
+  (both through `FavaSubscriptions`). `query` takes fixed `&[FilterSnapshot]` and returns at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
 - A2. **Historical result carrier, replaced by A33 and fava-observations A12/A15.** Every result was an `EventRecord` (since deleted for `EventWithRelays`): one `Event` and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
@@ -1378,7 +1378,7 @@ rule: no splitting, a mixed filter is sent whole.
   arrives, and the 2026-09-19 agreement does not say which path.
 - A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level; an expired
   record leaves every open read.
-- A19. `fava_primitives::Filter` has no NIP-50 `search` field ([fava-primitives](primitives.md)
+- A19. `fava_primitives::FilterSnapshot` has no NIP-50 `search` field ([fava-primitives](primitives.md)
   A12), so no app read searches and nothing strips one. The store's suite and benchmark have no
   `search` case ([fava-event-store](event-store.md) A21).
 - A20. `subscribe` and `watch` return with the current records already readable, for every
@@ -1484,7 +1484,7 @@ The user decided these; master does not do them.
   The same message allowed the scoped form to come "in a followup … whatever is simpler". Master
   builds a live input with its own call and scope (A25); [fava-scope](scope.md) A13 states the same requirement.
 - Remove everything related to NIP-50 search: "completely remove from everything anything related
-  to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. `fava_primitives::Filter` has
+  to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. `fava_primitives::FilterSnapshot` has
   no `search` field (A19), and the event store's suite and benchmark no longer test search.
 - No compatibility code: `RelayReply::eose` was documented as a "Compatibility projection" of
   `status`; it is gone (A7). Firm: the codebase "MUST remain completely free of … any type of

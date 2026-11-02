@@ -1,4 +1,4 @@
-use super::support::{CollectedObservation, Source, TestCache, observations, observed};
+use super::support::{AsInput, CollectedObservation, Source, TestCache, observations, observed};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::CoordinateState;
@@ -792,7 +792,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
             received.lock().unwrap().push(change.clone());
             assert!(!registry.query(&[FilterSnapshot::new()], None).is_empty());
             let other =
-                registry.observe(FilterSnapshot::new().limit(0), None, true, Arc::new(|_| {}));
+                registry.observe(FilterSnapshot::new().limit(0).input(), None, true, Arc::new(|_| {}));
             other.close();
             filters
                 .set(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)])
@@ -910,7 +910,7 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
         Arc::new(move |_| {
             let output = Arc::clone(&output);
             *late.lock().unwrap() = Some(registry.observe(
-                FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0),
+                FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0).input(),
                 None,
                 true,
                 Arc::new(move |change| output.lock().unwrap().push(change)),
@@ -918,7 +918,7 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
         })
     };
     let first = registry.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+        FilterSnapshot::new().kind(Kind::TEXT_NOTE).input(),
         None,
         true,
         callback,
@@ -945,7 +945,7 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
         Arc::new(move |change| output.lock().unwrap().push(change)) as ObservationChangeCallback
     };
     let empty = source.views.0.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+        FilterSnapshot::new().kind(Kind::TEXT_NOTE).input(),
         None,
         true,
         collect(&output),
@@ -957,7 +957,7 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
     source.put(first.clone());
     source.put(second.clone());
     let _view = source.views.0.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+        FilterSnapshot::new().kind(Kind::TEXT_NOTE).input(),
         None,
         true,
         collect(&output),
@@ -966,4 +966,22 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].added_or_updated.len(), 2);
     assert!(received[0].removed.is_empty());
+}
+
+#[tokio::test]
+async fn an_observation_follows_a_filter_the_app_changes() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let keys = TestAccount::new("fe");
+    let note = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let article = record(&keys, Kind::from(30023), 2, None).await;
+    source.store(note.clone());
+    source.store(article.clone());
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let view = views.observe(&filter, None);
+    assert_eq!(ids(&view), vec![note.id()]);
+    let mut changed = view.events().changes();
+    filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]);
+    changed.changed().await.unwrap();
+    assert_eq!(ids(&view), vec![article.id(), note.id()]);
 }

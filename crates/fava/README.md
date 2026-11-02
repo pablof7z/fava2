@@ -133,12 +133,12 @@ through the same event-processing path as relay arrivals.
 
 ```rust,ignore
 let scoped = fava.default();
-let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20);
-for event in scoped.query(std::slice::from_ref(&filter)) {
+let filter = Filter::new().kinds(Kind::TEXT_NOTE).limit(20);
+for event in scoped.query(&filter) {
     println!("{}: {}", event.id, event.content);
 }
 let subscription = scoped
-    .subscribe(filter)                                  // #[must_use]: nothing happens yet
+    .subscribe(&filter)                                 // #[must_use]: nothing happens yet
     .on_change(|change| {
         for event in &change.added_or_updated {
             println!("{}: {}", event.id, event.content);

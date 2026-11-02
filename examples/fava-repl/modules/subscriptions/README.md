@@ -132,7 +132,7 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let (subscription, events, _heard) = collect_events(scope.subscribe(live_author_filters(Kind::TEXT_NOTE, authors)));
+let (subscription, events, _heard) = collect_events(scope.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(authors)));
 ```
 
 `fixture::occurrences` is the relays the session's cache saw an event on; an empty list does not

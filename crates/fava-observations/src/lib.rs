@@ -8,13 +8,17 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::EventChange;
 use fava_events::FavaEvents;
-use fava_live::{Changes, Live, Value};
+use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
 
+mod filter;
 mod items;
 mod routing;
 mod selection;
+mod values;
+pub use filter::{Filter, FilterInput};
 pub use items::Items;
+pub use values::Values;
 use routing::Routing;
 use selection::{Generation, Selection};
 
@@ -41,45 +45,6 @@ impl ObservationChange {
 }
 /// Receives changes for one observation, starting with its backfill.
 pub type ObservationChangeCallback = Arc<dyn Fn(ObservationChange) + Send + Sync>;
-
-/// Fixed filters or filters followed from a live value.
-#[derive(Clone)]
-pub enum FilterInput {
-    Fixed(Arc<[FilterSnapshot]>),
-    Live(Live<Vec<FilterSnapshot>>),
-}
-impl FilterInput {
-    pub fn live(filters: Live<Vec<FilterSnapshot>>) -> Self {
-        Self::Live(filters)
-    }
-    fn filters(&self) -> Vec<FilterSnapshot> {
-        match self {
-            Self::Fixed(filters) => filters.to_vec(),
-            Self::Live(filters) => (*filters.snapshot()).clone(),
-        }
-    }
-    fn changes(&self) -> Option<Changes> {
-        match self {
-            Self::Fixed(_) => None,
-            Self::Live(filters) => Some(filters.changes()),
-        }
-    }
-}
-impl From<FilterSnapshot> for FilterInput {
-    fn from(filter: FilterSnapshot) -> Self {
-        Self::Fixed(Arc::from([filter]))
-    }
-}
-impl From<Vec<FilterSnapshot>> for FilterInput {
-    fn from(filters: Vec<FilterSnapshot>) -> Self {
-        Self::Fixed(Arc::from(filters))
-    }
-}
-impl<const N: usize> From<[FilterSnapshot; N]> for FilterInput {
-    fn from(filters: [FilterSnapshot; N]) -> Self {
-        Self::Fixed(Arc::from(filters))
-    }
-}
 
 /// Shared observation registry and its retained query source.
 #[derive(Clone)]
@@ -122,8 +87,10 @@ impl FavaObservations {
         on_change: ObservationChangeCallback,
     ) -> Observation {
         let filter_input = filter_input.into();
-        let mut changes = filter_input.changes();
-        let filters = filter_input.filters();
+        let input = filter_input.filters();
+        // Nothing to watch when the input can never change.
+        let mut changes = (!input.is_closed()).then(|| input.changes());
+        let filters = (*input.snapshot()).clone();
         let id = {
             let mut registry = self.inner.lock().expect("observations lock poisoned");
             let id = registry.next;
@@ -156,7 +123,7 @@ impl FavaObservations {
                     let Some(view) = weak.upgrade() else {
                         return;
                     };
-                    view.refilter(&filter_input.filters());
+                    view.refilter(&input.snapshot());
                 }
             });
             *view.task.lock().expect("observation task lock poisoned") = Some(task);

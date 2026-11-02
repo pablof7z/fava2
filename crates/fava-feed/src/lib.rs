@@ -183,7 +183,9 @@ fn open(
         pages: Pages::default(),
     });
     open.refilter();
-    if let FilterInput::Live(live) = &filters {
+    let live = filters.filters();
+    // Nothing to watch when the filters can never change.
+    if !live.is_closed() {
         let (watcher, mut changes, mut ended) = (Arc::clone(&open), live.changes(), ended.clone());
         tokio::spawn(async move {
             loop {
@@ -200,6 +202,11 @@ fn open(
         });
     }
     open
+}
+
+/// A head or page: one filter that never changes.
+fn fixed(filter: FilterSnapshot) -> FilterInput {
+    FilterInput::live(Live::fixed(vec![filter]))
 }
 
 /// The callback that feeds the observation `key` into the feed.
@@ -319,10 +326,7 @@ impl OpenSource {
     fn refilter(self: &Arc<Self>) {
         let _serial = self.refiltering.lock().expect("feed refiltering poisoned");
         let wanted: Vec<FilterSnapshot> = {
-            let current = match self.builder.filter_input() {
-                FilterInput::Fixed(filters) => filters.to_vec(),
-                FilterInput::Live(live) => (*live.snapshot()).clone(),
-            };
+            let current = (*self.builder.filter_input().filters().snapshot()).clone();
             let mut unique = Vec::new();
             for filter in current {
                 if !unique.contains(&filter) {
@@ -375,7 +379,7 @@ impl OpenSource {
         let subscription = Arc::new(
             self.builder
                 .clone()
-                .with_filters(filter.clone())
+                .with_filters(fixed(filter.clone()))
                 .on_change(collector(&self.shared, key))
                 .on_event_seen(move |event, relay| {
                     if let Some(source) = seen_in.upgrade() {
@@ -739,7 +743,7 @@ impl OpenSource {
             self.builder
                 .clone()
                 .scoped(pinned)
-                .with_filters(filter)
+                .with_filters(fixed(filter))
                 .on_change(collector(&self.shared, key))
                 .on_event_seen(move |event, _| {
                     if matches_filter(event, &selects) {

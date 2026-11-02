@@ -5,13 +5,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava::Scope;
+use fava::{Filter, Scope};
 use fava_primitives::{Kind, RelayUrl};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 
 use super::{native, params, this};
-use crate::collect::{collect_events, live_author_filters};
+use crate::collect::collect_events;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{Collected, Native, Value};
 
@@ -33,7 +33,7 @@ pub(super) fn account() -> Module {
             let (subscription, events, conversation) = collect_events(
                 call.fava()
                     .scoped(Scope::new().with_exclusive_relays([relay]))
-                    .subscribe(live_author_filters(kind, authors)),
+                    .subscribe(Filter::new().kinds(kind).authors(authors)),
             );
             Ok(Value::Native(Native::Subscription(Arc::new(
                 Collected::new(subscription, events, conversation),

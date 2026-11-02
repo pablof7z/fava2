@@ -26,8 +26,11 @@ through `FavaEvents::on_change`, the callback that delivers its resolved changes
 `FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays, on_change)` returns an
 `Observation`.
 
-`filters` accepts a single `fava_primitives::FilterSnapshot`, a vector or array of filters, or
-`FilterInput::live(Live<Vec<FilterSnapshot>>)`. Each filter selects independently; their union contains
+`filters` accepts a `Filter`, `&Filter`, a vector or array of them, or
+`FilterInput::live(Live<Vec<FilterSnapshot>>)` for a list whose length changes. A `Filter` is a handle: every field
+takes a plain value or a `Live` of it (`Values`), a setter called later changes the filter, and the observation
+refilters. A filter whose values are all plain and whose handle is dropped can never change, and `observe` spawns
+nothing for it. Each filter selects independently; their union contains
 each event ID once.
 
 With the `backfill` argument `false` nothing stored is read, at start or on a filter change: the
@@ -44,12 +47,12 @@ regardless of that limit, including arrivals older than the backfill and observa
 
 ```rust
 use std::sync::Arc;
-use fava_observations::FavaObservations;
-use fava_primitives::{FilterSnapshot, Kind};
+use fava_observations::{FavaObservations, Filter};
+use fava_primitives::Kind;
 # fn example(events: fava_events::FavaEvents) {
 let observations = FavaObservations::new(events);
 let observation = observations.observe(
-    FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20),
+    Filter::new().kinds(Kind::TEXT_NOTE).limit(20),
     None,
     true,
     Arc::new(|change| {
@@ -91,7 +94,7 @@ Deleting a held event does not fetch another event to refill the backfill count.
 
 ## Change filters
 
-`FilterInput::live` follows a supplied `Live<Vec<FilterSnapshot>>` and requires a Tokio runtime. Changing it
+An input that can change (a `Filter` handle, a `Filter` field bound to a `Live`, or `FilterInput::live`) requires a Tokio runtime. Changing it
 updates the observation's registered filters, rematches held events and requests a new limited
 backfill. Still-matching held events survive, including events evicted from the cache while some
 holder (usually the app) still has them; the limit applies to the new backfill rather than their
@@ -99,14 +102,13 @@ combined membership. Held events the cache's limited read did not return are fet
 one more query.
 
 ```rust,no_run
-use fava_live::Value;
-use fava_observations::{FavaObservations, FilterInput, ObservationChangeCallback};
-use fava_primitives::{FilterSnapshot, Kind};
+use fava_observations::{FavaObservations, Filter, ObservationChangeCallback};
+use fava_primitives::Kind;
 # fn example(observations: &FavaObservations, on_change: ObservationChangeCallback) {
-let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-let observation = observations.observe(FilterInput::live(filters.live()), None, true, on_change);
+let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+let observation = observations.observe(&filter, None, true, on_change);
 
-filters.set(vec![FilterSnapshot::new().kind(Kind::METADATA)]).unwrap();
+filter.kinds(Kind::METADATA);
 # }
 ```
 
