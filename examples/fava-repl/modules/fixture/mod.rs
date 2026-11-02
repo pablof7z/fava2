@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, Scope};
+use fava::{Fava, Signer};
 use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
@@ -71,20 +71,18 @@ async fn seed(
     relay: RelayUrl,
     draft: EventBuilder,
 ) -> Result<Event, String> {
-    let scoped = seeder.scoped(
-        Scope::new()
-            .with_session(Arc::new(signer))
-            .with_exclusive_relays([relay.clone()]),
-    );
-    let event = scoped
+    let signer = Arc::new(signer);
+    let event = signer
         .sign(draft)
         .await
         .map_err(|error| format!("{error:?}"))?;
-    let publication = scoped
+    let publication = seeder
         .publish(Arc::new(event.clone()))
+        .with_session(signer)
+        .only_on_relays([relay.clone()])
         .start()
         .map_err(|error| format!("{error:?}"))?;
-    let mut progress = scoped
+    let mut progress = seeder
         .publication(publication)
         .expect("an admitted publication is readable");
     while !progress

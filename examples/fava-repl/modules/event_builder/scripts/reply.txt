@@ -7,14 +7,11 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $carol_signer = LocalSigner::generate()
 $carol = $carol_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
-$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
-$as_carol = $fava.scoped(Scope::new().with_session($carol_signer))
 
-$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
+$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
 
 # Bob's reply: the root e row with its author, then the p rows of everyone in the thread.
-$reply = $as_bob.sign(EventBuilder::reply($note).set_content("I'll be there"))
+$reply = $bob_signer.sign(EventBuilder::reply($note).set_content("I'll be there"))
 $reply.tags
 assert_eq!($reply.kind, 1)
 assert_eq!($reply.tags.count, 3)
@@ -25,7 +22,7 @@ assert_eq!($reply.tags.1.1, $alice.pubkey)
 assert_eq!($reply.tags.2.1, $carol.pubkey)
 
 # Carol answers Bob: the root row again, then Bob's reply as the reply row.
-$answer = $as_carol.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
+$answer = $carol_signer.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
 $answer.tags
 assert_eq!($answer.tags.count, 5)
 assert_eq!($answer.tags.0.1, $note.id)

@@ -17,7 +17,6 @@ tools/cargow run -p fava-repl < examples/fava-repl/modules/nip19/scripts/events.
 ```text
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
-$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
 
 $npub = encode(Nip19::Npub($bob))
 $nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"])
@@ -33,7 +32,7 @@ knows where to look. With no relays, `encode_pubkey` gives the `npub`.
 author, kind and relays:
 
 ```text
-$note = $as_bob.sign(EventBuilder::new().kind(1).set_content("Slides from today's talk are up"))
+$note = $bob_signer.sign(EventBuilder::new().kind(1).set_content("Slides from today's talk are up"))
 $nevent = Nip19::encode_event($note, ["wss://nos.lol", "wss://relay.damus.io"])
 $link = decode($nevent)
 # {"Nevent":{"author":"e4ce…","id":"0565…","kind":1,"relays":["wss://nos.lol","wss://relay.damus.io"]}}
@@ -43,7 +42,7 @@ An article is addressable, so it becomes an `naddr` that names Bob, the kind and
 instead of the id. The link still opens the article after Bob edits it:
 
 ```text
-$article = $as_bob.sign(EventBuilder::new().kind(30023).set_content("How the talk went").tag(["d", "talk-recap"]))
+$article = $bob_signer.sign(EventBuilder::new().kind(30023).set_content("How the talk went").tag(["d", "talk-recap"]))
 $naddr = Nip19::encode_event($article, ["wss://nos.lol"])
 $address = decode($naddr)
 # {"Naddr":{"identifier":"talk-recap","kind":30023,"public_key":"e4ce…","relays":["wss://nos.lol"]}}
@@ -56,7 +55,7 @@ row holds the note's id and author. The `Nevent` is written as Rust writes it, a
 row does not hold is `null`:
 
 ```text
-$reply = $as_bob.sign(EventBuilder::reply($note).set_content("The video is up too"))
+$reply = $bob_signer.sign(EventBuilder::reply($note).set_content("The video is up too"))
 $parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null })
 assert_eq!(decode($parent).Nevent.id, $note.id)
 ```

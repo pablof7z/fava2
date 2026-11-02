@@ -30,7 +30,7 @@ its `nsec` to keep, and that backup restores the same account on another device:
 
 ```text
 $post = EventBuilder::new().kind(1).set_content("Hello Nostr, I'm new here")
-$e = $fava.default().sign($post)
+$e = $fava.sign($post)
 assert_eq!($e.message, "NoSigner")
 
 $alice_signer = LocalSigner::generate()
@@ -50,42 +50,41 @@ Password: *****
 
 ## Sign in and post
 
-Logging in makes Alice's signer the session. From then on the client signs as her, and the
-prompt shows her key:
+Logging in makes Alice's signer the session. From then on the client signs as her, and
+`current_pubkey()` is her key:
 
 ```text
 $fava.log_in($alice_signer)
-$fava.default().session()
+$fava.current_pubkey()
 # {"npub":"npub1…","pubkey":"c00f…"}
-$first = $fava.default().sign($post)
+$first = $fava.sign($post)
 assert_eq!($first.pubkey, $alice.pubkey)
 ```
 
-Signing and publishing are separate steps: the signed event is what goes out, so a scope with no
-signer publishes it as it is (`scripts/publish.txt`):
+Signing and publishing are separate steps: the signed event is what goes out, so a publish with
+no signer publishes it as it is (`scripts/publish.txt`):
 
 ```text
 $relay = $env.FAVA_E2E_RELAY_URL
-$walk = $fava.scoped(Scope::new().with_session($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
-$on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
-$id = $on_relay.publish($walk).start()
-$back = $on_relay.subscribe({"ids": [$walk.id]}).start()
+$walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
+$id = $fava.publish($walk).only_on_relays([$relay]).start()
+$back = $fava.subscribe({"ids": [$walk.id]}).only_on_relays([$relay]).start()
 wait!($back.event_count == 1)
 ```
 
 ## A second account
 
-Alice's project has its own key. A scope that names its signer posts as the project and leaves
-Alice logged in; logging in the project's signer switches sessions:
+Alice's project has its own key. Its signer signs as the project and leaves Alice logged in;
+logging in the project's signer switches sessions. A publish can also run as another session
+with `.with_session($project_signer)`:
 
 ```text
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
-$as_project = $fava.scoped(Scope::new().with_session($project_signer))
-$announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
-assert_eq!($fava.default().session(), $alice)
+$announcement = $project_signer.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
+assert_eq!($fava.current_pubkey(), $alice)
 $fava.log_in($project_signer)
-assert_eq!($fava.default().session(), $project)
+assert_eq!($fava.current_pubkey(), $project)
 ```
 
 fava keeps no list of sessions: the client holds its signers.
@@ -96,15 +95,13 @@ A session can be a key without a signer. Reads follow that key; signing and publ
 fail with `NoSigner`. An npub, nprofile or hex key works:
 
 ```text
-$as_project = $fava.scoped(Scope::new().with_session($project))
-assert_eq!($as_project.session(), $project)
-$e = $as_project.sign($post)
-assert_eq!($e.message, "NoSigner")
 $fava.log_in($alice)
-assert_eq!($fava.default().session(), $alice)
+assert_eq!($fava.current_pubkey(), $alice)
+$e = $fava.sign($post)
+assert_eq!($e.message, "NoSigner")
 ```
 
-`clear_session()` removes an inherited session, signer or key.
+`log_out()` clears the session, signer or key.
 
 ## A column that follows the logged-in key
 
@@ -128,8 +125,8 @@ let authors = fava
     .map(|key| key.iter().copied().collect::<BTreeSet<_>>());
 let filter = Filter::new().kinds(kind).authors(authors);
 let mine = fava
-    .scoped(Scope::new().with_exclusive_relays([relay]))
     .subscribe(&filter)
+    .only_on_relays([relay])
     .on_change(on_change)
     .start();
 ```

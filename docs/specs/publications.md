@@ -1698,15 +1698,16 @@ signer to use is the signer of that key; a publication whose author has no signe
 
 ### Publishing
 
-An app publishes an `Arc<Event>` through its scoped/default handle. The event already has its
+An app publishes an `Arc<Event>` through `Fava::publish(..)` and its builder
+([fava-scope](scope.md) A28). The event already has its
 author, fields and ID; it may await a signature. `FavaPublications::publish` receives the event
 and resolved scope, checks its delivery path, the signer of an unsigned event (A37) and the initial store save (A17), then returns a
-`PublicationId`. Delivery proceeds as signing, routing and connections permit. The scoped
+`PublicationId`. Delivery proceeds as signing, routing and connections permit. The facade's
 `publication(id)` read forwards the owner's live progress view (A39).
 
 ```rust,ignore
-let id = scoped.publish(event)?;
-let mut progress = scoped.publication(id).expect("admitted publication");
+let id = fava.publish(event).start()?;
+let mut progress = fava.publication(id).expect("admitted publication");
 let state = progress.snapshot();
 println!("{:?}", state.record.answers);
 progress.changed().await?;

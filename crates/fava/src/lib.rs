@@ -1,6 +1,7 @@
 //! Thin assembly. Domain owners retain their own state and operations.
 #![doc = include_str!("../README.md")]
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 pub use fava_event_builder::Draft;
@@ -20,7 +21,8 @@ pub use fava_relay::ReqState;
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
-pub use fava_scope::{ResolvedScope, Scope, Session, Setting};
+use fava_scope::Scope;
+pub use fava_scope::Session;
 pub use fava_signer::{SignError, Signer, SignerError};
 pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
@@ -29,18 +31,64 @@ struct Inner {
     observations: FavaObservations,
     routing: FavaRouting,
     relays: FavaRelayPools,
-    /// The default scope's relay settings; its session is always none. Changes go through
-    /// `apply_lock`.
-    defaults: Value<ResolvedScope>,
-    /// The logged-in session. Changes go through `apply_lock`.
+    /// The logged-in session. Changes go through `session_lock`.
     session: Value<Option<Session>>,
     /// The logged-in session's key. Set only when it changes, so it wakes only on log-in and
     /// log-out of a different key.
     current_pubkey: Value<Option<PublicKey>>,
-    apply_lock: Mutex<()>,
+    session_lock: Mutex<()>,
+}
+
+/// What every operation builder needs to start: the owners it calls and the logged-in session it
+/// resolves when it starts.
+#[derive(Clone)]
+struct Ops {
+    subscriptions: FavaSubscriptions,
+    observations: FavaObservations,
+    publications: FavaPublications,
+    session: Value<Option<Session>>,
+}
+
+/// The settings chained on a `subscribe` or `publish`, resolved into a [`Scope`] when it starts.
+#[derive(Clone, Default)]
+struct Settings {
+    session: Option<Session>,
+    use_relays: Option<bool>,
+    on_relays: BTreeSet<RelayUrl>,
+    only_on_relays: Option<BTreeSet<RelayUrl>>,
+}
+
+impl Settings {
+    /// The scope an operation starting now runs under. A session chained on the builder wins over
+    /// the logged-in one; `only_on_relays` wins over `on_relays`, whatever the order of the calls.
+    fn resolve(&self, ops: &Ops) -> Scope {
+        let mut scope = Scope::default();
+        if let Some(session) = self
+            .session
+            .clone()
+            .or_else(|| (*ops.session.snapshot()).clone())
+        {
+            scope = scope.with_session(session);
+        }
+        if let Some(use_relays) = self.use_relays {
+            scope = scope.with_use_relays(use_relays);
+        }
+        match &self.only_on_relays {
+            Some(relays) => scope.with_exclusive_relays(relays.iter().cloned()),
+            None => scope.with_on_relays(self.on_relays.iter().cloned()),
+        }
+    }
 }
 
 /// Assembles existing owners and only forwards full relay records to fava-events.
+///
+/// All app operations enter here: [`query`](Self::query), [`subscribe`](Self::subscribe),
+/// [`sign`](Self::sign), [`publish`](Self::publish) and [`publication`](Self::publication). Each
+/// of `query`, `subscribe` and `publish` returns a builder whose relay settings are chained on it.
+/// There are no app-wide relay settings: an app's own relays are an `AppRelays` router installed
+/// on [`routing`](Self::routing).
+///
+/// See the [crate-level example](crate) for the operations used together in one flow.
 #[derive(Clone)]
 pub struct Fava {
     inner: Arc<Inner>,
@@ -49,7 +97,7 @@ pub struct Fava {
 }
 
 impl Fava {
-    /// Assembles the owners behind scoped reads, signing and publication.
+    /// Assembles the owners behind reads, signing and publication.
     ///
     /// Nobody is logged in: unsigned publications restored from `publication_store` wait with
     /// `SignerUnavailable` until [`log_in`](Self::log_in) provides their author's signer.
@@ -70,10 +118,9 @@ impl Fava {
             observations,
             routing: FavaRouting::new(),
             relays: relays.clone(),
-            defaults: Value::new(ResolvedScope::default()),
             session: Value::new(None),
             current_pubkey: Value::new(None),
-            apply_lock: Mutex::new(()),
+            session_lock: Mutex::new(()),
         });
         let relay_for = {
             let relays = relays.clone();
@@ -105,23 +152,6 @@ impl Fava {
     pub fn relays(&self) -> FavaRelayPools {
         self.inner.relays.clone()
     }
-    /// Changes the operation defaults every later `default()` and `scoped()` resolve against.
-    /// Omitted fields in `scope` keep their current default. A session in `scope` is ignored:
-    /// [`log_in`](Self::log_in) is the one door for the current session.
-    pub fn apply(&self, scope: Scope) {
-        let _applying = self
-            .inner
-            .apply_lock
-            .lock()
-            .expect("Fava defaults lock poisoned");
-        let mut resolved = (*self.inner.defaults.snapshot()).clone();
-        resolved.apply(&scope);
-        resolved.apply(&Scope::new().clear_session());
-        self.inner
-            .defaults
-            .set(resolved)
-            .expect("Fava defaults stay open while Fava exists");
-    }
     /// Acts as `session` from now on: a signer, or a read-only key. Later operations, and
     /// unsigned publications restored from the store, use it. A logged-in signer is bound to the
     /// restored unsigned, unfinished publications by its key that have no signer yet, and
@@ -132,9 +162,9 @@ impl Fava {
         {
             let _applying = self
                 .inner
-                .apply_lock
+                .session_lock
                 .lock()
-                .expect("Fava defaults lock poisoned");
+                .expect("Fava session lock poisoned");
             self.set_session(Some(session.clone()));
         }
         if let Session::Signer(signer) = session {
@@ -146,33 +176,17 @@ impl Fava {
     pub fn log_out(&self) {
         let _applying = self
             .inner
-            .apply_lock
+            .session_lock
             .lock()
-            .expect("Fava defaults lock poisoned");
+            .expect("Fava session lock poisoned");
         self.set_session(None);
     }
     /// The logged-in key, live. It wakes only when a log-in or log-out changes the key.
     pub fn current_pubkey(&self) -> Live<Option<PublicKey>> {
         self.inner.current_pubkey.live()
     }
-    /// The current relay defaults, live. Their session is always none: the session is
-    /// [`current_pubkey`](Self::current_pubkey).
-    pub fn defaults(&self) -> Live<ResolvedScope> {
-        self.inner.defaults.live()
-    }
-    /// A handle whose operations use `scope` applied over the current defaults and the
-    /// logged-in session; a session in `scope` overrides the logged-in one for this handle.
-    pub fn scoped(&self, scope: Scope) -> Scoped {
-        let mut resolved = self.logged_in_defaults();
-        resolved.apply(&scope);
-        self.with_resolved(resolved)
-    }
-    /// A handle whose operations use the current defaults and the logged-in session.
-    pub fn default(&self) -> Scoped {
-        self.with_resolved(self.logged_in_defaults())
-    }
 
-    /// Callers hold `apply_lock`.
+    /// Callers hold `session_lock`.
     fn set_session(&self, session: Option<Session>) {
         let key = session.as_ref().map(Session::public_key);
         self.inner
@@ -187,74 +201,32 @@ impl Fava {
         }
     }
 
-    fn logged_in_defaults(&self) -> ResolvedScope {
-        let _reading = self
-            .inner
-            .apply_lock
-            .lock()
-            .expect("Fava defaults lock poisoned");
-        let mut resolved = (*self.inner.defaults.snapshot()).clone();
-        if let Some(session) = &*self.inner.session.snapshot() {
-            resolved.apply(&Scope::new().with_session(session.clone()));
-        }
-        resolved
-    }
-
-    /// `self.default().subscribe(filter_input)`.
-    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder {
-        self.default().subscribe(filter_input)
-    }
-    /// `self.default().publish(event)`.
-    pub fn publish(&self, event: Arc<Event>) -> PublishBuilder {
-        self.default().publish(event)
-    }
-
-    fn with_resolved(&self, scope: ResolvedScope) -> Scoped {
-        Scoped {
+    fn ops(&self) -> Ops {
+        Ops {
             subscriptions: self.subscriptions.clone(),
             observations: self.inner.observations.clone(),
             publications: self.publications.clone(),
-            scope,
+            session: self.inner.session.clone(),
         }
     }
-}
 
-/// A snapshot of configured operation context. All app operations enter here.
-///
-/// See the [crate-level example](crate) for `query`, `subscribe`, `sign`, `publish`
-/// and `publication` used together in one flow.
-#[derive(Clone)]
-pub struct Scoped {
-    subscriptions: FavaSubscriptions,
-    observations: FavaObservations,
-    publications: FavaPublications,
-    scope: ResolvedScope,
-}
-impl Scoped {
-    /// A handle whose operations use `scope` applied over this handle's scope: a layer on top of
-    /// what this handle already carries, as [`Fava::scoped`] layers one over the defaults.
-    pub fn scoped(&self, scope: Scope) -> Self {
-        let mut resolved = self.scope.clone();
-        resolved.apply(&scope);
-        Self {
-            scope: resolved,
-            ..self.clone()
+    /// Begins a one-shot read of the known events matching any of `filters`. A live filter is
+    /// read once. It requests no relay work and ends in [`QueryBuilder::get`].
+    pub fn query(&self, filters: impl Into<FilterInput>) -> QueryBuilder {
+        QueryBuilder {
+            observations: self.inner.observations.clone(),
+            filter_input: filters.into(),
+            only_on_relays: None,
         }
     }
-    /// The known events matching any of `filters` now, under this scope's relay admission. A live
-    /// filter is read once. Requests no relay work.
-    pub fn query(&self, filters: impl Into<FilterInput>) -> Vec<Arc<Event>> {
-        self.observations.query(
-            &filters.into().filters().snapshot(),
-            self.scope.exclusive_relays(),
-        )
-    }
-    /// Begins a live observation of `filter_input`, with relay demand on this scope's work relays
-    /// (and routers' incremental destinations, unless an exclusive set was supplied). Nothing
-    /// takes effect until [`SubscribeBuilder::start`].
+    /// Begins a live observation of `filter_input`. Its relay demand goes to the relays routers
+    /// choose, plus any chained [`on_relays`](SubscribeBuilder::on_relays), or only to
+    /// [`only_on_relays`](SubscribeBuilder::only_on_relays). Nothing takes effect until
+    /// [`SubscribeBuilder::start`].
     pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder {
         SubscribeBuilder {
-            scoped: self.clone(),
+            ops: self.ops(),
+            settings: Settings::default(),
             filter_input: filter_input.into(),
             on_change: None,
             on_event_seen: None,
@@ -266,71 +238,125 @@ impl Scoped {
             skip_cache: false,
         }
     }
-    /// Asks this scope's signer to finalize and sign `draft` ([`Signer::sign`]) and returns the
-    /// signed event. An `Event` or `&Event` becomes a fresh draft: its author, creation time, id
-    /// and signature are replaced. A scope without a signer fails with `SignError::NoSigner`. An
-    /// offline remote signer keeps the future pending; dropping it abandons the request.
+    /// Asks the logged-in session's signer to finalize and sign `draft` ([`Signer::sign`]) and
+    /// returns the signed event. The session is the one logged in when this is called. An `Event`
+    /// or `&Event` becomes a fresh draft: its author, creation time, id and signature are
+    /// replaced. Nobody logged in, or a read-only session, fails with `SignError::NoSigner`. An
+    /// offline remote signer keeps the future pending; dropping it abandons the request. To sign as
+    /// another signer, call that signer's [`Signer::sign`].
     pub fn sign(
         &self,
         draft: impl Into<EventBuilder>,
     ) -> impl std::future::Future<Output = Result<Event, SignError>> + Send + 'static {
-        let signing = self.scope.signer().map(|signer| signer.sign(draft));
-        async move { signing.ok_or(SignError::NoSigner)?.await }
-    }
-    /// This handle's signer, `None` when the scope has none (a read-only scope). Its
-    /// `public_key()` is the session's key; its `nip04()` and `nip44()` are the encryption parts,
-    /// when it has them.
-    pub fn signer(&self) -> Option<&Arc<dyn Signer>> {
-        self.scope.signer()
-    }
-    /// This handle's session: who its operations run as, `None` when the scope has none. A
-    /// read-only session has a key and no signer.
-    pub fn session(&self) -> Option<Session> {
-        self.scope.session().cloned()
+        let signer = (*self.inner.session.snapshot())
+            .as_ref()
+            .and_then(Session::signer)
+            .cloned();
+        let draft = draft.into();
+        async move { signer.ok_or(SignError::NoSigner)?.sign(draft).await }
     }
     /// Begins publishing `event`. Nothing is sent until [`PublishBuilder::start`].
     pub fn publish(&self, event: Arc<Event>) -> PublishBuilder {
         PublishBuilder {
-            publications: self.publications.clone(),
-            scope: self.scope.clone(),
+            ops: self.ops(),
+            settings: Settings::default(),
             event,
         }
     }
-    /// The current state of a publication started from any scope, by its id.
+    /// The current state of a publication, by its id.
     pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>> {
         self.publications.publication(id)
     }
-
     /// Stops this publication's remaining delivery work, retaining its readable progress.
-    pub fn stop_publication(
-        &self,
-        id: PublicationId,
-    ) -> Result<(), fava_publications::StoreFailure> {
+    pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure> {
         self.publications.stop(id)
     }
 }
 
+/// A one-shot read being described. It ends in [`get`](Self::get).
+#[derive(Clone)]
+#[must_use = "a query does nothing until `.get()`"]
+pub struct QueryBuilder {
+    observations: FavaObservations,
+    filter_input: FilterInput,
+    only_on_relays: Option<BTreeSet<RelayUrl>>,
+}
+
+impl QueryBuilder {
+    /// Admits only events one of `relays` accepted or returned on a REQ. A query does no relay
+    /// work, so this is its one relay setting.
+    pub fn only_on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.only_on_relays = Some(relays.into_iter().collect());
+        self
+    }
+
+    /// The known events matching any of the filters now, newest first. A live filter is read once.
+    pub fn get(self) -> Vec<Arc<Event>> {
+        self.observations.query(
+            &self.filter_input.filters().snapshot(),
+            self.only_on_relays.as_ref(),
+        )
+    }
+}
+
 /// A publication being described. Nothing is published until [`start`](Self::start).
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use fava::Fava;
+/// # use fava_primitives::{Event, RelayUrl};
+/// # fn demo(fava: Fava, event: Arc<Event>, relay1: RelayUrl) {
+/// let id = fava.publish(event).only_on_relays([relay1]).start();
+/// # }
+/// ```
 #[derive(Clone)]
 #[must_use = "a publication does nothing until `.start()`"]
 pub struct PublishBuilder {
-    publications: FavaPublications,
-    scope: ResolvedScope,
+    ops: Ops,
+    settings: Settings,
     event: Arc<Event>,
 }
 
 impl PublishBuilder {
-    /// Starts publishing to the scope's destinations: the exclusive set when supplied, otherwise
-    /// `on_relays` plus routers' incremental picks. An unsigned event is signed by the scope's
-    /// signer, which must be its author's: otherwise `PublishError::NoSigner` or
-    /// `PublishError::SignerMismatch`. A signed event is published as the scope's session whoever
-    /// authored it.
+    /// Relays to publish to in addition to the destinations routers discover. Replaces an earlier
+    /// call. Ignored when [`only_on_relays`](Self::only_on_relays) is set, whatever the order.
+    pub fn on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.settings.on_relays = relays.into_iter().collect();
+        self
+    }
+
+    /// The only relays to publish to: routers are not consulted, even when the set is empty (an
+    /// empty set has nowhere to deliver and fails with `PublishError::NoDeliveryPath`).
+    pub fn only_on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.settings.only_on_relays = Some(relays.into_iter().collect());
+        self
+    }
+
+    /// Whether the publication does relay work: `false` leaves it nowhere to deliver and fails
+    /// with `PublishError::NoDeliveryPath`.
+    pub fn use_relays(mut self, use_relays: bool) -> Self {
+        self.settings.use_relays = Some(use_relays);
+        self
+    }
+
+    /// Publishes as `session` instead of the logged-in one: a signer, or a public key (read-only).
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.settings.session = Some(session.into());
+        self
+    }
+
+    /// Starts publishing to the chained relays, plus routers' incremental picks unless
+    /// `only_on_relays` was set. An unsigned event is signed by the session's signer, which must
+    /// be its author's: otherwise `PublishError::NoSigner` or `PublishError::SignerMismatch`. A
+    /// signed event is published as the session whoever authored it. The session is the chained
+    /// one, or the one logged in now.
     pub fn start(self) -> Result<PublicationId, PublishError> {
-        self.publications.publish(self.event, self.scope)
+        let scope = self.settings.resolve(&self.ops);
+        self.ops.publications.publish(self.event, scope)
     }
 }
 
-type SeenHook =Arc<dyn Fn(&Arc<Event>, &RelayUrl) + Send + Sync>;
+type SeenHook = Arc<dyn Fn(&Arc<Event>, &RelayUrl) + Send + Sync>;
 type RelayHook = Arc<dyn Fn(&Subscription, &RelayUrl) + Send + Sync>;
 type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 
@@ -339,7 +365,7 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 ///
 /// Every callback runs on the event worker, in one order: each after the event it concerns was
 /// handled, and `on_eose` after that relay's answer reached `on_change`. A callback may call
-/// [`Scoped::subscribe`] and [`Subscription::close`]; it runs inside the Tokio runtime that was
+/// [`Fava::subscribe`] and [`Subscription::close`]; it runs inside the Tokio runtime that was
 /// current at `start`, if any. A callback that never returns stalls every callback and every
 /// event behind it.
 ///
@@ -348,12 +374,13 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 /// (such as `fava-feed`) that starts subscriptions of its own beside the callbacks it finds.
 ///
 /// ```no_run
-/// # use fava::{Fava, Scope};
-/// # use fava::Filter;
-/// # fn demo(fava: Fava, filter: Filter) {
+/// # use fava::{Fava, Filter};
+/// # use fava_primitives::RelayUrl;
+/// # fn demo(fava: Fava, filter: Filter, relay1: RelayUrl, relay2: RelayUrl) {
 /// let subscription = fava
-///     .default()
 ///     .subscribe(filter)
+///     .skip_cache()
+///     .on_relays([relay1, relay2])
 ///     .on_change(|change| println!("{} new", change.added_or_updated.len()))
 ///     .on_event_seen(|event, relay| println!("{} seen on {relay}", event.id))
 ///     .on_eose(|sub, relay| println!("{relay} is caught up"))
@@ -366,7 +393,8 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 #[derive(Clone)]
 #[must_use = "a subscription does nothing until `.start()`"]
 pub struct SubscribeBuilder {
-    scoped: Scoped,
+    ops: Ops,
+    settings: Settings,
     filter_input: FilterInput,
     on_change: Option<ObservationChangeCallback>,
     on_event_seen: Option<SeenHook>,
@@ -379,10 +407,31 @@ pub struct SubscribeBuilder {
 }
 
 impl SubscribeBuilder {
-    /// The same description with `scope` applied over its handle's scope, as
-    /// [`Scoped::scoped`] layers one, callbacks and settings kept.
-    pub fn scoped(mut self, scope: Scope) -> Self {
-        self.scoped = self.scoped.scoped(scope);
+    /// Relays to ask in addition to the destinations routers discover. Replaces an earlier call.
+    /// Ignored when [`only_on_relays`](Self::only_on_relays) is set, whatever the order.
+    pub fn on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.settings.on_relays = relays.into_iter().collect();
+        self
+    }
+
+    /// The only relays to ask, and the only relays whose events the subscription admits (once one
+    /// accepted the event or returned it on a REQ). Routers are not consulted, even when the set
+    /// is empty: an empty set does no relay work.
+    pub fn only_on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.settings.only_on_relays = Some(relays.into_iter().collect());
+        self
+    }
+
+    /// Whether the subscription does relay work: `false` opens no REQ. It still shows events
+    /// already known locally, and those that arrive by other means.
+    pub fn use_relays(mut self, use_relays: bool) -> Self {
+        self.settings.use_relays = Some(use_relays);
+        self
+    }
+
+    /// Runs the subscription as `session` instead of the logged-in one.
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.settings.session = Some(session.into());
         self
     }
 
@@ -516,10 +565,12 @@ impl SubscribeBuilder {
     }
 
     /// Opens the observation and the relay demand, with everything described so far in effect from
-    /// the first request on. The returned handle is the one the callbacks receive.
+    /// the first request on. The session is the chained one, or the one logged in now, and the
+    /// subscription keeps it. The returned handle is the one the callbacks receive.
     pub fn start(self) -> Subscription {
+        let scope = self.settings.resolve(&self.ops);
         let Self {
-            scoped,
+            ops,
             filter_input,
             on_change,
             on_event_seen,
@@ -529,6 +580,7 @@ impl SubscribeBuilder {
             accepted_staleness,
             groupable,
             skip_cache,
+            ..
         } = self;
         // A skip-cache subscription always asks its relays itself, whatever order the setters ran.
         let (groupable, accepted_staleness) = if skip_cache {
@@ -546,9 +598,9 @@ impl SubscribeBuilder {
             }
             None => Arc::new(|_| {}),
         };
-        let observation = Arc::new(scoped.observations.observe(
+        let observation = Arc::new(ops.observations.observe(
             filter_input,
-            scoped.scope.exclusive_relays().cloned(),
+            scope.exclusive_relays().cloned(),
             !skip_cache,
             on_change,
         ));
@@ -597,9 +649,9 @@ impl SubscribeBuilder {
                 ) as _
             }),
         };
-        let demand = scoped.subscriptions.subscribe(SubscribeInput {
+        let demand = ops.subscriptions.subscribe(SubscribeInput {
             filters: observation.filters(),
-            scope: scoped.scope.clone(),
+            scope,
             accepted_staleness,
             groupable,
             hooks,
@@ -636,7 +688,7 @@ impl Subscription {
     }
 
     /// The relay demand this subscription opened, live. Keeping this handle keeps the demand
-    /// open independently of the `Scoped` or `Fava` handle that opened it.
+    /// open independently of the `Fava` handle that opened it.
     pub fn requests(&self) -> Live<Arc<[RelayRequest]>> {
         self.owner
             .demand
@@ -671,7 +723,6 @@ mod tests {
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_test_support::TestAccount;
-    use std::collections::BTreeSet;
 
     fn cache() -> Arc<dyn EventCache> {
         Arc::new(fava_event_store::EventStore::new(
@@ -712,86 +763,112 @@ mod tests {
         }
     }
 
+    fn note_draft(author: PublicKey) -> Event {
+        EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .set_content("hello")
+            .finalize(author)
+            .unwrap()
+    }
+
     #[tokio::test]
-    async fn scoped_signing_uses_the_scopes_signer() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-        )
-        .unwrap();
+    async fn signing_uses_the_logged_in_signer() {
+        let fava = quiet_fava();
         let account = TestAccount::new("alice");
         let public_key = account.public_key();
+        fava.log_in(account.signer());
 
-        let event = fava
-            .scoped(Scope::new().with_session(account.signer()))
-            .sign(
-                EventBuilder::new()
-                    .kind(Kind::TEXT_NOTE)
-                    .set_content("hello")
-                    .finalize(public_key)
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let event = fava.sign(note_draft(public_key)).await.unwrap();
 
         assert_eq!(event.pubkey, public_key);
     }
 
     #[tokio::test]
-    async fn a_scope_without_a_signer_cannot_sign() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-        )
-        .unwrap();
+    async fn nobody_logged_in_or_a_read_only_session_cannot_sign() {
+        let fava = quiet_fava();
         let alice = TestAccount::new("alice").public_key();
-        let event = EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
-            .set_content("hello")
-            .finalize(alice)
-            .unwrap();
 
-        assert_eq!(fava.default().sign(event).await, Err(SignError::NoSigner));
+        assert_eq!(
+            fava.sign(note_draft(alice)).await,
+            Err(SignError::NoSigner)
+        );
+        fava.log_in(alice);
+        assert_eq!(
+            fava.sign(note_draft(alice)).await,
+            Err(SignError::NoSigner)
+        );
+    }
+
+    fn key(scope: &Scope) -> Option<PublicKey> {
+        scope.session().map(Session::public_key)
     }
 
     #[test]
-    fn handles_resolve_the_logged_in_session() {
+    fn builders_resolve_the_session_when_they_start_and_a_chained_one_wins() {
         let fava = quiet_fava();
         let alice = TestAccount::new("alice");
         let bob = TestAccount::new("bob");
-        let key = |scoped: Scoped| scoped.session().map(|session| session.public_key());
-        assert_eq!(key(fava.default()), None);
-        assert!(fava.default().signer().is_none());
+        let event = Arc::new(note_draft(alice.public_key()));
+        let subscribe = || fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE));
 
+        let nobody = fava.publish(event.clone());
+        assert_eq!(key(&nobody.settings.resolve(&nobody.ops)), None);
+        // Resolution reads the session at the end, not when the builder was made.
+        let early = fava.publish(event.clone());
         fava.log_in(alice.signer());
-        assert_eq!(key(fava.default()), Some(alice.public_key()));
         assert_eq!(
-            fava.default().signer().map(|signer| signer.public_key()),
+            key(&early.settings.resolve(&early.ops)),
             Some(alice.public_key())
         );
-        assert_eq!(key(fava.scoped(Scope::new())), Some(alice.public_key()));
+        let late = subscribe();
+        assert_eq!(
+            key(&late.settings.resolve(&late.ops)),
+            Some(alice.public_key())
+        );
 
-        let overridden = fava.scoped(Scope::new().with_session(bob.signer()));
-        assert_eq!(key(overridden), Some(bob.public_key()));
-        let read_only = fava.scoped(Scope::new().with_session(bob.public_key()));
-        assert_eq!(key(read_only.clone()), Some(bob.public_key()));
-        assert!(read_only.signer().is_none());
-        assert_eq!(key(fava.scoped(Scope::new().clear_session())), None);
-        assert_eq!(key(fava.default()), Some(alice.public_key()));
+        let overridden = subscribe().with_session(bob.signer());
+        let scope = overridden.settings.resolve(&overridden.ops);
+        assert_eq!(key(&scope), Some(bob.public_key()));
+        assert!(scope.signer().is_some());
+        let read_only = fava.publish(event).with_session(bob.public_key());
+        let scope = read_only.settings.resolve(&read_only.ops);
+        assert_eq!(key(&scope), Some(bob.public_key()));
+        assert!(scope.signer().is_none());
 
         fava.log_out();
-        assert_eq!(key(fava.default()), None);
+        let after = subscribe();
+        assert_eq!(key(&after.settings.resolve(&after.ops)), None);
     }
 
     #[test]
-    fn apply_ignores_a_session_so_log_in_is_the_one_door() {
+    fn only_on_relays_wins_over_on_relays_in_either_order() {
         let fava = quiet_fava();
-        let alice = TestAccount::new("alice");
-        fava.apply(Scope::new().with_session(alice.signer()));
-        assert!(fava.default().session().is_none());
-        assert!(fava.defaults().snapshot().session().is_none());
+        let url = |name: &str| RelayUrl::parse(&format!("wss://{name}.example")).unwrap();
+        let (a, b) = (url("a"), url("b"));
+        let filter = || Filter::new().kinds(Kind::TEXT_NOTE);
+
+        for builder in [
+            fava.subscribe(filter())
+                .on_relays([a.clone()])
+                .only_on_relays([b.clone()]),
+            fava.subscribe(filter())
+                .only_on_relays([b.clone()])
+                .on_relays([a.clone()]),
+        ] {
+            let scope = builder.settings.resolve(&builder.ops);
+            assert_eq!(scope.work_relays(), &BTreeSet::from([b.clone()]));
+            assert_eq!(scope.exclusive_relays(), Some(&BTreeSet::from([b.clone()])));
+            assert!(!scope.uses_routers());
+        }
+
+        let additive = fava.subscribe(filter()).on_relays([a.clone()]);
+        let scope = additive.settings.resolve(&additive.ops);
+        assert_eq!(scope.work_relays(), &BTreeSet::from([a]));
+        assert!(scope.uses_routers());
+        assert_eq!(scope.exclusive_relays(), None);
+
+        let off = fava.subscribe(filter()).use_relays(false);
+        assert!(!off.settings.resolve(&off.ops).uses_relays());
     }
 
     #[tokio::test]
@@ -807,10 +884,9 @@ mod tests {
         assert_eq!(*current.snapshot(), Some(alice.public_key()));
         let revision = current.revision();
 
-        // The same key again, as a signer or read-only, and relay defaults, wake nothing.
+        // The same key again, as a signer or read-only, wakes nothing.
         fava.log_in(alice.signer());
         fava.log_in(alice.public_key());
-        fava.apply(Scope::new().with_use_relays(false));
         assert_eq!(current.revision(), revision);
 
         fava.log_in(bob.signer());
@@ -837,14 +913,14 @@ mod tests {
         let first = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
         first.log_in(alice.signer());
         let id = first
-            .scoped(Scope::new().with_exclusive_relays([relay]))
             .publish(unsigned)
+            .only_on_relays([relay])
             .start()
             .unwrap();
         drop(first);
 
         let fava = Fava::new(store, cache(), Arc::new(UnavailableTransport)).unwrap();
-        let mut progress = fava.default().publication(id).unwrap();
+        let mut progress = fava.publication(id).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while progress.snapshot().signing_error.is_none() {
                 progress.changed().await.unwrap();
@@ -868,16 +944,11 @@ mod tests {
 
     #[tokio::test]
     async fn local_subscription_receives_worker_updates_after_facade_is_dropped() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-        )
-        .unwrap();
+        let fava = quiet_fava();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
         let _subscription = fava
-            .scoped(Scope::new().with_use_relays(false))
             .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .use_relays(false)
             .on_change(move |change| {
                 let _ = output.send(change);
             })
@@ -904,14 +975,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scoped_publish_uses_the_assembled_publications_owner() {
+    async fn publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
         let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
-            .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
             .publish(Arc::new(event))
+            .only_on_relays([relay.clone()])
             .start()
             .unwrap();
 
@@ -929,8 +1000,8 @@ mod tests {
     ) {
         let (output, received) = tokio::sync::mpsc::unbounded_channel();
         let subscription = fava
-            .scoped(Scope::new().with_use_relays(false))
             .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .use_relays(false)
             .on_change(move |change| {
                 let _ = output.send(change);
             })
@@ -953,7 +1024,6 @@ mod tests {
         let runs = Arc::new(Mutex::new(Vec::new()));
         let (first, second, third) = (Arc::clone(&runs), Arc::clone(&runs), Arc::clone(&runs));
         let builder = fava
-            .default()
             .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
             .on_change(move |_| first.lock().unwrap().push(1))
             .on_change(move |_| second.lock().unwrap().push(2));
@@ -968,11 +1038,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fava_subscribe_and_publish_forward_to_the_default_handle() {
+    async fn a_published_event_reaches_a_subscription_and_a_query() {
         let fava = quiet_fava();
+        let filter = Filter::new().kinds(Kind::TEXT_NOTE);
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
         let _subscription = fava
-            .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .subscribe(&filter)
+            .use_relays(false)
             .on_change(move |change| {
                 let _ = output.send(change);
             })
@@ -985,6 +1057,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(change.added_or_updated.iter().map(|e| e.id).eq([id]));
+        assert!(fava.query(&filter).get().iter().map(|e| e.id).eq([id]));
+        // Nothing was accepted by a relay, so a relay-admitting query holds nothing.
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        assert!(fava.query(&filter).only_on_relays([relay]).get().is_empty());
     }
 
     #[tokio::test]
@@ -995,7 +1071,7 @@ mod tests {
         subscription.close();
         let first = TestAccount::new("alice").note("after close", 1).await;
         let first_id = first.id;
-        fava.default().publish(Arc::new(first)).start().unwrap();
+        fava.publish(Arc::new(first)).start().unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1012,25 +1088,20 @@ mod tests {
         subscription.stop();
         subscription.stop();
         let second = TestAccount::new("alice").note("after stop", 2).await;
-        fava.default().publish(Arc::new(second)).start().unwrap();
+        fava.publish(Arc::new(second)).start().unwrap();
         let next =
             tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
         assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");
     }
 
     #[tokio::test]
-    async fn scoped_subscription_acquires_its_relay_without_installation() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-        )
-        .unwrap();
+    async fn a_subscription_acquires_its_relay_without_installation() {
+        let fava = quiet_fava();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
         let subscription = fava
-            .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
             .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .only_on_relays([relay.clone()])
             .start();
 
         let requests = subscription.requests().snapshot();

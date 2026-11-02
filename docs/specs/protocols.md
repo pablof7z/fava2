@@ -979,7 +979,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   its own scoped kind-3 or kind-10009 query; `saved_by` and `followed_keys` skip them in their
   typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
-- A25. `follows(&Scoped, authors)` opens one ordinary scoped kind-3 subscription and maps its
+- A25. `follows(&Fava, authors)` ([fava-scope](scope.md) A28, built; it took a `&Scoped`) opens one
+  ordinary kind-3 subscription with no relay settings and maps its
   selected records to readable `p` keys. An empty author set becomes the existing zero-filter
   request, so it selects no records and holds no route or relay demand; it never builds an
   `authors: []` filter. Its returned `Live` retains that subscription.
@@ -1085,8 +1086,8 @@ it is a product question ([Product](product.md)).
 ### fava-follows
 
 NIP-02 follow sets. The supported vertical is
-`follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
-the caller's scope, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A28).
+`follows(&fava, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists, read where
+routing sends them, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A28).
 
 `followed_keys` is a pure decoder on the ordinary `fava_primitives::Event` and shares its `p`-row
 decoder with `follows` (A4). `FollowList` edits a list (A5): `follow` and `unfollow` preserve the

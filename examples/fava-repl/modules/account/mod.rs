@@ -5,13 +5,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava::{Filter, Scope};
+use fava::Filter;
 use fava_primitives::{Kind, RelayUrl};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 
 use super::{native, params, this};
 use crate::collect::collect_events;
+use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{Collected, Native, Value};
 
@@ -32,8 +33,8 @@ pub(super) fn account() -> Module {
                 .map(|key| key.iter().copied().collect::<BTreeSet<_>>());
             let (subscription, events, conversation) = collect_events(
                 call.fava()
-                    .scoped(Scope::new().with_exclusive_relays([relay]))
-                    .subscribe(Filter::new().kinds(kind).authors(authors)),
+                    .subscribe(Filter::new().kinds(kind).authors(authors))
+                    .only_on_relays([relay]),
             );
             Ok(Value::Native(Native::Subscription(Arc::new(
                 Collected::new(subscription, events, conversation),
@@ -77,6 +78,21 @@ pub fn fava_signer_local() -> Module {
                     "fn public_key(&self) -> PublicKey",
                     "The wrapped key's public key.",
                     |call| Ok(native!(PublicKey, this!(call, Signer).public_key())),
+                ),
+                Function::asynchronous(
+                    "sign",
+                    Some(Receiver::Ref),
+                    params![("draft", "impl Into<EventBuilder>")],
+                    "pub fn sign(&self, draft: impl Into<EventBuilder>) -> impl Future<Output = Result<Event, SignError>>",
+                    "Finalizes the EventBuilder (its explicit fields are kept) or Event (becomes a fresh draft: author, creation time, id and signature replaced) as this signer and returns it signed. Signing as the logged-in signer is `$fava.sign(..)`.",
+                    |call| async move {
+                        let draft = call.convert(0, convert::draft)?;
+                        let signing = Signer::sign(this!(call, Signer), draft);
+                        signing
+                            .await
+                            .map(|signed| native!(Event, signed))
+                            .map_err(|error| Failure::call(&error))
+                    },
                 ),
                 Function::sync(
                     "private_key_bytes",

@@ -3,7 +3,6 @@
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
 
 # The saved draft has no kind yet: finalize reports it and the draft stays as it was.
 $draft = EventBuilder::try_from({
@@ -56,15 +55,15 @@ assert_eq!($draft.tags.count, 5)
 $unsigned = $draft.finalize($alice)
 $v = $unsigned.verify()
 assert_eq!($v.message, "Unsigned")
-$signed = $as_alice.sign($draft)
+$signed = $alice_signer.sign($draft)
 assert_eq!($signed.pubkey, $alice.pubkey)
 assert_eq!($signed.created_at, 10000)
 $signed.verify()
 
 # Signing takes the draft by value: the draft is as it was, and signing it again gives the same
 # event.
-$again = $as_alice.sign($draft)
+$again = $alice_signer.sign($draft)
 assert_eq!($again.id, $signed.id)
-$none = $fava.default().sign($signed)
+$none = $fava.sign($signed)
 assert_eq!($none.error, true)
 assert_eq!($none.message, "NoSigner")

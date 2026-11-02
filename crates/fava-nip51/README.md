@@ -34,9 +34,9 @@ same call.
   its section already has a match; `remove_item` removes every match. Each call touches only the
   section `encrypted` names; other tags, such as a set's `d`, stay.
 - A public edit does not read the content: it stays byte for byte, whatever it holds.
-- `finalize(signer)` takes `Scoped::signer()` as it comes and returns the unsigned `Event`
+- `finalize(signer)` takes the signer as it comes and returns the unsigned `Event`
   authored by the signer's public key (a `pubkey` set on the list wins). Publish it with
-  `Scoped::publish`. It borrows the list, so a refusal leaves the list editable.
+  `Fava::publish`. It borrows the list, so a refusal leaves the list editable.
 - With encrypted edits, `finalize` decrypts the content when there is any, applies the edits in
   call order, and writes the result back encrypted to the author's own key. When no encrypted item
   is left the content is empty.

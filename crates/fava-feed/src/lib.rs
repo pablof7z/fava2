@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use fava::{
-    FilterInput, ObservationChange, RelayRequest, ReqState, Scope, SubscribeBuilder, Subscription,
+    FilterInput, ObservationChange, RelayRequest, ReqState, SubscribeBuilder, Subscription,
 };
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp, matches_filter};
@@ -760,7 +760,7 @@ impl OpenSource {
         let seen = Arc::clone(&last);
         let selects = filter.clone();
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
-        let pinned = Scope::new().with_exclusive_relays([lane.relay.clone()]);
+        let pinned = lane.relay.clone();
         // The page's window follows its relay's request: when the head's filter changes, the page
         // re-reads the cache for the same `until` and `limit` (A20).
         // While the page waits for its relay it keeps the filters it asked: following the head's
@@ -796,7 +796,7 @@ impl OpenSource {
         let page_subscription = Arc::new(
             self.builder
                 .clone()
-                .scoped(pinned)
+                .only_on_relays([pinned])
                 .with_filters(window)
                 .on_change(collector(&self.shared, key))
                 .on_event_seen(move |event, _| {

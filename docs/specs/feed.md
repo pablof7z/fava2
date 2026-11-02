@@ -1,7 +1,7 @@
 # fava-feed
 
 One live list of events merged from several sources, newest first, with older events loaded on
-demand: the `fava-feed` crate. It sits above [fava](fava.md)'s `Scoped::subscribe`.
+demand: the `fava-feed` crate. It sits above [fava](fava.md)'s `Fava::subscribe`.
 
 ## Requested
 
@@ -118,7 +118,7 @@ deletion does not refill the feed.
 source's `limit` bounds its first read only.
 
 Adjacent, stated in [Product](product.md) and [Boundaries](boundaries.md): one way to do a thing
-(a feed composes `Scoped::subscribe` and opens no second read path), and no crate that only packs
+(a feed composes `Fava::subscribe` and opens no second read path), and no crate that only packs
 boilerplate (the feed adds behavior: merging, order, paging).
 
 ## Assumptions
@@ -213,10 +213,9 @@ boilerplate (the feed adds behavior: merging, order, paging).
   older history. Its relay reads `Ready` with the cursor at now, and the first `load_older` pages
   it down from now (2026-11-02; the user found such a relay marked `Ended` on a real relay while
   its live events kept arriving).
-- A5. The page is a clone of the builder (A16) under the source's scope with
-  `Scope::with_exclusive_relays([relay])` layered over it (`SubscribeBuilder::scoped`, which
-  layers as `Scoped::scoped` does, [fava](fava.md) A26, A27),
-  so the source's signer and account stay. Its filter is the one filter actually sent to that
+- A5. The page is a clone of the builder (A16) with `.only_on_relays([relay])` chained on it
+  ([fava-scope](scope.md) A28, built; it was `SubscribeBuilder::scoped` with an exclusive scope),
+  so the source's session stays. Its filter is the one filter actually sent to that
   relay (`RelayRequest::filters`, A4) with `until` set to the cursor (the lesser of that
   and the filter's own `until`) and `limit` set to `count` plus the number of events the source
   holds at the cursor second (read from the feed's own list, not the cache), which the page brings

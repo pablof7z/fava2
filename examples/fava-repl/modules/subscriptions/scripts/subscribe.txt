@@ -1,18 +1,13 @@
-# Scopes and subscriptions as values. Run through the default fixture profile:
+# Subscriptions with their relays chained on. Run through the default fixture profile:
 # FAVA_E2E_RELAY_URL is the ordinary relay (A) and FAVA_E2E_FALLBACK_URL another relay (B).
 
 $author_signer = LocalSigner::generate()
 $author = $author_signer.public_key()
 
-# A scope exclusive to relay A, and one exclusive to relay B. A scope reads as what was given;
-# `null` is a field that inherits the default scope, and an exclusive set clears `on_relays`
-# to the empty set.
-$on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
-$on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
-assert_eq!($on_a.exclusive_relays(), {"Set": [$env.FAVA_E2E_RELAY_URL]})
-assert_eq!($on_a.session(), "Inherit")
-assert_eq!($on_a.on_relays(), [])
-assert_eq!($on_a.use_relays(), null)
+# A subscription exclusive to relay A (`only_on_relays`), and one exclusive to relay B: routers
+# are not consulted, and each reads only events its relay accepted or returned.
+$on_a = [$env.FAVA_E2E_RELAY_URL]
+$on_b = [$env.FAVA_E2E_FALLBACK_URL]
 
 # An event published before the subscription, by a client that shares no cache with this session,
 # so the only way for the subscription to hold it is the relay's backfill.
@@ -20,7 +15,7 @@ $early = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(
 
 # The subscription backfills it. It holds exactly one event once relay A has sent EOSE: `heard.eose`
 # lists the relays that did, and `heard.events_seen` counts the EVENT frames it saw.
-$sub = $fava.scoped($on_a).subscribe({"authors": [$author], "kinds": [1]}).start()
+$sub = $fava.subscribe({"authors": [$author], "kinds": [1]}).only_on_relays($on_a).start()
 wait!($sub.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 assert_eq!($sub.heard.closed, {})
 assert_eq!($sub.heard.skipped, [])
@@ -39,7 +34,7 @@ assert_eq!($sub.events.1.id, $early.id)
 # Admission. Both events were only on relay A, so a subscription exclusive to relay B does not
 # hold them. Its EOSE says relay B finished replying, and the subscription above shows the session
 # already holds both events, so the empty result is relay admission and not an unfinished read.
-$sub_b = $fava.scoped($on_b).subscribe({"authors": [$author], "kinds": [1]}).start()
+$sub_b = $fava.subscribe({"authors": [$author], "kinds": [1]}).only_on_relays($on_b).start()
 wait!($sub_b.heard.eose == [$env.FAVA_E2E_FALLBACK_URL])
 assert_eq!($sub_b.event_count, 0)
 
@@ -52,10 +47,10 @@ assert_eq!($sub.event_count, 2)
 
 # A NIP-09 deletion by the author, published through this session, removes the live event the
 # subscription holds.
-$as_author = $fava.scoped($on_a.with_session($author_signer))
-$deletion = $as_author.sign(EventBuilder::new().kind(5).tag(["e", $live.id]))
-$published = $as_author.publish($deletion).start()
-wait!($as_author.publication($published).snapshot().record.is_terminal() == true)
+$fava.log_in($author_signer)
+$deletion = $fava.sign(EventBuilder::new().kind(5).tag(["e", $live.id]))
+$published = $fava.publish($deletion).only_on_relays($on_a).start()
+wait!($fava.publication($published).snapshot().record.is_terminal() == true)
 wait!($sub.event_count == 1)
 assert_eq!($sub.events.0.id, $early.id)
 
@@ -66,18 +61,18 @@ $held = $sub.requests()
 assert_eq!($held.count, 1)
 $sub.close()
 assert_eq!($held, [])
-$after_close = $as_author.sign(EventBuilder::new().kind(1).set_content("after close").finalize($author))
-$closed_pub = $as_author.publish($after_close).start()
-wait!($as_author.publication($closed_pub).snapshot().record.is_terminal() == true)
+$after_close = $fava.sign(EventBuilder::new().kind(1).set_content("after close").finalize($author))
+$closed_pub = $fava.publish($after_close).only_on_relays($on_a).start()
+wait!($fava.publication($closed_pub).snapshot().record.is_terminal() == true)
 wait!($sub.event_count == 2)
 assert_eq!($sub.events.0.id, $after_close.id)
 
 # `stop()` ends delivery too: a later matching event published through this session does not
 # reach `$sub`. The publication is terminal, so the session has taken the event in by then.
 $sub.stop()
-$after_stop = $as_author.sign(EventBuilder::new().kind(1).set_content("after stop").finalize($author))
-$stopped_pub = $as_author.publish($after_stop).start()
-wait!($as_author.publication($stopped_pub).snapshot().record.is_terminal() == true)
+$after_stop = $fava.sign(EventBuilder::new().kind(1).set_content("after stop").finalize($author))
+$stopped_pub = $fava.publish($after_stop).only_on_relays($on_a).start()
+wait!($fava.publication($stopped_pub).snapshot().record.is_terminal() == true)
 assert_eq!($sub.event_count, 2)
 assert_eq!($sub.events.0.id, $after_close.id)
 
@@ -93,7 +88,7 @@ $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
 $first = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("first").created_at(1700000011))
 $second = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("second").created_at(1700000012))
-$limited = $fava.scoped($on_a).subscribe({"authors": [$writer], "kinds": [1], "limit": 1}).start()
+$limited = $fava.subscribe({"authors": [$writer], "kinds": [1], "limit": 1}).only_on_relays($on_a).start()
 wait!($limited.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 wait!($limited.event_count == 1)
 assert_eq!($limited.events.0.id, $second.id)
@@ -104,21 +99,23 @@ assert_eq!($limited.events.1.id, $second.id)
 
 # `groupable(false)` gives the subscription a REQ of its own instead of sharing one with an equal
 # subscription: it asks relay A itself and hears the backfill and EOSE.
-$alone = $fava.scoped($on_a).subscribe({"authors": [$writer], "kinds": [1]}).groupable(false).start()
+$alone = $fava.subscribe({"authors": [$writer], "kinds": [1]}).only_on_relays($on_a).groupable(false).start()
 wait!($alone.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 assert_eq!($alone.requests().count, 1)
 wait!($alone.event_count == 3)
 
-# `$fava.subscribe(..)` and `$fava.publish($e)` are `$fava.default().subscribe(..)` and
-# `$fava.default().publish($e)`: they use the relay defaults `$fava.apply(..)` set and the
-# session `$fava.log_in(..)` set.
-$fava.apply($on_a)
+# `$fava.subscribe(..)` and `$fava.publish($e)` run as the session `$fava.log_in(..)` set; there is
+# no relay default, so a relay is chained on each (an app that always wants some installs an
+# `AppRelays` router), and `.use_relays(false)` reads only what the session already holds.
 $fava.log_in($writer_signer)
-$by_default = $fava.subscribe({"authors": [$writer], "kinds": [1]}).start()
-wait!($by_default.heard.eose == [$env.FAVA_E2E_RELAY_URL])
-wait!($by_default.event_count == 3)
-$default_note = $fava.default().sign(EventBuilder::new().kind(1).set_content("by default").finalize($writer))
-$default_pub = $fava.publish($default_note).start()
-wait!($fava.default().publication($default_pub).snapshot().record.is_terminal() == true)
-wait!($by_default.event_count == 4)
-assert_eq!($by_default.events.0.id, $default_note.id)
+$by_session = $fava.subscribe({"authors": [$writer], "kinds": [1]}).only_on_relays($on_a).start()
+wait!($by_session.heard.eose == [$env.FAVA_E2E_RELAY_URL])
+wait!($by_session.event_count == 3)
+$session_note = $fava.sign(EventBuilder::new().kind(1).set_content("by session").finalize($writer))
+$session_pub = $fava.publish($session_note).only_on_relays($on_a).start()
+wait!($fava.publication($session_pub).snapshot().record.is_terminal() == true)
+wait!($by_session.event_count == 4)
+assert_eq!($by_session.events.0.id, $session_note.id)
+$offline = $fava.subscribe({"authors": [$writer], "kinds": [1]}).use_relays(false).start()
+wait!($offline.event_count == 4)
+assert_eq!($offline.requests(), [])

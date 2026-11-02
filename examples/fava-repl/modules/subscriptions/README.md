@@ -1,7 +1,7 @@
 # subscriptions
 
-An app reads events by keeping a subscription: it names the relays in a scope, subscribes with
-filters, and reads `events` and `heard` as they change. `Scope`, `Scoped::subscribe` and
+An app reads events by keeping a subscription: it subscribes with filters, chains the relays on
+the builder, and reads `events` and `heard` as they change. `Fava::subscribe`, its builder and
 `Subscription` are the `fava` module every showcase uses; `modules/subscriptions` holds the REPL's
 own `subscriptions::query`, a read whose authors change. The language is
 [`fava-repl`](../../README.md)'s.
@@ -19,16 +19,17 @@ gives their addresses to the REPL: `$env.FAVA_E2E_RELAY_URL` (relay A here) and
 
 ## Keep a subscription
 
-A scope names relays and an account; a subscription is a live `Scoped::subscribe` read whose
-`events`, `event_count` and `heard` are current each time you read them:
+`only_on_relays` names the only relays a subscription asks and admits events from; a subscription
+is a live `Fava::subscribe` read whose `events`, `event_count` and `heard` are current each time
+you read them:
 
 ```text
-$on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
-$on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
-$sub = $fava.scoped($on_a).subscribe({"authors": [$author], "kinds": [1]}).start()
+$on_a = [$env.FAVA_E2E_RELAY_URL]
+$on_b = [$env.FAVA_E2E_FALLBACK_URL]
+$sub = $fava.subscribe({"authors": [$author], "kinds": [1]}).only_on_relays($on_a).start()
 wait!($sub.heard.eose == [$env.FAVA_E2E_RELAY_URL])     # relay A sent EOSE
 wait!($sub.event_count == 1)          # backfill: one event held
-$sub_b = $fava.scoped($on_b).subscribe({"authors": [$author], "kinds": [1]}).start()
+$sub_b = $fava.subscribe({"authors": [$author], "kinds": [1]}).only_on_relays($on_b).start()
 wait!($sub_b.heard.eose == [$env.FAVA_E2E_FALLBACK_URL]) # the event was seen only on relay A
 assert_eq!($sub_b.event_count, 0)
 ```
@@ -39,7 +40,7 @@ message, `skipped` lists relays not asked, and `events_seen` counts the verified
 included; a forged, deleted or expired event is not counted. Each relay is its own entry: nothing rolls them into one
 verdict. `wait!` evaluates its comparison again each time a live value it read
 changes, and fails at the 30 second deadline showing the last value it found. Events read newest
-first. `$fava.subscribe(..)` (and `$fava.publish($e).start()`) use the default scope, which `$fava.apply(..)` changes.
+first. There is no relay default: a relay is chained on each `$fava.subscribe(..)` and `$fava.publish($e)`, or routers choose it.
 
 `subscribe(filters)` is Rust's `subscribe(..)` builder: `.accepted_staleness(seconds)` and
 `.groupable(false)` set the same options, and `.start()` starts the subscription. `groupable(false)`
@@ -55,13 +56,13 @@ check up to that many seconds old asks a relay only for the authors not checked 
 `requests()` and the card's relay rows show what was sent to which relay:
 
 ```text
-$first = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [0]}).start()
+$first = $fava.subscribe({"authors": [$alice], "kinds": [0]}).only_on_relays($on_a).start()
 wait!($first.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 $first.close()                        # records the check on relay A
-$covered = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [0]}).accepted_staleness(3600).start()
+$covered = $fava.subscribe({"authors": [$alice], "kinds": [0]}).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($covered.requests().count, 0)      # no REQ; the card reads "no relay requests"
 wait!($covered.heard.skipped == [$env.FAVA_E2E_RELAY_URL])   # no relay owes anything; events come from the cache
-$mixed = $fava.scoped($on_a).subscribe({"authors": [$alice, $bob], "kinds": [0]}).accepted_staleness(3600).start()
+$mixed = $fava.subscribe({"authors": [$alice, $bob], "kinds": [0]}).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($mixed.requests().0.filters.0.authors, [$bob])   # relay A is asked for Bob alone
 ```
 
@@ -78,7 +79,7 @@ REQ's state and filters, and the events, live. A line that binds nothing drops t
 at once and says so (`dropped: assign it to keep it open`):
 
 ```text
-$sub = $fava.scoped($on_a).subscribe({"kinds": [1], "limit": 5}).start()
+$sub = $fava.subscribe({"kinds": [1], "limit": 5}).only_on_relays($on_a).start()
 ```
 
 `c`, `s` and `d` on the card run `$sub.close()`, `$sub.stop()` and `drop($sub)`, and `drop` ends
@@ -98,7 +99,7 @@ drop($sub)
 ```
 
 `scripts/subscribe.txt` covers the backfill of an event another client published earlier, a live
-arrival pushed by the relay, EOSE, a scope exclusive to relay B not admitting an event seen only
+arrival pushed by the relay, EOSE, a subscription exclusive to relay B not admitting an event seen only
 on relay A (the check follows `wait!`, so the relay had finished answering), a NIP-09 deletion
 removing a held event, `close()`, `stop()`, `limit` as backfill only, and `drop`. Not covered:
 NIP-40 expiry, and `ids` keeping a replaced event.
@@ -110,12 +111,12 @@ authors are a fixed key, a key the script changes, and the keys a viewer's kind-
 names. A replacing follow list retracts one author's note and admits another's:
 
 ```text
-$echo = $fava.scoped($on_relay).subscribe({"ids": [$hello.id]}).start()
+$echo = $fava.subscribe({"ids": [$hello.id]}).only_on_relays([$relay]).start()
 wait!($echo.heard.eose == [$relay])
 assert_eq!(occurrences($hello.id), [$relay])
 $q = query($relay, $direct, $direct, $viewer)
 wait!($q.event_count == 2)            # $viewer follows $old: $direct's note and $old's
-$as_viewer.publish($new_list).start()         # replaces the follow list
+$fava.publish($new_list).with_session($viewer_signer).only_on_relays([$relay]).start()   # replaces the follow list
 wait!($q.events.0.id == $new_note.id)
 $q.set_author($old)                   # the settable key
 wait!($q.event_count == 3)
@@ -125,14 +126,15 @@ wait!($q.event_count == 3)
 branches, which no REPL line can write:
 
 ```rust
-let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
-let followed = follows(&scope, viewer);
+let followed = follows(&fava, viewer);                   // no relay named: routing decides
 let author = Value::new(live_author);                    // query(..).set_author sets it
 let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let (subscription, events, _heard) = collect_events(scope.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(authors)));
+let (subscription, events, _heard) = collect_events(
+    fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(authors)).only_on_relays([relay]),
+);
 ```
 
 `fixture::occurrences` is the relays the session's cache saw an event on; an empty list does not

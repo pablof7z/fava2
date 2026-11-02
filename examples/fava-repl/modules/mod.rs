@@ -68,7 +68,8 @@ pub(crate) fn all() -> Vec<Module> {
     ]
 }
 
-/// `fava-repl`'s session: every module mounted, and the routers installed empty.
+/// `fava-repl`'s session: every module mounted, and the routers installed: `AppRelays` over the
+/// `--relay` list, then an empty outbox and fallback.
 pub(crate) struct Repl;
 
 impl App for Repl {
@@ -76,8 +77,12 @@ impl App for Repl {
         all()
     }
 
-    fn configure(fava: ::fava::Fava, state: &mut State) -> Result<::fava::Fava, Box<dyn Error>> {
-        Ok(routing::install(fava, state))
+    fn configure(
+        fava: ::fava::Fava,
+        relays: Vec<fava_primitives::RelayUrl>,
+        state: &mut State,
+    ) -> Result<::fava::Fava, Box<dyn Error>> {
+        Ok(routing::install(fava, relays, state))
     }
 }
 

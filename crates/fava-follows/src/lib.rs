@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use fava::{Filter, Scoped, Signer, Values};
+use fava::{Fava, Filter, Signer, Values};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Live, Value};
 use fava_nip51::{Error, List};
@@ -12,14 +12,15 @@ use fava_primitives::{Event, EventId, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
-/// The supplied scope owns the contact-list subscription's relay and cache policy. fava2 owns
+/// The contact-list subscription takes no relay settings of its own: routing decides where it
+/// asks, so with the outbox router installed it reaches the authors' write relays. fava2 owns
 /// selection and replacement of those events; this function only ignores malformed and unrelated
 /// tag rows while mapping the selected records into one key set.
 ///
 /// `authors` is anything a [`Filter`]'s `authors` takes: a key, an array, a `Vec` or a set of
 /// keys, or a `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`). An empty
 /// set matches nothing, so no request goes out for it.
-pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>> {
+pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>> {
     let filter = Filter::new().kinds(Kind::CONTACT_LIST).authors(authors);
     let lists = Arc::new(Mutex::new(BTreeMap::<EventId, Vec<PublicKey>>::new()));
     let revision = Value::new(0_u64);
@@ -33,7 +34,7 @@ pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet
             .copied()
             .collect()
     });
-    let subscription = scope
+    let subscription = fava
         .subscribe(&filter)
         .on_change(move |change| {
             let changed = {
@@ -109,10 +110,10 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 /// are kept in order, including unreadable `p` rows, hints and duplicate unrelated rows. A key
 /// matches a row by [`fava_nip51`]'s one rule: the row is `["p", key]` or starts with those two
 /// values, so a hinted row matches. [`FollowList::finalize`] builds the unsigned event; publish it
-/// with `Scoped::publish`.
+/// with `Fava::publish`.
 ///
 /// A fresh list is the empty one, [`FollowList::new`]; an existing list is edited from
-/// `FollowList::from(&event)`, normally the newest the scope knows. `created_at` and the other
+/// `FollowList::from(&event)`, normally the newest `Fava::query` returns. `created_at` and the other
 /// event-builder setters work through [`Draft`].
 ///
 /// # Examples
@@ -179,7 +180,7 @@ impl FollowList {
     }
 
     /// Builds the unsigned kind-3 event, authored by the signer's public key (a `pubkey` set on
-    /// the list wins). Pass `Scoped::signer()` as it comes; kind 3 is never encrypted, so the
+    /// the list wins). Pass the logged-in signer as it comes; kind 3 is never encrypted, so the
     /// signer only gives the author.
     pub async fn finalize(&self, signer: Option<&Arc<dyn Signer>>) -> Result<Event, Error> {
         self.0.finalize(signer).await
@@ -203,7 +204,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use fava::{Fava, Scope};
     use fava_live::Value;
     use fava_primitives::{FilterSnapshot, RelayUrl, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -211,6 +211,8 @@ mod tests {
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
+    use fava_router_app::AppRelays;
+    use fava_routing::Routers;
     use fava_test_support::TestAccount;
     use serde_json::Value as JsonValue;
     use tokio::sync::{mpsc, oneshot};
@@ -292,13 +294,14 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
+        fava.routing()
+            .install(Routers::new().with(AppRelays::new([relay])));
         let first_viewer = TestAccount::new("first-viewer");
         let second_viewer = TestAccount::new("second-viewer");
         let first_follow = TestAccount::new("first-follow").public_key();
         let second_follow = TestAccount::new("second-follow").public_key();
         let viewers = Value::new(BTreeSet::from([first_viewer.public_key()]));
-        let following = follows(&scope, viewers.live());
+        let following = follows(&fava, viewers.live());
         let mut changed = following.changes();
 
         let connection = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -426,11 +429,12 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
+        fava.routing()
+            .install(Routers::new().with(AppRelays::new([relay])));
         let alice = TestAccount::new("alice");
         let inside = TestAccount::new("inside").public_key();
         let outside = TestAccount::new("outside").public_key();
-        let following = follows(&scope, alice.public_key());
+        let following = follows(&fava, alice.public_key());
         let mut changed = following.changes();
 
         let connection = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())

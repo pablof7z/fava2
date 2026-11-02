@@ -6,7 +6,7 @@ use fava_live::{Live, Value};
 use fava_primitives::{Event, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
-use fava_scope::ResolvedScope;
+use fava_scope::Scope;
 use lru::LruCache;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -56,7 +56,7 @@ pub struct SubscribeInput {
     /// The live filter set an observation exposes.
     pub filters: Live<Vec<FilterSnapshot>>,
     /// A fixed snapshot, not itself live: a scope change means subscribing again.
-    pub scope: ResolvedScope,
+    pub scope: Scope,
     /// How old a relay check may be for that relay not to be asked again; `None` asks always.
     pub accepted_staleness: Option<Duration>,
     /// Whether this subscription's requests may share a wire `REQ` with equal ones.
@@ -67,7 +67,7 @@ pub struct SubscribeInput {
 
 impl SubscribeInput {
     /// Input for `filters` under `scope`: always asks, shares requests, hears nothing.
-    pub fn new(filters: Live<Vec<FilterSnapshot>>, scope: ResolvedScope) -> Self {
+    pub fn new(filters: Live<Vec<FilterSnapshot>>, scope: Scope) -> Self {
         Self {
             filters,
             scope,
@@ -395,7 +395,7 @@ impl FavaSubscriptions {
     /// # use fava_live::Value;
     /// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
     /// # use fava_routing::FavaRouting;
-    /// # use fava_scope::{ResolvedScope, Scope};
+    /// # use fava_scope::Scope;
     /// # use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
     /// # use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
     /// #
@@ -416,7 +416,7 @@ impl FavaSubscriptions {
     ///     Arc::new(|task| task()),
     /// );
     /// let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-    /// let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+    /// let scope = Scope::default().with_exclusive_relays([relay.clone()]);
     ///
     /// let subscription = subscriptions.subscribe(SubscribeInput::new(filters.live(), scope));
     /// let requests = subscription.requests();
@@ -518,7 +518,7 @@ fn sendable(filters: &[FilterSnapshot]) -> Vec<FilterSnapshot> {
 
 fn refresh(
     filters: &[FilterSnapshot],
-    scope: &ResolvedScope,
+    scope: &Scope,
     route: Option<&Route>,
     relay_for: &Arc<RelayFor>,
     demand_set: &Requests,
@@ -744,7 +744,6 @@ mod tests {
     use super::*;
     use fava_primitives::Kind;
     use fava_relay::{BoxFuture, ReqState, Transport, TransportError, TransportSession};
-    use fava_scope::Scope;
 
     struct Offline;
     impl Transport for Offline {
@@ -767,7 +766,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope::new().with_use_relays(false));
+        let scope = Scope::default().with_use_relays(false);
         assert!(
             owner
                 .subscribe(SubscribeInput::new(filters.live(), scope))
@@ -795,7 +794,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
         let request = requests.snapshot()[0].clone();
@@ -823,7 +822,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay.url(), &relay);
@@ -884,7 +883,7 @@ mod tests {
         let mut nobody = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
         nobody.authors = Some(Default::default());
         let filters = Value::new(vec![nobody.clone()]);
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay]));
+        let scope = Scope::default().with_exclusive_relays([relay]);
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
         assert!(requests.snapshot().is_empty());
@@ -1026,9 +1025,7 @@ mod tests {
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let second = RelayUrl::parse("wss://second.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(
-            Scope::new().with_exclusive_relays([first.clone(), second.clone()]),
-        );
+        let scope = Scope::default().with_exclusive_relays([first.clone(), second.clone()]);
         let (heard, hooks) = listening();
         let _subscription = owner.subscribe(SubscribeInput {
             hooks,
@@ -1094,7 +1091,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let relay = url("r1");
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let profile = Value::new(vec![
             FilterSnapshot::new().kind(Kind::METADATA).author(key(1)),
         ]);
@@ -1148,7 +1145,7 @@ mod tests {
             Arc::new(move |_| relay.clone()),
             Arc::new(|task| task()),
         );
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([url("r1")]));
+        let scope = Scope::default().with_exclusive_relays([url("r1")]);
         let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
         let (_, id, replies) = accept(&mut connections).await;
@@ -1202,7 +1199,7 @@ mod tests {
         );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
         let held = requests.snapshot()[0].clone();
@@ -1360,7 +1357,7 @@ mod tests {
                 .kind(Kind::METADATA)
                 .authors([alice, bob, carol]),
         ]);
-        let scope = ResolvedScope::default();
+        let scope = Scope::default();
         let stale = owner.subscribe(SubscribeInput {
             accepted_staleness: Some(Duration::from_secs(3600)),
             ..SubscribeInput::new(filters.live(), scope.clone())
@@ -1396,7 +1393,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let relay = url("r1");
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let alice = key(1);
         let profile = Value::new(vec![
             FilterSnapshot::new().kind(Kind::METADATA).author(alice),

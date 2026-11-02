@@ -8,6 +8,7 @@ end to end against real relays, and its showcases show what an app writes to do 
 tools/cargow run -p fava-repl                          # a person types
 tools/cargow run -p fava-repl < some-script.txt        # a script runs
 tools/cargow run -p fava-repl -- --event-cache x.db    # the event cache in a SQLite file
+tools/cargow run -p fava-repl -- --relay wss://r.example   # an app relay: every read and publication also goes there
 ```
 
 The event cache is in memory unless `--event-cache <path>` names a SQLite file; it is the one
@@ -46,9 +47,8 @@ terminal indents and colours it):
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
-$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
 $draft = EventBuilder::new().kind(1).set_content("hello").tag_pubkey($alice)
-$note = $as_alice.sign($draft)
+$note = $alice_signer.sign($draft)
 $note.verify()
 # null
 assert_eq!($note.pubkey, $alice.pubkey)
@@ -91,8 +91,7 @@ as one JSON value: an `Event` as its serialization, an `EventBuilder` as its sev
 a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
 `{ private_key, public_key, nsec, npub }`, a `PublicationState` as its serialization
 (`{ record, signing_error }`; a record's `id` is hex text, its `answers` an object keyed by relay URL
-holding `{"Accepted": {"message"}}` or `{"Refused": {"message"}}`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
-or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
+holding `{"Accepted": {"message"}}` or `{"Refused": {"message"}}`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
 `$signer.nsec`). `assert_eq!` and interpolation show a key as hex, so
@@ -156,13 +155,17 @@ asks for a missing argument.
 
 ## Live values and subscriptions
 
-A `Live<T>` (`Subscription::requests()`, `Scoped::publication(id)`, `Relay::nip11()`,
+A `Live<T>` (`Subscription::requests()`, `Fava::publication(id)`, `Relay::nip11()`,
 `FavaRelayPools::relays()`) is its current `T`: a statement that is one prints it, `.name` reads a
 field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to one keeps the
 `Live`, so reading it again shows the new value. `wait!` is how a script waits for one.
 
-`$scoped.subscribe(filters)` is Rust's `subscribe(..)` builder, with `.accepted_staleness(seconds)`,
-`.groupable(bool)` and `.start()`. The REPL has no closures, so the callbacks are the collector
+`$fava.subscribe(filters)` is Rust's `subscribe(..)` builder, with the relay settings
+`.on_relays([..])`, `.only_on_relays([..])` and `.use_relays(bool)`, `.with_session(..)`,
+`.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
+same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
+and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
+and `--relay <url>` (repeatable) configures the `AppRelays` router the REPL installs at startup. The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -182,9 +185,8 @@ numbers that follows the value while you type other lines; the variable's name s
 the chip is focused:
 
 ```text
-$s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
-$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).start())
-$sub = $s.subscribe({"kinds": [1], "limit": 5}).start()
+$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).with_session($k).only_on_relays(["ws://127.0.0.1:9"]).start())
+$sub = $fava.subscribe({"kinds": [1], "limit": 5}).only_on_relays(["ws://127.0.0.1:9"]).start()
 $pool = $fava.relays().relays()
 ```
 
@@ -208,7 +210,7 @@ value lives on until its variable drops), and Esc goes back to the prompt. An ex
 marked `▾` and its card draws between the output and the prompt; several can be open. Up from a
 chip selects the rows of the open cards, ↑ and ↓ move, and the keys the hint lists run an ordinary
 line on the value's variable as if you typed it: `s` runs
-`$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
+`$fava.stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
 signed event again to that relay only, into `$p_retry`, which gets a chip of its own.
 
 A publication card:
@@ -243,7 +245,7 @@ A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped
 a script, and says so (`dropped: assign it to keep it open`); bind it to keep it open:
 
 ```text
-$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5}).start()
+$sub = $fava.subscribe({"kinds": [1], "limit": 5}).only_on_relays(["wss://relay.damus.io"]).start()
 ```
 
 ```text
@@ -321,7 +323,7 @@ A module is the bindings of one crate's public items, named by the crate's Rust 
 Rust that calls the item: one forward per function or method, converting the arguments and
 rendering the result, so a change to fava's API breaks the forward when it compiles. No fava crate
 knows the REPL. Every module is mounted, and every mounted module's types and functions are in scope
-by their bare name from the first line: `Scope::new()`, `outbox()`. `module::Item::f()` also works. A
+by their bare name from the first line: `EventBuilder::new()`, `outbox()`. `module::Item::f()` also works. A
 name two modules export fails only where it is used, naming both: ``follow is in account and
 fava_follows; write the full path``. A module no one has is unreachable: ``no module or item is named
 `fava_groups`; `help!()` lists the modules``. A value's methods are callable whatever crate its type
@@ -329,8 +331,8 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `signer`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `SubscribeBuilder` (`accepted_staleness`, `groupable`, `start`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
-| `fava_signer_local` | `LocalSigner` |
+| `fava` | `Fava` (`log_in`, `log_out`, `current_pubkey`, `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
@@ -341,7 +343,7 @@ is from.
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`add`, `relays`) |
-| `routing` | `outbox()`, `fallback()`: the two routers every session installs empty, fava-router-outbox first |
+| `routing` | `outbox()`, `fallback()`: the routers every session installs empty after its `AppRelays` (the `--relay` list), fava-router-outbox first |
 | `account` | `follow`: a read whose author is the signed-in account |
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |

@@ -33,7 +33,7 @@ author meanwhile, so the read opens on the fallback alone and then grows to the 
 relay; reads only grow. `requests()` is the relay demand:
 
 ```text
-$first = $fava.default().subscribe({"authors": [$ordinary], "kinds": [1]}).start()
+$first = $fava.subscribe({"authors": [$ordinary], "kinds": [1]}).start()
 $first.requests().count
 # 1
 wait!($first.requests().count == 2)
@@ -49,7 +49,9 @@ Until fava-router-outbox has an indexer, an author it knows no list for stays un
 routed publication never finishes routing; `publication_progress` gives it one.
 
 `fava_router_app::AppRelays::new([...])` builds an `AppRelays` value. A `Fava` installs its routers
-once, when it is built, so the session cannot install this value; it shows the constructor.
+once, so the session cannot install another; the REPL installs one at startup over its `--relay
+<url>` list (none by default), ahead of the outbox and the fallback, and puts that router's relays
+in every read and publication.
 
 ## The Rust behind it
 
@@ -59,5 +61,10 @@ The session installs the routers once, when its `Fava` is built, and keeps the h
 ```rust
 let outbox = Outbox::new(&fava, OutboxConfig::default());
 let fallback = Fallback::new();
-fava.routing().install(Routers::new().with(outbox.clone()).with(fallback.clone()));
+fava.routing().install(
+    Routers::new()
+        .with(AppRelays::new(relays))          // the --relay list, empty by default
+        .with(outbox.clone())
+        .with(fallback.clone()),
+);
 ```

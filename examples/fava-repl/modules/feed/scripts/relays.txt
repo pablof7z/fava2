@@ -16,10 +16,10 @@ $a12 = seed($signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_co
 $b13 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("b13").created_at(1700000013))
 $a14 = seed($signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("a14").created_at(1700000014))
 $b15 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("b15").created_at(1700000015))
-$on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
-$on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
-$on_offline = Scope::new().with_exclusive_relays([$env.FAVA_E2E_OFFLINE_URL])
-$feed = Feed::new([$fava.scoped($on_a).subscribe($filter), $fava.scoped($on_b).subscribe($filter), $fava.scoped($on_offline).subscribe($filter)])
+$on_a = [$env.FAVA_E2E_RELAY_URL]
+$on_b = [$env.FAVA_E2E_FALLBACK_URL]
+$on_offline = [$env.FAVA_E2E_OFFLINE_URL]
+$feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_b), $fava.subscribe($filter).only_on_relays($on_offline)])
 wait!($feed.event_count == 4)
 wait!($feed.relays.0.status == "ready")
 wait!($feed.relays.1.status == "ready")
@@ -60,8 +60,8 @@ assert_eq!($feed.seen_on($b16.id), [$env.FAVA_E2E_FALLBACK_URL])
 
 # A relay that sends CLOSED: its row says so with the message, and the other relay still fills
 # the feed.
-$on_closing = Scope::new().with_exclusive_relays([$env.FAVA_E2E_CLOSING_URL])
-$closing_feed = Feed::new([$fava.scoped($on_a).subscribe($filter), $fava.scoped($on_closing).subscribe($filter)])
+$on_closing = [$env.FAVA_E2E_CLOSING_URL]
+$closing_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_closing)])
 wait!($closing_feed.event_count == 2)
 wait!($closing_feed.relays.1.status == "closed")
 assert_eq!($closing_feed.relays.1.message, "rate-limited: slow down")
@@ -77,8 +77,8 @@ $r22 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set
 $r23 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r23").created_at(1700000023))
 $r24 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r24").created_at(1700000024))
 $r25 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r25").created_at(1700000025))
-$on_reversed = Scope::new().with_exclusive_relays([$env.FAVA_E2E_REVERSED_URL])
-$reversed_feed = Feed::new([$fava.scoped($on_reversed).subscribe($filter)])
+$on_reversed = [$env.FAVA_E2E_REVERSED_URL]
+$reversed_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_reversed)])
 wait!($reversed_feed.event_count == 2)
 wait!($reversed_feed.relays.0.status == "ready")
 assert_eq!($reversed_feed.relays.0.cursor, 1700000025)
@@ -116,8 +116,8 @@ $c38a = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_
 $c38b = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c38b").created_at(1700000038))
 $c38c = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c38c").created_at(1700000038))
 $c36 = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c36").created_at(1700000036))
-$on_capped = Scope::new().with_exclusive_relays([$env.FAVA_E2E_CAPPED_URL])
-$capped_feed = Feed::new([$fava.scoped($on_capped).subscribe($filter)])
+$on_capped = [$env.FAVA_E2E_CAPPED_URL]
+$capped_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_capped)])
 wait!($capped_feed.event_count == 2)
 wait!($capped_feed.relays.0.status == "ready")
 $capped_feed.load_older(2)
@@ -144,7 +144,7 @@ $second_author = $second.public_key()
 $e1 = seed($second, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("e1").created_at(1700000001))
 $e2 = seed($second, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("e2").created_at(1700000002))
 $e3 = seed($second, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("e3").created_at(1700000003))
-$ending_feed = Feed::new([$fava.scoped($on_a).subscribe({"authors": [$second_author], "kinds": [1], "limit": 2})])
+$ending_feed = Feed::new([$fava.subscribe({"authors": [$second_author], "kinds": [1], "limit": 2}).only_on_relays($on_a)])
 wait!($ending_feed.event_count == 2)
 wait!($ending_feed.relays.0.status == "ready")
 $ending_feed.load_older(5)

@@ -19,7 +19,7 @@ const CTRL_D: &str = "\x04";
 const ROWS: u16 = 14;
 // Wide enough that the longest line typed here, a password-protected key, never scrolls sideways.
 const COLUMNS: u16 = 260;
-const ACCOUNT: &str = "$fava.default().session()";
+const ACCOUNT: &str = "$fava.current_pubkey()";
 
 fn public_key() -> String {
     LocalSigner::try_from(KEY).unwrap().public_key().to_hex()
@@ -172,12 +172,12 @@ pub fn a_second_line_shows_below_the_first_on_the_last_rows(binary: &Path) {
 pub fn a_window_resize_keeps_the_editor_working(binary: &Path) {
     let mut terminal = start(binary);
     fill_window(&mut terminal);
-    terminal.send("$fava.default().sess");
-    terminal.wait_for("fava> $fava.default().sess");
+    terminal.send("$fava.current_p");
+    terminal.wait_for("fava> $fava.current_p");
     terminal.resize(ROWS - 4, COLUMNS - 40);
     terminal.settle(Duration::from_millis(500));
-    terminal.send("ion()");
-    terminal.wait_for("fava> $fava.default().session()");
+    terminal.send("ubkey()");
+    terminal.wait_for("fava> $fava.current_pubkey()");
     terminal.resize(ROWS + 4, COLUMNS);
     terminal.settle(Duration::from_millis(500));
     terminal.send("\r");
@@ -202,10 +202,10 @@ pub fn tab_completes_and_lists_choices(binary: &Path) {
     // The words share nothing more, so the choices are listed under the line.
     terminal.wait_for("fava::Subscription::");
     let screen = terminal.screen();
-    assert!(screen.contains("fava::Scoped::"), "{screen}");
+    assert!(screen.contains("fava::QueryBuilder::"), "{screen}");
     // Typing closes the list.
     terminal.send("Subscrip");
-    terminal.wait_until_gone("fava::Scoped::");
+    terminal.wait_until_gone("fava::QueryBuilder::");
     terminal.send("\t");
     terminal.wait_for("fava> $x = fava::Subscription::");
 }

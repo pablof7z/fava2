@@ -1,13 +1,16 @@
 # fava
 
-`fava` is the Nostr SDK entry point for scoped signing, publishing, queries and live subscriptions.
-Operations run through `Fava` and its `Scoped` handles.
+`fava` is the Nostr SDK entry point for signing, publishing, queries and live subscriptions.
+Operations run through `Fava`; the relay settings of one operation are chained on its builder.
 
 ## How it works
 
 `Fava` combines relay connections, routing, publication, event processing and subscriptions. Relay
 arrivals and publication updates enter one event input; queries and live subscriptions select from
-its results. An operation handle carries resolved defaults and overrides, including the session.
+its results. `query`, `subscribe` and `publish` return builders that carry the operation's relay
+settings and, for `subscribe` and `publish`, the session it runs as; the operation resolves them
+when it starts. There are no app-wide relay settings: relays an app always wants are an `AppRelays`
+router (`fava-router-app`) installed on `routing()`.
 
 ## Construct the SDK
 
@@ -48,58 +51,64 @@ offers is app state: the app holds its signers.
 let relay = fava.relays().relay(url);
 ```
 
-## Choose an operation scope
+## Choose an operation's relays and session
 
-`apply(scope)` updates the relay defaults for later handles; a session in it is ignored, because
-`log_in` is the one door for the current session. `Scope::new().with_session(signer_or_key)`
-overrides the session for one handle: a signer, or a public key for a read-only session.
-`defaults()` returns the relay defaults as a `Live<ResolvedScope>`; something that follows the
-logged-in key (a query on its own notes) follows `current_pubkey()`. `default()` captures the defaults and
-the logged-in session; `scoped(scope)` applies overrides to them. `fava.subscribe(..)` and
-`fava.publish(..)` are `fava.default().subscribe(..)` and `fava.default().publish(..)`. A
-handle's scope stays fixed. The scope's session is a signer or a read-only key.
+Relay settings are chained on the builder of `subscribe` and `publish`:
+
+- `.on_relays([..])` adds relays to the destinations routers choose;
+- `.only_on_relays([..])` uses only those relays: routers are not consulted, and reads admit only
+  events one of them accepted or returned. When it is set, `.on_relays` is ignored, in either order;
+- `.use_relays(false)` does no relay work;
+- `.with_session(signer_or_key)` runs the operation as that session instead of the logged-in one: a
+  signer, or a public key for a read-only session.
+
+`query` has only `.only_on_relays([..])`, because it does no relay work and reads only admission.
+`subscribe` also has `.skip_cache()` (below). Nothing is resolved until the builder ends in
+`.start()` or `.get()`: the operation then runs as the chained session, or the one logged in at
+that moment, and keeps it. Something that follows the logged-in key (a query on its own notes)
+follows `current_pubkey()`.
 
 ```rust,ignore
-fava.log_in(signer.clone());
-let scoped = fava.scoped(Scope::new().with_session(signer).with_exclusive_relays([relay]));
+fava.log_in(signer);
+let sub = fava.subscribe(&filter).on_relays([relay1, relay2]).skip_cache().start();
+let id = fava.publish(event).only_on_relays([relay1]).start()?;
+let events = fava.query(&filter).only_on_relays([relay1]).get();
 ```
 
 ## Sign an event
 
-`Scoped::sign(draft)` takes an `EventBuilder`, or an `Event` or `&Event`, and returns a future
-yielding the event finalized as the scope's signer and signed. What the draft keeps and replaces is
-the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer: an `Event` or
-`&Event` is re-signed as the scope's signer whoever authored it, and a builder with an explicit
-`pubkey` keeps it for the signer to accept or refuse. A scope without a signer, read-only
-read-only sessions included, fails with `SignError::NoSigner`.
-`Scoped::session()` returns the session (`None` for a scope without one). `Scoped::signer()`
-returns the scope's signer (`None` for a read-only scope); its `nip04()` and `nip44()` are the
-encryption parts. `fava::Draft` is the event builder's setter trait: import it to call `kind`,
-`set_content`, `tag` and the other setters.
+`Fava::sign(draft)` takes an `EventBuilder`, or an `Event` or `&Event`, and returns a future
+yielding the event finalized as the logged-in session's signer and signed. What the draft keeps and
+replaces is the `Signer::sign` contract of `fava-signer`. The session alone chooses the signer: an
+`Event` or `&Event` is re-signed as that signer whoever authored it, and a builder with an explicit
+`pubkey` keeps it for the signer to accept or refuse. Nobody logged in, or a read-only session,
+fails with `SignError::NoSigner`. To sign as another signer, call that signer's `Signer::sign`.
+`fava::Draft` is the event builder's setter trait: import it to call `kind`, `set_content`, `tag`
+and the other setters.
 
 ```rust,ignore
-let scoped = fava.scoped(Scope::new().with_session(signer));
-let event = scoped.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")).await?;
+fava.log_in(signer);
+let event = fava.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")).await?;
 println!("{} signed {}", event.pubkey, event.id);
 ```
 
 A signer that cannot answer right now (a remote signer that is offline) keeps the future pending
-and owns that waiting; `Err` is its final refusal. Later default changes cannot retarget the event.
-The future returns one result; dropping it abandons the request.
+and owns that waiting; `Err` is its final refusal. A later log-in cannot retarget the event. The
+future returns one result; dropping it abandons the request.
 
 ## Publish an event
 
 `publish(event)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits the
 `Arc<Event>` and returns its `PublicationId`. An event with an absent
-signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
+signature is admitted when the session's signer is its author (`PublishError::NoSigner` and
 `PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
 relay delivery. Signing adds the signature; id, author, creation time,
-kind, tags and content stay as published. A signed event is published as the scope's session
-whoever authored it, which is how you republish someone else's event.
+kind, tags and content stay as published. A signed event is published as the session whoever
+authored it, which is how you republish someone else's event.
 
 ```rust,ignore
-let publication = fava.default().publish(event).start()?;
-let progress = fava.default().publication(publication).expect("admitted publication");
+let publication = fava.publish(event).start()?;
+let progress = fava.publication(publication).expect("admitted publication");
 println!("targets: {:?}", progress.snapshot().record.targets);
 ```
 
@@ -109,13 +118,12 @@ work require Tokio.
 
 ## Follow publication progress and stop delivery
 
-`publication(id)` returns the publication's `Live<PublicationState>` from any scope. Read its
+`publication(id)` returns the publication's `Live<PublicationState>`. Read its
 `record` for the event, targets, relay answers, routing and stopping; `signing_error` reports a
 failed signing attempt. An unstopped unsigned event with no error is awaiting its signature.
 
 ```rust,ignore
-let scoped = fava.default();
-let mut progress = scoped.publication(id).expect("retained publication");
+let mut progress = fava.publication(id).expect("retained publication");
 loop {
     let state = progress.snapshot();
     println!("answers: {:?}", state.record.answers);
@@ -133,24 +141,23 @@ loop {
 `stop_publication(id)` stops remaining delivery and leaves the receipt readable:
 
 ```rust,ignore
-fava.default().stop_publication(id)?;
-assert!(fava.default().publication(id).unwrap().snapshot().record.stopped);
+fava.stop_publication(id)?;
+assert!(fava.publication(id).unwrap().snapshot().record.stopped);
 ```
 
 ## Query and subscribe
 
-`Scoped::query(filters)` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
-`subscribe(filters)` describes a live observation combined with this scope's relay demand; nothing
+`query(filters).get()` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
+`subscribe(filters)` describes a live observation combined with its relay demand; nothing
 takes effect until `.start()`. Both select from the event cache; new publications enter that cache
 through the same event-processing path as relay arrivals.
 
 ```rust,ignore
-let scoped = fava.default();
 let filter = Filter::new().kinds(Kind::TEXT_NOTE).limit(20);
-for event in scoped.query(&filter) {
+for event in fava.query(&filter).get() {
     println!("{}: {}", event.id, event.content);
 }
-let subscription = scoped
+let subscription = fava
     .subscribe(&filter)                                 // #[must_use]: nothing happens yet
     .on_change(|change| {
         for event in &change.added_or_updated {

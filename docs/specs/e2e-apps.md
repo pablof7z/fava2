@@ -1454,7 +1454,11 @@ A11.
     ([fava-signer](signer.md) A3 still binds `Signer::signature`, which no binding exposes).
   - `$e.verify()` is `Event::verify`: `null` when valid, else `Id`, `Unsigned` or `Signature`
     (`$v = $e.verify()`, `assert_eq!($v.message, "Id")`).
-- A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design).** These
+- A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design; the
+  `Scope`, `Scoped`, `apply`, `scoped` and `default` bindings below were replaced on 2026-11-02 by
+  chained relay settings on `$fava.subscribe`, `$fava.publish` and `$fava.query`, with `LocalSigner`'s
+  `sign` for signing as a signer that is not logged in, and `--relay <url>` for the `AppRelays` the
+  REPL installs at startup: [fava-scope](scope.md) A28, "As built (build step 10)").** These
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
   - A scope is `Scope::new()` with `with_signer`, `with_on_relays`, `with_exclusive_relays` and

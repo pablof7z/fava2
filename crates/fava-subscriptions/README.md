@@ -72,7 +72,7 @@ impl FavaSubscriptions { // Clone
 }
 pub struct SubscribeInput {
     filters: Live<Vec<FilterSnapshot>>,
-    scope: ResolvedScope,
+    scope: Scope,
     accepted_staleness: Option<Duration>,
     groupable: bool,   // SubscribeInput::new(filters, scope): true
     hooks: Hooks,
@@ -170,7 +170,7 @@ reporting.
 use std::sync::Arc;
 use fava_live::Value;
 use fava_routing::FavaRouting;
-use fava_scope::{ResolvedScope, Scope};
+use fava_scope::Scope;
 use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{FilterSnapshot, Kind};
 
@@ -181,7 +181,7 @@ let subscriptions = FavaSubscriptions::new(
     Arc::new(|task| task()),
 );
 let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-let local = ResolvedScope::from(Scope::new().with_use_relays(false));
+let local = Scope::default().with_use_relays(false);
 let demand = subscriptions.subscribe(SubscribeInput::new(filters.live(), local));
 assert!(demand.requests().snapshot().is_empty());
 ```
@@ -193,7 +193,7 @@ use std::sync::Arc;
 use fava_live::Value;
 use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
 use fava_routing::FavaRouting;
-use fava_scope::{ResolvedScope, Scope};
+use fava_scope::Scope;
 use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
 
@@ -214,7 +214,7 @@ let owner = FavaSubscriptions::new(
     Arc::new(|task| task()),
 );
 let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+let scope = Scope::default().with_exclusive_relays([relay.clone()]);
 
 let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
 let demands = subscription.requests();

@@ -2,10 +2,9 @@
 
 # Before anyone signs in, the client signs nothing.
 $post = EventBuilder::new().kind(1).set_content("Hello Nostr, I'm new here")
-$e = $fava.default().sign($post)
+$e = $fava.sign($post)
 assert_eq!($e.error, true)
 assert_eq!($e.message, "NoSigner")
-assert_eq!($fava.default().session(), null)
 assert_eq!($fava.current_pubkey(), null)
 
 # Onboarding: a fresh key, its nsec shown to Alice to keep, and the backup restoring her account.
@@ -20,34 +19,30 @@ assert_eq!($from_hex.public_key(), $alice)
 
 # Logging in makes Alice the session; what the client signs is hers.
 $fava.log_in($alice_signer)
-$fava.default().session()
-assert_eq!($fava.default().session(), $alice)
 assert_eq!($fava.current_pubkey(), $alice)
-$first = $fava.default().sign($post)
+$first = $fava.sign($post)
 assert_eq!($first.pubkey, $alice.pubkey)
 assert_eq!($first.verify(), null)
 
 # A second account, for Alice's project, signs one announcement without switching.
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
-$as_project = $fava.scoped(Scope::new().with_session($project_signer))
-$announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
+$announcement = $project_signer.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
 assert_eq!($announcement.pubkey, $project.pubkey)
-assert_eq!($fava.default().session(), $alice)
+assert_eq!($fava.current_pubkey(), $alice)
 
 # Switching sessions: logging in again makes the project the session.
 $fava.log_in($project_signer)
-assert_eq!($fava.default().session(), $project)
 assert_eq!($fava.current_pubkey(), $project)
 
-# Read-only: a session without a signer reads as that key and signs nothing.
-$read_only = $fava.scoped(Scope::new().with_session($alice))
-assert_eq!($read_only.session(), $alice)
-$denied = $read_only.sign($post)
-assert_eq!($denied.message, "NoSigner")
-
 # Signing an event by another author derives a fresh event for the signing account.
-$resigned = $fava.default().sign($first)
+$resigned = $fava.sign($first)
 assert_eq!($resigned.pubkey, $project.pubkey)
 assert_eq!($resigned.content, "Hello Nostr, I'm new here")
 assert_eq!($resigned.verify(), null)
+
+# Read-only: a session without a signer reads as that key and signs nothing.
+$fava.log_in($alice)
+assert_eq!($fava.current_pubkey(), $alice)
+$denied = $fava.sign($post)
+assert_eq!($denied.message, "NoSigner")

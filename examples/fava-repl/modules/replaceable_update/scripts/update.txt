@@ -3,7 +3,6 @@
 # ordinary fixture profile: FAVA_E2E_RELAY_URL is the relay. Each list is one author's kind-3 event.
 
 $relay = $env.FAVA_E2E_RELAY_URL
-$fava.apply(Scope::new().with_on_relays([$relay]))
 
 # Alice's list as another client left it: relays in the content, a petname, a row no client can
 # read, and rows another app wrote.
@@ -11,12 +10,11 @@ $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob = LocalSigner::generate().public_key()
 $dave = LocalSigner::generate().public_key()
-$as_alice = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$relay]))
-$base = $as_alice.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).add_tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
-$base_id = $as_alice.publish($base).start()
+$base = $alice_signer.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).add_tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
+$base_id = $fava.publish($base).with_session($alice_signer).only_on_relays([$relay]).start()
 
 # The screen shows her current list.
-$following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]}).start()
+$following = $fava.subscribe({"kinds": [3], "authors": [$alice]}).on_relays([$relay]).start()
 wait!($following.events == [$base])
 
 # She taps Follow on Dave (and on Bob, whom she follows already): only Dave's row is added.
@@ -32,9 +30,9 @@ assert_eq!($update.tags.4.1, $dave.pubkey)
 assert_eq!($update.tags.count, 5)
 
 # No time was chosen, so the event is stamped now, after the list it edits, and it replaces it.
-# Publishing has the scope's signer sign it.
+# Publishing as Alice's session has her signer sign it.
 assert_ne!($update.created_at, 1700000000)
-$update_id = $as_alice.publish($update).start()
+$update_id = $fava.publish($update).with_session($alice_signer).only_on_relays([$relay]).start()
 wait!($following.events.0.id == $update.id)
 assert_eq!($following.events.0.content, "{\"wss://nos.lol\":{\"read\":true,\"write\":true}}")
 assert_eq!($following.events.0.tags.0.3, "bob")
@@ -46,10 +44,9 @@ $carol_signer = LocalSigner::generate()
 $carol = $carol_signer.public_key()
 $mallory = LocalSigner::generate().public_key()
 $erin = LocalSigner::generate().public_key()
-$as_carol = $fava.scoped(Scope::new().with_session($carol_signer).with_exclusive_relays([$relay]))
-$carols_list = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
-$carols_list_id = $as_carol.publish($carols_list).start()
-$carols_following = $fava.default().subscribe({"kinds": [3], "authors": [$carol]}).start()
+$carols_list = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
+$carols_list_id = $fava.publish($carols_list).with_session($carol_signer).only_on_relays([$relay]).start()
+$carols_following = $fava.subscribe({"kinds": [3], "authors": [$carol]}).on_relays([$relay]).start()
 wait!($carols_following.events == [$carols_list])
 $unfollow = FollowList::from($carols_following.events.0).unfollow($mallory).created_at(1700000001).finalize($carol_signer)
 assert_eq!($unfollow.tags.0.1, "still-not-a-key")
@@ -57,8 +54,8 @@ assert_eq!($unfollow.tags.1.0, "client")
 assert_eq!($unfollow.tags.count, 2)
 
 # Before the laptop publishes, her phone replaces the list with a newer one that follows Erin.
-$from_phone = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
-$from_phone_id = $as_carol.publish($from_phone).start()
+$from_phone = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
+$from_phone_id = $fava.publish($from_phone).with_session($carol_signer).only_on_relays([$relay]).start()
 wait!($carols_following.events == [$from_phone])
 
 # The laptop's edit is published as built: fava does not merge the phone's list into it, and
@@ -66,7 +63,7 @@ wait!($carols_following.events == [$from_phone])
 assert_eq!($unfollow.created_at, 1700000001)
 assert_eq!($unfollow.tags.1.1, "laptop-state")
 assert_eq!($unfollow.tags.count, 2)
-$late_id = $as_carol.publish($unfollow).start()
-wait!($as_carol.publication($late_id).snapshot().record.is_terminal() == true)
+$late_id = $fava.publish($unfollow).with_session($carol_signer).only_on_relays([$relay]).start()
+wait!($fava.publication($late_id).snapshot().record.is_terminal() == true)
 assert_eq!($carols_following.events, [$from_phone])
 assert_eq!($carols_following.events.0.tags.1.1, "phone-state")

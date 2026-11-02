@@ -14,7 +14,7 @@ use fava_routing::Routers;
 
 use super::{native, params, this};
 use crate::convert;
-use crate::module::{Function, Module, Receiver, State, TypeBinding};
+use crate::module::{Call, Failure, Function, Module, Receiver, State, TypeBinding};
 use crate::value::{LiveView, Value};
 
 /// The routers `install` put in the session's `Fava`.
@@ -23,15 +23,26 @@ struct Installed {
     fallback: Fallback,
 }
 
-/// Routes through fava-router-outbox, then fava-router-fallback, both with no relay;
-/// `outbox().add(..)` and `fallback().add(..)` give them relays.
-pub(super) fn install(fava: Fava, state: &mut State) -> Fava {
+/// Routes through `AppRelays` over the session's configured relay list (none by default), then
+/// fava-router-outbox and fava-router-fallback, both with no relay; `outbox().add(..)` and
+/// `fallback().add(..)` give them relays. A session installs its routers once, here.
+pub(super) fn install(fava: Fava, relays: Vec<RelayUrl>, state: &mut State) -> Fava {
     let outbox = Outbox::new(&fava, OutboxConfig::default());
     let fallback = Fallback::new();
-    fava.routing()
-        .install(Routers::new().with(outbox.clone()).with(fallback.clone()));
+    fava.routing().install(
+        Routers::new()
+            .with(AppRelays::new(relays))
+            .with(outbox.clone())
+            .with(fallback.clone()),
+    );
     state.set(Installed { outbox, fallback });
     fava
+}
+
+/// The session's fallback router, for a module function that needs a read with no relay named
+/// to reach one.
+pub(super) fn fallback(call: &Call) -> Result<Fallback, Failure> {
+    Ok(call.state::<Installed>()?.fallback.clone())
 }
 
 /// `routing`: the session's routers.

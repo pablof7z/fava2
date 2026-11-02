@@ -7,10 +7,8 @@ $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
-$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
 
-$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
+$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
 $note.verify()
 
 # `EventBuilder::from` copies kind, tags and content; the rest is set one field at a time.
@@ -23,7 +21,7 @@ assert_eq!($v.message, "Id")
 assert_eq!($wrong_id.id, "0000000000000000000000000000000000000000000000000000000000000000")
 
 # Signing a draft with an explicit id signs the id as it stands, so the event still fails with Id.
-$signed_wrong = $as_alice.sign($copy.id("0000000000000000000000000000000000000000000000000000000000000000"))
+$signed_wrong = $alice_signer.sign($copy.id("0000000000000000000000000000000000000000000000000000000000000000"))
 $v = $signed_wrong.verify()
 assert_eq!($v.message, "Id")
 
@@ -40,7 +38,7 @@ $v = $unsigned.verify()
 assert_eq!($v.message, "Unsigned")
 
 # The right id with another event's signature fails with Signature.
-$other = $as_bob.sign(EventBuilder::new().kind(1))
+$other = $bob_signer.sign(EventBuilder::new().kind(1))
 $forged = $copy.sig($other.sig).finalize($alice)
 $v = $forged.verify()
 assert_eq!($v.message, "Signature")

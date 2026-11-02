@@ -1380,7 +1380,7 @@ entries used only in tests.
 | `fava-router-app`, `fava-router-fallback` | fixed relay sets | `fava-routing` | discovery |
 | `fava-router-hints` | provided relay hints and referenced cached event provenance | `fava-event-store`, `fava-event-model`, `fava-routing` | relay connections, pending publications |
 | `fava-router-outbox` | NIP-65 relay lists | `fava`, `fava-live`, `fava-routing` | relay connections |
-| `fava-scope` | `Scope`, `ResolvedScope`, carrying the signer ([fava-scope](scope.md)) | `fava-primitives`, `fava-signer` | any owner |
+| `fava-scope` | `Scope` (the resolved operation context, never built by apps), `Session` ([fava-scope](scope.md)) | `fava-primitives`, `fava-signer` | any owner |
 | `fava-publications` | durable publication intent, signing by the author's signer, destinations ([fava-publications](publications.md)) | `fava-signer`, `fava-events`, `fava-event-model`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope` | how a protocol builds its events (see below) |
 | `fava-publications-store-json` | per-publication JSON files and terminal-file deletion | `fava-publications`, `fava-relay` | publication transitions, signer availability, `fava-routing` |
 | `fava-subscriptions` | routes and per-relay demand/progress; recent relay checks, designed and not implemented ([fava-subscriptions](subscriptions.md) A38–A43) | `fava-live`, `fava-relay`, `fava-routing`, `fava-scope` | event records, matching, signing; it reads the scope's relay settings and account, never its signer |

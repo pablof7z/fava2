@@ -115,7 +115,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     enter(
         &mut terminal,
         &format!(
-            "$sub = $fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}}).start()",
+            "$sub = $fava.subscribe({{\"kinds\": [1]}}).only_on_relays([\"{}\"]).start()",
             relay.url
         ),
     );
@@ -123,7 +123,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     enter(
         &mut terminal,
         &format!(
-            "$bad = $fava.scoped(Scope::new().with_exclusive_relays([\"{UNREACHABLE}\"])).subscribe({{\"kinds\": [1]}}).start()"
+            "$bad = $fava.subscribe({{\"kinds\": [1]}}).only_on_relays([\"{UNREACHABLE}\"]).start()"
         ),
     );
     terminal.wait_for("1 OF 2 CONNECTED");

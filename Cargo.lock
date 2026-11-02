@@ -968,6 +968,8 @@ dependencies = [
  "fava-primitives",
  "fava-publications",
  "fava-relay",
+ "fava-router-app",
+ "fava-routing",
  "fava-test-support",
  "serde_json",
  "tokio",

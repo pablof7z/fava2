@@ -41,7 +41,7 @@ pub struct Action {
     pub key: char,
     /// Shown next to the key, such as `retry`.
     pub label: String,
-    /// The line, such as `$fava.default().stop_publication($p.record.id)`.
+    /// The line, such as `$fava.stop_publication($p.record.id)`.
     pub line: String,
 }
 

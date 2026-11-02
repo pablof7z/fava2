@@ -830,8 +830,9 @@ is unchanged.
   without depending on multi-item atomic delivery. Capacity eviction ends the retained interest.
   This replaces the prior agent choice to drop the entry and observation on removal. A failed lookup leaves the
   pubkeys unresolved for a later route to retry.
-- A16. `Outbox`'s cache-only and fixed-indexer scoped consumers clear the account and enable the cache whatever the app's defaults, so
-  app defaults cannot hide stored or queued relay lists or attach an account to a lookup.
+- A16. `Outbox`'s cache-only and fixed-indexer consumers chain `.use_relays(false)` and
+  `.only_on_relays([indexer])` on `fava.subscribe(..)` ([fava-scope](scope.md) A28, built); there
+  are no app defaults to hide stored or queued relay lists. They run as the logged-in session.
 - A17. A router's own lookups are never routed: they name their relays (fava-router-outbox's indexers) or ask no
   relay. The built-in routers follow this rule; the engine does not enforce it.
 - A18. `Fallback` covers, on its relays, every pubkey no earlier destination covers: read authors

@@ -1,7 +1,6 @@
 //! Arguments convert to the parameter's Rust type (`docs/specs/e2e-apps.md`, A70). No other
 //! conversion exists; a failed one names the parameter and its type and is the REPL's error.
 
-use fava::Scope;
 use fava_event_builder::{Content, EventBuilder};
 use fava_nip19::{Nip19, decode};
 use fava_primitives::{
@@ -207,13 +206,6 @@ pub(crate) fn publication_id(value: &Value) -> Converted<fava_publications::Publ
 /// Whole seconds, as a `Duration`.
 pub(crate) fn seconds(value: &Value) -> Converted<std::time::Duration> {
     unsigned(value).map(std::time::Duration::from_secs)
-}
-
-pub(crate) fn scope(value: &Value) -> Converted<&Scope> {
-    match value {
-        Value::Native(Native::Scope(scope)) => Ok(scope),
-        other => expected("Scope", other),
-    }
 }
 
 /// A private key from hex or nsec. An `ncryptsec1…` is the caller's to decrypt.

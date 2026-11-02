@@ -11,6 +11,7 @@ use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
+use fava_primitives::RelayUrl;
 use fava_transport_websocket::WebSocketTransport;
 
 use crate::complete::LanguageCompleter;
@@ -27,10 +28,15 @@ pub trait App: 'static {
     fn modules() -> Vec<Module>;
 
     /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
-    /// module functions read through `Call::state`. The default keeps the `Fava` unchanged and
-    /// the state empty. A module function reaches the `Fava` and the event cache through
-    /// `Call::fava` and `Call::event_cache`, so neither needs keeping.
-    fn configure(fava: Fava, _state: &mut State) -> Result<Fava, Box<dyn Error>> {
+    /// module functions read through `Call::state`. `relays` is the relay list the command line
+    /// configured (`--relay`), for the app to route through. The default keeps the `Fava`
+    /// unchanged and the state empty. A module function reaches the `Fava` and the event cache
+    /// through `Call::fava` and `Call::event_cache`, so neither needs keeping.
+    fn configure(
+        fava: Fava,
+        _relays: Vec<RelayUrl>,
+        _state: &mut State,
+    ) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
     }
 }
@@ -40,6 +46,7 @@ pub trait App: 'static {
 pub(crate) fn engine<A: App>(
     bindings: Bindings,
     event_cache: Arc<dyn EventCache>,
+    relays: Vec<RelayUrl>,
 ) -> Result<Engine, Box<dyn Error>> {
     let fava = Fava::new(
         MemoryPublicationStore::new(),
@@ -47,7 +54,7 @@ pub(crate) fn engine<A: App>(
         Arc::new(WebSocketTransport::new()),
     )?;
     let mut state = State::default();
-    let fava = A::configure(fava, &mut state)?;
+    let fava = A::configure(fava, relays, &mut state)?;
     Ok(Engine::new(
         Arc::new(Session {
             fava,
@@ -59,31 +66,41 @@ pub(crate) fn engine<A: App>(
     ))
 }
 
-const USAGE: &str = "usage: fava-repl [--event-cache <path>]
+const USAGE: &str = "usage: fava-repl [--event-cache <path>] [--relay <url>]...
 
 Reads fava calls from a terminal, or runs standard input as a script.
 
-  --event-cache <path>  keep the event cache in this SQLite file (default: in memory)";
+  --event-cache <path>  keep the event cache in this SQLite file (default: in memory)
+  --relay <url>         an app relay: every read and publication also goes there (repeatable)";
 
-/// The event cache the command line names: a SQLite file with `--event-cache <path>`, else one
-/// in memory.
-fn event_cache(mut args: impl Iterator<Item = String>) -> Result<Arc<dyn EventCache>, String> {
+/// What the command line configures: the event cache, and the app's relay list.
+fn options(
+    mut args: impl Iterator<Item = String>,
+) -> Result<(Arc<dyn EventCache>, Vec<RelayUrl>), String> {
     let mut path: Option<PathBuf> = None;
+    let mut relays = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--event-cache" if path.is_none() => {
                 path = Some(args.next().ok_or("--event-cache needs a path")?.into());
             }
+            "--relay" => {
+                let url = args.next().ok_or("--relay needs a url")?;
+                relays.push(
+                    RelayUrl::parse(&url).map_err(|error| format!("--relay {url}: {error}"))?,
+                );
+            }
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unexpected argument `{arg}`")),
         }
     }
-    match path {
-        None => Ok(memory_cache()),
+    let cache = match path {
+        None => memory_cache(),
         Some(path) => SqliteStoreBackend::open(&path)
             .map(|backend| Arc::new(EventStore::new(backend)) as Arc<dyn EventCache>)
-            .map_err(|error| format!("{}: {error}", path.display())),
-    }
+            .map_err(|error| format!("{}: {error}", path.display()))?,
+    };
+    Ok((cache, relays))
 }
 
 /// Runs the REPL on standard input and returns the exit status.
@@ -91,8 +108,8 @@ fn event_cache(mut args: impl Iterator<Item = String>) -> Result<Arc<dyn EventCa
 /// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
 /// the run stops at the first failure.
 pub fn run<A: App>() -> ExitCode {
-    let event_cache = match event_cache(std::env::args().skip(1)) {
-        Ok(cache) => cache,
+    let (event_cache, relays) = match options(std::env::args().skip(1)) {
+        Ok(options) => options,
         Err(message) if message.is_empty() => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -116,7 +133,7 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so it is built on the runtime.
-        let mut passed = match engine::<A>(bindings, event_cache) {
+        let mut passed = match engine::<A>(bindings, event_cache, relays) {
             Ok(engine) => drive_with(engine, console).await,
             Err(error) => {
                 console.finish().await;
@@ -243,7 +260,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let engine = engine::<A>(bindings, memory_cache()).unwrap();
+        let engine = engine::<A>(bindings, memory_cache(), Vec::new()).unwrap();
         let passed = drive_with(engine, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
@@ -320,11 +337,11 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn every_mounted_modules_items_are_in_scope_from_the_first_line() {
-        let outcome = script(&["EventBuilder::new()", "help!(Scope)"]).await;
+        let outcome = script(&["EventBuilder::new()", "help!(SubscribeBuilder)"]).await;
         assert!(outcome.passed, "{}", outcome.err);
         let outcome = script(&["fava_event_builder::EventBuilder::new()"]).await;
         assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["use fava::Scope"]).await;
+        let outcome = script(&["use fava::SubscribeBuilder"]).await;
         assert!(!outcome.passed);
         let outcome = script(&["$fava", "$env.PATH"]).await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -364,7 +381,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_subscription_is_not_clone_so_it_is_moved() {
         let outcome = script(&[
-            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
+            "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
             "$copy = $sub",
             "$sub",
         ])
@@ -377,7 +394,7 @@ pub(crate) mod tests {
         );
         // A dropped subscription is gone, and a second drop fails: the variable is unbound.
         let outcome = script(&[
-            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
+            "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
             "drop($sub)",
             "drop($sub)",
         ])
@@ -389,7 +406,7 @@ pub(crate) mod tests {
         );
         // A `Live` a subscription returned is a handle: it is copied, not moved.
         let outcome = script(&[
-            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
+            "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
             "$requests = $sub.requests()",
             "$again = $requests",
             "assert_eq!($requests, [])",
@@ -491,7 +508,7 @@ pub(crate) mod tests {
     async fn a_macro_argument_is_not_evaluated_until_the_macro_says_so() {
         // `help!` reads a path that is no value, and a variable that is not bound is only read
         // by the macro that evaluates it.
-        let outcome = script(&["help!(fava::Scope)"]).await;
+        let outcome = script(&["help!(fava::SubscribeBuilder)"]).await;
         assert!(outcome.passed, "{}", outcome.err);
         let outcome = script(&["assert_eq!($nobody, 1)"]).await;
         assert!(
@@ -567,9 +584,9 @@ pub(crate) mod tests {
     async fn help_lists_forms_modules_and_items() {
         let outcome = script(&[
             "help!()",
-            "help!(fava::Scope)",
+            "help!(fava::SubscribeBuilder)",
             "help!($fava)",
-            "help!(Scope)",
+            "help!(PublishBuilder)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -578,8 +595,8 @@ pub(crate) mod tests {
             "assert_eq!(a, b)",
             "help!([path | $x])",
             "fava_event_builder",
-            "pub fn with_session(self, session: impl Into<Session>) -> Self",
-            "pub fn scoped(&self, scope: Scope) -> Scoped",
+            "pub fn with_session(self, session: impl Into<Session>) -> SubscribeBuilder",
+            "pub fn query(&self, filters: impl Into<FilterInput>) -> QueryBuilder",
         ] {
             assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
         }
@@ -646,7 +663,7 @@ pub(crate) mod tests {
             Bindings::default(),
             false,
             &[
-                "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
+                "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
                 "$e = takes::by_ref($sub)",
                 "assert_eq!($e.error, true)",
                 "$e = takes::by_value($sub)",
@@ -880,7 +897,11 @@ pub(crate) mod tests {
             ]
         }
 
-        fn configure(fava: Fava, state: &mut State) -> Result<Fava, Box<dyn Error>> {
+        fn configure(
+            fava: Fava,
+            _relays: Vec<RelayUrl>,
+            state: &mut State,
+        ) -> Result<Fava, Box<dyn Error>> {
             state.set(Greeting("hello"));
             Ok(fava)
         }
@@ -914,13 +935,13 @@ pub(crate) mod tests {
         let outcome = script(&[
             "assert_eq!($fava.relays().relays(), [])",
             "assert_eq!($fava.relays().relays().snapshot(), [])",
-            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
+            "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
             "assert_eq!($sub.requests(), [])",
             "assert_eq!($sub.heard.eose, [])",
             "assert_eq!($sub.event_count, 0)",
             "assert_eq!($sub.events, [])",
             "assert_eq!($sub, {\"heard\": {\"eose\": [], \"closed\": {}, \"skipped\": [], \"events_seen\": 0}, \"event_count\": 0, \"events\": []})",
-            "assert_eq!($fava.default().publication($fava.relays()), null)",
+            "assert_eq!($fava.publication($fava.relays()), null)",
         ])
         .await;
         // A relay pool is not a publication id: the REPL's own conversion error.
@@ -1129,28 +1150,15 @@ pub(crate) mod tests {
             "$nsec = LocalSigner::try_from($signer.nsec)",
             "assert_eq!($nsec.public_key, $pk)",
             // Fava has no session until one logs in
-            "assert_eq!($fava.default().session(), null)",
             "assert_eq!($fava.current_pubkey(), null)",
-            // Scope, Scoped and Fava
-            "assert_eq!(Scope::new().session(), \"Inherit\")",
-            "assert_eq!(Scope::new().use_relays(), null)",
-            "assert_eq!(Scope::new().on_relays(), null)",
-            "assert_eq!(Scope::new().exclusive_relays(), \"Inherit\")",
-            "assert_eq!(Scope::new().with_on_relays([\"wss://a.example\"]).on_relays(), [\"wss://a.example\"])",
-            "$scope = Scope::new().with_session($signer).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
-            "assert_eq!($scope.session(), {\"Set\": \"${pk}\"})",
-            "assert_eq!($scope.use_relays(), false)",
-            "assert_eq!($scope.exclusive_relays(), {\"Set\": [\"wss://b.example\"]})",
-            "$cleared = $scope.clear_session().clear_exclusive_relays()",
-            "assert_eq!($cleared.session(), \"Clear\")",
-            "assert_eq!(Scope::new().with_session($pk).session(), {\"Set\": \"${pk}\"})",
-            "assert_eq!($cleared.exclusive_relays(), \"Clear\")",
-            "assert_ne!(Scope::root().use_relays(), null)",
-            "$scoped = $fava.scoped($scope)",
-            "assert_eq!($scoped.session(), $pk)",
-            "assert_eq!($scoped.query({\"kinds\": [1]}), [])",
+            // Relay settings and the session chain on the builders
+            "assert_eq!($fava.query({\"kinds\": [1]}).get(), [])",
+            "assert_eq!($fava.query({\"kinds\": [1]}).only_on_relays([\"wss://a.example\"]).get(), [])",
+            "$sub = $fava.subscribe({\"kinds\": [1]}).on_relays([\"wss://a.example\"]).only_on_relays([\"wss://b.example\"]).use_relays(false).with_session($signer).start()",
+            "assert_eq!($sub.requests(), [])",
+            "$read_only = $fava.subscribe({\"kinds\": [1]}).with_session($pk).use_relays(false).start()",
+            "assert_eq!($read_only.requests(), [])",
             "$fava.log_in($signer)",
-            "assert_eq!($fava.default().session(), $pk)",
             "assert_eq!($fava.current_pubkey(), $pk)",
             "$fava.log_out()",
             "assert_eq!($fava.current_pubkey(), null)",
@@ -1179,11 +1187,10 @@ pub(crate) mod tests {
     }
 
     /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
-    const PUBLICATION: [&str; 4] = [
+    const PUBLICATION: [&str; 3] = [
         "$k = fava_signer_local::LocalSigner::generate()",
-        "$s = $fava.scoped(fava::Scope::new().with_session($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
-        "$id = $s.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key())).start()",
-        "$p = $s.publication($id)",
+        "$id = $fava.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key())).with_session($k).only_on_relays([\"ws://127.0.0.1:9\"]).start()",
+        "$p = $fava.publication($id)",
     ];
 
     #[tokio::test]
@@ -1215,7 +1222,7 @@ pub(crate) mod tests {
             let outcome = script(&lines).await;
             assert!(!outcome.passed, "{line}");
             assert!(
-                outcome.err.starts_with("line 5: "),
+                outcome.err.starts_with("line 4: "),
                 "{line}: {}",
                 outcome.err
             );
@@ -1230,12 +1237,12 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn at_a_terminal_only_a_bound_widget_value_has_a_widget() {
-        let mut lines = PUBLICATION[..4].to_vec();
+        let mut lines = PUBLICATION.to_vec();
         lines.extend([
             // A bound value is drawn, so its line prints nothing.
-            "$w = $s.publication($id)",
+            "$w = $fava.publication($id)",
             // An unbound value has no widget, so it prints as JSON.
-            "$s.publication($id)",
+            "$fava.publication($id)",
             "/show $w",
             "/hide $w",
             "/show $k",

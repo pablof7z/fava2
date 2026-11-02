@@ -8,13 +8,14 @@ kind-3 list of [`fava-nip51`](../fava-nip51/README.md) with `follow` and `unfoll
 ## `follows`: a live set of followed keys
 
 ```text
-pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
+pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
 ```
 
 `authors` is anything `Filter::authors` takes: a key, an array, a `Vec` or a set of keys, or a
 `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`) that `follows` follows.
 `follows` opens one live subscription for kind-3 events authored by the current `authors`,
-through the given `Scoped`. Its callback adds keys for newly selected event IDs and removes them
+with `fava.subscribe(..)` and no relay settings: routing decides where it asks, so with the outbox
+router installed it reaches the authors' write relays. Its callback adds keys for newly selected event IDs and removes them
 when those IDs leave the observation. Reading the returned `Live` derives the union.
 
 `follows` uses live filters and requires an active Tokio runtime.
@@ -22,7 +23,7 @@ when those IDs leave the observation. Reading the returned `Live` derives the un
 An empty `authors` set matches nothing, so no request goes out for it.
 
 **Outside follows:** a newer kind-3 list for the same author, made in another app and arriving from
-a relay the scope reads, replaces the older list and moves the set.
+a relay routing reads, replaces the older list and moves the set.
 
 **Lifetime:** `follows` never returns a handle to the `Subscription` it opens; the returned `Live`
 alone keeps that subscription and its relay demand alive.
@@ -32,7 +33,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Scope};
+use fava::Fava;
 use fava_follows::follows;
 use fava_live::Value;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -40,6 +41,8 @@ use fava_relay::{
     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
     TransportWriter,
 };
+use fava_router_app::AppRelays;
+use fava_routing::Routers;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
 use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
@@ -91,17 +94,17 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
+// The app's relays are a router: `follows` asks wherever routing sends a read.
+fava.routing().install(Routers::new().with(AppRelays::new([relay])));
 
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
 let viewers = Value::new(BTreeSet::from([viewer.public_key()]));
 
-// `scope` and the `Subscription` `follows` opens internally both go out of
-// reach after this call; only `following` is kept.
-let following = follows(&scope, viewers.live());
+// The `Subscription` `follows` opens internally goes out of reach after this
+// call; only `following` is kept.
+let following = follows(&fava, viewers.live());
 let mut changed = following.changes();
-drop(scope); // `Scoped` is just a cheap handle; dropping it stops nothing
 
 let connection = awaiting_connection.recv().await.unwrap();
 let (writes, mut outbound) = mpsc::unbounded_channel();
@@ -137,12 +140,14 @@ refilters whenever the followed set changes:
 ```rust
 # use std::collections::BTreeSet;
 # use std::sync::{Arc, Mutex};
-# use fava::{Fava, Scope};
+# use fava::Fava;
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 # use fava_relay::{
 #     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
 #     TransportWriter,
 # };
+# use fava_router_app::AppRelays;
+# use fava_routing::Routers;
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
 # use fava_primitives::{FilterSnapshot, RelayUrl, Tag, Timestamp};
@@ -180,20 +185,20 @@ refilters whenever the followed set changes:
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
 #     }
 # }
-use fava::{Filter, Scoped, Subscription};
+use fava::{Filter, Subscription};
 use fava_follows::follows;
 use fava_live::Live;
 use fava_primitives::{Kind, PublicKey};
 
 fn notes_from_followed(
-    scope: &Scoped,
+    fava: &Fava,
     viewer: PublicKey,
 ) -> (Live<BTreeSet<PublicKey>>, Subscription) {
-    let following = follows(scope, viewer);
+    let following = follows(fava, viewer);
     // The live set goes straight into `authors`. An empty set matches nothing, so
     // no request goes out until the viewer follows someone.
     let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(following.clone());
-    let notes = scope.subscribe(&filter).start();
+    let notes = fava.subscribe(&filter).start();
     (following, notes)
 }
 
@@ -207,10 +212,10 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
+fava.routing().install(Routers::new().with(AppRelays::new([relay])));
 
 let viewer = TestAccount::new("viewer");
-let (following, notes) = notes_from_followed(&scope, viewer.public_key());
+let (following, notes) = notes_from_followed(&fava, viewer.public_key());
 let mut following_changes = following.changes();
 
 let connection = awaiting_connection.recv().await.unwrap();
@@ -307,7 +312,7 @@ impl Draft for FollowList { .. }          // created_at, tag and the other event
 
 `FollowList` is the typed kind-3 list of [`fava-nip51`](../fava-nip51/README.md). `new()` is the
 empty list, the first contact list when none exists. `FollowList::from(&event)` edits an existing
-one, normally the newest the scope knows (`Scoped::query`); its content and every tag stay, in
+one, normally the newest `Fava::query` returns; its content and every tag stay, in
 order, including unreadable `p` rows, hinted rows and duplicate unrelated rows.
 
 - `follow(key)` appends `["p", key]` at the end unless the list already has a row for `key`.
@@ -315,8 +320,8 @@ order, including unreadable `p` rows, hinted rows and duplicate unrelated rows.
 - A row is "for `key`" when it is `["p", key]` or starts with those two values. The key is compared
   as lowercase hex text, the form NIP-01 writes; `followed_keys` and `follows` read only that form,
   so a row the edits cannot name is not a followed key either.
-- `finalize(scope.signer())` builds the unsigned kind-3 event authored by the signer's key (a
-  `pubkey` set on the list wins) and publishing it is `Scoped::publish`. Kind 3 is never
+- `finalize(Some(&signer))` builds the unsigned kind-3 event authored by the signer's key (a
+  `pubkey` set on the list wins) and publishing it is `Fava::publish`. Kind 3 is never
   encrypted: the signer only gives the author, and the edits are always public.
 
 ```rust

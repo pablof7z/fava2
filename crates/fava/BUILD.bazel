@@ -43,6 +43,7 @@ rust_test(
         "//crates/fava-publications:lib",
         "//crates/fava-publications-store-json:lib",
         "//crates/fava-relay:lib",
+        "//crates/fava-scope:lib",
         "//crates/fava-signer-local:lib",
         "//crates/fava-test-support:lib",
     ],

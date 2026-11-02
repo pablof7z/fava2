@@ -71,7 +71,7 @@ mod tests {
     use fava_event_model::EventCallback;
     use fava_primitives::{Event, Kind, RelayUrl};
     use fava_publications::FavaPublications;
-    use fava_scope::{ResolvedScope, Scope};
+    use fava_scope::Scope;
     use fava_test_support::TestAccount;
 
     use super::JsonPublicationStore;
@@ -81,8 +81,8 @@ mod tests {
     }
 
     /// Alice's scope, which signs the unsigned events these tests only store.
-    fn alices_scope() -> ResolvedScope {
-        ResolvedScope::from(Scope::new().with_session(TestAccount::new("alice").signer()))
+    fn alices_scope() -> Scope {
+        Scope::default().with_session(TestAccount::new("alice").signer())
     }
 
     /// An event nobody has signed yet; these tests only store it.
@@ -100,11 +100,9 @@ mod tests {
             std::env::temp_dir().join(format!("fava-publications-json-{}", std::process::id()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let alice = TestAccount::new("alice");
-        let scope = ResolvedScope::from(
-            Scope::new()
-                .with_session(alice.signer())
-                .with_on_relays([relay.clone()]),
-        );
+        let scope = Scope::default()
+            .with_session(alice.signer())
+            .with_on_relays([relay.clone()]);
         let event = alice.note("offline", 7).await;
         let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         publications.on_event(discarded());

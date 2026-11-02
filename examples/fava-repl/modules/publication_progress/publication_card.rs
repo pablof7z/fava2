@@ -95,7 +95,7 @@ fn relay_state(
 
 /// The line that stops the publication `variable` holds.
 pub(crate) fn stop_line(variable: &str) -> String {
-    format!("$fava.default().stop_publication({variable}.record.id)")
+    format!("$fava.stop_publication({variable}.record.id)")
 }
 
 /// The line that publishes the signed event `variable` holds again, to `relay` only, as a new
@@ -103,7 +103,7 @@ pub(crate) fn stop_line(variable: &str) -> String {
 /// gets a chip and a card of its own.
 pub(crate) fn retry_line(variable: &str, relay: &RelayUrl) -> String {
     format!(
-        "{variable}_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{relay}\"])).publish({variable}.record.event).start())"
+        "{variable}_retry = $fava.publication($fava.publish({variable}.record.event).only_on_relays([\"{relay}\"]).start())"
     )
 }
 
@@ -363,12 +363,12 @@ mod tests {
     fn the_actions_are_lines_on_the_variable() {
         assert_eq!(
             stop_line("$p"),
-            "$fava.default().stop_publication($p.record.id)"
+            "$fava.stop_publication($p.record.id)"
         );
         let relay: RelayUrl = "ws://127.0.0.1:9".parse().unwrap();
         assert_eq!(
             retry_line("$p", &relay),
-            "$p_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"ws://127.0.0.1:9\"])).publish($p.record.event).start())"
+            "$p_retry = $fava.publication($fava.publish($p.record.event).only_on_relays([\"ws://127.0.0.1:9\"]).start())"
         );
     }
 }

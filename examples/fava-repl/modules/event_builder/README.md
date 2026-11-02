@@ -16,16 +16,14 @@ tools/cargow run -p fava-repl < examples/fava-repl/modules/event_builder/scripts
 
 ## Three people, one client
 
-Every script starts by giving each person a key and a scope that signs as them (Carol's lines,
-where she appears, are the same):
+Every script starts by giving each person a key, a `LocalSigner` that signs as them (Carol's
+lines, where she appears, are the same):
 
 ```text
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
-$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
 ```
 
 Signing in and switching accounts are [`account`](../account/)'s story.
@@ -37,7 +35,7 @@ tells him:
 
 ```text
 $draft = EventBuilder::new().kind(1).set_content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
-$note = $as_alice.sign($draft)
+$note = $alice_signer.sign($draft)
 # {"content":"Trying fava2 this weekend with Bob #nostr","created_at":1793214221,"id":"32d7…","kind":1,
 #  "pubkey":"c00f…","sig":"7987…","tags":[["t","nostr"],["p","639b…"]]}
 $note.verify()
@@ -64,11 +62,11 @@ writes the words: `EventBuilder::reply` picks the kind and the NIP-10 rows that 
 under the right post and notify everyone in the thread.
 
 ```text
-$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
-$reply = $as_bob.sign(EventBuilder::reply($note).set_content("I'll be there"))
+$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
+$reply = $bob_signer.sign(EventBuilder::reply($note).set_content("I'll be there"))
 $reply.tags
 # [["e","<note>","","root","<alice>"],["p","<alice>"],["p","<carol>"]]
-$answer = $as_carol.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
+$answer = $carol_signer.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
 $answer.tags
 # [["e","<note>","","root","<alice>"],["e","<reply>","","reply","<bob>"],
 #  ["p","<bob>"],["p","<alice>"],["p","<carol>"]]
@@ -83,12 +81,12 @@ The same call under an article gives a NIP-22 comment, kind 1111: the article is
 the root and makes Bob's comment the parent.
 
 ```text
-$article = $as_alice.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
-$comment = $as_bob.sign(EventBuilder::reply($article).set_content("Great read, bookmarked"))
+$article = $alice_signer.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
+$comment = $bob_signer.sign(EventBuilder::reply($article).set_content("Great read, bookmarked"))
 $comment.tags
 # [["A","30023:<alice>:relays-are-servers"],["K","30023"],["P","<alice>"],
 #  ["a","30023:<alice>:relays-are-servers"],["e","<article>","","<alice>"],["k","30023"],["p","<alice>"]]
-$answer = $as_carol.sign(EventBuilder::reply($comment).set_content("Same, the part on outbox routing especially"))
+$answer = $carol_signer.sign(EventBuilder::reply($comment).set_content("Same, the part on outbox routing especially"))
 $answer.tags
 # [["A","30023:<alice>:relays-are-servers"],["K","30023"],["P","<alice>"],
 #  ["e","<comment>","","<bob>"],["k","1111"],["p","<bob>"]]
@@ -108,7 +106,7 @@ $share.tags
 # [["a","30023:<alice>:relays-are-servers"],["e","<article>","","<alice>"],["p","<alice>"],["e","<note>","","<alice>"]]
 $again = $share.tag_event($article).tag_pubkey($alice)
 assert_eq!($again.tags.count, 4)
-$shared = $as_bob.sign($share)
+$shared = $bob_signer.sign($share)
 ```
 
 `scripts/tagging.txt`, which also keeps a `p` row written by hand.
@@ -137,12 +135,12 @@ A client verifies what it receives. Someone takes Alice's note, changes the text
 id and signature; another puts Bob's signature on it. Both fail, each with its reason:
 
 ```text
-$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
+$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
 $edited = EventBuilder::from($note).set_content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
 $v = $edited.verify()
 assert_eq!($v.message, "Id")
 $copy = EventBuilder::from($note).created_at($note.created_at)
-$other = $as_bob.sign(EventBuilder::new().kind(1))
+$other = $bob_signer.sign(EventBuilder::new().kind(1))
 $forged = $copy.sig($other.sig).finalize($alice)
 $v = $forged.verify()
 assert_eq!($v.message, "Signature")

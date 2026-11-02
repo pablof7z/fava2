@@ -3,8 +3,8 @@
 
 $signer = LocalSigner::generate()
 $author = $signer.public_key()
-$on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
-$on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
+$on_a = [$env.FAVA_E2E_RELAY_URL]
+$on_b = [$env.FAVA_E2E_FALLBACK_URL]
 
 # Relay A holds the notes at 10, 12 and 14; relay B those at 11, 13 and 15.
 $a10 = seed($signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("a10").created_at(1700000010))
@@ -17,7 +17,7 @@ $b15 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set
 # Each source reads the two newest notes of the author from its own relay set. The feed merges
 # them, newest first.
 $filter = {"authors": [$author], "kinds": [1], "limit": 2}
-$feed = Feed::new([$fava.scoped($on_a).subscribe($filter), $fava.scoped($on_b).subscribe($filter)])
+$feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_b)])
 wait!($feed.event_count == 4)
 assert_eq!($feed.events.0.id, $b15.id)
 assert_eq!($feed.events.1.id, $a14.id)

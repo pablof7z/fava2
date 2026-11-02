@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use e2e_support::MemoryPublicationStore;
 use fava_publications::{FavaPublications, PublicationStore};
-use fava_scope::{ResolvedScope, Scope};
+use fava_scope::Scope;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::Kind;
 use fava_test_support::TestAccount;
@@ -37,7 +37,7 @@ let publications = FavaPublications::open(store.clone())?;
 publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(
     Arc::new(event),
-    ResolvedScope::from(Scope::new().with_session(author.signer())),
+    Scope::default().with_session(author.signer()),
 )?;
 let clone = store.clone(); // shares the same backing map
 assert_eq!(clone.load()?.len(), 1);

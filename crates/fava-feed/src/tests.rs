@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Filter, Scope, Scoped};
+use fava::{Fava, Filter};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, Kind, RelayUrl, Tag, Timestamp, matches_filter,
@@ -273,6 +273,27 @@ impl TransportWriter for WorldWriter {
     }
 }
 
+/// Subscriptions and queries pinned to one relay.
+struct OnRelay {
+    fava: Fava,
+    relay: RelayUrl,
+}
+
+impl OnRelay {
+    fn subscribe(&self, filters: impl Into<FilterInput>) -> SubscribeBuilder {
+        self.fava
+            .subscribe(filters)
+            .only_on_relays([self.relay.clone()])
+    }
+
+    fn query(&self, filters: impl Into<FilterInput>) -> Vec<Arc<Event>> {
+        self.fava
+            .query(filters)
+            .only_on_relays([self.relay.clone()])
+            .get()
+    }
+}
+
 struct Harness {
     fava: Fava,
     world: Arc<World>,
@@ -307,10 +328,12 @@ impl Harness {
         self.world.relay(&Self::url(name))
     }
 
-    /// A scope that reads from one relay only.
-    fn on(&self, name: &str) -> Scoped {
-        self.fava
-            .scoped(Scope::new().with_exclusive_relays([Self::url(name)]))
+    /// Reads from one relay only.
+    fn on(&self, name: &str) -> OnRelay {
+        OnRelay {
+            fava: self.fava.clone(),
+            relay: Self::url(name),
+        }
     }
 
     fn alice_notes(&self) -> Filter {
@@ -1021,10 +1044,10 @@ async fn only_the_pages_of_a_relay_whose_request_left_are_dropped() {
     harness
         .relay("b")
         .store(harness.notes(&[109, 107, 105, 103]).await);
-    let both = harness
+    let feed = Feed::new([harness
         .fava
-        .scoped(Scope::new().with_exclusive_relays([a.clone(), b.clone()]));
-    let feed = Feed::new([both.subscribe(harness.alice_notes().limit(2))]);
+        .subscribe(harness.alice_notes().limit(2))
+        .only_on_relays([a.clone(), b.clone()])]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 109, 108, 107]).await;
     head_answered(&feed).await;

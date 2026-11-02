@@ -270,10 +270,9 @@ mod tests {
             words("$x = fava::"),
             [
                 "fava::Fava::",
-                "fava::Scoped::",
-                "fava::Scope::",
                 "fava::SubscribeBuilder::",
                 "fava::PublishBuilder::",
+                "fava::QueryBuilder::",
                 "fava::Subscription::"
             ]
         );
@@ -281,8 +280,8 @@ mod tests {
             words("$d = fava_event_builder::EventBuilder::r"),
             ["fava_event_builder::EventBuilder::reply("]
         );
-        assert_eq!(words("$x = Scope"), ["Scope::", "Scoped::"]);
-        assert_eq!(words("$x = Scope::n"), ["Scope::new("]);
+        assert_eq!(words("$x = Sub"), ["SubscribeBuilder::", "Subscription::"]);
+        assert_eq!(words("$x = EventBuilder::r"), ["EventBuilder::reply("]);
         assert_eq!(words("$x = EventB"), ["EventBuilder::"]);
         assert!(words("$x = fava_nope").is_empty());
         assert_eq!(words("assert_e"), ["assert_eq!("]);

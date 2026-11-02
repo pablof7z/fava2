@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, Filter, ObservationChange, Scope, Subscription};
+use fava::{Fava, Filter, ObservationChange, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag,
@@ -37,17 +37,15 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// Uses the ordinary scoped subscription consumer twice: first without
+    /// Uses the ordinary subscription consumer twice: first without
     /// relay work to hold selected relay lists, then with fixed indexers for
     /// unresolved authors. Neither subscription can invoke routing.
     ///
     /// Without indexers an unknown author stays unresolved until [`Outbox::add`] gives one.
     pub fn new(fava: &Fava, config: OutboxConfig) -> Self {
-        let local = fava.scoped(Scope::root().with_use_relays(false));
         Self {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
-                local,
                 indexers: Value::new(BTreeSet::new()),
                 author_max_write_relays: config.author_max_write_relays,
                 entries: Mutex::new(LruCache::new(
@@ -127,8 +125,9 @@ impl Outbox {
             let (send, mut changes) = mpsc::unbounded_channel();
             let held = self
                 .shared
-                .local
+                .fava
                 .subscribe(Filter::new().kinds(Kind::RELAY_LIST).authors(*key))
+                .use_relays(false)
                 .on_change(move |change| {
                     let _ = send.send(change);
                 })
@@ -183,7 +182,6 @@ impl Router for Outbox {
 
 struct Shared {
     fava: Fava,
-    local: fava::Scoped,
     indexers: Value<BTreeSet<RelayUrl>>,
     author_max_write_relays: Option<usize>,
     entries: Mutex<LruCache<PublicKey, Entry>>,
@@ -266,15 +264,14 @@ struct Searches {
 impl Lookup {
     /// Asks `relay` alone, through an unrouted subscription, for the relay lists of `keys`.
     fn search(self: &Arc<Self>, relay: RelayUrl, keys: BTreeSet<PublicKey>) {
-        let on_indexer = self
-            .shared
-            .fava
-            .scoped(Scope::root().with_exclusive_relays([relay.clone()]));
         // An indexer answers by sending EOSE or by closing the request; a closed request has no
         // answer either.
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
-        let subscription = on_indexer
+        let subscription = self
+            .shared
+            .fava
             .subscribe(Filter::new().kinds(Kind::RELAY_LIST).authors(keys))
+            .only_on_relays([relay.clone()])
             .on_eose(move |_, relay| answered(&on_eose, relay))
             .on_closed(move |_, relay, _| answered(&on_closed, relay))
             .start();
@@ -340,7 +337,7 @@ enum State {
     NoList,
 }
 
-/// Holds only a `Weak<Shared>`: `Shared.local`/`on_indexers` reach back through
+/// Holds only a `Weak<Shared>`: `Shared.fava`/`on_indexers` reach back through
 /// `fava`/`fava-routing` to the engine that installed this `Outbox`, so a
 /// strong `Arc<Shared>` held here for this task's whole (unbounded) lifetime
 /// would keep that engine alive forever. `Shared`'s own `Drop` aborts this

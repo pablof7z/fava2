@@ -94,7 +94,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}}).start()",
+            "$fava.subscribe({{\"kinds\": [1]}}).only_on_relays([\"{}\"]).start()",
             relay.url
         ),
     );
@@ -109,7 +109,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$sub = $fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}}).start()",
+            "$sub = $fava.subscribe({{\"kinds\": [1]}}).only_on_relays([\"{}\"]).start()",
             relay.url
         ),
     );
@@ -140,13 +140,9 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays([\"{}\"]))",
+            "$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"hello subscription card\").finalize($k.public_key())).with_session($k).only_on_relays([\"{}\"]).start())",
             relay.url
         ),
-    );
-    enter(
-        &mut terminal,
-        "$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content(\"hello subscription card\").finalize($k.public_key())).start())",
     );
     terminal.wait_for("1 event");
     terminal.wait_for("hello subscription card");

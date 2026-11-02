@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Scoped assembly of fava2 domain owners"
+description = "Assembly of fava2 domain owners"
 
 [dependencies]
 fava-signer.workspace = true

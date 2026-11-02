@@ -1,14 +1,13 @@
-# Signing is separate from publication: Alice signs a post, a scope with no signer publishes that
-# exact event, and a read on the relay returns it.
+# Signing is separate from publication: Alice signs a post, a publish with no signer publishes
+# that exact event, and a read on the relay returns it.
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$walk = $fava.scoped(Scope::new().with_session($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
+$walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 assert_eq!($walk.verify(), null)
-$on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
-$id = $on_relay.publish($walk).start()
-$back = $on_relay.subscribe({"ids": [$walk.id]}).start()
+$id = $fava.publish($walk).only_on_relays([$relay]).start()
+$back = $fava.subscribe({"ids": [$walk.id]}).only_on_relays([$relay]).start()
 wait!($back.event_count == 1)
 assert_eq!($back.events.0.id, $walk.id)
 assert_eq!($back.events.0.pubkey, $alice.pubkey)

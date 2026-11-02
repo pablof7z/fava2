@@ -44,7 +44,7 @@ by the owner.
 
 ## Publish and observe progress
 
-`publish(Arc<Event>, ResolvedScope)` saves the event and the publishing session and
+`publish(Arc<Event>, Scope)` saves the event and the publishing session and
 returns a `PublicationId`.
 `publication(id)` returns `Option<Live<PublicationState>>`, including for retained stopped or
 finished publications. Unknown IDs return `None`.
@@ -69,8 +69,8 @@ Read the snapshot first, then await `changed()` and reread it:
 # use std::sync::Arc;
 # use fava_primitives::Event;
 # use fava_publications::FavaPublications;
-# use fava_scope::ResolvedScope;
-# async fn example(publications: &FavaPublications, event: Arc<Event>, scope: ResolvedScope)
+# use fava_scope::Scope;
+# async fn example(publications: &FavaPublications, event: Arc<Event>, scope: Scope)
 #     -> Result<(), Box<dyn std::error::Error>> {
 let id = publications.publish(event, scope)?;
 let mut progress = publications.publication(id).expect("admitted publication");

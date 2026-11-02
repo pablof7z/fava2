@@ -84,8 +84,8 @@ added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet
   "none found"; the conclusion needs every current indexer to have answered.
 - There is no way to remove an indexer.
 
-`Outbox` retains, all reachable through one shared handle: the `Fava` handle it was built from, a relay-free/cache-
-only `fava.scoped` handle (indexer scopes are made per indexer, see below), its LRU cache, and the tasks backing each
+`Outbox` retains, all reachable through one shared handle: the `Fava` handle it was built from (its subscriptions chain their own relay settings, see
+below), its LRU cache, and the tasks backing each
 pubkey's held subscription. That shared handle has more than one holder: the installed `Router`
 itself keeps it alive for as long as `Outbox` stays installed, independent of any particular route;
 each currently open route's own work for it holds it too; and so does any outstanding lookup those
@@ -108,12 +108,12 @@ The held subscription consumes added/updated events and removed IDs. Removing it
 marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance
 can update it.
 
-A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary scoped
-subscriptions (`fava.scoped`):
+A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary
+subscriptions (`fava.subscribe(..)`):
 
-- A **cache-only, relay-free** subscription, held for as long as the pubkey's entry stays in the
+- A **cache-only, relay-free** subscription (`.use_relays(false)`), held for as long as the pubkey's entry stays in the
   cache, keeps it current from whatever the cache already knows.
-- A **fixed-relay, exclusive** subscription per indexer, shared across every pubkey unresolved at
+- A **fixed-relay, exclusive** subscription per indexer (`.only_on_relays([indexer])`), shared across every pubkey unresolved at
   the moment the lookup started, asks the indexers for the missing kind-10002 events. An indexer
   added later gets the same question for the lookup's pubkeys still pending. The lookup is
   retained only by the routes that triggered it: once every route holding it is dropped, its

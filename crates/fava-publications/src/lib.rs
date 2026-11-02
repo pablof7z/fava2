@@ -12,7 +12,7 @@ use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl};
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
-use fava_scope::{ResolvedScope, Session};
+use fava_scope::{Scope, Session};
 use fava_signer::{SignError, Signer};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -245,7 +245,7 @@ impl Delivery {
 #[derive(Debug)]
 pub enum PublishError {
     /// The resolved scope has nowhere to deliver to: relay work is turned off entirely
-    /// (`ResolvedScope::uses_relays()` is `false`), or there is neither an exclusive relay set nor a
+    /// (`Scope::uses_relays()` is `false`), or there is neither an exclusive relay set nor a
     /// router in play (`work_relays()` is empty and `uses_routers()` is `false`). Checked before
     /// the store is touched at all, so this never calls `save` and leaves nothing to retry.
     NoDeliveryPath,
@@ -323,7 +323,7 @@ impl FavaPublications {
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
-    /// use fava_scope::{ResolvedScope, Scope};
+    /// use fava_scope::Scope;
     /// use fava_test_support::TestAccount;
     /// use fava_primitives::{Kind, RelayUrl};
     ///
@@ -348,9 +348,7 @@ impl FavaPublications {
     /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let alice = TestAccount::new("alice");
     /// let event = Arc::new(EventBuilder::new().kind(Kind::METADATA).set_content("profile").finalize(alice.public_key()).unwrap());
-    /// let scope = ResolvedScope::from(
-    ///     Scope::new().with_session(alice.signer()).with_exclusive_relays([relay.clone()]),
-    /// );
+    /// let scope = Scope::default().with_session(alice.signer()).with_exclusive_relays([relay.clone()]);
     ///
     /// // `publish` admits the intent and returns its stable id.
     /// let id = publications.publish(event, scope).unwrap();
@@ -509,7 +507,7 @@ impl FavaPublications {
     pub fn publish(
         &self,
         event: Arc<Event>,
-        scope: ResolvedScope,
+        scope: Scope,
     ) -> Result<PublicationId, PublishError> {
         if !scope.has_delivery_path() {
             return Err(PublishError::NoDeliveryPath);
@@ -1094,7 +1092,6 @@ mod tests {
         TransportWriter,
     };
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
-    use fava_scope::Scope;
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
     use std::sync::Condvar;
@@ -1145,7 +1142,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()])),
+                Scope::default().with_exclusive_relays([relay.clone()]),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1245,11 +1242,9 @@ mod tests {
         let id = publications
             .publish(
                 unsigned.clone(),
-                ResolvedScope::from(
-                    Scope::new()
-                        .with_session(Arc::new(RefusingSigner(author)))
-                        .with_exclusive_relays([relay_url.clone()]),
-                ),
+                Scope::default()
+                    .with_session(Arc::new(RefusingSigner(author)))
+                    .with_exclusive_relays([relay_url.clone()]),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1313,11 +1308,9 @@ mod tests {
         let id = publications
             .publish(
                 event,
-                ResolvedScope::from(
-                    Scope::new()
-                        .with_session(Arc::new(RefusingSigner(author)))
-                        .with_exclusive_relays([RelayUrl::parse("wss://retry.example").unwrap()]),
-                ),
+                Scope::default()
+                    .with_session(Arc::new(RefusingSigner(author)))
+                    .with_exclusive_relays([RelayUrl::parse("wss://retry.example").unwrap()]),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1597,7 +1590,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope::new().with_on_relays([relay.clone()])),
+                Scope::default().with_on_relays([relay.clone()]),
             )
             .unwrap();
         // Published: the intended relay is not in the emitted relays.
@@ -1632,7 +1625,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope::new().with_on_relays([refusing.clone()])),
+                Scope::default().with_on_relays([refusing.clone()]),
             )
             .unwrap();
         records.try_recv().unwrap();
@@ -1673,9 +1666,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(
-                    Scope::new().with_on_relays([refusing.clone(), confirming.clone()]),
-                ),
+                Scope::default().with_on_relays([refusing.clone(), confirming.clone()]),
             )
             .unwrap();
         records.try_recv().unwrap();
@@ -1720,7 +1711,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope::new().with_exclusive_relays(relays.iter().cloned())),
+                Scope::default().with_exclusive_relays(relays.iter().cloned()),
             )
             .unwrap();
 
@@ -1780,11 +1771,9 @@ mod tests {
         let event = TestAccount::new("bob").note("hello", 1).await;
         let alice = TestAccount::new("alice");
         let publications = open(MemoryStore::default(), discarded()).unwrap();
-        let scope = ResolvedScope::from(
-            Scope::new()
-                .with_session(alice.signer())
-                .with_on_relays([relay.clone()]),
-        );
+        let scope = Scope::default()
+            .with_session(alice.signer())
+            .with_on_relays([relay.clone()]);
 
         let id = publications.publish(Arc::new(event), scope).unwrap();
 
@@ -1808,7 +1797,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope::new().with_on_relays([relay.clone()])),
+                Scope::default().with_on_relays([relay.clone()]),
             )
             .unwrap();
 
@@ -1839,9 +1828,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(
-                    Scope::new().with_on_relays([first_relay.clone(), second_relay.clone()]),
-                ),
+                Scope::default().with_on_relays([first_relay.clone(), second_relay.clone()]),
             )
             .unwrap();
 
@@ -1901,11 +1888,9 @@ mod tests {
             .unwrap();
         let signed = alice.sign(unsigned.clone()).await;
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(
-            Scope::new()
-                .with_session(alice.signer())
-                .with_exclusive_relays([relay_url.clone()]),
-        );
+        let scope = Scope::default()
+            .with_session(alice.signer())
+            .with_exclusive_relays([relay_url.clone()]);
         let store = MemoryStore::default();
         let saved = open(store.clone(), discarded()).unwrap();
         let id = saved.publish(Arc::new(unsigned), scope).unwrap();
@@ -1990,13 +1975,13 @@ mod tests {
         )
     }
 
-    fn scope_with(signer: Option<Arc<dyn Signer>>) -> ResolvedScope {
-        let scope =
-            Scope::new().with_exclusive_relays([RelayUrl::parse("wss://scope.example").unwrap()]);
-        ResolvedScope::from(match signer {
+    fn scope_with(signer: Option<Arc<dyn Signer>>) -> Scope {
+        let scope = Scope::default()
+            .with_exclusive_relays([RelayUrl::parse("wss://scope.example").unwrap()]);
+        match signer {
             Some(signer) => scope.with_session(signer),
             None => scope,
-        })
+        }
     }
 
     #[tokio::test]
@@ -2162,7 +2147,7 @@ mod tests {
         let alice = TestAccount::new("alice");
         let signed = alice.note("done", 1).await;
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay_url.clone()]));
+        let scope = Scope::default().with_exclusive_relays([relay_url.clone()]);
         let store = MemoryStore::default();
         let saved = open(store.clone(), discarded()).unwrap();
         let id = saved.publish(Arc::new(signed), scope).unwrap();
@@ -2231,7 +2216,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(Scope::new().with_session(Arc::new(PendingSigner(alice)))),
+                Scope::default().with_session(Arc::new(PendingSigner(alice))),
             )
             .unwrap();
 
@@ -2314,11 +2299,9 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(
-                    Scope::new()
-                        .with_session(alice.signer())
-                        .with_on_relays([direct.clone()]),
-                ),
+                Scope::default()
+                    .with_session(alice.signer())
+                    .with_on_relays([direct.clone()]),
             )
             .unwrap();
 
@@ -2404,7 +2387,7 @@ mod tests {
         publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope::new().with_on_relays([offline.clone()])),
+                Scope::default().with_on_relays([offline.clone()]),
             )
             .unwrap();
 
@@ -2469,10 +2452,8 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(
-                    Scope::new()
-                        .with_on_relays([accepted_relay.clone(), unreachable_relay.clone()]),
-                ),
+                Scope::default()
+                    .with_on_relays([accepted_relay.clone(), unreachable_relay.clone()]),
             )
             .unwrap();
 
@@ -2630,11 +2611,9 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(
-                    Scope::new()
-                        .with_session(Arc::new(PendingSigner(alice.public_key())))
-                        .with_exclusive_relays([relay_url.clone()]),
-                ),
+                Scope::default()
+                    .with_session(Arc::new(PendingSigner(alice.public_key())))
+                    .with_exclusive_relays([relay_url.clone()]),
             )
             .unwrap();
         publications.stop(id).unwrap();

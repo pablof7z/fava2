@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fava::{Fava, Filter, Scope};
+use fava::{Fava, Filter};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Coordinate, Event, EventId, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -546,13 +546,12 @@ async fn fetch_until_done(
     let subscriptions: Vec<_> = relays
         .iter()
         .map(|relay| {
-            let scoped = fava.scoped(Scope::new().with_exclusive_relays([relay.clone()]));
             let observed_on = relay.clone();
             let received = received.clone();
             let (eose_says, closed_says) = (Arc::clone(&verdicts), Arc::clone(&verdicts));
             let (eose_spoke, closed_spoke) = (spoke.clone(), spoke.clone());
-            scoped
-                .subscribe(filter.clone())
+            fava.subscribe(filter.clone())
+                .only_on_relays([relay.clone()])
                 .on_change(move |change| {
                     for event in change.added_or_updated {
                         let _ = received.send((observed_on.clone(), event));

@@ -2,18 +2,16 @@
 # Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary relay.
 
 $relay = $env.FAVA_E2E_RELAY_URL
-$on_relay = Scope::new().with_exclusive_relays([$relay])
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
-$as_writer = $fava.scoped($on_relay.with_session($writer_signer))
 
 # Nothing has used a relay yet, and reading the pool creates nothing.
 assert_eq!($fava.relays().relays(), [])
 assert_eq!($fava.relays().relays(), [])
 
-$note = $as_writer.sign(EventBuilder::new().kind(1).set_content("pool inspection"))
-$published = $as_writer.publish($note).start()
-wait!($as_writer.publication($published).snapshot().record.is_terminal() == true)
+$note = $writer_signer.sign(EventBuilder::new().kind(1).set_content("pool inspection"))
+$published = $fava.publish($note).with_session($writer_signer).only_on_relays([$relay]).start()
+wait!($fava.publication($published).snapshot().record.is_terminal() == true)
 
 # The publish created the relay; it is idle and holds no REQ.
 $idle = $fava.relays().relays().snapshot()
@@ -24,7 +22,7 @@ assert_eq!($idle.0.subscriptions.count, 0)
 
 # A read on that relay puts one REQ on its wire: the same URL is the same relay whatever account
 # asks. Once the relay has sent EOSE, the REQ says so.
-$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
+$first = $fava.subscribe({"authors": [$writer], "kinds": [1]}).only_on_relays([$relay]).start()
 wait!($first.event_count == 1)
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
@@ -37,7 +35,7 @@ assert_eq!($one.0.subscriptions.0.progress.state, "Active")
 assert_eq!($one.0.subscriptions.0.progress.eose, true)
 
 # A second read with equal filters shares that REQ: one subscription, two holders.
-$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
+$second = $fava.subscribe({"authors": [$writer], "kinds": [1]}).only_on_relays([$relay]).start()
 wait!($second.event_count == 1)
 $shared = $fava.relays().relays().snapshot()
 assert_eq!($shared.0.subscriptions.count, 1)

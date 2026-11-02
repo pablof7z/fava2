@@ -18,11 +18,13 @@ FAVA_E2E_PROFILE=feed python3 examples/crates/e2e-support/live/run-supervised.py
 ## Merge two relays
 
 A feed takes subscription builders, the value `subscribe` returns before `.start()`. Each builder
-is a scope plus filters; `limit` bounds what it reads at first:
+is filters plus the relays chained on it; `limit` bounds what it reads at first:
 
 ```text
+$on_a = [$env.FAVA_E2E_RELAY_URL]
+$on_b = [$env.FAVA_E2E_FALLBACK_URL]
 $filter = {"authors": [$author], "kinds": [1], "limit": 2}
-$feed = Feed::new([$fava.scoped($on_a).subscribe($filter), $fava.scoped($on_b).subscribe($filter)])
+$feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_b)])
 wait!($feed.event_count == 4)         # the two newest of relay A and the two newest of relay B
 assert_eq!($feed.events.0.id, $b15.id)
 ```

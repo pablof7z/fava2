@@ -43,26 +43,23 @@ fn enter(terminal: &mut Terminal, text: &str) {
     terminal.send("\r");
 }
 
-/// Binds `$name` to a scope that signs with `$k` and sends to `relays` only.
+/// Binds `$name` to the list of `relays` a publish sends to only.
 fn scope(terminal: &mut Terminal, name: &str, relays: &[&str]) {
     let relays: Vec<String> = relays.iter().map(|relay| format!("\"{relay}\"")).collect();
     enter(
         terminal,
-        &format!(
-            "${name} = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays([{}]))",
-            relays.join(", ")
-        ),
+        &format!("${name} = [{}]", relays.join(", ")),
     );
-    terminal.wait_for("\"session\"");
+    terminal.settle(Duration::from_millis(300));
 }
 
-/// Publishes `content` through scope `$scope` and binds `$name` to the live publication, whose
-/// chip shows on the bar once it is signed and sending.
+/// Publishes `content` as `$k` to the relays `$scope` lists and binds `$name` to the live
+/// publication, whose chip shows on the bar once it is signed and sending.
 fn publish(terminal: &mut Terminal, name: &str, scope: &str, content: &str) {
     enter(
         terminal,
         &format!(
-            "${name} = ${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).set_content(\"{content}\").finalize($k.public_key())).start())"
+            "${name} = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"{content}\").finalize($k.public_key())).with_session($k).only_on_relays(${scope}).start())"
         ),
     );
     wait_until(terminal, spinning);
@@ -90,7 +87,7 @@ fn wait_until(terminal: &mut Terminal, wanted: impl Fn(&str) -> bool) {
 }
 
 fn stop(name: &str) -> String {
-    format!("$fava.default().stop_publication(${name}.record.id)")
+    format!("$fava.stop_publication(${name}.record.id)")
 }
 
 fn spinning(screen: &str) -> bool {
@@ -248,7 +245,7 @@ pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script:
     // An unbound publication has no widget: its JSON is printed and no chip appears.
     enter(
         &mut terminal,
-        "$two.publication($two.publish(EventBuilder::new().kind(1).set_content(\"unbound\").finalize($k.public_key())).start())",
+        "$fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"unbound\").finalize($k.public_key())).with_session($k).only_on_relays($two).start())",
     );
     terminal.wait_for("\"signing_error\"");
     terminal.settle(Duration::from_millis(300));
@@ -519,7 +516,7 @@ pub fn a_refusing_relay_can_be_retried_from_its_row(binary: &Path, relay_script:
 
     terminal.send("r");
     terminal.wait_for(&format!(
-        "fava> $q_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{}\"])).publish($q.record.event).start())",
+        "fava> $q_retry = $fava.publication($fava.publish($q.record.event).only_on_relays([\"{}\"]).start())",
         relay.url
     ));
     // The retry is a new publication, held by `$q_retry`, and the relay refuses it again.

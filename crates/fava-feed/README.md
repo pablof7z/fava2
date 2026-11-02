@@ -5,14 +5,16 @@ page by page. An app that shows a timeline describes its subscriptions and rende
 merging, ordering, de-duplication and paging are the feed's.
 
 ```rust
-use fava::Scoped;
+use fava::{Fava, Filter};
 use fava_feed::Feed;
-use fava::Filter;
-use fava_primitives::{Kind, PublicKey};
+use fava_primitives::{Kind, PublicKey, RelayUrl};
 
-# fn example(on_a: &Scoped, on_b: &Scoped, author: PublicKey) {
+# fn example(fava: &Fava, relay_a: RelayUrl, relay_b: RelayUrl, author: PublicKey) {
 let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(author).limit(20);
-let feed = Feed::new([on_a.subscribe(&notes), on_b.subscribe(&notes)]);
+let feed = Feed::new([
+    fava.subscribe(&notes).only_on_relays([relay_a]),
+    fava.subscribe(&notes).only_on_relays([relay_b]),
+]);
 
 let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
 let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each relay stands
@@ -22,9 +24,9 @@ feed.load_older(20);                   // "load more": up to 20 older events per
 
 ## Subscriptions
 
-`Feed::new` takes unstarted `fava::SubscribeBuilder`s, the value `Scoped::subscribe` returns. Each
-builder's scope decides which relays are asked and as which account, so builders can read from
-different relay sets. A builder's filters may be several, or live (a `Filter` with a field bound to a `Live`, or `FilterInput::live`): the feed
+`Feed::new` takes unstarted `fava::SubscribeBuilder`s, the value `Fava::subscribe` returns. Each
+builder's chained relay settings and `with_session` decide which relays are asked and as which
+session, so builders can read from different relay sets. A builder's filters may be several, or live (a `Filter` with a field bound to a `Live`, or `FilterInput::live`): the feed
 opens a request for a filter that appears and ends the one of a filter that goes.
 
 The feed starts the builders itself, one request per filter. It overrides two settings of a

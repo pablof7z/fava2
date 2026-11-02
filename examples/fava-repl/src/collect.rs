@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
 
-use fava::{FilterInput, Scoped, SubscribeBuilder, Subscription};
+use fava::{Fava, FilterInput, SubscribeBuilder, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
 
@@ -62,34 +62,67 @@ pub fn fixed(filters: Vec<FilterSnapshot>) -> FilterInput {
     FilterInput::live(Live::fixed(filters))
 }
 
-/// The settings of `fava`'s `SubscribeBuilder` the REPL sets on a collected subscription.
+/// What `Fava::subscribe` returns in the REPL: Rust's `SubscribeBuilder`, which `.start()`
+/// attaches the collector to. The builder carries every setting chained on it; the filters, the
+/// staleness and `groupable` are also kept to show.
 #[derive(Clone)]
-pub struct CollectOptions {
-    /// How old a relay check may be for the relay not to be asked again.
-    pub accepted_staleness: Option<Duration>,
-    /// Whether the subscription's requests may share a relay `REQ` with equal ones.
-    pub groupable: bool,
+pub struct Subscribing {
+    builder: SubscribeBuilder,
+    filters: Vec<FilterSnapshot>,
+    accepted_staleness: Option<Duration>,
+    groupable: bool,
 }
 
-impl Default for CollectOptions {
-    fn default() -> Self {
+impl Subscribing {
+    /// `fava.subscribe(filters)`.
+    pub fn new(fava: &Fava, filters: Vec<FilterSnapshot>) -> Self {
         Self {
+            builder: fava.subscribe(fixed(filters.clone())),
+            filters,
             accepted_staleness: None,
             groupable: true,
         }
     }
-}
 
-/// What `Scoped::subscribe` returns in the REPL: Rust's `SubscribeBuilder`, which `.start()`
-/// attaches the collector to.
-#[derive(Clone)]
-pub struct Subscribing {
-    pub scoped: Scoped,
-    pub filters: Vec<FilterSnapshot>,
-    pub options: CollectOptions,
-}
+    /// The same description after `change` applied to its builder.
+    #[must_use]
+    pub fn with(&self, change: impl FnOnce(SubscribeBuilder) -> SubscribeBuilder) -> Self {
+        Self {
+            builder: change(self.builder.clone()),
+            ..self.clone()
+        }
+    }
 
-impl Subscribing {
+    /// The same description with `accepted_staleness` set.
+    #[must_use]
+    pub fn accepted_staleness(&self, staleness: Duration) -> Self {
+        Self {
+            accepted_staleness: Some(staleness),
+            ..self.with(|builder| builder.accepted_staleness(staleness))
+        }
+    }
+
+    /// The same description with `groupable` set.
+    #[must_use]
+    pub fn groupable(&self, groupable: bool) -> Self {
+        Self {
+            groupable,
+            ..self.with(|builder| builder.groupable(groupable))
+        }
+    }
+
+    pub fn filters(&self) -> &[FilterSnapshot] {
+        &self.filters
+    }
+
+    pub const fn staleness(&self) -> Option<Duration> {
+        self.accepted_staleness
+    }
+
+    pub const fn is_groupable(&self) -> bool {
+        self.groupable
+    }
+
     pub fn start(&self) -> Collection {
         collect_events(self.builder())
     }
@@ -98,14 +131,7 @@ impl Subscribing {
     /// what `start` collects, and what a module that starts subscriptions itself (`Feed::new`)
     /// takes.
     pub fn builder(&self) -> SubscribeBuilder {
-        let mut builder = self
-            .scoped
-            .subscribe(fixed(self.filters.clone()))
-            .groupable(self.options.groupable);
-        if let Some(staleness) = self.options.accepted_staleness {
-            builder = builder.accepted_staleness(staleness);
-        }
-        builder
+        self.builder.clone()
     }
 }
 

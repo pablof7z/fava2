@@ -6,7 +6,7 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava::{Fava, Filter, Scope, Subscription};
+use fava::{Fava, Filter, Subscription};
 use fava_follows::follows;
 use fava_live::{Changes, Live, Value as Settable};
 use fava_primitives::{Event, Kind, PublicKey, RelayUrl};
@@ -40,6 +40,9 @@ pub(super) fn subscriptions() -> Module {
                 let direct = call.public_key(1)?;
                 let live_author = call.public_key(2)?;
                 let viewer = call.public_key(3)?;
+                // `follows` names no relay: routing sends its kind-3 read, so the relay joins the
+                // session's fallback router.
+                super::routing::fallback(&call)?.add(relay.clone());
                 let query = open_query(call.fava(), relay, direct, live_author, viewer);
                 Ok(Value::Native(Native::App(Arc::new(query))))
             },
@@ -79,8 +82,7 @@ fn open_query(
     live_author: PublicKey,
     viewer: PublicKey,
 ) -> Query {
-    let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
-    let followed = follows(&scope, viewer);
+    let followed = follows(fava, viewer);
     let author = Settable::new(live_author);
     let authors = Live::fixed(BTreeSet::from([direct]))
         .zip(&author.live())
@@ -94,8 +96,10 @@ fn open_query(
                 .chain(followed.iter().copied())
                 .collect::<BTreeSet<PublicKey>>()
         });
-    let (subscription, events, _) =
-        collect_events(scope.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(authors)));
+    let (subscription, events, _) = collect_events(
+        fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(authors))
+            .only_on_relays([relay]),
+    );
     Query {
         _subscription: subscription,
         events,

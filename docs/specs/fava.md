@@ -820,22 +820,21 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 `Fava` is cloneable; clones share everything (A5).
 
-- Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
-  ([fava-scope](scope.md)); `fava.subscribe(..)` and `fava.publish(..)` forward to
-  `fava.default()` and carry no logic (A8). `Scoped::sign(draft)`
-  runs `Signer::sign` on the scope's signer; a scope without a signer fails with `NoSigner`
-  ([fava-signer](signer.md)). `Scoped::account()` reads the account (its signer's public key) the
-  handle signs and publishes with (A22).
-- Layering: `Scoped::scoped(scope)` applies a scope over a handle's own (A26).
-- Publication progress: scoped `publication(id)` reads the live state and
-  `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
-- Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
-  `fava.default()` before operating; `fava.subscribe(..)` and `fava.publish(..)` are the default
-  handle's. Other convenience methods remain out until the user asks.
+- Operations (as built by [fava-scope](scope.md) A28, step 10; the assumptions below that speak of
+  `Scoped`, `scoped`, `default`, `apply` and `defaults` are history): `sign`, `publish`, `query` and
+  `subscribe` are on `Fava` itself. `subscribe`, `publish` and `query` return builders whose relay
+  settings are chained on them (`on_relays`, `only_on_relays`, `use_relays`, `with_session`;
+  `query` has only `only_on_relays`) and resolve when they start. `Fava::sign(draft)` runs
+  `Signer::sign` on the logged-in session's signer; nobody logged in, or a read-only session,
+  fails with `NoSigner` ([fava-signer](signer.md)).
+- Session: `log_in`, `log_out` and `current_pubkey()` (fava-scope A28).
+- Publication progress: `publication(id)` reads the live state and `stop_publication(id)` cancels
+  delivery ([fava-publications](publications.md), A21).
+- Context: there are no app-wide relay settings and no handle; relays an app always wants are an
+  `AppRelays` router installed on `routing()`. Other convenience methods remain out until the user
+  asks.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
-- Defaults: `apply(scope)` changes them, including the default signer, and `defaults()` follows
-  them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
 subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `Filter` and `Values`

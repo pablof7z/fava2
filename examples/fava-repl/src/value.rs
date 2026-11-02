@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava::{Fava, RelayRequest, Scope, Scoped, Setting, Signer, Subscription};
+use fava::{Fava, RelayRequest, Signer, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
@@ -36,7 +36,7 @@ pub enum Value {
 }
 
 /// A subscription and the events the REPL's collector gathered for it: what
-/// `Scoped::subscribe` returns here (A74).
+/// `Fava::subscribe` returns here (A74).
 pub struct Collected {
     pub(crate) subscription: Subscription,
     pub(crate) events: Live<Arc<[Arc<Event>]>>,
@@ -166,8 +166,6 @@ pub trait AppObject: Send + Sync + 'static {
 #[derive(Clone)]
 pub enum Native {
     Fava(Fava),
-    Scoped(Box<Scoped>),
-    Scope(Scope),
     PublicKey(PublicKey),
     Signer(LocalSigner),
     Builder(Box<EventBuilder>),
@@ -177,6 +175,8 @@ pub enum Native {
     SubscribeBuilder(Box<Subscribing>),
     /// `fava::PublishBuilder`: `.start()` starts the publication.
     PublishBuilder(Box<fava::PublishBuilder>),
+    /// `fava::QueryBuilder`: `.get()` reads the events.
+    QueryBuilder(Box<fava::QueryBuilder>),
     /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
     Subscription(Arc<Collected>),
     Live(LiveView),
@@ -199,8 +199,6 @@ impl Native {
     pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::Fava(_) => "Fava",
-            Self::Scoped(_) => "Scoped",
-            Self::Scope(_) => "Scope",
             Self::PublicKey(_) => "PublicKey",
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
@@ -208,6 +206,7 @@ impl Native {
             Self::Nip19(_) => "Nip19",
             Self::SubscribeBuilder(_) => "SubscribeBuilder",
             Self::PublishBuilder(_) => "PublishBuilder",
+            Self::QueryBuilder(_) => "QueryBuilder",
             Self::Subscription(_) => "Subscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
@@ -291,11 +290,12 @@ impl Native {
                 "events": events_value(&collected.events.snapshot()).to_json(false),
             }),
             Self::SubscribeBuilder(builder) => json!({
-                "filters": builder.filters,
-                "accepted_staleness": builder.options.accepted_staleness.map(|age| age.as_secs()),
-                "groupable": builder.options.groupable,
+                "filters": builder.filters(),
+                "accepted_staleness": builder.staleness().map(|age| age.as_secs()),
+                "groupable": builder.is_groupable(),
             }),
             Self::PublishBuilder(_) => json!("PublishBuilder"),
+            Self::QueryBuilder(_) => json!("QueryBuilder"),
             Self::Live(view) => view.read().to_json(whole),
             Self::RelayPools(_) => json!("FavaRelayPools"),
             Self::RelayMap(relays) => relay_map_json(relays),
@@ -319,10 +319,6 @@ impl Native {
     fn render_fava(&self, whole: bool) -> serde_json::Value {
         match self {
             Self::Fava(_) => json!("Fava"),
-            Self::Scoped(scoped) => {
-                json!({ "session": scoped.session().map(|session| session.public_key().to_hex()) })
-            }
-            Self::Scope(scope) => render_scope(scope),
             Self::PublicKey(key) if whole => account_record(*key),
             Self::PublicKey(key) => json!(key.to_hex()),
             Self::Signer(signer) => {
@@ -442,34 +438,6 @@ fn npub(key: PublicKey) -> String {
 /// `{ npub, pubkey }`, the whole-line form of a public key.
 fn account_record(key: PublicKey) -> serde_json::Value {
     json!({ "npub": npub(key), "pubkey": key.to_hex() })
-}
-
-/// A scope prints from its getters (A74): `Setting`s as `"Inherit"`, `{ "Set": .. }` or
-/// `"Clear"`, `Option`s as `null` where inherited.
-fn render_scope(scope: &Scope) -> serde_json::Value {
-    fn setting<T>(
-        setting: Setting<T>,
-        render: impl Fn(T) -> serde_json::Value,
-    ) -> serde_json::Value {
-        match setting {
-            Setting::Inherit => json!("Inherit"),
-            Setting::Set(value) => json!({ "Set": render(value) }),
-            Setting::Clear => json!("Clear"),
-        }
-    }
-    let relays = |relays: &std::collections::BTreeSet<fava_primitives::RelayUrl>| {
-        relays
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .into()
-    };
-    json!({
-        "session": setting(scope.session(), |session| json!(session.public_key().to_hex())),
-        "use_relays": scope.use_relays(),
-        "on_relays": scope.on_relays().map(relays),
-        "exclusive_relays": setting(scope.exclusive_relays(), relays),
-    })
 }
 
 impl std::fmt::Debug for Value {

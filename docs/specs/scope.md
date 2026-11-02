@@ -1,8 +1,9 @@
 # fava-scope
 
-What an operation runs with: which account, whether it asks relays, which relays, whether it reads
-stored history, whether routers add relays, and which relays its results may come from. One
-`Scope` shape configures defaults and makes operation handles. How `Fava` is assembled is in
+What an operation runs with: which session, whether it asks relays, which relays, whether routers
+add relays, and which relays its results may come from. The app never builds it: each operation
+builder (`subscribe`, `publish`, `query`) chains its settings and `Fava` resolves them into one
+plain `Scope` when the operation starts (A28). How `Fava` is assembled is in
 [fava](fava.md); what
 the operations do is in [fava-subscriptions](subscriptions.md) and [fava-publications](publications.md);
 how routers pick relays is in [fava-routing](routing.md); how an account answers a relay's AUTH is in
@@ -882,8 +883,13 @@ relay defaults, `Session`). Proposed answer: A28.
 
 ## Assumptions
 
-- A28. **No handles: settings are chained on the operation; who acts is a session (proposed
-  2026-11-02, awaiting the user).** This replaces the two earlier revisions of this assumption
+A1 to A27 describe the partial `Scope`, the `Scoped` handles and the app-wide defaults that A28
+replaced; they are history, and where one disagrees with A28 or the [Design](#design), A28 holds.
+`ResolvedScope` in them is today's plain `Scope`, and `Scope::new()`, `root()`, `Setting`, `apply`,
+`scoped`, `default` and `defaults` no longer exist.
+
+- A28. **No handles: settings are chained on the operation; who acts is a session (built, steps 8
+  to 10, 2026-11-02).** This replaces the two earlier revisions of this assumption
   (one `Scope` with handles following the defaults; then `with_account` on handles).
 
   *The shape.* Every operation is a builder, and its settings are chained on it:
@@ -979,8 +985,8 @@ relay defaults, `Session`). Proposed answer: A28.
     That matches today, where a publication keeps the signer of the scope it was published under.
 
   *As built (build step 8, 2026-11-02).* The sessions, `log_in`/`log_out`/`current_pubkey`, the
-  `Fava::new` change and the bind-and-resume above are built; `with_session` per publish is the
-  existing `Scope::with_session` until step 10.
+  `Fava::new` change and the bind-and-resume above are built; `with_session` per publish was the
+  old `Scope::with_session` until step 10.
   - `Session` is public in `fava-scope` with `public_key()` and `signer()`. `ResolvedScope::session()`
     returns `Option<&Session>` and `Scope::session()` returns `Setting<&Session>`, not keys;
     `Scoped::account()` became `Scoped::session()` returning `Option<Session>`. The rename on the
@@ -1001,9 +1007,38 @@ relay defaults, `Session`). Proposed answer: A28.
 
   *As built (build step 9, 2026-11-02).* `Fava::publish` and `Scoped::publish` return
   `fava::PublishBuilder`; its `.start()` returns `Result<PublicationId, PublishError>` as the
-  direct call did. The builder holds the scope of the handle it came from, so it has no setters yet
-  (step 10). `FavaPublications::publish(event, scope)` is the owner crate's call and is unchanged.
-  The REPL has a `PublishBuilder` type with `.start()`; its scripts and READMEs call it.
+  direct call did. `FavaPublications::publish(event, scope)` is the owner crate's call and is
+  unchanged. The REPL has a `PublishBuilder` type with `.start()`; its scripts and READMEs call it.
+
+  *As built (build step 10, 2026-11-02).* Everything above under "What goes" is deleted, and the
+  setters are chained as written; the user's words are the three quoted in this assumption.
+  - `fava-scope` keeps `Session` and one plain `Scope` (today's `ResolvedScope`, renamed) with
+    `Default` and the `with_session`, `with_use_relays`, `with_on_relays` and
+    `with_exclusive_relays` methods for the owner crates and their tests. `fava` no longer
+    re-exports `Scope`. `Setting`, `Scope::new`, `root`, `apply`, `clear_*` and the getters of the
+    partial scope are gone.
+  - `fava` has `SubscribeBuilder`, `PublishBuilder` and the new `QueryBuilder` (`Fava::query`,
+    `.only_on_relays(..)`, `.get()`). The first two carry `on_relays`, `only_on_relays`,
+    `use_relays` and `with_session`; each replaces its earlier call, and `only_on_relays` wins over
+    `on_relays` whatever the order. They hold the owners they call and the logged-in session
+    `Value`, not a `Fava`, so a held builder (`Feed`'s) does not keep the routing and relay owners
+    alive. `start()` and `get()` resolve the scope.
+  - `Fava::sign(draft)`, `publication(id)` and `stop_publication(id)` are on `Fava`. `sign` reads
+    the logged-in signer when it is called and finalizes the draft when the future is first
+    polled. `Scoped::session()` and `Scoped::signer()` have no replacement: an app that logged a
+    signer in holds it, and `current_pubkey()` is the key.
+  - `follows(&Fava, authors)`; fava-router-outbox keeps no handle (`.use_relays(false)` on its
+    held reads, `.only_on_relays([indexer])` on its indexer reads); `fava-feed` pins a page with
+    `.only_on_relays([relay])` on the cloned builder.
+  - The REPL: `Fava` has `query`, `subscribe`, `publish`, `sign`, `publication` and
+    `stop_publication`; `SubscribeBuilder` and `PublishBuilder` have the four setters,
+    `QueryBuilder` has `only_on_relays` and `get`; `Scope`, `Scoped`, `apply`, `scoped` and
+    `default` are gone. `LocalSigner` gains `sign`, the way an app signs as a signer that is not
+    logged in. `fava-repl --relay <url>` (repeatable) configures the `AppRelays` router it installs
+    at startup, ahead of the empty outbox and fallback; `App::configure` receives the list. The
+    e2e launcher gives relay addresses to the REPL only as environment variables read by a script,
+    so the e2e scripts chain `.only_on_relays([$relay])`. `subscriptions::query(..)` adds its relay
+    to the session's fallback router so its `follows` read reaches it.
 
   *`follows` reads with the defaults.* The user: "follows shouldn't have its own relay settings".
   It becomes `follows(&fava, authors)`. Its kind-3 read is `fava.subscribe(..).start()` with no
@@ -1182,7 +1217,7 @@ relay defaults, `Session`). Proposed answer: A28.
      - After 7.
   9. **`publish(..)` builder (built 2026-11-02).** `publish(event)` returns a builder ending in
      `.start()`, replacing the direct call in place; the REPL and READMEs follow. No second door.
-  10. **Chained settings, no handles.**
+  10. **Chained settings, no handles (built 2026-11-02).**
       - Adds the relay setters and `with_session` on both builders, and `query(..)
         .only_on_relays(..).get()`.
       - Deletes `Scoped`, `scoped`, `default`, `apply`, `defaults`, `Scope::root` and the partial
@@ -1373,111 +1408,104 @@ relay defaults, `Session`). Proposed answer: A28.
 
 ### `Scope`
 
-`fava_scope::Scope` is a partial operation context, built only with its methods (A1, A2, A21):
+`fava_scope::Scope` is one plain, fully resolved operation context (A28). Apps never build it;
+`fava` fills it from an operation's chained settings and the logged-in session when the operation
+starts, and hands it to fava-subscriptions and fava-publications:
 
 ```rust
+impl Default for Scope { /* no session, relay work on, no on-relays, no exclusive set */ }
 impl Scope {
-    pub const fn new() -> Self;
-    pub const fn root() -> Self;
-    pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self;
-    pub fn with_account(self, account: PublicKey) -> Self;
-    pub fn clear_account(self) -> Self;
+    pub fn with_session(self, session: impl Into<Session>) -> Self;
     pub const fn with_use_relays(self, use_relays: bool) -> Self;
     pub fn with_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
-    pub fn with_exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
-    pub fn clear_exclusive_relays(self) -> Self;
+    pub fn with_exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self; // clears on_relays
 
-    pub fn account(&self) -> Setting<PublicKey>;
-    pub const fn use_relays(&self) -> Option<bool>;
-    pub const fn on_relays(&self) -> Option<&BTreeSet<RelayUrl>>;
-    pub const fn exclusive_relays(&self) -> Setting<&BTreeSet<RelayUrl>>;
+    pub const fn session(&self) -> Option<&Session>;
+    pub const fn signer(&self) -> Option<&Arc<dyn Signer>>;  // None when read-only
+    pub const fn uses_relays(&self) -> bool;
+    pub const fn on_relays(&self) -> &BTreeSet<RelayUrl>;
+    pub const fn exclusive_relays(&self) -> Option<&BTreeSet<RelayUrl>>;
+    pub fn work_relays(&self) -> &BTreeSet<RelayUrl>;
+    pub fn uses_routers(&self) -> bool;
+    pub fn has_delivery_path(&self) -> bool;
 }
-
-pub enum Setting<T> { Inherit, Set(T), Clear }
 ```
 
-- `new`: sets nothing, inherits everything. `root`: sets everything to the root defaults (A3),
-  inheriting nothing from the app's defaults (A24).
-- `with_signer`: who signs, publishes and answers relay AUTH for this operation; its public key is
-  the account (A12, A26). `with_account`: the account without a signer, a read-only scope (A27).
-- `with_use_relays`: whether the operation does relay work at all (A9).
-- `with_on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
-- `with_exclusive_relays`: the complete relay set: network work, publication destinations and read
+- The `with_*` methods exist for the owner crates and their tests. The app's door is the builders
+  (below).
+- `session`: who reads and publishes run as; a signer also signs and answers relay AUTH, a bare key
+  only reads (A12, A26, A27, A28).
+- `uses_relays`: whether the operation does relay work at all (A9).
+- `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
+- `exclusive_relays`: the complete relay set: network work, publication destinations and read
   admission, with no router discovery. Setting it clears `on_relays` (A6, A22).
-- `account()`, `use_relays()`, `on_relays()`, `exclusive_relays()`: what the scope sets, `Inherit` /
-  `None` for a setting it leaves to the outer scope (A23, A25).
+- `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
+  `has_delivery_path()` derives whether a publish has anywhere to go (A10). `exclusive_relays()` is
+  also read admission (A22). fava-scope applies supplied values directly, without normalization or
+  rejection (A4, A19). `fava-scope` depends only on `fava-primitives` and `fava-signer` and owns no
+  runtime.
 
-```rust
-// Illustrative: only this relay.
-let only_relay1 = fava.scoped(Scope::new().with_exclusive_relays([relay1]));
-```
+### Builders
 
-A `ResolvedScope` starts at the root defaults (A3)
-and is read through `signer()` (`None` when read-only), `account()` (the signer's or the bare
-public key), `uses_relays()`,
-`on_relays()` and `exclusive_relays()`, and changed only by
-`ResolvedScope::apply(&Scope)`.
-`work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
-`has_delivery_path()` derives whether a publish has anywhere to go (A10);
-`exclusive_relays()` is also read admission (A22). fava-scope applies supplied values directly,
-without normalization or rejection (A4, A19). `fava-scope` depends only on
-`fava-primitives` and `fava-signer` and owns no runtime.
-
-### Defaults and handles
-
-`Fava` holds configurable defaults; its `subscribe` and `publish` forward to `fava.default()`, and it has no other direct operation doors. `Scoped` is the
-cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provides `sign`,
-`publish`, `query`, `subscribe` and publication inspection, with no `apply` or field shorthand.
-`scoped` is the only way to vary one operation's context: there is no `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
-is an ordinary `Arc<Event>`.
+`Fava` has no relay settings of its own and no handle. Its operations are builders, and their
+settings are chained on them (A28):
 
 ```rust
 // Illustrative.
-use fava_event_builder::{Draft, EventBuilder};
-
-let bob_on_relay1 = fava.scoped(Scope::new().with_signer(bob.clone()).with_on_relays([relay1]));
-let note = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("gm").finalize(bob.public_key())?;
-let signed = bob_on_relay1.sign(note).await?; // the scope's signer, bob's, signs
-bob_on_relay1.publish(Arc::new(signed))?;
+let sub = fava.subscribe(&filter).on_relays([relay1, relay2]).skip_cache().start();
+fava.publish(event).only_on_relays([relay1]).start()?;
+let events = fava.query(&filter).only_on_relays([relay1]).get();
+let signed = fava.sign(note).await?;      // as the logged-in session
 ```
+
+- `subscribe` and `publish`: `on_relays`, `only_on_relays`, `use_relays`, `with_session`. Each
+  replaces its earlier call; `only_on_relays` wins over `on_relays` whatever the order. `subscribe`
+  also has `skip_cache()` (A28).
+- `query`: `only_on_relays` (read admission) and `.get()`.
+- The terminal (`start()`, `get()`, the `sign` future) resolves the `Scope`: the chained session, or
+  the one logged in then.
+- There is no `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication
+  input is an ordinary `Arc<Event>`. Relays an app always wants are an `AppRelays` router
+  ([fava-routing](routing.md) A11), not a default.
 
 ### Reads
 
 The facade composes a [fava-observations](observations.md) view with
 [fava-subscriptions](subscriptions.md) network demand. It passes read admission to fava-observations and
-the canonical `ResolvedScope` to fava-subscriptions.
-`subscribe` asks fava-scope's work relays and, without exclusivity, routers' incremental destinations.
-A passive live read uses `subscribe` with relay work disabled. `query`
+the resolved `Scope` to fava-subscriptions.
+`subscribe` asks the scope's work relays and, without exclusivity, routers' incremental destinations.
+A passive live read uses `subscribe` with `use_relays(false)`. `query`
 reads the current event level without opening relay work.
 Results under exclusivity are limited to the exclusive set (A6, A22); all reads include available stored matches
-and unfinished publications (A20). A scoped account's reads use the relay's connection authenticated as that
-account if there is one, otherwise its unattributed connection ([Authentication](authentication.md)).
+and unfinished publications (A20), unless `skip_cache()` (A28). A session's reads use the relay's
+connection authenticated as that key if there is one, otherwise its unattributed connection
+([Authentication](authentication.md)).
 
-A scope covers only the operation its handle performs. A request's live inputs, such as the
+Chained settings cover only the operation they are chained on. A request's live inputs, such as the
 follow list from `fava_follows::follows(&fava, …)`, come from observations their helper opened
-on `&Fava` under the shared defaults, so a scoped subscription does not pass its scope to them
+on `&Fava` with no relay settings, so routing decides where they ask
 ([Requested, not met by master](#requested-not-met-by-master)).
 
 ### Publishing
 
-`Scoped::publish` passes the canonical `ResolvedScope` to [fava-publications](publications.md).
-fava-scope chooses its first destinations: the entire exclusive set when supplied, otherwise
+`PublishBuilder::start` passes the resolved `Scope` to [fava-publications](publications.md).
+The scope chooses its first destinations: the entire exclusive set when supplied, otherwise
 `on_relays`. Without exclusivity, routers keep adding destinations incrementally. With no delivery path the publish returns
 `PublishError::NoDeliveryPath` (A10).
 
 ### Protocol helpers and routers
 
-A protocol crate returns the `Scope` its events need and a transform for the unsigned event (A15):
-`fava_simple_groups::scope(groups)` gives the groups' host relays as the exclusive work set,
-and `fava_simple_groups::apply(group, builder)` adds the group's `h` tag once:
+A protocol crate that needs relays returns them, and the app chains them (A15, not built):
+`fava_simple_groups::relays(groups)` gives the groups' host relays, and
+`fava_simple_groups::apply(group, builder)` adds the group's `h` tag once:
 
 ```rust
 // Illustrative.
-fava.scoped(fava_simple_groups::scope([&group]))
-    .publish(fava_simple_groups::apply(&group, builder))?;
+fava.publish(fava_simple_groups::apply(&group, builder))
+    .only_on_relays(fava_simple_groups::relays([&group]))
+    .start()?;
 ```
 
-Routers build their own handles with
-`scoped` like any app code: the outbox router watches cached relay lists with relay work off and
-asks its indexers through a handle with an exclusive indexer set, which clears inherited
-on-relays itself (A22) ([fava-routing](routing.md)).
+Routers use the same builders as app code: the outbox router watches cached relay lists with
+`.use_relays(false)` and asks each indexer with `.only_on_relays([indexer])`, which needs no
+inherited on-relays cleared ([fava-routing](routing.md)).

@@ -148,7 +148,7 @@ pub(crate) enum Macro {
 /// One argument of a macro, read before the macro's name says which shape it takes.
 #[derive(Debug, PartialEq)]
 enum MacroArg {
-    /// `EventBuilder`, `fava::Scope`: a path with no call.
+    /// `EventBuilder`, `fava::SubscribeBuilder`: a path with no call.
     Path(Vec<String>),
     Expr(Expr),
     Comparison(Comparison),
@@ -890,7 +890,7 @@ mod tests {
             Kind::Macro(Macro::AssertTrue(_))
         ));
         assert!(matches!(
-            kind("help!(fava::Scope)"),
+            kind("help!(fava::SubscribeBuilder)"),
             Kind::Macro(Macro::Help(Some(HelpTarget::Path(_))))
         ));
         assert!(matches!(
@@ -978,7 +978,7 @@ mod tests {
     fn bare_words_are_errors() {
         assert!(parse("hello").is_err());
         assert!(parse("$a = hello").is_err());
-        assert!(parse("Scope::new").is_err());
+        assert!(parse("EventBuilder::new").is_err());
     }
 
     #[test]
