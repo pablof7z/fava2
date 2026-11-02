@@ -582,6 +582,98 @@ async fn a_live_filter_change_stops_the_pages() {
 }
 
 #[tokio::test]
+async fn a_filter_change_keeps_the_head_and_the_loaded_pages() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness
+        .relay("a")
+        .store([bob.note("b1", 109).await, bob.note("b2", 105).await]);
+    // Bob's events are in the cache, held by another reader; the feed does not hold them.
+    let _bob_reader = harness
+        .on("a")
+        .subscribe(Filter::new().authors(bob.public_key()))
+        .start();
+    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
+    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let events = feed.events();
+    eventually("head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+    feed.load_older(2);
+    eventually("page", || times(&events) == [110, 108, 106, 104]).await;
+    let (head, pages) = {
+        let source = &feed.inner.sources[0];
+        let head = source.heads.lock().unwrap()[0].key;
+        (head, source.pages.0.lock().unwrap().pages.len())
+    };
+    assert_eq!(pages, 1);
+    let page_requests = harness.world.page_requests().len();
+
+    // Following bob: his cached event inside the page's window joins, and his newest joins
+    // through the head's new REQ. Nothing is emptied or asked of the relay as a page again.
+    authors
+        .set(vec![
+            FilterSnapshot::new()
+                .authors([harness.alice.public_key(), bob.public_key()])
+                .limit(2),
+        ])
+        .unwrap();
+    eventually("bob joins head and page", || {
+        times(&events) == [110, 109, 108, 106, 105, 104]
+    })
+    .await;
+    assert_eq!(harness.world.page_requests().len(), page_requests);
+    {
+        let source = &feed.inner.sources[0];
+        let heads = source.heads.lock().unwrap();
+        assert_eq!((heads.len(), heads[0].key), (1, head), "the head stays");
+    }
+    assert_eq!(feed.inner.sources[0].pages.0.lock().unwrap().pages.len(), 1);
+
+    // Unfollowing alice: her events leave the head and the page.
+    authors
+        .set(vec![
+            FilterSnapshot::new().author(bob.public_key()).limit(2),
+        ])
+        .unwrap();
+    eventually("alice leaves", || times(&events) == [109, 105]).await;
+    assert_eq!(feed.inner.sources[0].pages.0.lock().unwrap().pages.len(), 1);
+}
+
+#[tokio::test]
+async fn removing_one_entry_of_a_list_keeps_the_other_heads() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness.relay("a").store(harness.notes(&[100]).await);
+    harness.relay("a").store([bob.note("b", 90).await]);
+    let both = fava_live::Value::new(vec![
+        harness.alice_snapshot(),
+        FilterSnapshot::new().author(bob.public_key()),
+    ]);
+    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(both.live()))]);
+    let events = feed.events();
+    eventually("both", || times(&events) == [100, 90]).await;
+    let keys = |feed: &Feed| -> Vec<Key> {
+        feed.inner.sources[0]
+            .heads
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|head| head.key)
+            .collect()
+    };
+    let before = keys(&feed);
+
+    both.set(vec![FilterSnapshot::new().author(bob.public_key())])
+        .unwrap();
+
+    eventually("alice's head ends", || times(&events) == [90]).await;
+    assert_eq!(keys(&feed), [before[1]], "bob's head stays");
+}
+
+#[tokio::test]
 async fn dropping_the_feed_ends_its_relay_demand() {
     let harness = Harness::new();
     harness.relay("a").store(harness.notes(&[10]).await);
@@ -921,7 +1013,7 @@ async fn a_refused_page_is_asked_again_by_the_next_call() {
 }
 
 #[tokio::test]
-async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
+async fn only_the_pages_of_a_relay_whose_request_left_are_dropped() {
     let harness = Harness::new();
     let (a, b) = (Harness::url("a"), Harness::url("b"));
     harness
@@ -968,7 +1060,7 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
     );
     assert_eq!(page_relays(source), [a.clone(), b.clone()]);
 
-    // Relay b's filters change and relay a's stay: b's page goes.
+    // Relay b's filters change and relay a's stay: both pages stay (A20).
     let rerouted: Arc<[RelayRequest]> = current
         .iter()
         .cloned()
@@ -979,9 +1071,23 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
             request
         })
         .collect();
+    assert!(
+        source
+            .pages
+            .retain(head, &fava_live::Value::new(rerouted).live())
+            .is_empty()
+    );
+    assert_eq!(page_relays(source), [a.clone(), b.clone()]);
+
+    // Relay b leaves: its page goes.
+    let only_a: Arc<[RelayRequest]> = current
+        .iter()
+        .filter(|request| request.relay.url() == &a)
+        .cloned()
+        .collect();
     let dropped = source
         .pages
-        .retain(head, &fava_live::Value::new(rerouted).live());
+        .retain(head, &fava_live::Value::new(only_a).live());
     assert_eq!(
         dropped
             .iter()

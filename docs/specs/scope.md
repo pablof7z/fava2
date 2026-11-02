@@ -1105,7 +1105,7 @@ relay defaults, `Session`). Proposed answer: A28.
     [fava-signer](signer.md) A4; [fava-publications](publications.md) A40–A41; e2e A73.
 
   *A follow does not reset a feed.* The user, asked whether a follow change should reset the
-  loaded pages: "no". [fava-feed](feed.md) A20 does this (build step 5; today's code resets):
+  loaded pages: "no". [fava-feed](feed.md) A20 does this (build step 6, built):
   - the head follows the filter;
   - the new author's recent events join through the head's new REQ;
   - each loaded page refilters from the cache, so cached events of the new author in its window
