@@ -191,3 +191,17 @@ fn a_populated_draft_serializes_and_reloads_to_the_same_event() {
         builder.finalize(author())
     );
 }
+
+#[test]
+fn readers_show_the_draft_and_retain_tags_removes_rejected_rows() {
+    let draft = EventBuilder::new()
+        .kind(1)
+        .set_content("hello")
+        .add_tags([Tag::hashtag("a"), Tag::hashtag("b"), Tag::identifier("c")])
+        .retain_tags(|tag| tag.content() != Some("a"));
+    assert_eq!(draft.content(), "hello");
+    assert_eq!(
+        draft.tags(),
+        [Tag::hashtag("b"), Tag::identifier("c")].as_slice()
+    );
+}
