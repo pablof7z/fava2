@@ -9,7 +9,7 @@ use fava_feed::{RelayPaging, RelayStatus};
 use fava_live::{Changes, Value};
 use fava_primitives::{Event, EventId, RelayUrl, Timestamp};
 
-/// The relays each event was seen on: every `EVENT` frame the feed's requests received, heads
+/// The relays each event was seen on: every verified event the feed's requests received, heads
 /// and pages alike, repeats included. A hook on the builder records it (`on_event_seen`).
 pub(super) struct Seen {
     relays: Mutex<BTreeMap<EventId, BTreeSet<RelayUrl>>>,

@@ -1059,14 +1059,16 @@ rule: no splitting, a mixed filter is sent whole.
   before the first request opens: the owner is built before `refresh` runs, so the hooks receive
   it from the first call on.
 - A45. **Hooks, and who adds what (2026-11-02 agent decision; implemented).**
-  `on_event_seen(handle, id, relay)`, `on_eose(handle, relay)`, `on_closed(handle, relay,
-  message)` and `on_skipped(handle, relay)` run on the `fava-events` worker through `settled`,
-  all in one order: each after the event it concerns was handled, `on_eose` after that relay's
+  `on_event_seen(handle, event, relay)`, `on_eose(handle, relay)`, `on_closed(handle, relay,
+  message)` and `on_skipped(handle, relay)` run on the `fava-events` worker (`on_event_seen` as
+  the continuation of its event, the others through `settled`), all in one order: each after the
+  event it concerns was handled, `on_eose` after that relay's
   answer reached the observation's `on_change`. `fava-relay` records no answers
   ([fava-relay and fava-relay-pools](relays.md) A44, A45), `fava-events` learns nothing about
   requests, and this crate keeps no record: it adds the relay URL and the handle and calls the
-  hook. `on_event_seen` hears valid and invalid events, repeats included; it is the frame the relay sent, not
-  an admitted event. `FavaSubscriptions::new` takes the `settled` callback of the same
+  hook. `on_event_seen` hears the verified event of each frame, repeats included (the held copy),
+  and nothing for an event that is invalid, deleted or expired ([Relays](relays.md) A50, which
+  replaces "valid and invalid events" and the id). `FavaSubscriptions::new` takes the `settled` callback of the same
   `FavaEvents::input()` the relays got.
 - A44. **Per-request conversation instead of a rolled-up fact (2026-11-02, the user's quotes
   above; implemented).** `RelayRequest::progress` is the relay's `ReqProgress { state, eose }`.

@@ -90,8 +90,13 @@ on_record(record);
 ```
 
 `input()` returns an `EventInput` (`record` plus `settled`) for producers whose own facts must
-follow their events: `settled` runs its task on the worker after every arrival queued before it has been delivered
-or rejected. `fava-relay` applies a relay's `EOSE` through it.
+follow their events. `record` takes an arrival and an optional continuation: the worker calls it
+after handling the arrival, and after `on_change`, with `Some(Arc<Event>)` when the event is valid
+and kept or already held (a repeat gets the held copy; superseded and ephemeral events count) and
+`None` when it was rejected, deleted or expired. `settled` runs its task on the worker after every
+arrival queued before it has been delivered or rejected. `fava-relay` hears an event's
+`on_event_seen` through the continuation and applies a relay's `EOSE` through `settled`.
+`fava-events` knows nothing about requests.
 
 ## Consume resolved changes
 

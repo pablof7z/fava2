@@ -41,7 +41,7 @@ pub fn fava_feed() -> Module {
                             .into_iter()
                             .map(|builder| {
                                 let seen = Arc::clone(&seen);
-                                builder.on_event_seen(move |id, relay| seen.record(id, relay))
+                                builder.on_event_seen(move |event, relay| seen.record(event.id, relay))
                             })
                             .collect();
                         Ok(Value::Native(Native::App(Arc::new(FeedObject::new(

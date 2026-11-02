@@ -3,7 +3,7 @@
 
 use fava_event_model::EventSettledCallback;
 use fava_live::{Live, Value};
-use fava_primitives::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
+use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
@@ -18,23 +18,25 @@ use tokio::time::Instant;
 /// How many recent relay checks `FavaSubscriptions` remembers unless told otherwise.
 pub const DEFAULT_RECENT_CHECK_CAPACITY: NonZeroUsize = NonZeroUsize::new(100_000).unwrap();
 
-/// Hears an `EVENT` frame on one of the subscription's requests: the handle, the event's id and
-/// the relay it was seen on.
-pub type EventSeenHook = Arc<dyn Fn(&RelayRequests, EventId, &RelayUrl) + Send + Sync>;
+/// Hears an `EVENT` frame on one of the subscription's requests, once `fava-events` handled its
+/// event: the handle, the verified event and the relay it was seen on.
+pub type EventSeenHook = Arc<dyn Fn(&RelayRequests, &Arc<Event>, &RelayUrl) + Send + Sync>;
 /// Hears the `EOSE` of one of the subscription's requests, or that a relay was skipped: the handle
 /// and the relay.
 pub type RelayHook = Arc<dyn Fn(&RelayRequests, &RelayUrl) + Send + Sync>;
 /// Hears the `CLOSED` of one of the subscription's requests: the handle, the relay and its message.
 pub type ClosedHook = Arc<dyn Fn(&RelayRequests, &RelayUrl, &str) + Send + Sync>;
 
-/// The conversation callbacks of one subscription. All run through the `settled` input of
-/// [`FavaSubscriptions::new`], so they arrive in one order with the event worker's work, and never
-/// under a lock of this crate. They live on the subscription's demand and are not called after it
+/// The conversation callbacks of one subscription. All run on the event worker (`on_event_seen`
+/// as the continuation of its event, the others through the `settled` input of
+/// [`FavaSubscriptions::new`]), so they arrive in one order with its work, and never under a
+/// lock of this crate. They live on the subscription's demand and are not called after it
 /// closes.
 #[derive(Clone, Default)]
 pub struct Hooks {
-    /// A relay sent an `EVENT` frame on one of this subscription's requests, repeats included,
-    /// whether or not the event is valid. Runs after the event was handled.
+    /// A relay sent an `EVENT` frame on one of this subscription's requests and `fava-events`
+    /// handled its event: the verified event, repeats included (the held copy). Not called for an
+    /// event that is invalid, deleted or expired.
     pub on_event_seen: Option<EventSeenHook>,
     /// A relay sent `EOSE` on one of this subscription's requests, on the current connection. A
     /// request that joins one that already had it hears this at once. Can repeat per connection.
@@ -287,10 +289,10 @@ impl Callbacks {
             groupable,
             on_event_seen: hooks.on_event_seen.is_some().then(|| {
                 let (callbacks, relay) = (Arc::clone(self), relay.clone());
-                Arc::new(move |id| {
+                Arc::new(move |event: &Arc<Event>| {
                     callbacks.with_handle(|handle, hooks| {
                         if let Some(hook) = &hooks.on_event_seen {
-                            hook(handle, id, &relay);
+                            hook(handle, event, &relay);
                         }
                     });
                 }) as _
@@ -411,7 +413,7 @@ impl FavaSubscriptions {
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let subscriptions = FavaSubscriptions::new(
     ///     FavaRouting::new(),
-    ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
+    ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
     ///     Arc::new(|task| task()),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -774,7 +776,7 @@ mod tests {
             relay.clone(),
             Arc::new(Offline),
             fava_event_model::EventInput {
-                record: Arc::new(|_| {}),
+                record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
             },
         );
@@ -805,7 +807,7 @@ mod tests {
                     url.clone(),
                     Arc::new(Offline),
                     fava_event_model::EventInput {
-                        record: Arc::new(|_| {}),
+                        record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
                     },
                 )
@@ -928,8 +930,10 @@ mod tests {
         (
             heard,
             Hooks {
-                on_event_seen: Some(Arc::new(move |_, id, relay| {
-                    seen.lock().unwrap().push(format!("seen {id} {relay}"));
+                on_event_seen: Some(Arc::new(move |_, event, relay| {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("seen {} {relay}", event.id));
                 })),
                 on_eose: Some(Arc::new(move |_, relay| {
                     eose.lock().unwrap().push(format!("eose {relay}"));
@@ -964,7 +968,12 @@ mod tests {
                     url.clone(),
                     transport.clone(),
                     fava_event_model::EventInput {
-                        record: Arc::new(|_| {}),
+                        // A worker that accepts every event.
+                        record: Arc::new(|record, then| {
+                            if let Some(then) = then {
+                                then(Some(record.event));
+                            }
+                        }),
                         settled: Arc::new(|task| task()),
                     },
                 )
@@ -1034,7 +1043,7 @@ mod tests {
                     url.clone(),
                     transport.clone(),
                     fava_event_model::EventInput {
-                        record: Arc::new(|_| {}),
+                        record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
                     },
                 )
@@ -1084,7 +1093,7 @@ mod tests {
             url("r1"),
             Arc::new(Answered(connect)),
             fava_event_model::EventInput {
-                record: Arc::new(|_| {}),
+                record: Arc::new(|_, _| {}),
                 // Inline: a late joiner's `on_eose` runs inside `Relay::request`.
                 settled: Arc::new(|task| task()),
             },
@@ -1139,7 +1148,7 @@ mod tests {
                     url.clone(),
                     transport.clone(),
                     fava_event_model::EventInput {
-                        record: Arc::new(|_| {}),
+                        record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
                     },
                 )
@@ -1281,7 +1290,7 @@ mod tests {
                     url.clone(),
                     Arc::new(Silent),
                     fava_event_model::EventInput {
-                        record: Arc::new(|_| {}),
+                        record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
                     },
                 )
@@ -1334,7 +1343,7 @@ mod tests {
                     url.clone(),
                     transport.clone(),
                     fava_event_model::EventInput {
-                        record: Arc::new(|_| {}),
+                        record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
                     },
                 )

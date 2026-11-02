@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{EventInput, EventWithRelays};
+use fava_event_model::{EventContinuation, EventInput, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
@@ -78,9 +78,10 @@ pub struct ReqProgress {
 }
 
 /// How a [`Req`] shares the wire and what it hears of the relay's conversation on its
-/// subscription, one callback per kind of frame. Every callback runs through `EventInput::settled`, so they arrive in one order with the
-/// event worker's own work: `on_event_seen` after the event it names was handled, `on_eose` and
-/// `on_closed` after every event the relay sent before the frame was handled and, for `on_eose`,
+/// subscription, one callback per kind of frame. Every callback runs on the event worker, so they arrive in one order with its
+/// own work: `on_event_seen` as the continuation of the event it hears (`EventInput::record`),
+/// after the worker handled that event, `on_eose` and `on_closed` through `EventInput::settled`,
+/// after every event the relay sent before the frame was handled and, for `on_eose`,
 /// after [`Req::progress`] reads `eose`. No callback runs under a lock of this crate.
 ///
 /// The hooks belong to the demand: they follow it through [`Req::set_filters`] and end with the
@@ -92,9 +93,10 @@ pub struct ReqOptions {
     /// gives it a `REQ` of its own: it joins no subscription and no other `Req` joins its.
     /// Holds through [`Req::set_filters`].
     pub groupable: bool,
-    /// An `EVENT` frame arrived on this subscription: the event's id, whether or not the event
-    /// is valid, new, or already known. Repeats when the relay repeats an event.
-    pub on_event_seen: Option<Arc<dyn Fn(EventId) + Send + Sync>>,
+    /// An `EVENT` frame arrived on this subscription and `fava-events` handled its event: the
+    /// verified event, new or already held (the held copy), repeats included. Never runs for an
+    /// event that is invalid, deleted or expired.
+    pub on_event_seen: Option<EventSeenHook>,
     /// The relay's `EOSE` arrived on the current connection, or this `Req` joined a subscription
     /// that already had it. Can run again after a reconnect.
     pub on_eose: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -102,6 +104,9 @@ pub struct ReqOptions {
     /// Can run again after a reconnect, which rewrites the `REQ`.
     pub on_closed: Option<ClosedHook>,
 }
+
+/// Hears a verified event that arrived on a subscription.
+pub type EventSeenHook = Arc<dyn Fn(&Arc<Event>) + Send + Sync>;
 
 /// Hears the `CLOSED` message of a subscription.
 pub type ClosedHook = Arc<dyn Fn(&str) + Send + Sync>;
@@ -265,7 +270,7 @@ impl SendHandle {
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
     ///     fava_event_model::EventInput {
-    ///         record: Arc::new(|_| {}),
+    ///         record: Arc::new(|_, _| {}),
     ///         settled: Arc::new(|task| task()),
     ///     },
     /// );
@@ -521,7 +526,7 @@ impl Relay {
     /// // A real sink: forward every accepted record instead of discarding it,
     /// // the way `fava`'s own assembly does.
     /// let (sunk, mut arrived) = mpsc::unbounded_channel::<fava_event_model::EventWithRelays>();
-    /// let records: fava_event_model::EventCallback = Arc::new(move |record| {
+    /// let records: fava_event_model::EventRecorder = Arc::new(move |record, _| {
     ///     let _ = sunk.send(record);
     /// });
     /// let relay = Relay::new(
@@ -690,7 +695,7 @@ impl Relay {
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
     ///     fava_event_model::EventInput {
-    ///         record: Arc::new(|_| {}),
+    ///         record: Arc::new(|_, _| {}),
     ///         settled: Arc::new(|task| task()),
     ///     },
     /// );
@@ -795,7 +800,7 @@ impl Relay {
     /// let relay = Relay::new(
     /// url.clone(),
     /// Arc::new(Offline),
-    /// fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) },
+    /// fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
     /// );
     /// assert_eq!(relay.url(), &url);
     /// # }
@@ -888,7 +893,7 @@ impl Relay {
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(FixtureTransport { document_addr: address }),
     ///     fava_event_model::EventInput {
-    ///         record: Arc::new(|_| {}),
+    ///         record: Arc::new(|_, _| {}),
     ///         settled: Arc::new(|task| task()),
     ///     },
     /// );
@@ -1428,17 +1433,21 @@ fn receive_progress(
     (inner.input.settled)(Box::new(apply));
 }
 
-/// Tells the hooks of the demands on `subscription_id` that an event frame arrived, after the
-/// event itself has been handled. The frame counts when the request is on this connection at
-/// the time it is read, so a frame still queued when the connection ends is reported.
-fn event_seen(inner: &Arc<Inner>, subscription_id: &str, id: EventId, connection: u64) {
-    let seen: Vec<Arc<dyn Fn(EventId) + Send + Sync>> = {
+/// The continuation that tells the hooks of the demands on `subscription_id` about an event
+/// frame, once `fava-events` handled the event: they hear the verified event, and nothing when
+/// the event was rejected, deleted or expired. The frame counts when the request is on this
+/// connection at the time it is read, so a frame still queued when the connection ends is
+/// reported. `None` when no demand listens.
+fn event_seen(
+    inner: &Arc<Inner>,
+    subscription_id: &str,
+    connection: u64,
+) -> Option<EventContinuation> {
+    let seen: Vec<EventSeenHook> = {
         let requests = inner.requests.lock().expect("relay requests lock poisoned");
-        let Some(request) = requests.get(subscription_id) else {
-            return;
-        };
+        let request = requests.get(subscription_id)?;
         if request.sent_on != connection {
-            return;
+            return None;
         }
         request
             .demands
@@ -1447,13 +1456,15 @@ fn event_seen(inner: &Arc<Inner>, subscription_id: &str, id: EventId, connection
             .collect()
     };
     if seen.is_empty() {
-        return;
+        return None;
     }
-    (inner.input.settled)(Box::new(move || {
-        for hook in seen {
-            hook(id);
+    Some(Box::new(move |event| {
+        if let Some(event) = event {
+            for hook in seen {
+                hook(&event);
+            }
         }
-    }));
+    }))
 }
 
 fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool {
@@ -1462,9 +1473,8 @@ fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool 
             subscription_id,
             event,
         } => {
-            let id = event.id;
-            emit(inner, event);
-            event_seen(inner, &subscription_id, id, connection);
+            let seen = event_seen(inner, &subscription_id, connection);
+            emit(inner, event, seen);
         }
         RelayMessage::Eose { subscription_id } => receive_progress(
             inner,
@@ -1511,7 +1521,7 @@ fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool 
                     let _ = waiter.sender.send(answer.clone());
                 }
                 if accepted {
-                    emit(inner, pending.event);
+                    emit(inner, pending.event, None);
                 }
             }
         }
@@ -1520,18 +1530,21 @@ fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool 
     has_session_work(inner, connection)
 }
 
-fn emit(inner: &Inner, event: Event) {
-    (inner.input.record)(EventWithRelays {
-        event: Arc::new(event),
-        relays: [inner.relay.clone()].into(),
-    });
+fn emit(inner: &Inner, event: Event, then: Option<EventContinuation>) {
+    (inner.input.record)(
+        EventWithRelays {
+            event: Arc::new(event),
+            relays: [inner.relay.clone()].into(),
+        },
+        then,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{BoxFuture, TransportSession, TransportWriter};
-    use fava_event_model::EventCallback;
+    use fava_event_model::EventRecorder;
     use fava_primitives::Kind;
     use fava_test_support::TestAccount;
     use tokio::sync::mpsc;
@@ -1548,7 +1561,7 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
-    fn immediate(record: EventCallback) -> EventInput {
+    fn immediate(record: EventRecorder) -> EventInput {
         EventInput {
             record,
             settled: Arc::new(|task| task()),
@@ -1556,13 +1569,13 @@ mod tests {
     }
 
     fn record_sink(records: mpsc::UnboundedSender<EventWithRelays>) -> EventInput {
-        immediate(Arc::new(move |record| {
+        immediate(Arc::new(move |record, _| {
             let _ = records.send(record);
         }))
     }
 
     fn discarded_records() -> EventInput {
-        immediate(Arc::new(|_| {}))
+        immediate(Arc::new(|_, _| {}))
     }
 
     impl TransportWriter for TestWriter {
@@ -2157,17 +2170,27 @@ mod tests {
     type Log = Arc<Mutex<Vec<&'static str>>>;
 
     /// An event input standing in for a slow event worker: each event is logged as it arrives, and
-    /// each settle request is logged and its task held until the test runs it.
+    /// each settle request is logged and its task held until the test runs it. An event that
+    /// comes with a continuation holds it too, until the test runs it; the worker accepts the
+    /// event unless its content is `"rejected"`.
     fn held_input() -> (Held, Log, EventInput) {
         let held: Held = Arc::default();
         let log: Log = Arc::default();
         let (events, settles) = (Arc::clone(&log), Arc::clone(&log));
-        let queue = Arc::clone(&held);
+        let (continued, queue) = (Arc::clone(&held), Arc::clone(&held));
         (
             held,
             log,
             EventInput {
-                record: Arc::new(move |_| events.lock().unwrap().push("event")),
+                record: Arc::new(move |record, then| {
+                    events.lock().unwrap().push("event");
+                    if let Some(then) = then {
+                        let rejected = record.event.content == "rejected";
+                        continued.lock().unwrap().push(Box::new(move || {
+                            then((!rejected).then_some(record.event));
+                        }));
+                    }
+                }),
                 settled: Arc::new(move |task| {
                     settles.lock().unwrap().push("settle");
                     queue.lock().unwrap().push(task);
@@ -2273,8 +2296,8 @@ mod tests {
             heard,
             ReqOptions {
                 groupable: true,
-                on_event_seen: Some(Arc::new(move |id| {
-                    seen.lock().unwrap().push(format!("seen {id}"));
+                on_event_seen: Some(Arc::new(move |event| {
+                    seen.lock().unwrap().push(format!("seen {}", event.id));
                 })),
                 on_eose: Some(Arc::new(move || eose.lock().unwrap().push("eose".into()))),
                 on_closed: Some(Arc::new(move |message| {
@@ -2289,7 +2312,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_event_frame_on_the_subscription_is_heard_after_its_event_settles() {
+    async fn every_valid_event_frame_on_the_subscription_is_heard_after_the_worker_handled_it() {
         let (heard, hooks) = listening();
         let session = held_session_with(hooks).await;
         let id = session.subscription_id.clone();
@@ -2325,11 +2348,51 @@ mod tests {
         );
         assert_eq!(
             *session.log.lock().unwrap(),
-            [
-                "event", "event", "settle", "event", "settle", "event", "settle"
-            ],
-            "each event reaches the sink before its own task is queued"
+            ["event", "event", "event", "event"],
+            "one send per frame (the other subscription's included): no settle task"
         );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_event_frame_is_not_heard() {
+        let (heard, hooks) = listening();
+        let session = held_session_with(hooks).await;
+        let account = TestAccount::new("relay-tests");
+        let (rejected, kept) = (
+            account.note("rejected", 1).await,
+            account.note("kept", 2).await,
+        );
+        for event in [rejected, kept.clone()] {
+            send_message(
+                &session,
+                RelayMessage::Event {
+                    subscription_id: session.subscription_id.clone(),
+                    event,
+                },
+            )
+            .await;
+        }
+        for _ in 0..2 {
+            run_next(&session.held).await;
+        }
+        assert_eq!(*heard.lock().unwrap(), [format!("seen {}", kept.id)]);
+    }
+
+    #[tokio::test]
+    async fn a_frame_with_no_listener_passes_no_continuation() {
+        let session = held_session().await;
+        send_message(
+            &session,
+            RelayMessage::Event {
+                subscription_id: session.subscription_id.clone(),
+                event: event("nobody listens").await,
+            },
+        )
+        .await;
+        while session.log.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(session.held.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2527,8 +2590,8 @@ mod tests {
     }
 
     /// Release-only diagnostic: the reader's cost per `EVENT` frame, with and without an
-    /// `on_event_seen` hook. The sink and `settled` run inline, so the difference is the lookup of
-    /// the demands' hooks, the boxed task and the hook call itself.
+    /// `on_event_seen` hook. The sink runs inline and calls the continuation, so the difference
+    /// is the lookup of the demands' hooks, the boxed continuation and the hook call itself.
     /// `tools/cargow test -p fava-relay --release event_seen_cost -- --ignored --nocapture`
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "release-only diagnostic; run alone"]
@@ -2544,8 +2607,11 @@ mod tests {
                     RelayUrl::parse("wss://relay.example").unwrap(),
                     Arc::new(TestTransport { connects }),
                     EventInput {
-                        record: Arc::new(move |_| {
+                        record: Arc::new(move |record, then| {
                             sink.fetch_add(1, Ordering::Relaxed);
+                            if let Some(then) = then {
+                                then(Some(record.event));
+                            }
                         }),
                         settled: Arc::new(|task| task()),
                     },
@@ -2556,7 +2622,7 @@ mod tests {
                     vec![Filter::new().kind(Kind::TEXT_NOTE)],
                     ReqOptions {
                         on_event_seen: hooked.then(|| {
-                            Arc::new(move |_| {
+                            Arc::new(move |_: &Arc<Event>| {
                                 counted.fetch_add(1, Ordering::Relaxed);
                             }) as _
                         }),

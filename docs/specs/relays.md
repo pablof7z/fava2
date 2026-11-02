@@ -1200,19 +1200,20 @@ blocks (A49).
 
 - A44. **A REQ hears its own conversation (2026-11-02, the user's "on_event_seen" and "on_closed -> yes";
   implemented).** `Relay::request(filters, options)` takes `ReqOptions`:
-  `groupable` (default `true`, A47) and three optional callbacks, `on_event_seen(EventId)`,
+  `groupable` (default `true`, A47) and three optional callbacks, `on_event_seen(&Arc<Event>)`,
   `on_eose()` and `on_closed(&str)`. `ReqProgress` is `{ state, eose }`; the oldest-`created_at`
   field and the code behind it (`note_oldest`, `end_history`, `Request.oldest`, `history_ended`)
   are gone. `fava-relay` records no answers: it hands each frame to the demands that hold the
   subscription and keeps nothing of what they heard. `on_event_seen` runs for every `EVENT` frame
-  on the subscription, repeats included, valid or not (the relay verifies nothing, A12), after
-  `fava-events` handled the event. The callbacks belong to the demand: they follow it through
+  on the subscription whose event `fava-events` verified and kept or already held, repeats
+  included, with that event; it never runs for an invalid, deleted or expired one (A50, which
+  replaces "valid or not" and the event id). The callbacks belong to the demand: they follow it through
   `Req::set_filters` and end with the `Req`.
 - A45. **Callback order and where each check happens (2026-11-02 agent decision; implemented).**
-  All three callbacks run through `EventInput::settled`, on the `fava-events` worker, so they
-  arrive in one order with the event work: `on_event_seen` after its event (`record` is called
-  first, then the task is queued), `on_eose` and `on_closed` after every event sent before the
-  frame, and `on_eose` after the progress reads `eose`. `fava-events` learns nothing about
+  All three callbacks run on the `fava-events` worker, so they arrive in one order with the
+  event work: `on_event_seen` as the continuation `EventInput::record` carries with its event
+  (A50), `on_eose` and `on_closed` through `EventInput::settled` after every event sent before
+  the frame, and `on_eose` after the progress reads `eose`. `fava-events` learns nothing about
   requests. No callback runs under a lock of `fava-relay`: the progress is set and the `requests`
   lock released before the callback runs, so a callback can close its request, open another and
   read the progress it was told about. A frame's request must be on the connection it was read
@@ -1238,6 +1239,26 @@ blocks (A49).
   removed, so one `REQ` per distinct filter set is written after a reconnect.
 - A49. **A callback that blocks (the user, 2026-11-02, quoted above).** `fava-relay` adds no
   timeout, no queue and no thread for callbacks; fixing the callback is the dev's job.
+- A50. **`on_event_seen` hands the verified event (2026-11-02, the user's "we moved all callbacks
+  to the worker, right? should on_event_seen still be: 1. called from fava-relay instad of
+  fava-events? 2. be provided solely as the event id instead of the full event? I mean, if
+  on_event_seen won't be called until fava-events has processed the event anyway (i.e. we've
+  verified it) we can call the on_event_seen afterwards"; agrees with his 2026-07-12 "a forged
+  event never reaches anything"; implemented).** Decisions, each an agent decision:
+  1. The hook stays in `fava-relay`, which knows requests; `fava-events` learns nothing about
+     them. `EventInput::record` takes an optional continuation ([fava-events](events.md) A57).
+  2. The reader collects the `on_event_seen` hooks of the demands on the frame's request (the
+     connection check of A45 stays there) and passes one continuation; a frame no demand listens
+     to passes none. This replaces the per-frame `settled` task, so a frame with hooks costs one
+     channel send to the worker, not two. Publish-`OK` re-emits pass none.
+  3. `on_event_seen(&Arc<Event>)` runs only on `Some`: the event is valid and kept or already
+     held (a repeat gets the held `Arc`; superseded and ephemeral events count). A frame whose
+     event is invalid, deleted or expired fires nothing. The hook gets no way to tell those three
+     apart. Order is unchanged: `on_change` first, then `on_event_seen`; `on_eose` and
+     `on_closed` stay behind every event sent before them.
+  4. `on_event_seen` was "every frame, valid or not" (A44, [Subscriptions](subscriptions.md) A45):
+     an app that counted frames now counts verified events. The REPL's `events_seen` is the count
+     of those.
 
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the

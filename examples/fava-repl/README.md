@@ -166,8 +166,8 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
-relays not asked because a recent check covers them, `events_seen`: EVENT frames seen, repeats
-included), and fava's `requests()`. A `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds
+relays not asked because a recent check covers them, `events_seen`: verified events seen, repeats
+included, forged or deleted ones not), and fava's `requests()`. A `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds
 `$sub`, and `drop($sub)` closes it once no `Live` taken from it is still bound. `$sub.close()`
 releases the relay REQs at once while such a `Live` is bound (events still reach `$sub` by other
 means), and `$sub.stop()` also stops delivery. A `Live` taken from it (`$sub.requests()`) keeps it

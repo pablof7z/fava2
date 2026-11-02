@@ -8,19 +8,21 @@ clones of that handle.
 
 ## Create a registry
 
-Supply an `Arc<dyn fava_relay::Transport>` and an `EventCallback`. Each relay sends the events it
-accepted or showed, with that relay, to that callback.
+Supply an `Arc<dyn fava_relay::Transport>` and an `EventInput`. Each relay sends the events it
+accepted or showed, with that relay, to its `record` callback.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::{EventCallback, EventInput};
+# use fava_event_model::{EventInput, EventRecorder};
 # use fava_relay_pools::FavaRelayPools;
 # fn example(transport: Arc<dyn fava_relay::Transport>) {
-let on_record: EventCallback = Arc::new(|record| {
+let on_record: EventRecorder = Arc::new(|record, _then| {
     println!("accepted event: {}", record.event.id);
 });
-// `FavaEvents::input()` supplies both callbacks; `settled` runs a task after every event given to
-// `record` so far has been delivered or rejected, and a relay applies its `EOSE` through it.
+// `FavaEvents::input()` supplies both callbacks; `record` also takes the continuation that runs
+// once the event was handled (a relay passes one when a request listens with `on_event_seen`),
+// `settled` runs a task after every event given to `record` so far has been delivered or
+// rejected, and a relay applies its `EOSE` through it.
 let input = EventInput { record: on_record, settled: Arc::new(|task| task()) };
 let pools = FavaRelayPools::new(transport, input);
 # }

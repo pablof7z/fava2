@@ -2130,7 +2130,7 @@ A11.
   callbacks hear, per relay, in a `Conversation`; `Subscription` values
   print and expose it as `heard`: `eose` (relays that sent `EOSE`; a reconnect does not clear
   it), `closed` (relay to its `CLOSED` message), `skipped` (relays a recent check covers)
-  and `events_seen` (frames seen, repeats included, valid or not). Under A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
+  and `events_seen` (verified events seen, repeats included; a forged, deleted or expired event is not counted, [relays](relays.md) A50). Under A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
   request (a scope with no relay work, or routers that chose no relay) `heard` stays empty.
   `subscribe(filters)` is the REPL's `SubscribeBuilder` (A91); Rust closures do not exist in the
   REPL, so `.start()` passes the collector's callbacks. Per-relay displays (`$sub.requests()`, `event-samples`' per-relay outcome)

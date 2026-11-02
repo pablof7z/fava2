@@ -191,7 +191,7 @@ async fn main() {
         format!("ws://{address}").parse().unwrap(),
         Arc::new(WebSocketTransport::new()),
         fava_event_model::EventInput {
-            record: Arc::new(|_| {}),
+            record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
         },
     );

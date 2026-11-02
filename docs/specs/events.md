@@ -1490,7 +1490,17 @@ signed copy stands in only for an arrival with an equal signature; any other cop
   (`fava_event_model`): `record` is the event callback and `settled` runs a task on the worker, in
   order, after every arrival queued before it has been delivered through `on_change` or rejected,
   so both share one worker. Producers use it to order their own
-  facts after the events they sent ([relays](relays.md) A43).
+  facts after the events they sent ([relays](relays.md) A43). A57 gives `record` a continuation.
+- A57. **A continuation after handling (2026-11-02, the user's "if on_event_seen won't be called
+  until fava-events has processed the event anyway (i.e. we've verified it) we can call the
+  on_event_seen afterwards"; implemented).** `EventInput::record` is an `EventRecorder`:
+  `Fn(EventWithRelays, Option<EventContinuation>)`. The worker calls the continuation after it
+  handled the arrival, after `on_change`, with `Some(Arc<Event>)` when the event is valid and kept
+  or already held (repeats get the held copy; superseded and ephemeral events included) and `None`
+  when it was rejected, deleted or expired. `accept` returns that outcome from every path.
+  `FavaEvents::accept` and `event_callback()` (an `EventCallback`, which `fava` hands to
+  `FavaPublications::on_event`) pass no continuation. `fava-events` knows nothing about requests;
+  [relays](relays.md) A50 is the user.
 - A55. **`accept` stays one arrival at a time: no batching, no read-ahead of cache lookups
   (2026-11, agent decision answering the user's question in Requested, "Batching the worker's
   work").** Measured after the read-path change of

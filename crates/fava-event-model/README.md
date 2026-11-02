@@ -19,7 +19,10 @@ relays do not create another event.
 
 ## Resolved changes
 
-`EventCallback` receives an `EventWithRelays`. `EventStopCallback` receives the ID of an event
+`EventCallback` receives an `EventWithRelays`. `EventInput::record` (an `EventRecorder`) receives
+one too, with an optional `EventContinuation` that `fava-events` runs on its worker after handling
+the arrival: `Some(Arc<Event>)` when the event is valid and kept or already held, `None` when it
+was rejected, deleted or expired. `EventStopCallback` receives the ID of an event
 whose publication was stopped. `EventChangeCallback` receives
 `EventChange { event, superseded, replaces, deletes }`, fully resolved by its producer.
 `replaces` lists the older versions `event` supersedes; `superseded` marks `event` itself as an

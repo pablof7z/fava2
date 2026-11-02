@@ -1039,7 +1039,7 @@ mod tests {
 
     fn relay_input(record: EventCallback) -> fava_event_model::EventInput {
         fava_event_model::EventInput {
-            record,
+            record: Arc::new(move |arrival, _| record(arrival)),
             settled: Arc::new(|task| task()),
         }
     }

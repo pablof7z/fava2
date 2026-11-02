@@ -147,14 +147,17 @@ boilerplate (the feed adds behavior: merging, order, paging).
   read path and keeps, besides who selects which event, only what A4 needs.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
   `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
-  sent on it before its `on_eose` (the user: "only the last event before eose"), found from
-  `on_event_seen` ([Subscriptions](subscriptions.md) A45) and looked up in the feed's own
-  `State::entries`, where the event arrived through `on_change` first, in the one callback order;
-  the cache is not read. When that id is not held (rejected, deleted) the feed walks back to the
-  previous id seen on that answer. The ids of an open request are kept only until its `on_eose`;
-  a restart of the answer (the request's filters changed, A9) drops them. The cursor of a relay is
-  the lesser of its head's and its pages' cursors; each page contributes the last readable event
-  of its own answer.
+  sent on it before its `on_eose` (the user: "only the last event before eose"), taken from
+  `on_event_seen` ([Subscriptions](subscriptions.md) A45), which hands the feed the verified
+  event itself (2026-11-02, the user: "if on_event_seen won't be called until fava-events has
+  processed the event anyway (i.e. we've verified it) we can call the on_event_seen afterwards";
+  [Relays](relays.md) A50). The feed reads no list and walks nothing back: an event that was
+  rejected, deleted or expired never reaches the hook. It ignores a seen event that the request's
+  filter does not select, a valid event the relay sent that proves nothing about how far the
+  answer got. The feed keeps one value per open request, the `created_at` of the latest event it
+  took, until its `on_eose`; a restart of the answer (the request's filters changed, A9) drops
+  it. The cursor of a relay is the lesser of its head's and its pages' cursors; each page
+  contributes the last event of its own answer.
 
   The cache is not the source of the cursor: it also holds what the relay showed other
   subscriptions and earlier sessions, and a cursor taken from it can sit below events nobody asked

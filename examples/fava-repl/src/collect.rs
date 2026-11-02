@@ -19,7 +19,7 @@ pub struct Heard {
     pub closed: BTreeMap<RelayUrl, String>,
     /// Relays not asked because a recent check covers what was wanted from them.
     pub skipped: BTreeSet<RelayUrl>,
-    /// `EVENT` frames seen on the subscription's requests, repeats included.
+    /// Verified events seen on the subscription's requests, repeats included.
     pub events_seen: u64,
 }
 

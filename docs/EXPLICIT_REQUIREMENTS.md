@@ -1899,7 +1899,7 @@ covers it:
 > .start() determines that whatever was provided via all the chained-methods should start taking effect; nothing happens until .start() is called!
 
 What holds now: `subscribe` is a builder whose chained methods take effect at `start()`; the
-callbacks are `on_event_seen` (the event id and the relay), `on_eose`, `on_closed` and
+callbacks are `on_event_seen` (the verified event and the relay, see below), `on_eose`, `on_closed` and
 `on_skipped`; the staleness option is a method of the builder. Late joiners get no special
 treatment (see fava-relay and fava-relay-pools). For `fava-feed`:
 
@@ -1907,6 +1907,14 @@ treatment (see fava-relay and fava-relay-pools). For `fava-feed`:
 
 So a subscription can ask not to be grouped with others (`groupable(false)`; grouping stays the
 default).
+
+On what `on_event_seen` hears (2026-11-02), agreeing with "a forged event never reaches anything"
+(2026-07-12, above):
+
+> we moved all callbacks to the worker, right? should on_event_seen still be: 1. called from fava-relay instad of fava-events? 2. be provided solely as the event id instead of the full event? I mean, if on_event_seen won't be called until fava-events has processed the event anyway (i.e. we've verified it) we can call the on_event_seen afterwards
+
+So `on_event_seen` runs after `fava-events` handled the event and hands the app the verified event
+(recorded as [relays](specs/relays.md) A50).
 
 The user on gaps in this work (2026-11-02):
 

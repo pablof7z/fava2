@@ -85,11 +85,13 @@ have been delivered or rejected (`Relay::new` takes `EventInput { record, settle
 `FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events.
 `relay.request(filters, options)` takes `ReqOptions`: three optional callbacks, one per kind of frame,
-and `groupable`. `on_event_seen(id)` runs for every `EVENT` frame on the subscription, repeats
-included, whether or not the event is valid; `on_eose()` for its `EOSE`; `on_closed(message)` for its
+and `groupable`. `on_event_seen(event)` runs for every `EVENT` frame on the subscription whose event
+`fava-events` verified and kept or already held, repeats included (the held `Arc<Event>`), and never
+for an invalid, deleted or expired event; `on_eose()` for its `EOSE`; `on_closed(message)` for its
 `CLOSED`. `on_eose` and `on_closed` can run again after a reconnect, which rewrites the `REQ`.
-Every callback runs through `EventInput::settled`: `on_event_seen` after the event it names was
-delivered or rejected, `on_eose` and `on_closed` after the events the relay sent before them, and
+Every callback runs on the event worker: `on_event_seen` as the continuation that `EventInput::record`
+carries with the event (a frame no request listens to passes none), `on_eose` and `on_closed`
+through `EventInput::settled`, after the events the relay sent before them, and
 `on_eose` after `progress()` reads `eose`. No callback runs under a lock of this crate. A frame is
 reported when its subscription is on the connection it was read from, even if the connection ends
 before the callback runs; an `EOSE` or `CLOSED` whose subscription is no longer on that connection
@@ -114,7 +116,7 @@ not awaited here. Both it and `nip11()` close only when the relay's whole shared
 
 ## Accepted events
 
-`Relay::new` takes a `fava_event_model::EventInput`, whose `record` is a `fava_event_model::EventCallback` (`Arc<dyn Fn(EventWithRelays) + std::marker::Send + Sync>`), as its sink for
+`Relay::new` takes a `fava_event_model::EventInput`, whose `record` is a `fava_event_model::EventRecorder` (`Arc<dyn Fn(EventWithRelays, Option<EventContinuation>) + std::marker::Send + Sync>`), as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
@@ -210,15 +212,16 @@ struct SendProgress { attempts: u32 }
 struct ReqProgress { state: ReqState, eose: bool }
 struct ReqOptions {                       // Default: groupable true, no callbacks
     groupable: bool,
-    on_event_seen: Option<Arc<dyn Fn(EventId) + Send + Sync>>,
+    on_event_seen: Option<Arc<dyn Fn(&Arc<Event>) + Send + Sync>>,
     on_eose: Option<Arc<dyn Fn() + Send + Sync>>,
     on_closed: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 struct RelaySubscription { id: String, filters: Vec<Filter>, holders: usize, progress: ReqProgress }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<fava_primitives::PublicKey> }
-type EventCallback = Arc<dyn Fn(fava_event_model::EventWithRelays) + std::marker::Send + Sync>
-struct EventInput { record: EventCallback, settled: Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync> }
+type EventContinuation = Box<dyn FnOnce(Option<Arc<Event>>) + Send>
+type EventRecorder = Arc<dyn Fn(fava_event_model::EventWithRelays, Option<EventContinuation>) + std::marker::Send + Sync>
+struct EventInput { record: EventRecorder, settled: Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync> }
 
 trait Transport: std::marker::Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
@@ -315,7 +318,7 @@ async fn main() {
 
     // Forward each accepted or returned event to the consumer's channel.
     let (sunk, mut arrived) = mpsc::unbounded_channel::<EventWithRelays>();
-    let records: fava_event_model::EventCallback = Arc::new(move |record| {
+    let records: fava_event_model::EventRecorder = Arc::new(move |record, _| {
         let _ = sunk.send(record);
     });
     let relay = Relay::new(
@@ -410,7 +413,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_event_model::EventCallback = Arc::new(|_record: fava_event_model::EventWithRelays| {});
+    let records: fava_event_model::EventRecorder = Arc::new(|_record: fava_event_model::EventWithRelays, _then| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
@@ -558,7 +561,7 @@ async fn main() {
     let event = TestAccount::new("alice").note("progress across a reconnect", 1).await;
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_event_model::EventCallback = Arc::new(|_record: fava_event_model::EventWithRelays| {});
+    let records: fava_event_model::EventRecorder = Arc::new(|_record: fava_event_model::EventWithRelays, _then| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
@@ -688,7 +691,7 @@ async fn main() {
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         Arc::new(FixtureTransport { document_addr: address }),
-        fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) },
+        fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
     );
 
     let mut document = relay.nip11();

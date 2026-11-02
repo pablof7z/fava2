@@ -75,9 +75,10 @@ reasons do not move it, nor does an old note a relay rebroadcasts after its firs
 Events join the list as they arrive.
 
 Every filter is its own request, and the feed's requests are never shared with another
-subscription's: what a relay sent on a request is the answer to that one filter. The feed finds the
-last event in its own list; when the last one was rejected or deleted it takes the one before. A
-relay whose request asks several filters at once (routing can add a narrowed filter to a relay)
+subscription's: what a relay sent on a request is the answer to that one filter. The feed takes
+the `created_at` of the last verified event the relay sent on the request before its `EOSE`
+(`on_event_seen` only hears events `fava-events` kept, and the feed ignores one the request's
+filter does not select). A relay whose request asks several filters at once (routing can add a narrowed filter to a relay)
 is not paged: the last frame says nothing about the others.
 
 - Pages add up: every call extends what the previous calls loaded.

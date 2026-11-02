@@ -2,8 +2,8 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventInput, EventRank,
-    EventStopCallback, EventWithRelays, deletion_targets, expired,
+    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventContinuation, EventInput,
+    EventRank, EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
@@ -71,7 +71,7 @@ impl Interner {
 }
 
 enum Input {
-    Record(EventWithRelays),
+    Record(EventWithRelays, Option<EventContinuation>),
     Settled(Box<dyn FnOnce() + Send>),
     Stopped(EventId),
     Expirations(Vec<(EventId, Timestamp)>),
@@ -117,22 +117,25 @@ impl FavaEvents {
 
     /// Queues an arrival without waiting for cache work or the output callback.
     pub fn accept(&self, record: EventWithRelays) {
-        self.inner.send(Input::Record(record));
+        self.inner.send(Input::Record(record, None));
     }
 
     /// Supplies the same event input to every producer. The callback retains processing
     /// state independently of this handle.
     pub fn event_callback(&self) -> EventCallback {
         let inner = Arc::clone(&self.inner);
-        Arc::new(move |record| inner.send(Input::Record(record)))
+        Arc::new(move |record| inner.send(Input::Record(record, None)))
     }
 
-    /// Supplies a producer whose facts must follow its events: `settled` runs its task on the worker
+    /// Supplies a producer whose facts must follow its events: `record` takes an optional
+    /// continuation that the worker runs after handling the arrival, with the verified event or
+    /// `None` when it was rejected, deleted or expired; `settled` runs its task on the worker
     /// after every arrival queued before the call has been delivered or rejected.
     pub fn input(&self) -> EventInput {
+        let record_inner = Arc::clone(&self.inner);
         let inner = Arc::clone(&self.inner);
         EventInput {
-            record: self.event_callback(),
+            record: Arc::new(move |record, then| record_inner.send(Input::Record(record, then))),
             settled: Arc::new(move |task| inner.send(Input::Settled(task))),
         }
     }
@@ -190,7 +193,12 @@ impl Worker {
                     .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
             };
             match input {
-                Ok(Input::Record(record)) => self.accept(record),
+                Ok(Input::Record(record, then)) => {
+                    let handled = self.accept(record);
+                    if let Some(then) = then {
+                        then(handled);
+                    }
+                }
                 Ok(Input::Settled(task)) => task(),
                 Ok(Input::Stopped(id)) => self.stop(id),
                 Ok(Input::Expirations(expirations)) => self.schedule(expirations),
@@ -200,7 +208,9 @@ impl Worker {
         }
     }
 
-    fn accept(&mut self, record: EventWithRelays) {
+    /// Handles one arrival. Returns the event when it is valid and kept or already held, `None`
+    /// when it was rejected, deleted or expired.
+    fn accept(&mut self, record: EventWithRelays) -> Option<Arc<Event>> {
         let held = || {
             let id = record.event.id;
             self.interner
@@ -215,7 +225,7 @@ impl Worker {
                 })
         };
         let Ok(record) = verify::verify_event(record.clone(), held) else {
-            return;
+            return None;
         };
         let record = self.interner.record(record);
         let change = {
@@ -235,7 +245,7 @@ impl Worker {
                     .is_some_and(|cutoff| event.created_at <= cutoff)
                 || expired(event, Timestamp::now())
             {
-                return;
+                return None;
             }
             let mut superseded = false;
             let mut replaces = Vec::new();
@@ -284,8 +294,10 @@ impl Worker {
                 deletes: deletes.into_iter().collect(),
             }
         };
+        let event = Arc::clone(&record.event);
         self.cache.write(&change);
         self.emit(change);
+        Some(event)
     }
 
     /// Undoes an unpublished event. An event any relay has accepted or shown stays: it is a
@@ -579,14 +591,14 @@ mod tests {
         let first = record(&TestAccount::new("first"), 1, vec![]).await;
         // The store applies the change; this test asserts the emitted changes only.
         let second = record(&TestAccount::new("second"), 2, vec![]).await;
-        input.send(Input::Record(first.clone())).unwrap();
+        input.send(Input::Record(first.clone(), None)).unwrap();
         input
             .send(Input::Expirations(vec![(
                 first.id(),
                 Timestamp::from_secs(0),
             )]))
             .unwrap();
-        input.send(Input::Record(second.clone())).unwrap();
+        input.send(Input::Record(second.clone(), None)).unwrap();
         drop(input);
         let callback: EventChangeCallback = Arc::new(move |change| output.send(change).unwrap());
         Worker {
@@ -1209,6 +1221,49 @@ mod tests {
             .map(|c| c.event.unwrap().event.id)
             .collect();
         assert_eq!(delivered, vec![first.id(), second.id()]);
+    }
+
+    fn handled(events: &FavaEvents, arrival: EventWithRelays) -> Option<Arc<Event>> {
+        let (done, outcome) = mpsc::channel();
+        (events.input().record)(
+            arrival,
+            Some(Box::new(move |event| done.send(event).unwrap())),
+        );
+        outcome.recv().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_continuation_gets_the_verified_event_or_none() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let author = TestAccount::new("author");
+        let first = record(&author, 1, vec![]).await;
+        let mut forged = record(&author, 2, vec![]).await;
+        let mut tampered = (*forged.event).clone();
+        tampered.content = "tampered".into();
+        forged.event = Arc::new(tampered);
+        forged.relays = [RelayUrl::parse("wss://r.example").unwrap()].into();
+
+        // An invalid arrival is rejected: the continuation hears None and on_change hears nothing.
+        assert!(handled(&events, forged).is_none());
+        assert!(changes.try_recv().is_err());
+
+        // A valid arrival is handled after on_change ran.
+        let kept = handled(&events, first.clone()).unwrap();
+        assert_eq!(kept.id, first.id());
+        assert_eq!(changes.try_recv().unwrap().event.unwrap().event.id, kept.id);
+
+        // A repeat delivers the copy already held.
+        let repeat = EventWithRelays {
+            event: Arc::new((*first.event).clone()),
+            relays: [RelayUrl::parse("wss://r.example").unwrap()].into(),
+        };
+        let again = handled(&events, repeat).unwrap();
+        assert!(Arc::ptr_eq(&kept, &again));
+
+        // An arrival that a deletion already covers is dropped.
+        let deletion = deletion_at(&author, 5, vec![Tag::event(first.id())]).await;
+        assert!(handled(&events, wrap(deletion)).is_some());
+        assert!(handled(&events, first).is_none());
     }
 
     #[tokio::test]

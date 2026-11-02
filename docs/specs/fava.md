@@ -483,8 +483,8 @@ quoted). Answered by A25.
 
   ```rust
   let sub = scoped.subscribe(filter)
-      .on_event_seen(|id, relay| { })   // runs first
-      .on_event_seen(|id, relay| { })   // and this one
+      .on_event_seen(|event, relay| { })   // runs first
+      .on_event_seen(|event, relay| { })   // and this one
       .start();
   ```
 
@@ -530,7 +530,7 @@ quoted). Answered by A25.
   ```rust
   let sub = scoped.subscribe(filter)
       .on_change(|change| { })               // optional
-      .on_event_seen(|id, relay| { })        // every event frame on its requests, valid or not
+      .on_event_seen(|event: &Arc<Event>, relay| { }) // each verified, kept event on its requests (relays A50)
       .on_eose(|sub, relay| { })
       .on_closed(|sub, relay, message| { })
       .on_skipped(|sub, relay| { })          // not asked: a recent check covers it; may repeat

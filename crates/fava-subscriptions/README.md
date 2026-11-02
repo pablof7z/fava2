@@ -35,7 +35,7 @@ what EOSE means there).
 
 ```text
 pub struct Hooks {
-    on_event_seen: Option<Arc<dyn Fn(&RelayRequests, EventId, &RelayUrl)>>,
+    on_event_seen: Option<Arc<dyn Fn(&RelayRequests, &Arc<Event>, &RelayUrl)>>,
     on_eose:       Option<Arc<dyn Fn(&RelayRequests, &RelayUrl)>>,
     on_closed:     Option<Arc<dyn Fn(&RelayRequests, &RelayUrl, &str)>>,
     on_skipped:    Option<Arc<dyn Fn(&RelayRequests, &RelayUrl)>>,
@@ -45,8 +45,9 @@ pub struct Hooks {
 Each hook gets the subscription's handle and the relay's URL, which this crate adds to what
 `fava-relay` reports; it keeps no record of what it heard.
 
-- `on_event_seen`: an `EVENT` frame arrived on one of the subscription's requests, repeats
-  included, whether or not the event is valid, after the event was handled.
+- `on_event_seen`: an `EVENT` frame arrived on one of the subscription's requests and
+  `fava-events` handled its event; the hook gets the verified event (repeats included, the held
+  copy) and is not called for an invalid, deleted or expired event.
 - `on_eose`: a relay's `EOSE` on one of its requests, after the events sent before it were handled.
   A request that joins one that already had its `EOSE` hears it at once and only the frames after.
 - `on_closed`: a relay closed one of its requests, with its message.
@@ -209,7 +210,7 @@ impl Transport for Offline {
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let owner = FavaSubscriptions::new(
     FavaRouting::new(),
-    Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
+    Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
     Arc::new(|task| task()),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);

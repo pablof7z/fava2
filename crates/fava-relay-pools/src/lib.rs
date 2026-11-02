@@ -95,7 +95,7 @@ mod tests {
         FavaRelayPools::new(
             Arc::new(IdleTransport),
             EventInput {
-                record: Arc::new(|_| {}),
+                record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
             },
         )

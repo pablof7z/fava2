@@ -894,9 +894,9 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let collected = collect_events_with(&fava.default(), filter, |builder, selected| {
         let at_seen = Arc::clone(&selected);
         builder
-            .on_event_seen(move |id, _| {
+            .on_event_seen(move |event, _| {
                 // The event was handled before the frame is reported.
-                let _ = seen.send(at_seen.lock().unwrap().contains_key(&id));
+                let _ = seen.send(at_seen.lock().unwrap().contains_key(&event.id));
             })
             .on_eose(move |_, relay| {
                 // The events the relay sent before its EOSE have all been handled.
@@ -960,4 +960,99 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     }
     assert_eq!(frames, SENT, "every frame was reported before the EOSE");
     assert_eq!(collected.events.snapshot().len(), SENT);
+}
+
+#[tokio::test]
+async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
+    let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+    let fava = Fava::new(
+        MemoryStore::default(),
+        Arc::new(EventStore::new(MemoryCache::default())),
+        Arc::new(TestTransport { connects }),
+        [],
+    )
+    .unwrap();
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    fava.apply(Scope::new().with_exclusive_relays([relay]));
+    let author = TestAccount::new("author");
+    let sign = |builder: EventBuilder| {
+        let author = &author;
+        async move {
+            author
+                .sign(builder.finalize(author.public_key()).unwrap())
+                .await
+        }
+    };
+    let kept = sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("kept")).await;
+    let doomed = sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("doomed")).await;
+    let deletion = sign(
+        EventBuilder::new()
+            .kind(Kind::EVENT_DELETION)
+            .tags(vec![fava_primitives::Tag::event(doomed.id)]),
+    )
+    .await;
+    let mut forged = sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("forged")).await;
+    forged.content = "tampered".into();
+
+    let heard: Arc<Mutex<Vec<Arc<Event>>>> = Arc::default();
+    let (caught_up, mut eose) = mpsc::unbounded_channel();
+    let at_seen = Arc::clone(&heard);
+    let _subscription = fava
+        .default()
+        .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+        .on_event_seen(move |event, _| at_seen.lock().unwrap().push(Arc::clone(event)))
+        .on_eose(move |_, _| {
+            let _ = caught_up.send(());
+        })
+        .start();
+    let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (written, mut outbound) = mpsc::unbounded_channel();
+    let (incoming, received) = mpsc::channel(64);
+    assert!(
+        session
+            .send(TransportSession {
+                writer: Arc::new(TestWriter(written)),
+                incoming: received,
+            })
+            .is_ok()
+    );
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = outbound.recv().await.unwrap()
+    else {
+        panic!("expected REQ");
+    };
+    // In order: kept, a forgery, kept again, `doomed`, its deletion, then `doomed` once more.
+    for event in [&kept, &forged, &kept, &doomed, &deletion, &doomed] {
+        incoming
+            .send(Ok(RelayMessage::Event {
+                subscription_id: subscription_id.clone(),
+                event: event.clone(),
+            }))
+            .await
+            .unwrap();
+    }
+    incoming
+        .send(Ok(RelayMessage::Eose { subscription_id }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), eose.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let heard = heard.lock().unwrap();
+    let ids: Vec<EventId> = heard.iter().map(|event| event.id).collect();
+    assert_eq!(
+        ids,
+        [kept.id, kept.id, doomed.id, deletion.id],
+        "no forgery, and not `doomed` once its deletion is held"
+    );
+    assert!(
+        Arc::ptr_eq(&heard[0], &heard[1]),
+        "a repeat delivers the held copy"
+    );
 }

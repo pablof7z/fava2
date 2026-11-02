@@ -145,7 +145,7 @@ let subscription = scoped
             println!("removed: {id}");
         }
     })
-    .on_event_seen(|id, relay| println!("{id} seen on {relay}"))
+    .on_event_seen(|event, relay| println!("{} seen on {relay}", event.id))
     .on_eose(|sub, relay| println!("{relay} sent everything it had"))
     .on_closed(|sub, relay, message| println!("{relay} closed it: {message}"))
     .on_skipped(|sub, relay| println!("{relay} was not asked"))
@@ -155,7 +155,8 @@ let subscription = scoped
 
 Every chained call is optional. The callbacks are the conversation with the relays, one per kind of
 frame and per relay: `on_event_seen` hears every `EVENT` frame on the subscription's requests
-(repeats included, whether or not the event is valid); `on_eose` a relay's `EOSE`; `on_closed` a relay
+whose event was verified and kept or already held (the `&Arc<Event>`, repeats included; never an
+invalid, deleted or expired one); `on_eose` a relay's `EOSE`; `on_closed` a relay
 closing a request, with its message; `on_skipped` a relay that was wanted but not asked because a
 recent check covers it. They all run on the event worker in one order: each after the event it
 concerns was handled, and `on_eose` after that relay's answer reached `on_change`. `EOSE` and

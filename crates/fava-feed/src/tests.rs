@@ -59,6 +59,9 @@ struct FakeRelay {
     held: Mutex<Vec<(String, Vec<Filter>)>>,
     /// The most events the relay returns per filter, whatever the limit asked; 0 for no cap.
     cap: AtomicUsize,
+    /// Valid events the relay sends after its answer to every REQ, whether or not the REQ asks
+    /// for them.
+    strays: Mutex<Vec<Event>>,
 }
 
 impl FakeRelay {
@@ -86,6 +89,7 @@ impl FakeRelay {
         // Newest first (NIP-01), the order the feed's cursor relies on.
         let mut answer: Vec<Event> = answer.into_values().collect();
         answer.sort_by_key(|event| (Reverse(event.created_at), event.id));
+        answer.extend(self.strays.lock().unwrap().iter().cloned());
         for event in answer {
             incoming
                 .send(Ok(RelayMessage::Event {
@@ -1100,6 +1104,30 @@ async fn the_cursor_passes_over_a_last_frame_the_feed_does_not_hold() {
 }
 
 #[tokio::test]
+async fn the_cursor_ignores_a_valid_last_frame_the_request_does_not_select() {
+    let harness = Harness::new();
+    let relay = harness.relay("a");
+    relay.store(harness.notes(&[110, 108, 106, 104]).await);
+    // The relay's last frame before EOSE is a valid, kept event by someone the filter does not
+    // name, older than everything else.
+    let stray = TestAccount::new("bob").note("not asked for", 50).await;
+    relay.strays.lock().unwrap().push(stray);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(3))]);
+    let events = feed.events();
+    head_answered(&feed).await;
+    eventually("head", || times(&events) == [110, 108, 106]).await;
+
+    feed.load_older(1);
+
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    assert_eq!(
+        harness.world.page_requests()[0].2[0].until,
+        Some(Timestamp::from_secs(106)),
+        "from the oldest event the head selects, not the stray one"
+    );
+}
+
+#[tokio::test]
 async fn a_relay_whose_whole_answer_is_unreadable_reads_as_exhausted() {
     let harness = Harness::new();
     let mut notes = harness.notes(&[110, 108]).await;
@@ -1311,8 +1339,10 @@ async fn callbacks_on_the_builder_run_beside_the_feeds_on_heads_and_pages() {
     let builder = harness
         .on("a")
         .subscribe(harness.alice_notes().limit(2))
-        .on_event_seen(move |id, relay| first.lock().unwrap().push((1, id, relay.clone())))
-        .on_event_seen(move |id, relay| second.lock().unwrap().push((2, id, relay.clone())));
+        .on_event_seen(move |event, relay| first.lock().unwrap().push((1, event.id, relay.clone())))
+        .on_event_seen(move |event, relay| {
+            second.lock().unwrap().push((2, event.id, relay.clone()))
+        });
     let feed = Feed::new([builder]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 108]).await;

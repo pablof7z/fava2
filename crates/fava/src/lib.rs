@@ -9,7 +9,7 @@ use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, Items, ObservationChange, ObservationChangeCallback};
-use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
@@ -56,7 +56,7 @@ impl Fava {
         let observations = FavaObservations::new(events.clone());
         let input = events.input();
         let settled = Arc::clone(&input.settled);
-        publications.on_event(Arc::clone(&input.record));
+        publications.on_event(events.event_callback());
         publications.on_stop(events.stop_callback());
         let relays = FavaRelayPools::new(transport, input);
         let inner = Arc::new(Inner {
@@ -229,7 +229,7 @@ impl Scoped {
     }
 }
 
-type SeenHook = Arc<dyn Fn(EventId, &RelayUrl) + Send + Sync>;
+type SeenHook = Arc<dyn Fn(&Arc<Event>, &RelayUrl) + Send + Sync>;
 type RelayHook = Arc<dyn Fn(&Subscription, &RelayUrl) + Send + Sync>;
 type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 
@@ -254,7 +254,7 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 ///     .default()
 ///     .subscribe(filter)
 ///     .on_change(|change| println!("{} new", change.added_or_updated.len()))
-///     .on_event_seen(|id, relay| println!("{id} seen on {relay}"))
+///     .on_event_seen(|event, relay| println!("{} seen on {relay}", event.id))
 ///     .on_eose(|sub, relay| println!("{relay} is caught up"))
 ///     .on_closed(|sub, relay, message| println!("{relay} closed it: {message}"))
 ///     .on_skipped(|sub, relay| println!("{relay} was not asked"))
@@ -311,16 +311,18 @@ impl SubscribeBuilder {
         self
     }
 
-    /// Hears every `EVENT` frame on this subscription's requests, with the relay it came from:
-    /// repeats included, whether or not the event is valid. Runs after the event was handled.
+    /// Hears every `EVENT` frame on this subscription's requests whose event `fava-events`
+    /// verified and kept or already held, with the verified event and the relay it came from:
+    /// repeats included (the held copy). Never runs for an invalid, deleted or expired event.
+    /// Runs after the event was handled and `on_change` ran.
     pub fn on_event_seen(
         mut self,
-        callback: impl Fn(EventId, &RelayUrl) + Send + Sync + 'static,
+        callback: impl Fn(&Arc<Event>, &RelayUrl) + Send + Sync + 'static,
     ) -> Self {
         self.on_event_seen = Some(match self.on_event_seen.take() {
-            Some(earlier) => Arc::new(move |id: EventId, relay: &RelayUrl| {
-                earlier(id, relay);
-                callback(id, relay);
+            Some(earlier) => Arc::new(move |event: &Arc<Event>, relay: &RelayUrl| {
+                earlier(event, relay);
+                callback(event, relay);
             }),
             None => Arc::new(callback),
         });
@@ -439,8 +441,10 @@ impl SubscribeBuilder {
             on_event_seen: on_event_seen.map(|callback| {
                 let runtime = runtime.clone();
                 Arc::new(
-                    move |_: &fava_subscriptions::RelayRequests, id, relay: &RelayUrl| {
-                        entered(&runtime, || callback(id, relay));
+                    move |_: &fava_subscriptions::RelayRequests,
+                          event: &Arc<Event>,
+                          relay: &RelayUrl| {
+                        entered(&runtime, || callback(event, relay));
                     },
                 ) as _
             }),

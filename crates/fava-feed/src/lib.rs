@@ -10,7 +10,7 @@ use fava::{
     FilterInput, ObservationChange, RelayRequest, ReqState, Scope, SubscribeBuilder, Subscription,
 };
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
+use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp, matches_filter};
 use tokio::sync::watch;
 
 /// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
@@ -291,8 +291,9 @@ impl Drop for RequestWatch {
 struct Answer {
     /// The filters of the request the answer belongs to; another set starts a new answer.
     filters: Option<Arc<[Filter]>>,
-    /// The ids of the frames in arrival order, until the EOSE.
-    ids: Vec<EventId>,
+    /// The `created_at` of the last verified event the relay sent that matches the request's
+    /// filter, until the EOSE.
+    last: Option<Timestamp>,
     /// The EOSE arrived for `filters`.
     resolved: bool,
 }
@@ -376,9 +377,9 @@ impl OpenSource {
                 .clone()
                 .with_filters(filter.clone())
                 .on_change(collector(&self.shared, key))
-                .on_event_seen(move |id, relay| {
+                .on_event_seen(move |event, relay| {
                     if let Some(source) = seen_in.upgrade() {
-                        source.head_event_seen(key, &seen_slot, id, relay);
+                        source.head_event_seen(key, &seen_slot, event, relay);
                     }
                 })
                 .on_eose(move |subscription, relay| {
@@ -448,21 +449,27 @@ impl OpenSource {
             .cloned()
     }
 
-    /// Notes a frame of the head's answer, while the request has not reached its EOSE.
+    /// Notes a verified event of the head's answer, while the request has not reached its EOSE.
+    /// An event the request's filters do not select says nothing of how far the relay got.
     fn head_event_seen(
         &self,
         key: Key,
         slot: &OnceLock<Weak<Subscription>>,
-        id: EventId,
+        event: &Event,
         relay: &RelayUrl,
     ) {
-        let request = slot
+        let Some(request) = slot
             .get()
             .and_then(Weak::upgrade)
-            .and_then(|subscription| Self::request_of(&subscription, relay));
-        if request
-            .as_ref()
-            .is_some_and(|request| request.progress.snapshot().eose)
+            .and_then(|subscription| Self::request_of(&subscription, relay))
+        else {
+            return;
+        };
+        if request.progress.snapshot().eose
+            || !request
+                .filters
+                .iter()
+                .any(|filter| matches_filter(event, filter))
         {
             return;
         }
@@ -473,10 +480,8 @@ impl OpenSource {
                 relay: relay.clone(),
             })
             .or_default();
-        if let Some(request) = request {
-            answer.restart_unless(&request.filters);
-        }
-        answer.ids.push(id);
+        answer.restart_unless(&request.filters);
+        answer.last = Some(event.created_at);
     }
 
     /// The head's relay answered: its cursor is now known, so a page that waited for it goes out.
@@ -522,16 +527,6 @@ impl OpenSource {
         }
     }
 
-    /// The `created_at` of the newest-to-oldest answer's last event the feed holds: the relay's
-    /// last readable frame. An id the feed does not hold (rejected, deleted) is passed over for
-    /// the one before it. `None` when the answer is empty or none of it is readable.
-    fn last_readable(&self, ids: &[EventId]) -> Option<Timestamp> {
-        let state = self.shared.state.lock().expect("feed state poisoned");
-        ids.iter()
-            .rev()
-            .find_map(|id| state.entries.get(id).map(|entry| entry.event.created_at))
-    }
-
     /// Where the next page to `lane`'s relay starts.
     fn cursor(&self, lane: &Lane, request: &RelayRequest) -> Cursor {
         if !request.progress.snapshot().eose {
@@ -547,16 +542,14 @@ impl OpenSource {
                 Some(answer)
                     if answer.resolved && answer.filters.as_ref() == Some(&request.filters) =>
                 {
-                    answer.ids.clone()
+                    answer.last
                 }
                 _ => return Cursor::Waiting,
             }
         };
         // A request that asked for no stored events (`limit: 0`) says nothing of older history:
         // its relay is paged down from now.
-        let head = self
-            .last_readable(&head)
-            .or_else(|| (filter.limit == Some(0)).then(Timestamp::now));
+        let head = head.or_else(|| (filter.limit == Some(0)).then(Timestamp::now));
         let (exhausted, paged) = self.pages.answered(lane);
         if exhausted {
             return Cursor::Ended;
@@ -733,12 +726,14 @@ impl OpenSource {
             return;
         }
         self.shared.bump_relays();
-        let ids: Arc<Mutex<Vec<EventId>>> = Arc::default();
-        let seen = Arc::clone(&ids);
+        // The last verified event the page's relay sent that the page selects.
+        let last: Arc<Mutex<Option<Timestamp>>> = Arc::default();
+        let seen = Arc::clone(&last);
+        let selects = filter.clone();
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
         let pinned = Scope::new().with_exclusive_relays([lane.relay.clone()]);
         let (eose_lane, closed_lane) = (lane.clone(), lane);
-        let (eose_ids, closed_ids) = (Arc::clone(&ids), ids);
+        let (eose_ids, closed_ids) = (Arc::clone(&last), last);
         let (eose_done, closed_done) = (Arc::clone(&done), done);
         let page_subscription = Arc::new(
             self.builder
@@ -746,7 +741,11 @@ impl OpenSource {
                 .scoped(pinned)
                 .with_filters(filter)
                 .on_change(collector(&self.shared, key))
-                .on_event_seen(move |id, _| seen.lock().expect("feed page poisoned").push(id))
+                .on_event_seen(move |event, _| {
+                    if matches_filter(event, &selects) {
+                        *seen.lock().expect("feed page poisoned") = Some(event.created_at);
+                    }
+                })
                 .on_eose(move |subscription, _| {
                     if let Some(source) = on_eose.upgrade() {
                         source.page_answered(
@@ -788,17 +787,16 @@ impl OpenSource {
         self: &Arc<Self>,
         (key, lane): (Key, &Lane),
         subscription: &Subscription,
-        (ids, done): (&Mutex<Vec<EventId>>, &AtomicBool),
+        (seen, done): (&Mutex<Option<Timestamp>>, &AtomicBool),
         answer: Result<(Timestamp, usize), String>,
     ) {
         // The hooks run one at a time on the event worker, so this check needs no swap.
         if done.load(Ordering::Acquire) {
             return;
         }
-        let ids = std::mem::take(&mut *ids.lock().expect("feed page poisoned"));
-        let oldest = self.last_readable(&ids);
+        let last = seen.lock().expect("feed page poisoned").take();
         let reached = answer.is_ok();
-        self.pages.record(key, lane, oldest, answer);
+        self.pages.record(key, lane, last, answer);
         subscription.close();
         done.store(true, Ordering::Release);
         self.shared.bump_relays();
