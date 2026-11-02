@@ -462,6 +462,14 @@ requests left, EOSE reading closed.
 ([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks), where the whole exchange is
 quoted). Answered by A25.
 
+### Who acts, and how relays are used
+
+> I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable, followed by "give me a proposed
+DSL". *Adjacent* ([fava-scope](scope.md), where both are quoted). Proposed answer: fava-scope A28,
+which changes how `Fava` keeps its defaults and how a handle resolves its account.
+
 ### A live current account
 
 > follows = follows(&scope, scope.current_account) // scope.current_account is a live query such that if I change the currently logged-in account it would use that account

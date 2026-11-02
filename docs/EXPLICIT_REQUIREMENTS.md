@@ -2548,6 +2548,17 @@ fava-scope).
 
   > yes, switch interfaces to whatever is rust-idiomatic
 
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) the user asked:
+
+  > I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
+
+  An agent answered yes, with evidence (the current account wakes on relay-only changes; signing
+  out is a merge edit; a handle naming an account fixes it together with its relays), and told
+  him none of the scope setters had been rejected by him, his rulings being the 2026-09-11 list
+  of what a scope carries and "No req_as". The user then said:
+
+  > give me a proposed DSL
+
 ## fava
 
 - On 2026-10-17, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the user chose
