@@ -6,7 +6,8 @@ use fava_primitives::{
     Coordinate, EventId, FilterSnapshot, Kind, PublicKey, SingleLetterTag, Timestamp,
 };
 
-use crate::live_query::{LiveQuery, NestedQueries};
+use crate::live_query::{LiveQuery, NestedQueries, pieces};
+use crate::meet::{self, Piece};
 use crate::values::Values;
 
 impl From<&Filter> for Vec<Filter> {
@@ -22,16 +23,55 @@ impl From<Filter> for Vec<Filter> {
 
 /// The filters folded into one live list of one-instant filters, one per handle, as one
 /// operation reads them: each [`LiveQuery`] field is started through `nested`.
-pub(crate) fn fold(filters: &[Filter], nested: &Arc<NestedQueries>) -> Live<Vec<FilterSnapshot>> {
-    let lives: Vec<Live<FilterSnapshot>> =
-        filters.iter().map(|filter| filter.under(nested)).collect();
-    let inputs: Vec<Input> = lives.iter().map(Input::from).collect();
-    Live::derived(inputs, move || {
-        lives
-            .iter()
-            .map(|live| (*live.snapshot()).clone())
-            .collect()
-    })
+pub(crate) struct Folded {
+    /// The filters the operation's observation reads. Where two or more inputs that can change
+    /// meet, they change only when every query under them is current.
+    pub(crate) used: Live<Vec<FilterSnapshot>>,
+    /// Whether every query under the filters is current.
+    pub(crate) whole: Live<bool>,
+}
+
+pub(crate) fn fold(filters: &[Filter], nested: &Arc<NestedQueries>) -> Folded {
+    let unders: Vec<Under> = filters.iter().map(|filter| filter.under(nested)).collect();
+    let whole = meet::all_true(unders.iter().map(|under| under.whole.clone()).collect());
+    let inputs: Vec<Input> = unders
+        .iter()
+        .flat_map(|under| {
+            [
+                Input::from(&under.snapshot),
+                Input::from(&under.whole),
+                Input::from(&under.moving),
+            ]
+        })
+        .collect();
+    let unders = Arc::new(unders);
+    let used = meet::gated(
+        inputs,
+        {
+            let unders = Arc::clone(&unders);
+            move || unders.iter().map(|under| *under.moving.snapshot()).sum()
+        },
+        {
+            let whole = whole.clone();
+            move || *whole.snapshot()
+        },
+        move || {
+            unders
+                .iter()
+                .map(|under| (*under.snapshot.snapshot()).clone())
+                .collect()
+        },
+    );
+    Folded { used, whole }
+}
+
+/// One filter as an operation reads it.
+struct Under {
+    snapshot: Live<FilterSnapshot>,
+    /// Whether every query under the filter is current.
+    whole: Live<bool>,
+    /// How many of the filter's inputs can change.
+    moving: Live<usize>,
 }
 
 /// What `filter` holds now, as a one-instant [`FilterSnapshot`]. It reads and opens nothing: a
@@ -40,12 +80,23 @@ pub fn snapshot(filter: &Filter) -> FilterSnapshot {
     (*filter.plain().snapshot()).clone()
 }
 
-/// What a filter field holds: a live set, or a query the operation that reads the filter starts.
-/// Setters take [`Values`]; nothing outside `fava` names this type.
+/// What a filter field holds: a list of parts, and the field's set is their union. Setters take
+/// [`Values`]; nothing outside `fava` names this type.
 #[doc(hidden)]
-pub enum FieldValue<V> {
+pub struct FieldValue<V>(pub(crate) Vec<Part<V>>);
+
+/// A live set, or a query the operation that reads the filter starts.
+pub(crate) enum Part<V> {
     Live(Live<BTreeSet<V>>),
     Query(LiveQuery<V>),
+}
+impl<V> Clone for Part<V> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Live(live) => Self::Live(live.clone()),
+            Self::Query(query) => Self::Query(query.clone()),
+        }
+    }
 }
 
 /// One field of a filter and its current values. Each applies [`FilterSnapshot`]'s setter of the
@@ -114,7 +165,16 @@ impl Field {
     }
 }
 
-type StartField = Arc<dyn Fn(&Arc<NestedQueries>) -> Live<Field> + Send + Sync>;
+/// A field as an operation reads it.
+struct Started {
+    field: Live<Field>,
+    /// Whether every query under the field is current.
+    current: Live<bool>,
+    /// How many of the field's parts can change.
+    moving: usize,
+}
+
+type StartField = Arc<dyn Fn(&Arc<NestedQueries>) -> Started + Send + Sync>;
 
 /// One field set on a filter.
 #[derive(Clone)]
@@ -122,7 +182,9 @@ struct Slot {
     key: Key,
     /// The field as a plain read sees it: a query reads as the empty set.
     plain: Live<Field>,
-    /// The field as an operation reads it, starting its query through the operation's
+    /// How many of the plain parts can change.
+    plain_moving: usize,
+    /// The field as an operation reads it, starting its queries through the operation's
     /// [`NestedQueries`]. `None` when the field is just `plain`.
     start: Option<StartField>,
 }
@@ -134,34 +196,46 @@ impl Slot {
     where
         V: Ord + Clone + Send + Sync + 'static,
     {
-        match value {
-            FieldValue::Live(live) => {
-                let plain = live.map(move |values| wrap(values.clone()));
-                Self {
-                    key: plain.snapshot().key(),
-                    plain,
-                    start: None,
-                }
-            }
-            FieldValue::Query(query) => {
-                let plain = Live::fixed(wrap(BTreeSet::new()));
-                Self {
-                    key: plain.snapshot().key(),
-                    plain,
-                    start: Some(Arc::new(move |nested| {
-                        let wrap = wrap.clone();
-                        nested
-                            .values(&query)
-                            .map(move |values| wrap(values.clone()))
-                    })),
-                }
+        let (mut lives, mut queries) = (Vec::new(), Vec::new());
+        for part in value.0 {
+            match part {
+                Part::Live(live) => lives.push(live),
+                Part::Query(query) => queries.push(Part::Query(query)),
             }
         }
+        let plain_pieces: Vec<Piece<V>> = lives.into_iter().map(Piece::plain).collect();
+        let plain_moving = meet::moving(&plain_pieces);
+        let plain = meet::union(&plain_pieces).map({
+            let wrap = wrap.clone();
+            move |values| wrap(values.clone())
+        });
+        let start: Option<StartField> = (!queries.is_empty()).then(|| {
+            Arc::new(move |nested: &Arc<NestedQueries>| {
+                let mut all = plain_pieces.clone();
+                all.extend(pieces(queries.clone(), nested));
+                let wrap = wrap.clone();
+                Started {
+                    field: meet::union(&all).map(move |values| wrap(values.clone())),
+                    current: meet::all_current(&all),
+                    moving: meet::moving(&all),
+                }
+            }) as StartField
+        });
+        Self {
+            key: plain.snapshot().key(),
+            plain,
+            plain_moving,
+            start,
+        }
     }
-    fn started(&self, nested: &Arc<NestedQueries>) -> Live<Field> {
+    fn started(&self, nested: &Arc<NestedQueries>) -> Started {
         match &self.start {
             Some(start) => start(nested),
-            None => self.plain.clone(),
+            None => Started {
+                field: self.plain.clone(),
+                current: Live::fixed(true),
+                moving: self.plain_moving,
+            },
         }
     }
 }
@@ -218,9 +292,11 @@ macro_rules! set_scalars {
         $(#[$doc])*
         pub fn $name(&self, value: impl Into<Live<$value>>) -> Self {
             let plain = value.into().map(|value| Field::$field(*value));
+            let moving = usize::from(!plain.is_closed());
             self.set(Slot {
                 key: plain.snapshot().key(),
                 plain,
+                plain_moving: moving,
                 start: None,
             })
         }
@@ -288,37 +364,49 @@ impl Filter {
     /// The fields folded into a [`FilterSnapshot`] by its own setters, a query field reading as
     /// the empty set.
     fn plain(&self) -> Live<FilterSnapshot> {
-        self.folded(|slot| slot.plain.clone(), None)
+        snapshot_of(
+            self.fields
+                .list
+                .live()
+                .map(|slots| slots.iter().map(|slot| slot.plain.clone()).collect()),
+        )
     }
 
     /// This filter as one operation reads it: a [`LiveQuery`] field is started through `nested`,
     /// and the result follows the handle's rebinds.
-    fn under(&self, nested: &Arc<NestedQueries>) -> Live<FilterSnapshot> {
+    fn under(&self, nested: &Arc<NestedQueries>) -> Under {
         let started = Arc::clone(nested);
-        self.folded(move |slot| slot.started(&started), Some(Arc::clone(nested)))
-    }
-
-    fn folded(
-        &self,
-        pick: impl Fn(&Slot) -> Live<Field> + Send + Sync + 'static,
-        sweeping: Option<Arc<NestedQueries>>,
-    ) -> Live<FilterSnapshot> {
-        self.fields
-            .list
-            .live()
-            .map(move |slots| {
-                let fields = slots.iter().map(&pick).collect::<Vec<Live<Field>>>();
-                // A query the list no longer holds stops now, not when another one starts.
-                if let Some(nested) = &sweeping {
-                    nested.sweep();
-                }
-                fields
+        let slots: Live<Vec<Started>> = self.fields.list.live().map(move |slots| {
+            let fields = slots.iter().map(|slot| slot.started(&started)).collect();
+            // A query the list no longer holds stops now, not when another one starts.
+            started.sweep();
+            fields
+        });
+        let snapshot = snapshot_of(
+            slots.map(|slots| slots.iter().map(|started| started.field.clone()).collect()),
+        );
+        let whole = slots
+            .map(|slots| {
+                slots
+                    .iter()
+                    .map(|started| started.current.clone())
+                    .collect::<Vec<Live<bool>>>()
             })
             .all()
-            .map(|fields| {
-                fields
-                    .iter()
-                    .fold(FilterSnapshot::new(), |filter, field| field.apply(filter))
-            })
+            .map(|currents| currents.iter().all(|current| **current));
+        let moving = slots.map(|slots| slots.iter().map(|started| started.moving).sum());
+        Under {
+            snapshot,
+            whole,
+            moving,
+        }
     }
+}
+
+fn snapshot_of(fields: Live<Vec<Live<Field>>>) -> Live<FilterSnapshot> {
+    fields.all().map(|fields| {
+        fields
+            .iter()
+            .fold(FilterSnapshot::new(), |filter, field| field.apply(filter))
+    })
 }

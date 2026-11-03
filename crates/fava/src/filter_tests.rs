@@ -6,7 +6,7 @@ use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
 
 fn folded(input: impl Into<Vec<Filter>>) -> Live<Vec<FilterSnapshot>> {
-    crate::filter::fold(&input.into(), &NestedQueries::new(Config::default()))
+    crate::filter::fold(&input.into(), &NestedQueries::new(Config::default())).used
 }
 
 fn current(input: impl Into<Vec<Filter>>) -> Vec<FilterSnapshot> {
@@ -103,4 +103,40 @@ fn an_input_of_plain_values_reads_closed_once_the_filter_is_dropped() {
     let followed = Value::new(BTreeSet::<PublicKey>::new());
     let live = folded(Filter::new().authors(followed.live()));
     assert!(!live.is_closed());
+}
+
+#[test]
+fn a_field_is_the_union_of_its_parts_whatever_their_types() {
+    let alice = TestAccount::new("fe").public_key();
+    let bob = TestAccount::new("ff").public_key();
+    let carol = TestAccount::new("fg").public_key();
+    let account = Value::new(Some(alice));
+    // A live value and a fixed one, as `[fava.current_pubkey(), pablo]` is written in Rust.
+    let filter = Filter::new().authors((account.live(), bob));
+    let view = folded(&filter);
+    let authors = || view.snapshot()[0].authors.clone().unwrap();
+    assert_eq!(authors(), BTreeSet::from([alice, bob]));
+    account.set(Some(carol)).unwrap();
+    assert_eq!(authors(), BTreeSet::from([carol, bob]));
+    account.set(None).unwrap();
+    assert_eq!(authors(), BTreeSet::from([bob]));
+
+    // Three types, and arrays and vectors of parts that are lists themselves.
+    filter.authors((account.live(), [bob], BTreeSet::from([carol])));
+    assert_eq!(authors(), BTreeSet::from([bob, carol]));
+    filter.authors(vec![Some(alice), None]);
+    assert_eq!(authors(), BTreeSet::from([alice]));
+    filter.authors([[alice], [bob]]);
+    assert_eq!(authors(), BTreeSet::from([alice, bob]));
+
+    // String fields take the same lists.
+    filter.hashtags(("a", vec!["b", "c"]));
+    assert_eq!(
+        view.snapshot()[0].generic_tags[&SingleLetterTag::LOWERCASE_T],
+        BTreeSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()])
+    );
+
+    // An empty set is written out, and matches nothing.
+    filter.authors(BTreeSet::<PublicKey>::new());
+    assert!(view.snapshot()[0].matches_nothing());
 }

@@ -7,6 +7,7 @@ mod filter_tests;
 mod live_query;
 #[cfg(test)]
 mod live_query_tests;
+mod meet;
 mod values;
 
 use std::collections::BTreeSet;
@@ -16,7 +17,7 @@ pub use fava_event_builder::Draft;
 use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
-use fava_live::{Live, Value};
+use fava_live::{Input, Live, Value};
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{Items, ObservationChange, ObservationChangeCallback};
 use fava_primitives::{Event, PublicKey, RelayUrl};
@@ -333,7 +334,7 @@ impl QueryBuilder {
         let filters = filter::fold(&self.filters, &nested);
         let found = self
             .observations
-            .query(&filters.snapshot(), self.only_on_relays.as_ref());
+            .query(&filters.used.snapshot(), self.only_on_relays.as_ref());
         nested.stop();
         found
     }
@@ -649,17 +650,40 @@ impl SubscribeBuilder {
             }
             None => Arc::new(|_| {}),
         };
+        let folded = filter::fold(&filters, &nested);
         let observation = Arc::new(ops.observations.observe(
-            filter::fold(&filters, &nested),
+            folded.used.clone(),
             scope.exclusive_relays().cloned(),
             !skip_cache,
             on_change,
         ));
+        // Current: the observation has delivered the changes for the filters its inputs give now,
+        // and every query under them is current.
+        let current = {
+            let (used, whole, delivered) = (folded.used, folded.whole, observation.delivered());
+            Live::derived(
+                [
+                    Input::from(&used),
+                    Input::from(&whole),
+                    Input::from(&delivered),
+                ],
+                move || {
+                    *whole.snapshot()
+                        && delivered.snapshot().as_deref() == Some(used.snapshot().as_slice())
+                },
+            )
+        };
         // A hook gets the handle by joining the observation to the demand it is called with.
         let handle = |observation: &Arc<Observation>,
                       nested: &Arc<NestedQueries>,
+                      current: &Live<bool>,
                       demand: &fava_subscriptions::RelayRequests| {
-            Subscription::of(Arc::clone(observation), demand.clone(), Arc::clone(nested))
+            Subscription::of(
+                Arc::clone(observation),
+                demand.clone(),
+                Arc::clone(nested),
+                current.clone(),
+            )
         };
         let hooks = Hooks {
             on_event_seen: on_event_seen.map(|callback| {
@@ -673,45 +697,52 @@ impl SubscribeBuilder {
                 ) as _
             }),
             on_eose: on_eose.map(|callback| {
-                let (runtime, observation, nested) = (
+                let (runtime, observation, nested, current) = (
                     runtime.clone(),
                     Arc::clone(&observation),
                     Arc::clone(&nested),
+                    current.clone(),
                 );
                 Arc::new(
                     move |demand: &fava_subscriptions::RelayRequests, relay: &RelayUrl| {
                         entered(&runtime, || {
-                            callback(&handle(&observation, &nested, demand), relay)
+                            callback(&handle(&observation, &nested, &current, demand), relay)
                         });
                     },
                 ) as _
             }),
             on_closed: on_closed.map(|callback| {
-                let (runtime, observation, nested) = (
+                let (runtime, observation, nested, current) = (
                     runtime.clone(),
                     Arc::clone(&observation),
                     Arc::clone(&nested),
+                    current.clone(),
                 );
                 Arc::new(
                     move |demand: &fava_subscriptions::RelayRequests,
                           relay: &RelayUrl,
                           message: &str| {
                         entered(&runtime, || {
-                            callback(&handle(&observation, &nested, demand), relay, message);
+                            callback(
+                                &handle(&observation, &nested, &current, demand),
+                                relay,
+                                message,
+                            );
                         });
                     },
                 ) as _
             }),
             on_skipped: on_skipped.map(|callback| {
-                let (runtime, observation, nested) = (
+                let (runtime, observation, nested, current) = (
                     runtime.clone(),
                     Arc::clone(&observation),
                     Arc::clone(&nested),
+                    current.clone(),
                 );
                 Arc::new(
                     move |demand: &fava_subscriptions::RelayRequests, relay: &RelayUrl| {
                         entered(&runtime, || {
-                            callback(&handle(&observation, &nested, demand), relay)
+                            callback(&handle(&observation, &nested, &current, demand), relay)
                         });
                     },
                 ) as _
@@ -724,7 +755,7 @@ impl SubscribeBuilder {
             groupable,
             hooks,
         });
-        Subscription::of(observation, demand, nested)
+        Subscription::of(observation, demand, nested, current)
     }
 }
 
@@ -739,6 +770,9 @@ struct SubscriptionOwner {
     demand: fava_subscriptions::RelayRequests,
     /// The queries the filters' fields started, shared by every handle of the operation.
     nested: Arc<NestedQueries>,
+    /// Whether the observation has delivered the changes for the filters its inputs give now, and
+    /// every query under them is current.
+    current: Live<bool>,
 }
 
 /// A live event observation and the relay demand that supplies it, from
@@ -752,14 +786,22 @@ impl Subscription {
         observation: Arc<Observation>,
         demand: fava_subscriptions::RelayRequests,
         nested: Arc<NestedQueries>,
+        current: Live<bool>,
     ) -> Self {
         Self {
             owner: Arc::new(SubscriptionOwner {
                 observation,
                 demand,
                 nested,
+                current,
             }),
         }
+    }
+
+    /// Whether the set this subscription's callback fills reflects every input under its filters
+    /// at this instant.
+    pub(crate) fn current(&self) -> Live<bool> {
+        self.owner.current.clone()
     }
 
     /// The relay demand this subscription opened, live. Keeping this handle keeps the demand

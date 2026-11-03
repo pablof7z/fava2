@@ -9,7 +9,8 @@ use fava_live::{Input, Live};
 use fava_primitives::{Event, RelayUrl};
 use fava_subscriptions::RelayRequest;
 
-use crate::filter::FieldValue;
+use crate::filter::{FieldValue, Part};
+use crate::meet::{self, Piece};
 use crate::values::Values;
 use crate::{Session, Settings, SubscribeBuilder, Subscription};
 
@@ -63,7 +64,8 @@ impl Config {
 
 /// A query started for one operation.
 struct Started<V> {
-    values: Live<BTreeSet<V>>,
+    /// The set, and whether it is current.
+    piece: Piece<V>,
     /// The subscriptions this query opened itself: close and stop reach each.
     subscriptions: Vec<Arc<Subscription>>,
     /// The key space the query started its parts in, when it made one of its own.
@@ -80,14 +82,14 @@ struct Node<V> {
     start: Arc<Start<V>>,
 }
 
-/// One query result, or a combination of query results, not yet started.
+/// One query result, or a difference or intersection of query results, not yet started.
 ///
 /// Put it in any field of a [`Filter`](crate::Filter): the subscription that reads the filter
 /// starts it with its own session, relay settings and `skip_cache`, and a setting chained on the
 /// query wins over the inherited one. [`start`](Self::start) it to read the set itself. Clones
 /// share one identity: an operation starts a query once, however many fields hold it.
 ///
-/// Made by [`SubscribeBuilder::flat_map`] and [`LiveQuery::combine`].
+/// Made by [`SubscribeBuilder::flat_map`], [`LiveQuery::without`] and [`LiveQuery::intersect`].
 pub struct LiveQuery<V>(Arc<Node<V>>);
 
 impl<V> Clone for LiveQuery<V> {
@@ -98,7 +100,7 @@ impl<V> Clone for LiveQuery<V> {
 
 impl<V: Ord + Clone + Send + Sync + 'static> Values<V> for LiveQuery<V> {
     fn into_field(self) -> FieldValue<V> {
-        FieldValue::Query(self)
+        FieldValue(vec![Part::Query(self)])
     }
 }
 
@@ -142,7 +144,10 @@ impl SubscribeBuilder {
             });
             let subscription = Arc::new(builder.on_change(move |change| on_change(change)).start());
             Started {
-                values: values.keep_alive(Arc::clone(&subscription)),
+                piece: Piece {
+                    values: values.keep_alive(Arc::clone(&subscription)),
+                    current: subscription.current(),
+                },
                 subscriptions: vec![subscription],
                 child: None,
             }
@@ -173,7 +178,7 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
     }
 
     /// Relays to ask in addition to the destinations routers discover, for this query (on a
-    /// combination, for every part that sets none). Replaces an earlier call, on the builder or
+    /// `without` or `intersect`, for every part that sets none). Replaces an earlier call, on the builder or
     /// here. Ignored when an `only_on_relays` set applies, whatever the order.
     pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         self.with_own(|own| own.settings.on_relays = relays.into_iter().collect())
@@ -203,33 +208,50 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
         self.with_own(|own| own.skip_cache = true)
     }
 
-    /// Both queries under the same inherited settings, their sets combined by `f`:
-    /// `|a, b| a | b` is the union, `|a, b| a - b` the difference, `|a, b| a & b` the
-    /// intersection. Settings chained on the result apply to every part that sets none.
+    /// This query's set minus what `other` gives: a query, a live value, a fixed one, or a list of
+    /// them (see [`Values`]). Both run under the same inherited settings, and settings chained on
+    /// the result apply to every part that sets none.
     ///
-    /// The parts are two separate queries. When the logged-in account changes, each refilters on
-    /// its own, so for a moment a difference can combine one account's set with the other's.
-    pub fn combine<U, W>(
+    /// ```no_run
+    /// # use fava::{Fava, LiveQuery};
+    /// # use fava_primitives::PublicKey;
+    /// # fn demo(follows: LiveQuery<PublicKey>, mutes: LiveQuery<PublicKey>) {
+    /// let shown = follows.without(mutes);
+    /// # }
+    /// ```
+    ///
+    /// When the logged-in account changes, the result keeps its last whole set until both parts
+    /// have read the new account, so it never combines one account's follows with the other's
+    /// mutes.
+    pub fn without(self, other: impl Values<V>) -> LiveQuery<V> {
+        self.operate(other, |first, others| {
+            first.difference(others).cloned().collect()
+        })
+    }
+
+    /// This query's set restricted to what `other` gives, with the parts and the settings of
+    /// [`without`](Self::without).
+    pub fn intersect(self, other: impl Values<V>) -> LiveQuery<V> {
+        self.operate(other, |first, others| {
+            first.intersection(others).cloned().collect()
+        })
+    }
+
+    fn operate(
         self,
-        other: LiveQuery<U>,
-        f: impl Fn(&BTreeSet<V>, &BTreeSet<U>) -> BTreeSet<W> + Send + Sync + 'static,
-    ) -> LiveQuery<W>
-    where
-        U: Ord + Clone + Send + Sync + 'static,
-        W: Ord + Clone + Send + Sync + 'static,
-    {
-        let f = Arc::new(f);
+        other: impl Values<V>,
+        op: fn(&BTreeSet<V>, &BTreeSet<V>) -> BTreeSet<V>,
+    ) -> LiveQuery<V> {
+        let parts = other.into_field().0;
         LiveQuery::new(Config::default(), move |effective, own, nested| {
-            // A combination with its own settings runs its parts under them, in a key space of
-            // its own; otherwise the parts share the operation's.
+            // A query with its own settings runs its parts under them, in a key space of its own;
+            // otherwise the parts share the operation's.
             let child = (!own.is_empty()).then(|| nested.child(effective));
             let space = child.as_ref().unwrap_or(nested);
-            let (left, right) = (space.values(&self), space.values(&other));
+            let first = space.started(&self);
+            let rest = pieces(parts.clone(), space);
             Started {
-                values: left.zip(&right).map({
-                    let f = Arc::clone(&f);
-                    move |(left, right)| f(left, right)
-                }),
+                piece: meet::operate(first, rest, op),
                 subscriptions: Vec::new(),
                 child,
             }
@@ -308,10 +330,10 @@ struct State {
 struct Entry {
     /// Tells a query that was dropped (a field rebound away from it) from one still held.
     node: Weak<dyn Any + Send + Sync>,
-    /// The query's `Live<BTreeSet<V>>`, for the `V` it was started with.
-    values: Box<dyn Any + Send + Sync>,
+    /// The query's `Piece<V>`, for the `V` it was started with.
+    piece: Box<dyn Any + Send + Sync>,
     subscriptions: Vec<Arc<Subscription>>,
-    /// The key space of a combination with its own settings.
+    /// The key space of a `without` or `intersect` with its own settings.
     child: Option<Arc<NestedQueries>>,
 }
 
@@ -331,16 +353,24 @@ impl NestedQueries {
     where
         V: Ord + Clone + Send + Sync + 'static,
     {
+        self.started(query).values
+    }
+
+    /// [`values`](Self::values) with whether the set is current.
+    pub(crate) fn started<V>(self: &Arc<Self>, query: &LiveQuery<V>) -> Piece<V>
+    where
+        V: Ord + Clone + Send + Sync + 'static,
+    {
         let key = Arc::as_ptr(&query.0) as *const () as usize;
-        if let Some(values) = self.held::<V>(key) {
-            return values;
+        if let Some(piece) = self.held::<V>(key) {
+            return piece;
         }
         if self.stopped.load(Ordering::SeqCst) {
-            return Live::fixed(BTreeSet::new());
+            return Piece::empty();
         }
         let node = &query.0;
         let effective = node.own.over(&self.config);
-        // Not under the lock: a combination starts its parts through this same space.
+        // Not under the lock: a `without` starts its parts through this same space.
         let started = (node.start)(&effective, &node.own, self);
         let mut state = self.state.lock().expect("nested queries poisoned");
         Self::sweep_dead(&mut state);
@@ -353,8 +383,8 @@ impl NestedQueries {
                 child.stop();
             }
             return entry
-                .values
-                .downcast_ref::<Live<BTreeSet<V>>>()
+                .piece
+                .downcast_ref::<Piece<V>>()
                 .expect("a query keeps its value type")
                 .clone();
         }
@@ -375,12 +405,12 @@ impl NestedQueries {
             key,
             Entry {
                 node: weak as Weak<dyn Any + Send + Sync>,
-                values: Box::new(started.values.clone()),
+                piece: Box::new(started.piece.clone()),
                 subscriptions: started.subscriptions,
                 child: started.child,
             },
         );
-        started.values
+        started.piece
     }
 
     /// Stops and forgets the queries no field holds any more (a field rebound away from them),
@@ -412,7 +442,7 @@ impl NestedQueries {
     }
 
     /// A hit only while the query is alive: a dead one's address may belong to a new query.
-    fn held<V: Send + Sync + 'static>(&self, key: usize) -> Option<Live<BTreeSet<V>>> {
+    fn held<V: Send + Sync + 'static>(&self, key: usize) -> Option<Piece<V>> {
         let state = self.state.lock().expect("nested queries poisoned");
         let entry = state
             .started
@@ -420,14 +450,14 @@ impl NestedQueries {
             .filter(|entry| entry.node.strong_count() > 0);
         entry.map(|entry| {
             entry
-                .values
-                .downcast_ref::<Live<BTreeSet<V>>>()
+                .piece
+                .downcast_ref::<Piece<V>>()
                 .expect("a query keeps its value type")
                 .clone()
         })
     }
 
-    /// The key space a combination with its own settings starts its parts in. It is closed and
+    /// The key space a `without` or `intersect` with its own settings starts its parts in. It is closed and
     /// stopped with this one.
     fn child(&self, config: &Config) -> Arc<Self> {
         let child = Self::new(config.clone());
@@ -485,4 +515,18 @@ impl NestedQueries {
         }
         all
     }
+}
+
+/// The parts of a field, started in `space`: each query part through it.
+pub(crate) fn pieces<V>(parts: Vec<Part<V>>, space: &Arc<NestedQueries>) -> Vec<Piece<V>>
+where
+    V: Ord + Clone + Send + Sync + 'static,
+{
+    parts
+        .into_iter()
+        .map(|part| match part {
+            Part::Live(values) => Piece::plain(values),
+            Part::Query(query) => space.started(&query),
+        })
+        .collect()
 }
