@@ -468,7 +468,7 @@ sees the addition without asking again. A read or a send uses an unfinished rout
 anything in it.
 
 ```rust
-let outbox = Outbox::new(&fava, OutboxConfig::default());
+let outbox = Outbox::new(&fava);
 let fallback = Fallback::new();
 fava.routing().install(Routers::new().with(outbox.clone()).with(fallback.clone()));
 outbox.add(indexer_relay);      // routers start empty; open routes gain what is added

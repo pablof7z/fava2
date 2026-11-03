@@ -2,9 +2,9 @@
 
 An app that reads without naming relays lets routers choose them: fava-router-outbox sends an
 author's read to the write relays of the author's NIP-65 list, found on an indexer, and
-fava-router-fallback covers authors meanwhile. `modules/routing` binds both routers and the
-REPL's `routing` module, whose `outbox()` and `fallback()` are the two routers every session
-installs, empty, when it starts.
+fava-router-fallback covers authors meanwhile. `modules/routing` binds both routers and
+`AppRelays`, which every session installs, the last two empty, when it starts: `$fava.router("Outbox")` and
+`$fava.router("Fallback")` give their handles.
 
 ```sh
 export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
@@ -18,9 +18,9 @@ lists are looked up) and `_FALLBACK_URL` (the fallback router's relay).
 ## Give the routers relays
 
 ```text
-outbox().add($env.FAVA_E2E_INDEXER_URL)
-fallback().add($env.FAVA_E2E_FALLBACK_URL)
-outbox().relays()
+$fava.router("Outbox").add($env.FAVA_E2E_INDEXER_URL)
+$fava.router("Fallback").add($env.FAVA_E2E_FALLBACK_URL)
+$fava.router("Outbox").relays()
 # ["<indexer>"]
 ```
 
@@ -73,16 +73,14 @@ $fava.router("Outbox").set_author_max_write_relays(2)
 
 ## The Rust behind it
 
-The session installs the routers once, when its `Fava` is built, and keeps the handles for
-`outbox()` and `fallback()`; `$fava.router(..)` asks `Fava::router::<R>()` for the same handles:
+The session installs the routers once, when its `Fava` is built, and keeps no handle;
+`$fava.router(..)` asks `Fava::router::<R>()` for the installed one:
 
 ```rust
-let outbox = Outbox::new(&fava, OutboxConfig::default());
-let fallback = Fallback::new();
 fava.routing().install(
     Routers::new()
         .with(AppRelays::new(relays))          // the --relay list, empty by default
-        .with(outbox.clone())
-        .with(fallback.clone()),
+        .with(Outbox::new(&fava))
+        .with(Fallback::new()),
 );
 ```

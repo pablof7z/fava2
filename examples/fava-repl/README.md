@@ -323,7 +323,7 @@ A module is the bindings of one crate's public items, named by the crate's Rust 
 Rust that calls the item: one forward per function or method, converting the arguments and
 rendering the result, so a change to fava's API breaks the forward when it compiles. No fava crate
 knows the REPL. Every module is mounted, and every mounted module's types and functions are in scope
-by their bare name from the first line: `EventBuilder::new()`, `outbox()`. `module::Item::f()` also works. A
+by their bare name from the first line: `EventBuilder::new()`, `LocalSigner::generate()`. `module::Item::f()` also works. A
 name two modules export fails only where it is used, naming both: ``f is in a and b; write the
 full path``. A module no one has is unreachable: ``no module or item is named
 `fava_groups`; `help!()` lists the modules``. A value's methods are callable whatever crate its type
@@ -343,7 +343,7 @@ is from.
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`relays`, `add`, `remove`, `set`; `Outbox` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRelays")` (or `"Outbox"`, `"Fallback"`) gives the installed one |
-| `routing` | `outbox()`, `fallback()`: the routers every session installs empty after its `AppRelays` (the `--relay` list), fava-router-outbox first |
+| `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers every session installs, `AppRelays` (the `--relay` list) then an empty fava-router-outbox and fava-router-fallback; `$fava.router("Outbox")` gives a handle |
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |
 

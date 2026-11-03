@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
             "assert_eq!($app.relays().count, 2)",
             "$outbox = $fava.router(\"Outbox\")",
             "$outbox.add(\"wss://i.example\")",
-            "assert_eq!(outbox().relays(), [\"wss://i.example\"])",
+            "assert_eq!($fava.router(\"Outbox\").relays(), [\"wss://i.example\"])",
             "$outbox.set([])",
             "assert_eq!($outbox.relays(), [])",
             "assert_eq!($outbox.author_max_write_relays(), null)",
@@ -1192,7 +1192,7 @@ pub(crate) mod tests {
             "$fallback = $fava.router(\"Fallback\")",
             "$fallback.set([\"wss://f.example\"])",
             "$fallback.remove(\"wss://f.example\")",
-            "assert_eq!(fallback().relays(), [])",
+            "assert_eq!($fava.router(\"Fallback\").relays(), [])",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);

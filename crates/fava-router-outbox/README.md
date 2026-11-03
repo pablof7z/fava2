@@ -28,7 +28,7 @@ not shared with another filter in the same request, even when both name the same
 For a **publication**, `Outbox` adds:
 
 - The author's own write relays — every one by default, or the first `author_max_write_relays`
-  of them, in the selected list's order, when `OutboxConfig::author_max_write_relays` is set.
+  of them, in the selected list's order, when `set_author_max_write_relays` set a limit.
 - The `p`-tagged recipients' read relays, under the same two-relays-per-pubkey rule as reads.
 - The configured indexer relays, but only when the event's kind is `0`, `3`, or in `10000..=19999`
   — the kinds the outbox model itself treats as discovery data worth indexing, not an app or
@@ -59,12 +59,8 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     Arc::new(OfflineTransport),
 # )?;
-let outbox = fava_router_outbox::Outbox::new(
-    &fava,
-    fava_router_outbox::OutboxConfig {
-        author_max_write_relays: Some(3),
-    },
-);
+let outbox = fava_router_outbox::Outbox::new(&fava);
+outbox.set_author_max_write_relays(Some(3));
 fava.routing()
     .install(fava_routing::Routers::new().with(outbox.clone()));
 outbox.add(indexer); // indexers can be added at any time after install
@@ -89,8 +85,7 @@ added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet
   `remove` for each dropped one. `fava.router::<Outbox>()` returns the installed handle.
 - `set_author_max_write_relays(max)` (and `author_max_write_relays()`) changes the publication limit
   at run time. The limit is read on every pass, so a larger one reaches open publication routes and
-  a smaller one affects only routes opened later. `OutboxConfig::author_max_write_relays` is only
-  its starting value.
+  a smaller one affects only routes opened later. A new `Outbox` has no limit.
 
 `Outbox` retains, all reachable through one shared handle: the `Fava` handle it was built from (its subscriptions chain their own relay settings, see
 below), its LRU cache, and the tasks backing each
@@ -181,7 +176,7 @@ let fava = Fava::new(
 .unwrap();
 let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
 let routing = fava.routing();
-let outbox = fava_router_outbox::Outbox::new(&fava, fava_router_outbox::OutboxConfig::default());
+let outbox = fava_router_outbox::Outbox::new(&fava);
 outbox.add(indexer.clone());
 routing.install(Routers::new().with(outbox));
 

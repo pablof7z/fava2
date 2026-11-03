@@ -1,6 +1,6 @@
-//! `fava_router_app`: `AppRelays`, `fava_router_outbox`: `Outbox`, and `fava_router_fallback`: `Fallback`; and the REPL's
-//! `routing` module, which hands out the two routers every session installs empty
-//! (`docs/specs/routing.md`, A29). `Fava::router` gives all three (A11).
+//! `fava_router_app`: `AppRelays`, `fava_router_outbox`: `Outbox`, and `fava_router_fallback`: `Fallback`,
+//! and the routers every session installs (`docs/specs/routing.md`, A29). `Fava::router` gives
+//! all three (A11); `$fava.router("..")` is the REPL's door to them.
 
 use std::collections::BTreeSet;
 
@@ -9,40 +9,26 @@ use fava_live::Live;
 use fava_primitives::RelayUrl;
 use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
-use fava_router_outbox::{Outbox, OutboxConfig};
+use fava_router_outbox::Outbox;
 use fava_routing::Routers;
 
 use super::{native, params, this};
 use crate::convert;
-use crate::module::{Call, Failure, Function, Module, Receiver, State, TypeBinding};
+use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{LiveView, Value};
 
-/// The routers `install` put in the session's `Fava`.
-struct Installed {
-    outbox: Outbox,
-    fallback: Fallback,
-}
-
 /// Routes through `AppRelays` over the session's configured relay list (none by default), then
-/// fava-router-outbox and fava-router-fallback, both with no relay; `outbox().add(..)` and
-/// `fallback().add(..)` give them relays. A session installs its routers once, here.
-pub(super) fn install(fava: Fava, relays: Vec<RelayUrl>, state: &mut State) -> Fava {
-    let outbox = Outbox::new(&fava, OutboxConfig::default());
-    let fallback = Fallback::new();
+/// fava-router-outbox and fava-router-fallback, both with no relay; `$fava.router("Outbox").add(..)`
+/// and `$fava.router("Fallback").add(..)` give them relays. A session installs its routers once,
+/// here.
+pub(super) fn install(fava: Fava, relays: Vec<RelayUrl>) -> Fava {
     fava.routing().install(
         Routers::new()
             .with(AppRelays::new(relays))
-            .with(outbox.clone())
-            .with(fallback.clone()),
+            .with(Outbox::new(&fava))
+            .with(Fallback::new()),
     );
-    state.set(Installed { outbox, fallback });
     fava
-}
-
-/// The session's fallback router, for a module function that needs a read with no relay named
-/// to reach one.
-pub(super) fn fallback(call: &Call) -> Result<Fallback, Failure> {
-    Ok(call.state::<Installed>()?.fallback.clone())
 }
 
 /// `Fava::router::<R>()` for the router types the session installs, `R` named as text:
@@ -57,32 +43,6 @@ pub(super) fn router(fava: &Fava, name: &str) -> Result<Value, Failure> {
             "`{other}` is not an installed router: AppRelays, Outbox or Fallback"
         ))),
     }
-}
-
-/// `routing`: the session's routers.
-pub(super) fn routing() -> Module {
-    Module::new("routing")
-        .function(Function::sync(
-            "outbox",
-            None,
-            params![],
-            "pub fn outbox() -> Outbox",
-            "The outbox router installed in this session, which starts with no indexer.",
-            |call| Ok(native!(Outbox, call.state::<Installed>()?.outbox.clone())),
-        ))
-        .function(Function::sync(
-            "fallback",
-            None,
-            params![],
-            "pub fn fallback() -> Fallback",
-            "The fallback router installed in this session, which starts with no relay.",
-            |call| {
-                Ok(native!(
-                    Fallback,
-                    call.state::<Installed>()?.fallback.clone()
-                ))
-            },
-        ))
 }
 
 fn relay_set_view(live: Live<BTreeSet<RelayUrl>>) -> LiveView {

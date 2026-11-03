@@ -18,15 +18,6 @@ use tokio::task::AbortHandle;
 const CAPACITY: usize = 1_000;
 const RELAYS_PER_AUTHOR: usize = 2;
 
-/// Configuration for [`Outbox`].
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct OutboxConfig {
-    /// Limits an author's write candidates for publications when set.
-    ///
-    /// `None` preserves every candidate, in the selected list's order.
-    pub author_max_write_relays: Option<usize>,
-}
-
 /// Routes through authors' selected NIP-65 relay lists.
 ///
 /// Starts with no indexers; [`Outbox::add`] gives it some. Clones share one state, so the app
@@ -42,12 +33,12 @@ impl Outbox {
     /// unresolved authors. Neither subscription can invoke routing.
     ///
     /// Without indexers an unknown author stays unresolved until [`Outbox::add`] gives one.
-    pub fn new(fava: &Fava, config: OutboxConfig) -> Self {
+    pub fn new(fava: &Fava) -> Self {
         Self {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
                 indexers: Value::new(BTreeSet::new()),
-                author_max_write_relays: Mutex::new(config.author_max_write_relays),
+                author_max_write_relays: Mutex::new(None),
                 entries: Mutex::new(LruCache::new(
                     NonZeroUsize::new(CAPACITY).expect("outbox capacity is nonzero"),
                 )),
@@ -830,13 +821,12 @@ mod tests {
         Read,
     }
 
-    async fn route_with(config: OutboxConfig, kind: RouteKind) -> BTreeSet<RelayUrl> {
-        route_with_limit_set(config, None, kind).await
+    async fn route_with(kind: RouteKind) -> BTreeSet<RelayUrl> {
+        route_with_limit_set(None, kind).await
     }
 
     /// Like `route_with`, then sets the author write limit at runtime, before routing.
     async fn route_with_limit_set(
-        config: OutboxConfig,
         set_limit: Option<Option<usize>>,
         kind: RouteKind,
     ) -> BTreeSet<RelayUrl> {
@@ -852,7 +842,7 @@ mod tests {
         )
         .unwrap();
         let routing = fava.routing();
-        let outbox = Outbox::new(&fava, config);
+        let outbox = Outbox::new(&fava);
         outbox.add(relay("indexer"));
         if let Some(limit) = set_limit {
             outbox.set_author_max_write_relays(limit);
@@ -945,7 +935,7 @@ mod tests {
             Arc::new(TestTransport(connections)),
         )
         .unwrap();
-        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        let outbox = Outbox::new(&fava);
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
@@ -982,7 +972,7 @@ mod tests {
             Arc::new(TestTransport(connections)),
         )
         .unwrap();
-        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        let outbox = Outbox::new(&fava);
         outbox.add(relay("indexer"));
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox));
@@ -1031,7 +1021,7 @@ mod tests {
     #[tokio::test]
     async fn default_uses_every_author_write_relay() {
         assert_eq!(
-            route_with(OutboxConfig::default(), RouteKind::Publication).await,
+            route_with(RouteKind::Publication).await,
             BTreeSet::from([relay("one"), relay("two"), relay("three")])
         );
     }
@@ -1089,35 +1079,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configured_maximum_limits_author_write_relays() {
-        assert_eq!(
-            route_with(
-                OutboxConfig {
-                    author_max_write_relays: Some(2),
-                },
-                RouteKind::Publication,
-            )
-            .await,
-            BTreeSet::from([relay("one"), relay("two")])
-        );
-    }
-
-    #[tokio::test]
     async fn the_maximum_can_be_set_at_runtime() {
         assert_eq!(
-            route_with_limit_set(OutboxConfig::default(), Some(Some(2)), RouteKind::Publication)
-                .await,
+            route_with_limit_set(Some(Some(2)), RouteKind::Publication).await,
             BTreeSet::from([relay("one"), relay("two")])
         );
         assert_eq!(
-            route_with_limit_set(
-                OutboxConfig {
-                    author_max_write_relays: Some(1),
-                },
-                Some(None),
-                RouteKind::Publication,
-            )
-            .await,
+            route_with_limit_set(Some(None), RouteKind::Publication).await,
             BTreeSet::from([relay("one"), relay("two"), relay("three")])
         );
     }
@@ -1143,7 +1111,7 @@ mod tests {
     #[tokio::test]
     async fn remove_and_set_change_the_indexers() {
         let (fava, _pending) = offline_fava();
-        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        let outbox = Outbox::new(&fava);
         outbox.set([relay("a"), relay("b")]);
         assert_eq!(
             outbox.relays().snapshot().as_ref(),
@@ -1164,7 +1132,7 @@ mod tests {
     #[tokio::test]
     async fn removing_the_indexer_still_unanswered_concludes_the_lookup() {
         let (fava, mut pending) = offline_fava();
-        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        let outbox = Outbox::new(&fava);
         outbox.set([relay("a"), relay("b")]);
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox.clone()));
@@ -1220,14 +1188,8 @@ mod tests {
 
     #[tokio::test]
     async fn author_write_limit_does_not_cap_read_author_routing() {
-        let default = route_with(OutboxConfig::default(), RouteKind::Read).await;
-        let limited = route_with(
-            OutboxConfig {
-                author_max_write_relays: Some(1),
-            },
-            RouteKind::Read,
-        )
-        .await;
+        let default = route_with_limit_set(None, RouteKind::Read).await;
+        let limited = route_with_limit_set(Some(Some(1)), RouteKind::Read).await;
 
         assert_eq!(limited, default);
         assert_eq!(limited.len(), RELAYS_PER_AUTHOR);

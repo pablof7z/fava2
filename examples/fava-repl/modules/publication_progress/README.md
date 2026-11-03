@@ -60,9 +60,9 @@ fava-router-outbox looks Alice's relay list up on the indexer, finds none, and
 fava-router-fallback's two relays are the targets. The post is done once both have answered:
 
 ```text
-fallback().add($accept)
-fallback().add($refuse)
-outbox().add($env.FAVA_E2E_INDEXER_URL)
+$fava.router("Fallback").add($accept)
+$fava.router("Fallback").add($refuse)
+$fava.router("Outbox").add($env.FAVA_E2E_INDEXER_URL)
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
 $routed_id = $fava.publish($routed_post).start()
 $routed = $fava.publication($routed_id)

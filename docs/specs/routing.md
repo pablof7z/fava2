@@ -827,9 +827,8 @@ is unchanged.
   pubkeys it serves (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps
   earlier picks. For a publication the recipients' read relays go through the same picker, two
   per recipient shared across recipients, with earlier picks kept. The author's write candidates
-  are all used by default. `Outbox::new(&fava, OutboxConfig)` accepts an `OutboxConfig` whose optional
-  `author_max_write_relays` takes that many publication candidates in the selected relay-list
-  order, without ranking. For kinds
+  are all used by default. `Outbox::set_author_max_write_relays` takes that many publication
+  candidates in the selected relay-list order, without ranking. For kinds
   0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
   ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
   `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
@@ -892,7 +891,7 @@ is unchanged.
 - A29. **Routers get their relays at runtime (2026-10-28).** The user (Requested, "Runtime router
   relays"): "make it outbox.add(<relay>) so the repl could create the fava instance with the
   routers installed and empty". Decisions, the agent's:
-  - `Outbox::new(&fava, OutboxConfig)` and `Fallback::new()` start empty; `add(relay)` is the one
+  - `Outbox::new(&fava)` and `Fallback::new()` start empty; `add(relay)` is the one
     way to give either a relay. A constructor taking an initial set as well would be a second
     door for the same job, so `new` takes none. An app with fixed relays calls `add` after `new`.
   - Both are `Clone`; clones share one state. The app builds the router, installs a clone with
@@ -934,9 +933,8 @@ is unchanged.
     unresolved, as with none (A29).
   - `Outbox::set_author_max_write_relays(Option<usize>)` and `author_max_write_relays()`: the limit
     is read on every publication pass, so a larger limit reaches open publication routes and a
-    smaller one only later routes (A7). `OutboxConfig` holds only this field as its starting
-    value; it is the same job as the setter, a second door that the user has not been asked to
-    remove.
+    smaller one only later routes (A7). A new `Outbox` has no limit. `OutboxConfig` (whose one
+    field was only the setter's starting value, a second door for the same job) is deleted.
   - `Routers` keeps each router both as a `dyn Router` and as an `Any` of the value the app gave.
     `FavaRouting::router::<R: Router + Clone>()` and `Fava::router::<R>()` return a clone of the
     first installed router of type `R` in routing order and **panic** when none is installed,
@@ -945,8 +943,8 @@ is unchanged.
     handle of its own.
   - The REPL: `$fava.router("AppRelays")`, `("Outbox")` and `("Fallback")` (the language has no
     bare type name, so the type is text). It installs all three, so a name that is one of them
-    never panics; any other name is the line's error. `outbox()` and `fallback()` of the
-    `routing` module still return the same handles.
+    never panics; any other name is the line's error. The `routing` module's `outbox()` and
+    `fallback()` are deleted: `$fava.router("Outbox")` and `("Fallback")` are the one door.
 
 ## Design
 
@@ -964,7 +962,7 @@ The app installs its routers, in the order they run, after building `Fava` (A2):
 
 ```rust
 let routing = fava.routing();
-let outbox = Outbox::new(&fava, OutboxConfig::default());
+let outbox = Outbox::new(&fava);
 let fallback = Fallback::new();
 routing.install(
     Routers::new()
@@ -1031,7 +1029,7 @@ through `Publication::route()` when it is routed.
 | --- | --- | --- | --- | --- |
 | `AppRelays::new(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
 | `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
-| `Outbox::new(fava, OutboxConfig { author_max_write_relays })`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `Outbox::new(fava)`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `Fallback::new()`, relays by `add`, `remove`, `set` (A29, A31) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
 
 `Fallback` is the last router, not a role (A19).

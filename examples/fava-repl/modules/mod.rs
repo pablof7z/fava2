@@ -61,7 +61,6 @@ pub(crate) fn all() -> Vec<Module> {
         fava_router_app(),
         fava_router_outbox(),
         fava_router_fallback(),
-        routing::routing(),
         subscriptions::subscriptions(),
         fixture::fixture(),
     ]
@@ -79,9 +78,9 @@ impl App for Repl {
     fn configure(
         fava: ::fava::Fava,
         relays: Vec<fava_primitives::RelayUrl>,
-        state: &mut State,
+        _state: &mut State,
     ) -> Result<::fava::Fava, Box<dyn Error>> {
-        Ok(routing::install(fava, relays, state))
+        Ok(routing::install(fava, relays))
     }
 }
 

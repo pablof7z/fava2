@@ -10,6 +10,7 @@ use fava::{Fava, Filter, Subscription};
 use fava_follows::follows;
 use fava_live::{Changes, Live, Value as Settable};
 use fava_primitives::{Event, Kind, PublicKey, RelayUrl};
+use fava_router_fallback::Fallback;
 use serde_json::json;
 
 mod subscription_card;
@@ -42,7 +43,7 @@ pub(super) fn subscriptions() -> Module {
                 let viewer = call.public_key(3)?;
                 // `follows` names no relay: routing sends its kind-3 read, so the relay joins the
                 // session's fallback router.
-                super::routing::fallback(&call)?.add(relay.clone());
+                call.fava().router::<Fallback>().add(relay.clone());
                 let query = open_query(call.fava(), relay, direct, live_author, viewer);
                 Ok(Value::Native(Native::App(Arc::new(query))))
             },
