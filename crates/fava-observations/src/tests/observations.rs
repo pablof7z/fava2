@@ -996,3 +996,63 @@ async fn an_observation_follows_a_filter_the_app_changes() {
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![article.id(), note.id()]);
 }
+
+#[tokio::test]
+async fn a_refilter_to_equal_delivered_filters_reads_and_wakes_nothing() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let keys = TestAccount::new("k-equal");
+    source.put(record(&keys, Kind::TEXT_NOTE, 1, None).await);
+    let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
+    let view = views.observe(filters.clone(), None);
+    assert_eq!(*view.delivered().snapshot(), Some(filters.clone()));
+    let (reads, delivered, committed) = (
+        source.reads(),
+        view.delivered().revision(),
+        view.filters().revision(),
+    );
+    view.inner.refilter(&filters);
+    assert_eq!(source.reads(), reads);
+    assert_eq!(view.delivered().revision(), delivered);
+    assert_eq!(view.filters().revision(), committed);
+}
+
+#[tokio::test]
+async fn delivered_is_none_while_a_refilter_delivers_and_names_the_filters_after() {
+    let source = Source::new();
+    let keys = TestAccount::new("k-delivered");
+    source.put(record(&keys, Kind::METADATA, 1, None).await);
+    let (notes, profiles) = (
+        vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
+        vec![FilterSnapshot::new().kind(Kind::METADATA)],
+    );
+    let input = Value::new(notes.clone());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let handle: Arc<std::sync::OnceLock<Live<Option<Vec<FilterSnapshot>>>>> = Arc::default();
+    let observation = source.views.0.observe(
+        input.live(),
+        None,
+        true,
+        Arc::new({
+            let (seen, handle) = (Arc::clone(&seen), Arc::clone(&handle));
+            move |_| {
+                if let Some(delivered) = handle.get() {
+                    seen.lock().unwrap().push((*delivered.snapshot()).clone());
+                }
+            }
+        }),
+    );
+    assert!(handle.set(observation.delivered()).is_ok());
+    let mut changes = observation.delivered().changes();
+    input.set(profiles.clone()).unwrap();
+    while *observation.delivered().snapshot() != Some(profiles.clone()) {
+        changes.changed().await.unwrap();
+    }
+    assert_eq!(*seen.lock().unwrap(), vec![None]);
+    // Away and back: every change of the way back is delivered while the marker reads `None`.
+    input.set(notes.clone()).unwrap();
+    while *observation.delivered().snapshot() != Some(notes.clone()) {
+        changes.changed().await.unwrap();
+    }
+    assert!(seen.lock().unwrap().iter().all(Option::is_none));
+}

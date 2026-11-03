@@ -101,6 +101,7 @@ impl FavaObservations {
             delivery: Mutex::new(()),
             on_change,
             filters: Value::new(filters.clone()),
+            delivered: Value::new(None),
             source: self.events.clone(),
             admitted_relays,
             backfill,
@@ -203,6 +204,12 @@ impl Observation {
     pub fn filters(&self) -> Live<Vec<FilterSnapshot>> {
         self.inner.filters.live()
     }
+    /// The filters whose changes this observation has delivered: `Some(filters)` once a refilter
+    /// to `filters` has delivered its change, `None` while one is delivering. A reader that reads
+    /// this together with the mapped set it feeds sees a set that reflects exactly those filters.
+    pub fn delivered(&self) -> Live<Option<Vec<FilterSnapshot>>> {
+        self.inner.delivered.live()
+    }
     /// Stops delivery and live refiltering, closes `filters()`, and removes registrations.
     /// Dropping the observation performs the same operation.
     pub fn close(&self) {
@@ -221,6 +228,7 @@ struct View {
     delivery: Mutex<()>,
     on_change: ObservationChangeCallback,
     filters: Value<Vec<FilterSnapshot>>,
+    delivered: Value<Option<Vec<FilterSnapshot>>>,
     source: FavaEvents,
     admitted_relays: Option<BTreeSet<RelayUrl>>,
     backfill: bool,
@@ -233,6 +241,13 @@ impl View {
             .delivery
             .lock()
             .expect("observation delivery lock poisoned");
+        // Equal filters already delivered change nothing: no cache read, no wake.
+        if self.filters.snapshot().as_slice() == filters
+            && self.delivered.snapshot().as_deref() == Some(filters)
+        {
+            return;
+        }
+        let moved = self.delivered.snapshot().as_deref() != Some(filters);
         let delta = {
             let mut selection = self
                 .selection
@@ -240,6 +255,10 @@ impl View {
                 .expect("observation transition lock poisoned");
             if self.closed.load(Ordering::Acquire) {
                 return;
+            }
+            if moved {
+                // After the closed check, so a view closed mid-refilter keeps its last `Some`.
+                let _ = self.delivered.set(None);
             }
             let prepared_filters: Vec<_> = filters.iter().cloned().map(Arc::new).collect();
             let generation = selection.next_generation();
@@ -286,6 +305,9 @@ impl View {
             let _ = self.filters.set(filters.to_vec());
         }
         self.emit(delta);
+        if moved {
+            let _ = self.delivered.set(Some(filters.to_vec()));
+        }
     }
     fn apply<'a>(
         &self,

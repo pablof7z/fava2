@@ -113,6 +113,11 @@ filters.set(vec![FilterSnapshot::new().kind(Kind::METADATA)]).unwrap();
 ```
 
 `filters()` exposes the filters currently in effect as `Live<Vec<FilterSnapshot>>`.
+`delivered()` exposes the filters whose changes the callback has all received, as
+`Live<Option<Vec<FilterSnapshot>>>`: `None` while a refilter is delivering, then `Some` of the
+filters it moved to. `filters()` moves before the change is delivered and `delivered()` after it, so
+a set the callback fills reflects exactly the filters `delivered()` names. A refilter to filters
+equal to the committed and delivered ones returns at once: no cache read, no wake.
 After a refilter, a held replaced event is retained only by filters that explicitly name its ID
 and whose other predicates still match.
 
