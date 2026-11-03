@@ -922,7 +922,7 @@ mod tests {
             Kind::Macro(Macro::Help(Some(HelpTarget::Value(_))))
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
-        assert!(parse("setup!({})").is_err());
+        assert!(parse("unknown!({})").is_err());
         let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.event_count == 1)") else {
             panic!()
         };

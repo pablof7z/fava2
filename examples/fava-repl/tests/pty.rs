@@ -41,6 +41,7 @@ fn import(key: &str) -> String {
 fn start(binary: &Path) -> Terminal {
     let mut terminal = Terminal::spawn(
         binary,
+        &super::support::NO_INIT,
         &[("XDG_CONFIG_HOME", &super::support::config_home())],
         ROWS,
         COLUMNS,
@@ -49,7 +50,57 @@ fn start(binary: &Path) -> Terminal {
     terminal
 }
 
+/// A terminal whose `$fava` is built by the first line typed, as an init file would.
+fn start_with_fava(binary: &Path) -> Terminal {
+    let mut terminal = start(binary);
+    enter(&mut terminal, super::support::ASSEMBLE_FAVA);
+    terminal.wait_for_last_row("fava>");
+    terminal
+}
+
 /// Types a line and presses Enter.
+/// A terminal that runs the init file `text` before its first prompt.
+fn start_with_init(binary: &Path, name: &str, text: &str) -> Terminal {
+    let init = super::support::init_file(name, text);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &["-c", init.to_str().unwrap()],
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
+    terminal.wait_for_last_row("fava>");
+    terminal
+}
+
+/// The init file runs before the first prompt, each statement echoed as a typed line is, and
+/// what it builds is there to use.
+pub fn an_init_file_runs_before_the_first_prompt(binary: &Path) {
+    let text = format!("# the session\n{}\n$x = 7\n", super::support::ASSEMBLE_FAVA);
+    let mut terminal = start_with_init(binary, "runs", &text);
+    let screen = terminal.screen();
+    assert!(screen.contains("fava> $fava = Fava::new("), "{screen}");
+    assert!(screen.contains("fava> $x = 7"), "{screen}");
+    assert!(!screen.contains("# the session"), "{screen}");
+    enter(&mut terminal, "$fava.current_pubkey()");
+    terminal.wait_for("null");
+}
+
+/// A failing statement ends the file, names the file and line, and leaves the prompt.
+pub fn a_failing_init_file_leaves_the_prompt(binary: &Path) {
+    let mut terminal = start_with_init(binary, "fails", "$a = 1\n$b = $nobody\n$c = 3\n");
+    let screen = terminal.screen();
+    assert!(
+        screen.contains("-fails.fava line 2: `$nobody` is not bound"),
+        "{screen}"
+    );
+    assert!(!screen.contains("$c = 3"), "{screen}");
+    enter(&mut terminal, "$a");
+    terminal.wait_for("1");
+    enter(&mut terminal, "$c");
+    terminal.wait_for("`$c` is not bound");
+}
+
 fn enter(terminal: &mut Terminal, text: &str) {
     terminal.send(text);
     terminal.send("\r");
@@ -64,7 +115,7 @@ fn fill_window(terminal: &mut Terminal) {
 }
 
 pub fn import_masks_the_password(binary: &Path) {
-    let mut terminal = start(binary);
+    let mut terminal = start_with_fava(binary);
     enter(&mut terminal, &import(&ncryptsec_for(PASSWORD)));
     terminal.wait_for("Password:");
     terminal.send(PASSWORD);
@@ -73,6 +124,8 @@ pub fn import_masks_the_password(binary: &Path) {
     terminal.send("\r");
     terminal.wait_for(&quoted(&public_key()));
     assert!(!terminal.screen().contains(PASSWORD));
+    // The statement is over once the bare prompt is back; Ctrl-C before that interrupts it.
+    terminal.wait_for_last_row("fava>");
 
     // Up recalls the command line, never the password.
     terminal.send(UP);
@@ -86,7 +139,7 @@ pub fn import_masks_the_password(binary: &Path) {
 }
 
 pub fn cancelling_returns_the_error(binary: &Path) {
-    let mut terminal = start(binary);
+    let mut terminal = start_with_fava(binary);
     enter(&mut terminal, &import(&ncryptsec_for(PASSWORD)));
     terminal.wait_for("Password:");
     terminal.send("ab");
@@ -97,7 +150,7 @@ pub fn cancelling_returns_the_error(binary: &Path) {
 }
 
 pub fn a_wrong_password_returns_the_error(binary: &Path) {
-    let mut terminal = start(binary);
+    let mut terminal = start_with_fava(binary);
     enter(&mut terminal, &import(&ncryptsec_for(PASSWORD)));
     terminal.wait_for("Password:");
     enter(&mut terminal, "wrong");
@@ -175,7 +228,7 @@ pub fn a_second_line_shows_below_the_first_on_the_last_rows(binary: &Path) {
 /// A resize while the editor is open asks the terminal where the cursor is; the program stays
 /// responsive and keeps drawing the editor.
 pub fn a_window_resize_keeps_the_editor_working(binary: &Path) {
-    let mut terminal = start(binary);
+    let mut terminal = start_with_fava(binary);
     fill_window(&mut terminal);
     terminal.send("$fava.current_p");
     terminal.wait_for("fava> $fava.current_p");
@@ -216,7 +269,7 @@ pub fn tab_completes_and_lists_choices(binary: &Path) {
 }
 
 pub fn up_recalls_the_previous_line(binary: &Path) {
-    let mut terminal = start(binary);
+    let mut terminal = start_with_fava(binary);
     enter(&mut terminal, ACCOUNT);
     terminal.wait_for("null");
     terminal.send(UP);

@@ -109,7 +109,8 @@ wait!($alone.event_count == 3)
 
 # `$fava.subscribe(..)` and `$fava.publish($e)` run as the session `$fava.log_in(..)` set; there is
 # no relay default, so a relay is chained on each (an app that always wants some installs an
-# `AppRouter` router, `--app-router-relay`), and `.use_relays(false)` reads only what the session already holds.
+# `AppRouter` router, installed with `$fava.routing().install(..)`), and `.use_relays(false)` reads
+# only what the session already holds.
 $fava.log_in($writer_signer)
 $by_session = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays($on_a).start()
 wait!($by_session.heard.eose == [$relay])

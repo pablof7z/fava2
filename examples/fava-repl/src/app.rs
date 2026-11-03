@@ -1,123 +1,72 @@
-//! What a session mounts and how its `Fava` is completed (`docs/specs/e2e-apps.md`, A72, A86):
-//! `fava-repl` mounts every module; the engine's tests mount their own.
+//! What a session mounts (`docs/specs/e2e-apps.md`, A72, A86, A98): `fava-repl` mounts every
+//! module; the engine's tests mount their own. The session defines no variable: the init file
+//! builds `$fava`.
 
-use std::error::Error;
 use std::io::{self, IsTerminal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use e2e_support::MemoryPublicationStore;
-use fava::Fava;
-use fava_transport_websocket::WebSocketTransport;
-
 use crate::complete::LanguageCompleter;
 use crate::console::{Console, Script, serve_input};
-use crate::engine::{Bindings, Engine};
-use crate::module::{Module, Registry, Session, State};
-use crate::run::{drive, execute};
-use crate::settings::{
-    Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings,
-    default_config_path, read_config,
-};
-use crate::value::{ReplFava, Value};
+use crate::engine::Bindings;
+use crate::module::{Module, Registry};
+use crate::run::{Init, drive, execute};
+use crate::value::Value;
 use crate::{screen, syntax};
 
-/// What a session mounts and how its `Fava` is completed.
+/// What a session mounts.
 pub trait App: 'static {
     /// The modules whose items are in scope by their bare name and by `Path::`. Every module's types keep their methods
     /// callable whether it is mounted or not.
     fn modules() -> Vec<Module>;
-
-    /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
-    /// module functions read through `Call::state`. `routers` is what the session's settings
-    /// install (the flags or the config file). The default keeps the `Fava` unchanged
-    /// and the state empty. A module function reaches the `Fava` and the event cache
-    /// through `Call::fava` and `Call::event_cache`, so neither needs keeping.
-    fn configure(
-        fava: ReplFava,
-        _routers: &RouterOptions,
-        _state: &mut State,
-    ) -> Result<ReplFava, Box<dyn Error>> {
-        Ok(fava)
-    }
-
-    /// The variables bound when the session starts, besides `$fava`, for the `Fava` `configure`
-    /// returned. The default binds none.
-    fn predefined(_fava: &ReplFava, _routers: &RouterOptions) -> Vec<(&'static str, Value)> {
-        Vec::new()
-    }
 }
 
-/// Assembles the session's `Fava` through its normal construction path. Call it within Tokio:
-/// fava2 starts its tasks when it is built.
-pub(crate) fn engine<A: App>(
-    bindings: Bindings,
-    settings: &Settings,
-) -> Result<Engine, Box<dyn Error>> {
-    let routers = &settings.routers;
-    let event_cache = settings.open_event_cache()?;
-    let fava = Fava::new(
-        MemoryPublicationStore::new(),
-        Arc::clone(&event_cache),
-        Arc::new(WebSocketTransport::new()),
-    )?;
-    let mut state = State::default();
-    let fava = A::configure(ReplFava::new(fava), routers, &mut state)?;
-    for (name, value) in A::predefined(&fava, routers) {
-        bindings.bind(name, value);
-    }
-    Ok(Engine::new(
-        Arc::new(Session {
-            fava,
-            event_cache,
-            state,
-        }),
-        Arc::new(Registry::new(A::modules())),
-        bindings,
-    ))
-}
+/// The init file a person gets when they have none: `examples/fava-repl/init.fava`.
+const DEFAULT_INIT: &str = include_str!("../init.fava");
 
-const USAGE: &str = "usage: fava-repl [-c <config>] [--var <name>=<text>]...
-                 [--event-cache <path>] [--routers <list>]
-                 [--app-router-relay <url>]... [--outbox-router-relay <url>]...
-                 [--fallback-router-relay <url>]...
+const USAGE: &str = "usage: fava-repl [-c <init>] [--var <name>=<text>]...
 
 Reads fava calls from a terminal, or runs standard input as a script.
 
-The session is chosen once. With no flag, it comes from the config file
-($XDG_CONFIG_HOME/fava-repl/config.toml, else ~/.config/fava-repl/config.toml) if there is one.
+Before the first input it runs an init file, which builds $fava (and anything else the session
+starts with) in the same language: $XDG_CONFIG_HOME/fava-repl/init.fava, else
+~/.config/fava-repl/init.fava. With no such file the REPL runs the init.fava it ships, which keeps
+the event cache in memory and installs an app router and an outbox router.
 
-  -c <config>                      read this config file instead (it has to exist)
-  --var <name>=<text>              bind $<name> to the text before the first statement
-                                   (repeatable)
-  --event-cache <path>             keep the event cache in this SQLite file (default: in memory)
-  --routers <list>                 install these routers, comma-separated from app, outbox and
-                                   fallback; each is defined as $app_router, $outbox_router or
-                                   $fallback_router (default: none)
-  --app-router-relay <url>         install the app router with this relay, which every read and
-                                   publication also goes to (repeatable)
-  --outbox-router-relay <url>      install the outbox router with this indexer (repeatable)
-  --fallback-router-relay <url>    install the fallback router with this relay (repeatable)
+  -c <init>              run this init file instead (it has to exist); -c /dev/null runs none
+  --var <name>=<text>    bind $<name> to the text before the init file runs (repeatable)";
 
---event-cache, --routers and the three --<router>-router-relay flags choose the session
-themselves, so they cannot go with -c.
-Routers run in the order app, outbox, fallback, whatever the order of the flags.";
+/// `$XDG_CONFIG_HOME/fava-repl/init.fava`, with `~/.config` for an unset `XDG_CONFIG_HOME`.
+fn default_init_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))?;
+    Some(base.join("fava-repl").join("init.fava"))
+}
 
-/// What the command line says: where the session's settings come from, and the variables bound
-/// before the first statement.
+/// What the command line says: the init file, and the variables bound before it runs.
 #[derive(Debug)]
 struct Launch {
-    origin: Origin,
+    init: Init,
     vars: Vec<(String, String)>,
+}
+
+/// Reads the init file at `path`.
+fn read_init(path: &Path) -> Result<Init, String> {
+    std::fs::read_to_string(path)
+        .map(|text| Init {
+            file: path.display().to_string(),
+            text,
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Reads the command line. An empty error is a request for the usage.
 fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
     let mut config: Option<PathBuf> = None;
     let mut vars: Vec<(String, String)> = Vec::new();
-    let mut chosen = Raw::default();
-    let mut session_flag: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-c" => {
@@ -134,71 +83,26 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
                 if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     return Err(format!("--var {var}: `{name}` is not a variable name"));
                 }
-                if ["fava", "app_router", "outbox_router", "fallback_router"].contains(&name) {
-                    return Err(format!("--var {name}: `${name}` is the session's own"));
-                }
                 if vars.iter().any(|(bound, _)| bound == name) {
                     return Err(format!("--var {name} is given twice"));
                 }
                 vars.push((name.to_owned(), text.to_owned()));
             }
-            "--event-cache" => {
-                if chosen.event_cache.is_some() {
-                    return Err("--event-cache is given twice".to_owned());
-                }
-                let path = args.next().ok_or("--event-cache needs a path")?;
-                chosen.event_cache = Some(RawEventCache {
-                    adapter: Some("sqlite".to_owned()),
-                    path: Some(path),
-                });
-                session_flag.get_or_insert(arg);
-            }
-            "--routers" => {
-                let list = args.next().ok_or("--routers needs a list")?;
-                let routers = chosen.routers.get_or_insert_with(RawRouters::default);
-                for name in list.split(',') {
-                    match name {
-                        "app" => routers.app.get_or_insert_with(RawRouter::default),
-                        "outbox" => routers.outbox.get_or_insert_with(RawRouter::default),
-                        "fallback" => routers.fallback.get_or_insert_with(RawRouter::default),
-                        other => {
-                            return Err(format!(
-                                "--routers {list}: `{other}` is not app, outbox or fallback"
-                            ));
-                        }
-                    };
-                }
-                session_flag.get_or_insert(arg);
-            }
-            "--app-router-relay" | "--outbox-router-relay" | "--fallback-router-relay" => {
-                let url = args.next().ok_or(format!("{arg} needs a url"))?;
-                let routers = chosen.routers.get_or_insert_with(RawRouters::default);
-                let router = match arg.as_str() {
-                    "--app-router-relay" => &mut routers.app,
-                    "--outbox-router-relay" => &mut routers.outbox,
-                    _ => &mut routers.fallback,
-                };
-                router
-                    .get_or_insert_with(RawRouter::default)
-                    .relays
-                    .push(url);
-                session_flag.get_or_insert(arg);
-            }
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unexpected argument `{arg}`")),
         }
     }
-    let origin = match (config, session_flag) {
-        (Some(_), Some(flag)) => {
-            return Err(format!("-c and {flag} both choose the session: give one"));
-        }
-        (Some(path), None) => Origin::Config(read_config(&path)?),
-        (None, Some(_)) => Origin::Flags(chosen.into_settings()?),
-        (None, None) => Origin::Open {
-            config: default_config_path(),
+    let init = match config {
+        Some(path) => read_init(&path)?,
+        None => match default_init_path() {
+            Some(path) if path.exists() => read_init(&path)?,
+            _ => Init {
+                file: "init.fava (the default)".to_owned(),
+                text: DEFAULT_INIT.to_owned(),
+            },
         },
     };
-    Ok(Launch { origin, vars })
+    Ok(Launch { init, vars })
 }
 
 /// Runs the REPL on standard input and returns the exit status.
@@ -206,7 +110,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
 /// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
 /// the run stops at the first failure.
 pub fn run<A: App>() -> ExitCode {
-    let Launch { origin, vars } = match launch(std::env::args().skip(1)) {
+    let Launch { init, vars } = match launch(std::env::args().skip(1)) {
         Ok(launch) => launch,
         Err(message) if message.is_empty() => {
             println!("{USAGE}");
@@ -233,8 +137,8 @@ pub fn run<A: App>() -> ExitCode {
             std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
             None
         };
-        // fava2 starts its tasks when it is built, so it is built on the runtime.
-        let mut passed = drive::<A>(origin, bindings, console).await;
+        // fava2 starts its tasks when it is built, so the init file runs on the runtime.
+        let mut passed = drive::<A>(Some(init), bindings, console).await;
         if let Some(screen) = screen {
             match screen.await {
                 Ok(Ok(())) => {}
@@ -259,7 +163,6 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::console::Input;
-    use crate::settings::EventCacheChoice;
 
     pub(crate) struct Mounts;
 
@@ -346,7 +249,24 @@ pub(crate) mod tests {
         play_in::<Mounts>(Bindings::default(), interactive, lines, answers, passwords).await
     }
 
-    /// Plays a session of app `A` whose variables start as `bindings`.
+    /// A `Fava` over an in-memory cache, for a test that wants `$fava` bound without an init file.
+    fn fresh_fava() -> Value {
+        let cache =
+            fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ));
+        let fava = fava::Fava::new(
+            e2e_support::MemoryPublicationStore::new(),
+            Arc::new(cache),
+            Arc::new(fava_transport_websocket::WebSocketTransport::new()),
+        )
+        .unwrap();
+        Value::Native(crate::value::Native::Fava(crate::value::ReplFava::new(
+            fava,
+        )))
+    }
+
+    /// Plays a session of app `A` whose variables start as `bindings` and `$fava`.
     pub(crate) async fn play_in<A: App>(
         bindings: Bindings,
         interactive: bool,
@@ -354,36 +274,14 @@ pub(crate) mod tests {
         answers: &[&str],
         passwords: &[&str],
     ) -> Outcome {
-        play_origin::<A>(
-            Origin::Open { config: None },
-            bindings,
-            interactive,
-            lines,
-            answers,
-            passwords,
-        )
-        .await
+        bindings.bind("fava", fresh_fava());
+        play_init::<A>(None, bindings, interactive, lines, answers, passwords).await
     }
 
-    /// Plays a session of app `A` that flags asked to install `routers`.
-    pub(crate) async fn play_routed<A: App>(
-        routers: &RouterOptions,
-        bindings: Bindings,
-        interactive: bool,
-        lines: &[&str],
-        answers: &[&str],
-        passwords: &[&str],
-    ) -> Outcome {
-        let flags = Origin::Flags(Settings {
-            routers: routers.clone(),
-            ..Settings::default()
-        });
-        play_origin::<A>(flags, bindings, interactive, lines, answers, passwords).await
-    }
-
-    /// Plays a session of app `A` whose settings come from `origin`.
-    pub(crate) async fn play_origin<A: App>(
-        origin: Origin,
+    /// Plays a session of app `A` that runs `init` before the first line, with no `$fava`
+    /// unless `init` binds it.
+    pub(crate) async fn play_init<A: App>(
+        init: Option<Init>,
         bindings: Bindings,
         interactive: bool,
         lines: &[&str],
@@ -400,7 +298,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let passed = drive::<A>(origin, bindings, console).await;
+        let passed = drive::<A>(init, bindings, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
             passed,
@@ -972,86 +870,6 @@ pub(crate) mod tests {
         assert!(outcome.passed, "{}", outcome.err);
     }
 
-    struct Greeting(&'static str);
-
-    struct Configured;
-
-    impl App for Configured {
-        fn modules() -> Vec<Module> {
-            use crate::bindings::params;
-            use crate::module::Function;
-            use crate::value::Value;
-            vec![
-                Module::new("configured")
-                    .function(Function::sync(
-                        "greeting",
-                        None,
-                        params![],
-                        "pub fn greeting() -> String",
-                        "What configure kept.",
-                        |call| Ok(Value::Text(call.state::<Greeting>()?.0.to_owned())),
-                    ))
-                    .function(Function::sync(
-                        "missing",
-                        None,
-                        params![],
-                        "pub fn missing() -> String",
-                        "Reads state configure never kept.",
-                        |call| Ok(Value::Text(call.state::<u8>()?.to_string())),
-                    ))
-                    .function(Function::sync(
-                        "cached",
-                        None,
-                        params![],
-                        "pub fn cached() -> usize",
-                        "How many events the session's cache holds.",
-                        |call| {
-                            Ok(Value::Number(
-                                call.event_cache()
-                                    .query(
-                                        &[fava_primitives::FilterSnapshot::new().limit(usize::MAX)],
-                                        None,
-                                    )
-                                    .len()
-                                    .into(),
-                            ))
-                        },
-                    )),
-            ]
-        }
-
-        fn configure(
-            fava: ReplFava,
-            _routers: &RouterOptions,
-            state: &mut State,
-        ) -> Result<ReplFava, Box<dyn Error>> {
-            state.set(Greeting("hello"));
-            Ok(fava)
-        }
-    }
-
-    #[tokio::test]
-    async fn an_app_module_function_reaches_the_session_cache_and_state() {
-        let outcome = play_in::<Configured>(
-            Bindings::default(),
-            false,
-            &[
-                "assert_eq!(configured::greeting(), \"hello\")",
-                "assert_eq!(configured::cached(), 0)",
-                "configured::missing()",
-            ],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(!outcome.passed);
-        assert!(
-            outcome.err.contains("the app's configure kept no `u8`"),
-            "{}",
-            outcome.err
-        );
-    }
-
     #[tokio::test]
     async fn the_relay_pool_lists_nothing_before_a_relay_is_used() {
         let outcome = script(&[
@@ -1315,16 +1133,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_installed_routers_are_handles_the_session_changes_at_runtime() {
-        let all = RouterOptions {
-            app: Some(Vec::new()),
-            outbox: Some(Vec::new()),
-            fallback: Some(Vec::new()),
-        };
-        let repl = |lines: &'static [&'static str]| {
-            play_routed::<crate::bindings::Repl>(&all, Bindings::default(), false, lines, &[], &[])
-        };
-        let outcome = repl(&[
+        const INSTALL: [&str; 5] = [
+            "$app_router = AppRouter::new([])",
+            "$outbox_router = OutboxRouter::new($fava)",
+            "$fallback_router = FallbackRouter::new()",
+            "$fava.routing().install(Routers::new().with($app_router).with($outbox_router).with($fallback_router))",
             "assert_eq!($app_router.relays(), [])",
+        ];
+        async fn repl(lines: &[&str]) -> Outcome {
+            let mut all = INSTALL.to_vec();
+            all.extend_from_slice(lines);
+            script(&all).await
+        }
+        let outcome = repl(&[
             "$app = $fava.router(\"AppRouter\")",
             "assert_eq!($app.relays(), [])",
             "$app.add(\"wss://a.example\")",
@@ -1357,188 +1178,134 @@ pub(crate) mod tests {
         );
     }
 
+    fn command_line(flags: &[&str]) -> Result<Launch, String> {
+        launch(flags.iter().map(|flag| (*flag).to_owned()))
+    }
+
+    #[test]
+    fn the_command_line_names_an_init_file_and_binds_text() {
+        let file = std::env::temp_dir().join(format!("fava-repl-init-{}.fava", std::process::id()));
+        std::fs::write(&file, "$a = 1\n").unwrap();
+        let launched = command_line(&[
+            "-c",
+            file.to_str().unwrap(),
+            "--var",
+            "a=b=c",
+            "--var",
+            "d=",
+        ])
+        .unwrap();
+        assert_eq!(launched.init.file, file.display().to_string());
+        assert_eq!(launched.init.text, "$a = 1\n");
+        assert_eq!(
+            launched.vars,
+            [("a".into(), "b=c".into()), ("d".into(), String::new())]
+        );
+        std::fs::remove_file(file).unwrap();
+        // The file has to exist.
+        let error = command_line(&["-c", "/nowhere/init.fava"]).unwrap_err();
+        assert!(error.starts_with("/nowhere/init.fava: "), "{error}");
+        for bad in [["--var", "novalue"], ["--var", "=x"], ["--var", "a b=x"]] {
+            assert!(command_line(&bad).is_err(), "{bad:?}");
+        }
+        // A variable may be named `fava`: the init file rebinds it anyway.
+        assert!(command_line(&["-c", "/dev/null", "--var", "fava=x"]).is_ok());
+        assert!(command_line(&["-c", "/dev/null", "--var", "a=1", "--var", "a=2"]).is_err());
+        let error = command_line(&["-c", "/dev/null", "-c", "/dev/null"]).unwrap_err();
+        assert!(error.contains("is given twice"), "{error}");
+        // Nothing but `-c` and `--var` configures the session.
+        let error = command_line(&["--bogus", "x"]).unwrap_err();
+        assert!(error.contains("unexpected argument"), "{error}");
+    }
+
+    #[test]
+    fn the_shipped_init_file_runs_without_error_up_to_its_first_relay() {
+        // It builds a Fava, installs two routers and leaves signing in to a person.
+        assert!(DEFAULT_INIT.contains("$fava = Fava::new("));
+        assert!(DEFAULT_INIT.contains("wss://relay.primal.net"));
+        assert!(DEFAULT_INIT.contains("wss://purplepag.es"));
+    }
+
+    fn init(text: &str) -> Option<Init> {
+        Some(Init {
+            file: "init.fava".to_owned(),
+            text: text.to_owned(),
+        })
+    }
+
     #[tokio::test]
-    async fn only_the_routers_the_command_line_named_are_installed_and_defined() {
-        let only_outbox = RouterOptions {
-            outbox: Some(vec!["wss://i.example".parse().unwrap()]),
-            fallback: Some(Vec::new()),
-            ..RouterOptions::default()
-        };
-        let outcome = play_routed::<crate::bindings::Repl>(
-            &only_outbox,
+    async fn an_init_file_builds_fava_before_the_first_line_and_is_echoed_like_input() {
+        let text = format!(
+            "# the session\n\n{}\n$x = [\n  1\n]\n",
+            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())"
+        );
+        let outcome = play_init::<Mounts>(
+            init(&text),
             Bindings::default(),
             false,
             &[
-                "assert_eq!($outbox_router.relays(), [\"wss://i.example\"])",
-                "assert_eq!($fallback_router.relays(), [])",
-                "$fallback_router.add(\"wss://f.example\")",
-                "assert_eq!($fava.router(\"FallbackRouter\").relays(), [\"wss://f.example\"])",
-                "$app_router",
+                "assert_eq!($fava.current_pubkey(), null)",
+                "assert_eq!($x, [1])",
             ],
             &[],
             &[],
         )
         .await;
-        assert!(!outcome.passed);
+        assert!(outcome.passed, "{}", outcome.err);
         assert!(
-            outcome.err.contains("`$app_router` is not bound"),
+            outcome.out.starts_with("> $fava = Fava::new(")
+                && outcome.out.contains("> $x = [\n>   1\n> ]\n"),
             "{}",
-            outcome.err
+            outcome.out
         );
-        let outcome = play_routed::<crate::bindings::Repl>(
-            &only_outbox,
+        assert!(!outcome.out.contains("# the session"), "{}", outcome.out);
+        assert!(
+            outcome.out.contains("> assert_eq!($x, [1])\n"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn an_init_file_that_fails_names_its_file_and_line_and_ends_a_script() {
+        let outcome = play_init::<Mounts>(
+            init("$a = 1\n$b = [\n  2\n]\n$c = $nobody\n$d = 4"),
             Bindings::default(),
             false,
-            &["$fava.router(\"AppRouter\")"],
+            &["$a"],
             &[],
             &[],
         )
         .await;
         assert!(!outcome.passed);
-        assert!(
-            outcome
-                .err
-                .contains("`AppRouter` is not an installed router"),
-            "{}",
-            outcome.err
-        );
-    }
-
-    fn command_line(flags: &[&str]) -> Result<Launch, String> {
-        launch(flags.iter().map(|flag| (*flag).to_owned()))
-    }
-
-    fn arguments(flags: &[&str]) -> Result<RouterOptions, String> {
-        match command_line(flags)?.origin {
-            Origin::Flags(settings) => Ok(settings.routers),
-            _ => Ok(RouterOptions::default()),
-        }
-    }
-
-    #[test]
-    fn the_flags_say_where_the_settings_come_from() {
-        let origin = |flags: &[&str]| command_line(flags).unwrap().origin;
-        // Without a session flag or `-c`, the default config file; `--var` changes nothing.
-        for flags in [&[][..], &["--var", "a=b"][..]] {
-            assert!(matches!(
-                origin(flags),
-                Origin::Open { config: Some(path) } if path.ends_with("fava-repl/config.toml")
-            ));
-        }
-        assert!(matches!(
-            origin(&["--event-cache", "/tmp/e.db"]),
-            Origin::Flags(Settings {
-                event_cache: EventCacheChoice::Sqlite(_),
-                ..
-            })
-        ));
-        // The config file and the flags that choose the session do not mix.
-        for flags in [
-            ["-c", "x.toml", "--routers", "app"],
-            ["--event-cache", "e.db", "-c", "x.toml"],
-        ] {
-            let error = command_line(&flags).unwrap_err();
-            assert!(error.contains("both choose the session"), "{error}");
-        }
-        // `--var` binds text and does not choose the session.
-        let launched = command_line(&["--var", "a=b=c", "--var", "d="]).unwrap();
-        assert_eq!(
-            launched.vars,
-            [("a".into(), "b=c".into()), ("d".into(), String::new())]
-        );
-        for bad in [
-            ["--var", "novalue"],
-            ["--var", "=x"],
-            ["--var", "a b=x"],
-            ["--var", "fava=x"],
-            ["--var", "app_router=x"],
-            ["--var", "outbox_router=x"],
-            ["--var", "fallback_router=x"],
-        ] {
-            assert!(command_line(&bad).is_err(), "{bad:?}");
-        }
-        assert!(command_line(&["--var", "a=1", "--var", "a=2"]).is_err());
-        for twice in [["-c", "x"], ["--event-cache", "x"]] {
-            let error = command_line(&[twice[0], twice[1], twice[0], twice[1]]).unwrap_err();
-            assert!(error.contains("is given twice"), "{error}");
-        }
-        assert!(command_line(&["--routers", "app", "--app-router-relay", "nope"]).is_err());
-    }
-
-    #[test]
-    fn router_flags_install_the_routers_they_name_with_the_relays_they_give() {
-        let none = arguments(&[]).unwrap();
-        assert!(none.app.is_none() && none.outbox.is_none() && none.fallback.is_none());
-        let listed = arguments(&["--routers", "fallback,app"]).unwrap();
-        assert_eq!(listed.app, Some(Vec::new()));
-        assert_eq!(listed.fallback, Some(Vec::new()));
-        assert_eq!(listed.outbox, None);
-        let relayed = arguments(&[
-            "--fallback-router-relay",
-            "wss://f.example",
-            "--app-router-relay",
-            "wss://1.example",
-            "--app-router-relay",
-            "wss://2.example",
-        ])
-        .unwrap();
-        assert_eq!(relayed.app.unwrap().len(), 2);
-        assert_eq!(relayed.fallback.unwrap().len(), 1);
-        assert_eq!(relayed.outbox, None);
-        assert!(arguments(&["--routers", "app,nope"]).is_err());
-        assert!(arguments(&["--relay", "wss://r.example"]).is_err());
+        assert_eq!(outcome.err, "init.fava line 5: `$nobody` is not bound\n");
+        assert!(outcome.out.contains("> $c = $nobody\n"), "{}", outcome.out);
+        // The rest of the file is skipped and the script is not read.
+        assert!(!outcome.out.contains("> $d"), "{}", outcome.out);
+        assert!(!outcome.out.contains("> $a\n"), "{}", outcome.out);
     }
 
     #[tokio::test]
-    async fn the_config_file_is_read_for_the_first_statement() {
-        let file =
-            std::env::temp_dir().join(format!("fava-repl-config-{}.toml", std::process::id()));
-        std::fs::write(
-            &file,
-            "[routers.fallback]\nrelays = [\"wss://f.example\"]\n",
-        )
-        .unwrap();
-        let open = Origin::Open {
-            config: Some(file.clone()),
-        };
-        let outcome = play_origin::<crate::bindings::Repl>(
-            open.clone(),
+    async fn at_a_terminal_a_failed_init_file_leaves_the_prompt() {
+        let outcome = play_init::<Mounts>(
+            init("$a = 1\n$b = $nobody\n$c = 3"),
             Bindings::default(),
-            false,
-            &["assert_eq!($fallback_router.relays(), [\"wss://f.example\"])"],
+            true,
+            &["assert_eq!($a, 1)", "$c"],
             &[],
             &[],
         )
         .await;
         assert!(outcome.passed, "{}", outcome.err);
-        std::fs::write(&file, "nonsense = ").unwrap();
-        let outcome = play_origin::<crate::bindings::Repl>(
-            open,
-            Bindings::default(),
-            false,
-            &["$fava"],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(!outcome.passed);
         assert!(
-            outcome.err.starts_with("line 1: ") && outcome.err.contains("fava-repl-config-"),
+            outcome
+                .err
+                .starts_with("error: init.fava line 2: `$nobody` is not bound"),
             "{}",
             outcome.err
         );
-        std::fs::remove_file(file).unwrap();
-    }
-
-    #[test]
-    fn a_named_config_file_is_read_and_checked_at_startup() {
-        let error = command_line(&["-c", "/nowhere/config.toml"]).unwrap_err();
-        assert!(error.starts_with("/nowhere/config.toml: "), "{error}");
-        let file = std::env::temp_dir().join(format!("fava-repl-bad-{}.toml", std::process::id()));
-        std::fs::write(&file, "nonsense = 1").unwrap();
-        let error = command_line(&["-c", file.to_str().unwrap()]).unwrap_err();
-        assert!(error.contains("unknown field `nonsense`"), "{error}");
-        std::fs::remove_file(file).unwrap();
+        // The statements before the failure ran; the ones after it did not.
+        assert!(outcome.err.contains("`$c` is not bound"), "{}", outcome.err);
     }
 
     /// The lines that assemble `$name`, a `Fava` over an in-memory cache.

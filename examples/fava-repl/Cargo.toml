@@ -96,10 +96,8 @@ fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
 ratatui.workspace = true
 ratatui-textarea.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-toml.workspace = true
 unicode-width.workspace = true
 winnow.workspace = true
 

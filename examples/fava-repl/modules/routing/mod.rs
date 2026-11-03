@@ -1,7 +1,7 @@
 //! `fava_router_app`: `AppRouter`, `fava_router_outbox`: `OutboxRouter`, and `fava_router_fallback`: `FallbackRouter`,
-//! and the routers a session installs when its settings name them (`docs/specs/routing.md`,
-//! A29, A33). `$app_router`, `$outbox_router` and `$fallback_router` are the installed ones;
-//! `$fava.router("..")` is `Fava::router` (A11).
+//! (`docs/specs/routing.md`, A29, A33). A script builds them and installs them with
+//! `$fava.routing().install($routers)` (`assembly`); `$fava.router("..")` is `Fava::router`
+//! (A11).
 
 use std::collections::BTreeSet;
 
@@ -10,68 +10,13 @@ use fava_primitives::RelayUrl;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
 use fava_router_outbox::OutboxRouter;
-use fava_routing::Routers;
 
 use super::{native, params, this};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::settings::RouterOptions;
 use crate::value::{LiveView, ReplFava, Value};
 
-/// Installs the routers the command line named, always in the order app, outbox, fallback
-/// (fallback covers what the earlier ones leave, so it runs last), each with the relays it was
-/// given. A session installs its routers once, here; no router named installs none.
-pub(super) fn install(fava: ReplFava, options: &RouterOptions) -> ReplFava {
-    let mut routers = Routers::new();
-    let mut names = Vec::new();
-    if let Some(relays) = &options.app {
-        routers = routers.with(AppRouter::new(relays.iter().cloned()));
-        names.push("AppRouter");
-    }
-    if let Some(relays) = &options.outbox {
-        let outbox = OutboxRouter::new(&fava);
-        for relay in relays {
-            outbox.add(relay.clone());
-        }
-        routers = routers.with(outbox);
-        names.push("OutboxRouter");
-    }
-    if let Some(relays) = &options.fallback {
-        let fallback = FallbackRouter::new();
-        for relay in relays {
-            fallback.add(relay.clone());
-        }
-        routers = routers.with(fallback);
-        names.push("FallbackRouter");
-    }
-    fava.install(routers, names)
-        .expect("a new Fava has no routers installed");
-    fava
-}
-
-/// The handles of the installed routers as the session's first variables: `$app_router`,
-/// `$outbox_router` and `$fallback_router`, each only when installed.
-pub(super) fn predefined(fava: &ReplFava, options: &RouterOptions) -> Vec<(&'static str, Value)> {
-    let mut variables = Vec::new();
-    if options.app.is_some() {
-        variables.push(("app_router", native!(AppRouter, fava.router::<AppRouter>())));
-    }
-    if options.outbox.is_some() {
-        variables.push((
-            "outbox_router",
-            native!(OutboxRouter, fava.router::<OutboxRouter>()),
-        ));
-    }
-    if options.fallback.is_some() {
-        variables.push((
-            "fallback_router",
-            native!(FallbackRouter, fava.router::<FallbackRouter>()),
-        ));
-    }
-    variables
-}
-
-/// `Fava::router::<R>()` for the router types the session installed, `R` named as text:
+/// `Fava::router::<R>()` for the router types installed on this `Fava`, `R` named as text:
 /// `$fava.router("AppRouter")`. A name that is not an installed router is the line's error,
 /// since `Fava::router` panics for one.
 pub(super) fn router(fava: &ReplFava, name: &str) -> Result<Value, Failure> {

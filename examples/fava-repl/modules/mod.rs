@@ -24,8 +24,6 @@ mod replaceable_update;
 mod routing;
 mod subscriptions;
 
-use std::error::Error;
-
 pub use account::fava_signer_local;
 pub use assembly::{
     e2e_support, fava_event_store, fava_event_store_memory, fava_event_store_sqlite, fava_routing,
@@ -47,7 +45,7 @@ pub use routing::{fava_router_app, fava_router_fallback, fava_router_outbox};
 pub(crate) use subscriptions::{Ending, SubscriptionCard};
 
 use crate::app::App;
-use crate::module::{Module, State};
+use crate::module::Module;
 
 /// Every module. Their types' methods are callable whether mounted or not.
 pub(crate) fn all() -> Vec<Module> {
@@ -76,29 +74,12 @@ pub(crate) fn all() -> Vec<Module> {
     ]
 }
 
-/// `fava-repl`'s session: every module mounted, and the routers installed that its settings name
-/// (the flags, the config file or `setup!`), each defined as `$<router>_router`.
+/// `fava-repl`'s session: every module mounted. It defines no variable; the init file does.
 pub(crate) struct Repl;
 
 impl App for Repl {
     fn modules() -> Vec<crate::module::Module> {
         all()
-    }
-
-    fn configure(
-        fava: crate::value::ReplFava,
-        routers: &crate::settings::RouterOptions,
-        state: &mut State,
-    ) -> Result<crate::value::ReplFava, Box<dyn Error>> {
-        state.set(routers.clone());
-        Ok(routing::install(fava, routers))
-    }
-
-    fn predefined(
-        fava: &crate::value::ReplFava,
-        routers: &crate::settings::RouterOptions,
-    ) -> Vec<(&'static str, crate::value::Value)> {
-        routing::predefined(fava, routers)
     }
 }
 

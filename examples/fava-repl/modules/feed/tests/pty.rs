@@ -77,11 +77,14 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
     let relay = OrdinaryRelay::start(launcher, relay);
     let mut terminal = Terminal::spawn(
         binary,
+        &super::support::NO_INIT,
         &[("XDG_CONFIG_HOME", &super::support::config_home())],
         ROWS,
         COLUMNS,
     );
     terminal.wait_for("fava>");
+    enter(&mut terminal, super::support::ASSEMBLE_FAVA);
+    terminal.wait_for_last_row("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
     enter(&mut terminal, "$pk = $k.public_key()");
     for (content, at) in [("oldest note", 1), ("middle note", 2), ("newest note", 3)] {
@@ -159,11 +162,14 @@ pub fn a_card_lists_its_relays_and_holds_new_arrivals_back(
     let host = relay.url.trim_start_matches("ws://").to_owned();
     let mut terminal = Terminal::spawn(
         binary,
+        &super::support::NO_INIT,
         &[("XDG_CONFIG_HOME", &super::support::config_home())],
         ROWS,
         COLUMNS,
     );
     terminal.wait_for("fava>");
+    enter(&mut terminal, super::support::ASSEMBLE_FAVA);
+    terminal.wait_for_last_row("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
     enter(&mut terminal, "$pk = $k.public_key()");
     enter(

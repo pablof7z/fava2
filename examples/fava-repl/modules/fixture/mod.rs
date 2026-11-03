@@ -15,8 +15,16 @@ use fava_transport_websocket::WebSocketTransport;
 use super::assembly::EventCacheObject;
 use super::params;
 use crate::module::{Failure, Function, Module};
-use crate::run::memory_cache;
 use crate::value::{Native, Value};
+
+/// A cache of its own for the Fava `seed` publishes through.
+fn memory_cache() -> Arc<dyn EventCache> {
+    Arc::new(fava_event_store::EventStore::new(
+        fava_event_store_memory::MemoryStoreBackend::new(
+            std::num::NonZeroUsize::new(1000).unwrap(),
+        ),
+    ))
+}
 
 pub(super) fn fixture() -> Module {
     Module::new("fixture")

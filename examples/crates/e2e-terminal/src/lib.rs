@@ -46,8 +46,14 @@ fn nonzero(value: u16) -> NonZeroU16 {
 }
 
 impl Terminal {
-    /// Runs `program` with `environment` on a terminal of `rows` by `columns`.
-    pub fn spawn(program: &Path, environment: &[(&str, &str)], rows: u16, columns: u16) -> Self {
+    /// Runs `program` with `arguments` and `environment` on a terminal of `rows` by `columns`.
+    pub fn spawn(
+        program: &Path,
+        arguments: &[&str],
+        environment: &[(&str, &str)],
+        rows: u16,
+        columns: u16,
+    ) -> Self {
         // Opening a pty fails now and then while many tests open theirs at once.
         let mut attempts = 0;
         let pair = loop {
@@ -61,6 +67,7 @@ impl Terminal {
             }
         };
         let mut command = CommandBuilder::new(program);
+        command.args(arguments);
         command.env("TERM", "xterm-256color");
         for (name, value) in environment {
             command.env(name, value);
@@ -198,6 +205,19 @@ impl Terminal {
         if !self.pump(PATIENCE, &|terminal| terminal.screen().contains(text)) {
             panic!(
                 "the screen never showed {text:?}; it shows:\n{}",
+                self.screen()
+            );
+        }
+    }
+
+    /// Reads output until the last visible row is exactly `text`, or fails with the screen as it
+    /// stands. Text that is already on screen higher up does not satisfy it.
+    pub fn wait_for_last_row(&mut self, text: &str) {
+        if !self.pump(PATIENCE, &|terminal| {
+            terminal.screen().lines().last() == Some(text)
+        }) {
+            panic!(
+                "the last row never became {text:?}; the screen shows:\n{}",
                 self.screen()
             );
         }

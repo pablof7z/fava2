@@ -26,6 +26,8 @@ pub(crate) enum Printed {
     },
     /// A failure; `line` is the line of the script the failed statement starts on.
     Error { line: usize, message: String },
+    /// A failure of a statement of the init file, told as `<file> line N: message`.
+    InitError(String),
 }
 
 /// Which stream a plain print goes to.
@@ -52,8 +54,16 @@ impl Printed {
                 (Stream::Err, format!("error: {message}"))
             }
             Self::Error { line, message } => (Stream::Err, format!("line {line}: {message}")),
+            Self::InitError(text) if interactive => (Stream::Err, format!("error: {text}")),
+            Self::InitError(text) => (Stream::Err, text.clone()),
         }
     }
+}
+
+/// Whether `text` is a statement a script echoes: not blank and not a comment.
+pub(crate) fn is_statement(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    !trimmed.is_empty() && !trimmed.starts_with('#')
 }
 
 /// One request to a console's server. Each question carries its own reply, so a question the
@@ -73,6 +83,9 @@ pub(crate) enum Ask {
     Password {
         reply: oneshot::Sender<Option<String>>,
     },
+    /// A statement of the init file, shown as the line would have been typed after the prompt
+    /// `label`.
+    Echo { label: String, text: String },
     /// Output.
     Print(Printed),
     /// A live value to draw with its widget, at a terminal (A85).
@@ -172,6 +185,14 @@ impl Console {
         waited.completed + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
     }
 
+    /// Shows a statement that nobody typed or piped in, as a line would be shown.
+    pub(crate) fn echo(&self, label: &str, text: &str) {
+        let _ = self.asks.send(Ask::Echo {
+            label: label.to_owned(),
+            text: text.to_owned(),
+        });
+    }
+
     pub(crate) fn print(&self, printed: Printed) {
         let _ = self.asks.send(Ask::Print(printed));
     }
@@ -266,9 +287,7 @@ impl<R: BufRead + Send + 'static> Input for Script<R> {
 /// How a script echoes a statement it reads: each line after `> `. Blank lines and comments are
 /// not echoed.
 fn script_echo(text: &str) -> Option<String> {
-    let trimmed = text.trim_start();
-    (!trimmed.is_empty() && !trimmed.starts_with('#'))
-        .then(|| text.split('\n').map(|line| format!("> {line}\n")).collect())
+    is_statement(text).then(|| text.split('\n').map(|line| format!("> {line}\n")).collect())
 }
 
 /// Serves `asks` from `input` until `Finish` or until every sender is gone, writing results to
@@ -301,6 +320,11 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
             }
             Ask::Password { reply } => {
                 let _ = reply.send(input.password());
+            }
+            Ask::Echo { text, .. } => {
+                if let (false, Some(echo)) = (interactive, script_echo(&text)) {
+                    let _ = out.write_all(echo.as_bytes());
+                }
             }
             Ask::Print(printed) => {
                 let (stream, text) = printed.plain(interactive);

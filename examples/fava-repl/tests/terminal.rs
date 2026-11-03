@@ -67,6 +67,58 @@ fn a_missing_argument_is_asked_for() {
 }
 
 #[test]
+fn a_script_runs_after_its_init_file_and_echoes_it() {
+    let init = support::init_file("script", &format!("{}\n$x = 7\n", support::ASSEMBLE_FAVA));
+    let run = support::run_with_init(&init, "assert_eq!($x, 7)\n");
+    assert_eq!(run.status, Some(0), "{}", run.stderr);
+    assert!(
+        run.stdout.starts_with("> $fava = Fava::new("),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("> $x = 7\n7\n> assert_eq!($x, 7)\n7\n"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_failing_init_file_exits_1_before_the_script_is_read() {
+    let init = support::init_file("script-fails", "$a = 1\n$b = $nobody\n");
+    let run = support::run_with_init(&init, "$a\n");
+    assert_eq!(run.status, Some(1), "{}", run.stdout);
+    assert!(
+        run.stderr
+            .ends_with("-script-fails.fava line 2: `$nobody` is not bound\n"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stdout.contains("> $a\n"), "{}", run.stdout);
+}
+
+#[test]
+fn a_missing_init_file_is_a_usage_error() {
+    let run = support::run_with_init(std::path::Path::new("/nowhere/init.fava"), "");
+    assert_eq!(run.status, Some(2));
+    assert!(
+        run.stderr.starts_with("error: /nowhere/init.fava: "),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn an_init_file_runs_before_the_first_prompt() {
+    pty::an_init_file_runs_before_the_first_prompt(&binary());
+}
+
+#[test]
+fn a_failing_init_file_leaves_the_prompt() {
+    pty::a_failing_init_file_leaves_the_prompt(&binary());
+}
+
+#[test]
 fn control_d_ends_the_session() {
     pty::control_d_ends_the_session(&binary());
 }

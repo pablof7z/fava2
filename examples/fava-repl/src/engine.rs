@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use crate::console::Console;
 use crate::error::CommandError;
-use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
+use crate::module::{Call, Failure, Function, Receiver, Registry};
 use crate::run::Reply;
 use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Template};
 use crate::value::{LiveView, Native, Value};
@@ -115,7 +115,6 @@ struct Env<'a> {
 type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
 
 pub(crate) struct Engine {
-    session: Arc<Session>,
     registry: Arc<Registry>,
     bindings: Bindings,
     passwords: Option<Console>,
@@ -128,11 +127,9 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    /// A session whose first name is `$fava`.
-    pub(crate) fn new(session: Arc<Session>, registry: Arc<Registry>, bindings: Bindings) -> Self {
-        bindings.bind("fava", Value::Native(Native::Fava(session.fava.clone())));
+    /// A session over `bindings`, the variables it starts with.
+    pub(crate) fn new(registry: Arc<Registry>, bindings: Bindings) -> Self {
         Self {
-            session,
             registry,
             bindings,
             passwords: None,
@@ -351,7 +348,6 @@ impl Engine {
             args: args.iter().map(|arg| arg.value.clone()).collect(),
             params: function.params,
             passwords: self.passwords.clone(),
-            session: Arc::clone(&self.session),
         };
         let outcome = function.invoke(call).await;
         // Rust moves a by-value argument into the call whether it returns `Ok` or `Err`. Only a
@@ -618,14 +614,19 @@ Modules:",
         }
     }
 
-    /// The shortened logged-in key, or `fava`.
+    /// The shortened key `$fava` is logged in as, or `fava` when `$fava` holds no `Fava` or
+    /// nobody is logged in.
     pub(crate) fn prompt_text(&self) -> String {
-        (*self.session.fava.current_pubkey().snapshot())
-            .map(|key| key.to_hex())
-            .map_or_else(
-                || "fava".to_owned(),
-                |public_key| format!("{}…", &public_key[..12]),
-            )
+        let key = match self.bindings.get("fava") {
+            Some(Slot::Value(Value::Native(Native::Fava(fava)))) => {
+                *fava.current_pubkey().snapshot()
+            }
+            _ => None,
+        };
+        key.map(|key| key.to_hex()).map_or_else(
+            || "fava".to_owned(),
+            |public_key| format!("{}…", &public_key[..12]),
+        )
     }
 
     /// `$x.method(..)` chains rooted at a variable, when the chain only took `self` by value and

@@ -2,17 +2,14 @@
 //! is Rust that calls the item: one forward per function or method, carrying the item's Rust
 //! signature and one doc line for help and completion.
 
-use std::any::{Any, TypeId};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use fava_event_store::EventCache;
-
 use crate::console::Console;
-use crate::value::{ReplFava, Value};
+use crate::value::Value;
 use crate::widget::{Drawing, Widget};
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -72,54 +69,12 @@ impl Param {
     }
 }
 
-/// An app's own values that outlive a line: one value per type, put in by `App::configure` and
-/// read by the app's module functions through [`Call::state`].
-#[derive(Default)]
-pub struct State(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
-
-impl State {
-    /// Keeps `value`, replacing any earlier value of its type.
-    pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
-        self.0.insert(TypeId::of::<T>(), Box::new(value));
-    }
-
-    fn get<T: 'static>(&self) -> Option<&T> {
-        self.0.get(&TypeId::of::<T>())?.downcast_ref()
-    }
-}
-
-/// What one run of an app's REPL holds: the `Fava` it assembled, the event cache it was given,
-/// and the app's own [`State`].
-pub(crate) struct Session {
-    pub(crate) fava: ReplFava,
-    pub(crate) event_cache: Arc<dyn EventCache>,
-    pub(crate) state: State,
-}
-
 /// What a forward is called with.
 pub struct Call {
     pub(crate) this: Option<Value>,
     pub(crate) args: Vec<Value>,
     pub(crate) params: &'static [Param],
     pub(crate) passwords: Option<Console>,
-    pub(crate) session: Arc<Session>,
-}
-
-impl Call {
-    /// The event cache the session's `Fava` was built with.
-    pub fn event_cache(&self) -> &Arc<dyn EventCache> {
-        &self.session.event_cache
-    }
-
-    /// The app's value of type `T`, which `App::configure` put in the state.
-    pub fn state<T: 'static>(&self) -> Result<&T, Failure> {
-        self.session.state.get().ok_or_else(|| {
-            Failure::repl(format!(
-                "the app's configure kept no `{}`",
-                std::any::type_name::<T>()
-            ))
-        })
-    }
 }
 
 type Forward = Arc<dyn Fn(Call) -> BoxFuture<Result<Value, Failure>> + Send + Sync>;

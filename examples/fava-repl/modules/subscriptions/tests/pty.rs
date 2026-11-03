@@ -87,11 +87,14 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     let relay = OrdinaryRelay::start(launcher, relay);
     let mut terminal = Terminal::spawn(
         binary,
+        &super::support::NO_INIT,
         &[("XDG_CONFIG_HOME", &super::support::config_home())],
         ROWS,
         COLUMNS,
     );
     terminal.wait_for("fava>");
+    enter(&mut terminal, super::support::ASSEMBLE_FAVA);
+    terminal.wait_for_last_row("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
 
     // Nothing is assigned: the subscription is dropped on the spot and the line says so. No chip

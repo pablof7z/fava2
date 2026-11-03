@@ -29,15 +29,21 @@ const ALT_DOWN: &str = "\x1b[1;3B";
 const META_DOWN: &str = "\x1b\x1b[B";
 const CTRL_C: &str = "\x03";
 const BAR_HINT: &str = "⌥↓ status bar";
+/// What a card's title row holds. The word alone is also in `MemoryPublicationStore`, which the
+/// line that builds `$fava` leaves on the screen.
+const CARD_TITLE: &str = "Publication  kind";
 
 fn start(binary: &Path) -> Terminal {
     let mut terminal = Terminal::spawn(
         binary,
+        &super::support::NO_INIT,
         &[("XDG_CONFIG_HOME", &super::support::config_home())],
         ROWS,
         COLUMNS,
     );
     terminal.wait_for("fava>");
+    enter(&mut terminal, super::support::ASSEMBLE_FAVA);
+    terminal.wait_for_last_row("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
     terminal.wait_for("\"npub\"");
     terminal
@@ -188,7 +194,7 @@ pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script:
     let screen = terminal.screen();
     println!("--- the chip\n{screen}");
     assert!(spinning(&screen), "{screen}");
-    assert!(!screen.contains("Publication"), "{screen}");
+    assert!(!screen.contains(CARD_TITLE), "{screen}");
     assert!(!screen.contains("\"record\""), "{screen}");
     // The chip sits under the prompt, the hint under the chip, and the chip omits the name.
     let lines: Vec<&str> = screen.lines().collect();
@@ -214,20 +220,20 @@ pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script:
     assert!(screen.contains("✓ signed"), "{screen}");
     assert!(screen.contains("1 of 2 relays answered"), "{screen}");
     let lines: Vec<&str> = screen.lines().collect();
-    let card = position(&screen, "Publication");
+    let card = position(&screen, CARD_TITLE);
     assert!(position(&screen, "fava> /show $p") < card, "{screen}");
     assert!(lines[card - 1].trim().is_empty(), "{screen}");
     let last = lines.len() - 1;
     assert!(lines[last].contains(BAR_HINT), "{screen}");
     assert!(lines[last - 1].contains('▾'), "{screen}");
     assert!(lines[last - 2].starts_with("fava>"), "{screen}");
-    assert!(position(&screen, "Publication") < last - 2, "{screen}");
+    assert!(position(&screen, CARD_TITLE) < last - 2, "{screen}");
 
     // `/hide` collapses it to the chip.
     enter(&mut terminal, "/hide $p");
     terminal.settle(Duration::from_millis(400));
     let screen = terminal.screen();
-    assert!(!screen.contains("Publication"), "{screen}");
+    assert!(!screen.contains(CARD_TITLE), "{screen}");
     assert!(spinning(&screen), "{screen}");
 
     // Stopping it ends the chip, whose summary joins the scrollback under the stop line.

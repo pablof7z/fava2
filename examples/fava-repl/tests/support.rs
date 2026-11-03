@@ -93,9 +93,21 @@ fn finish(mut command: Command, script: &str) -> Run {
     }
 }
 
+/// The arguments that give a run no init file, so a user's never reaches a test.
+pub const NO_INIT: [&str; 2] = ["-c", "/dev/null"];
+
 /// Runs the script on the binary, with no relay.
 pub fn run(script: &str) -> Run {
-    finish(Command::new(binary()), script)
+    let mut command = Command::new(binary());
+    command.args(NO_INIT);
+    finish(command, script)
+}
+
+/// Runs the script on the binary after the init file `init`.
+pub fn run_with_init(init: &std::path::Path, script: &str) -> Run {
+    let mut command = Command::new(binary());
+    command.arg("-c").arg(init);
+    finish(command, script)
 }
 
 /// Requires success, every statement echoed, no comment echoed and nothing on stderr.
@@ -142,7 +154,8 @@ pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&s
         .arg("--relay-bin")
         .arg(ordinary_relay())
         .arg("--")
-        .arg(binary());
+        .arg(binary())
+        .args(NO_INIT);
     for var in vars {
         command.args(["--var", var]);
     }
@@ -155,6 +168,13 @@ pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&s
 /// The statement that gives a script a `$fava` over an in-memory cache, for scripts that run
 /// with no init file.
 pub const ASSEMBLE_FAVA: &str = "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())";
+
+/// An init file of its own for one run, with `text`: pass it as `-c <path>`.
+pub fn init_file(name: &str, text: &str) -> PathBuf {
+    let path = temporary().join(format!("fava-repl-{}-{name}.fava", std::process::id()));
+    std::fs::write(&path, text).expect("write the init file");
+    path
+}
 
 /// The `--var` text that gives a script an event cache file of its own for one run:
 /// `cache=<path>`, which the script opens with `SqliteStoreBackend::open($cache)`.

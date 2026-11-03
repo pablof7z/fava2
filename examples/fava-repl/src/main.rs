@@ -16,7 +16,6 @@ mod module;
 mod render;
 mod run;
 mod screen;
-mod settings;
 mod syntax;
 mod value;
 mod wait;
