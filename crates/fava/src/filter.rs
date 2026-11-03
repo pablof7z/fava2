@@ -288,24 +288,32 @@ impl Filter {
     /// The fields folded into a [`FilterSnapshot`] by its own setters, a query field reading as
     /// the empty set.
     fn plain(&self) -> Live<FilterSnapshot> {
-        self.folded(|slot| slot.plain.clone())
+        self.folded(|slot| slot.plain.clone(), None)
     }
 
     /// This filter as one operation reads it: a [`LiveQuery`] field is started through `nested`,
     /// and the result follows the handle's rebinds.
     fn under(&self, nested: &Arc<NestedQueries>) -> Live<FilterSnapshot> {
-        let nested = Arc::clone(nested);
-        self.folded(move |slot| slot.started(&nested))
+        let started = Arc::clone(nested);
+        self.folded(move |slot| slot.started(&started), Some(Arc::clone(nested)))
     }
 
     fn folded(
         &self,
         pick: impl Fn(&Slot) -> Live<Field> + Send + Sync + 'static,
+        sweeping: Option<Arc<NestedQueries>>,
     ) -> Live<FilterSnapshot> {
         self.fields
             .list
             .live()
-            .map(move |slots| slots.iter().map(&pick).collect::<Vec<Live<Field>>>())
+            .map(move |slots| {
+                let fields = slots.iter().map(&pick).collect::<Vec<Live<Field>>>();
+                // A query the list no longer holds stops now, not when another one starts.
+                if let Some(nested) = &sweeping {
+                    nested.sweep();
+                }
+                fields
+            })
             .all()
             .map(|fields| {
                 fields

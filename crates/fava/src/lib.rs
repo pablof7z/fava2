@@ -72,12 +72,20 @@ impl Settings {
     /// The scope an operation starting now runs under. A session chained on the builder wins over
     /// the logged-in one; `only_on_relays` wins over `on_relays`, whatever the order of the calls.
     fn resolve(&self, ops: &Ops) -> Scope {
-        let mut scope = Scope::default();
-        if let Some(session) = self
-            .session
+        self.scope_as(self.session_now(ops))
+    }
+
+    /// The session an operation starting now runs as: the chained one, or the one logged in now.
+    fn session_now(&self, ops: &Ops) -> Option<Session> {
+        self.session
             .clone()
             .or_else(|| (*ops.session.snapshot()).clone())
-        {
+    }
+
+    /// [`resolve`](Self::resolve) with the session already read, so one operation reads it once.
+    fn scope_as(&self, session: Option<Session>) -> Scope {
+        let mut scope = Scope::default();
+        if let Some(session) = session {
             scope = scope.with_session(session);
         }
         if let Some(use_relays) = self.use_relays {
@@ -310,7 +318,8 @@ impl QueryBuilder {
     /// The known events matching any of the filters now, newest first. A live filter is read once.
     ///
     /// A [`LiveQuery`] field is read the same way: started once with this query's relay setting
-    /// and no relay work, read, and stopped. It needs a Tokio runtime.
+    /// and no relay work, whatever the nested query chains, read, and stopped. It needs a Tokio
+    /// runtime, because a nested query's observation spawns its refilter task.
     pub fn get(self) -> Vec<Arc<Event>> {
         let nested = NestedQueries::new(Config {
             settings: Settings {
@@ -319,6 +328,7 @@ impl QueryBuilder {
                 ..Settings::default()
             },
             skip_cache: false,
+            local_only: true,
         });
         let filters = filter::fold(&self.filters, &nested);
         let found = self
@@ -598,19 +608,17 @@ impl SubscribeBuilder {
     /// the first request on. The session is the chained one, or the one logged in now, and the
     /// subscription keeps it. The returned handle is the one the callbacks receive.
     pub fn start(self) -> Subscription {
-        let scope = self.settings.resolve(&self.ops);
-        // What the queries in the filters' fields inherit: these settings and the session
-        // resolved now.
+        // Read once: the outer and its nested queries run as the same account.
+        let session = self.settings.session_now(&self.ops);
+        let scope = self.settings.scope_as(session.clone());
+        // What the queries in the filters' fields inherit: these settings and that session.
         let nested = NestedQueries::new(Config {
             settings: Settings {
-                session: self
-                    .settings
-                    .session
-                    .clone()
-                    .or_else(|| (*self.ops.session.snapshot()).clone()),
+                session,
                 ..self.settings.clone()
             },
             skip_cache: self.skip_cache,
+            local_only: false,
         });
         let Self {
             ops,

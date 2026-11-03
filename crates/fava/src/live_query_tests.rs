@@ -407,3 +407,54 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
         vec![from_bob.id]
     );
 }
+
+#[tokio::test]
+async fn rebinding_a_field_to_a_plain_value_stops_the_query_it_held() {
+    let fava = quiet();
+    let owner = TestAccount::new("lq-ra").public_key();
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(
+        fava.subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+            .flat_map(keys),
+    );
+    let outer = fava
+        .subscribe(&filter)
+        .only_on_relays([relay("outer")])
+        .start();
+    let nested = outer.owner.nested.subscriptions();
+    assert_eq!(nested.len(), 1);
+    assert_eq!(nested[0].requests().snapshot().len(), 1);
+
+    filter.authors([owner]);
+    wait_until(|| nested[0].requests().snapshot().is_empty()).await;
+}
+
+#[tokio::test]
+async fn rebinding_away_from_a_combination_with_settings_stops_its_parts() {
+    let fava = quiet();
+    let owner = TestAccount::new("lq-rb").public_key();
+    let part = || {
+        fava.subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+            .flat_map(keys)
+    };
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(
+        part()
+            .combine(part(), |x, y| x | y)
+            .only_on_relays([relay("combined")]),
+    );
+    let outer = fava
+        .subscribe(&filter)
+        .only_on_relays([relay("outer")])
+        .start();
+    let before = outer.owner.nested.subscriptions();
+    assert_eq!(before.len(), 2);
+
+    filter.authors([owner]);
+    wait_until(|| {
+        before
+            .iter()
+            .all(|subscription| subscription.requests().snapshot().is_empty())
+    })
+    .await;
+    // The combination's key space is forgotten, not kept listing stopped parts.
+    assert!(outer.owner.nested.subscriptions().is_empty());
+}
