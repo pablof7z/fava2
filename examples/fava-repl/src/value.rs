@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava::{Fava, Filter, FilterInput, RelayRequest, Signer, Subscription};
+use fava::{Fava, Filter, RelayRequest, Signer, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
@@ -310,7 +310,7 @@ impl Native {
                 "accepted_staleness": builder.staleness().map(|age| age.as_secs()),
                 "groupable": builder.is_groupable(),
             }),
-            Self::Filter(filter) => json!(FilterInput::from(filter).filters().snapshot()),
+            Self::Filter(filter) => json!([fava_observations::snapshot(filter)]),
             Self::PublishBuilder(_) => json!("PublishBuilder"),
             Self::QueryBuilder(_) => json!("QueryBuilder"),
             Self::Live(view) => view.read().to_json(whole),

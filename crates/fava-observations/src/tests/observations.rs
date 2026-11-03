@@ -1,4 +1,6 @@
-use super::support::{AsInput, CollectedObservation, Source, TestCache, observations, observed};
+use super::support::{
+    AsInput, CollectedObservation, Source, TestCache, observations, observed, read,
+};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::CoordinateState;
@@ -83,8 +85,7 @@ async fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
     assert_eq!(exact.events().capture().revision(), exact_revision);
     assert_eq!(ids(&mixed), vec![second.id(), first.id()]);
     assert_eq!(
-        views
-            .query(&mixed_filters, None)
+        read(&views, &mixed_filters, None)
             .iter()
             .map(|event| event.id)
             .collect::<Vec<_>>(),
@@ -144,23 +145,19 @@ async fn without_backfill_a_filter_change_reads_nothing_and_drops_what_no_longer
     let other = record(&keys, Kind::TEXT_NOTE, 2, Some("go")).await;
     let profile = record(&keys, Kind::METADATA, 3, None).await;
     source.store(profile.clone());
-    let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-    let view = views.observe_with(FilterInput::live(filters.live()), None, false);
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let view = views.observe_with(&filter, None, false);
     source.put(note.clone());
     source.put(other.clone());
     assert_eq!(ids(&view), vec![other.id(), note.id()]);
     let reads = source.reads();
     let mut changed = view.events().changes();
-    filters
-        .set(vec![
-            FilterSnapshot::new().kind(Kind::TEXT_NOTE).hashtag("rust"),
-        ])
-        .unwrap();
+    filter.hashtags("rust");
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![note.id()]);
-    // Widening finds nothing in storage: the stored profile stays unseen.
+    // Widening finds nothing in storage: the stored note tagged "go" stays unseen.
     let mut refiltered = view.filters().changes();
-    filters.set(vec![FilterSnapshot::new()]).unwrap();
+    filter.hashtags(["rust", "go"]);
     refiltered.changed().await.unwrap();
     assert_eq!(ids(&view), vec![note.id()]);
     assert_eq!(source.reads(), reads);
@@ -238,7 +235,7 @@ async fn an_event_no_relay_has_shown_is_not_admitted_until_one_does() {
     let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
     let view = views.observe(filter.clone(), Some(admitted.clone()));
     assert!(ids(&view).is_empty());
-    assert!(views.query(&[filter], Some(&admitted)).is_empty());
+    assert!(read(&views, &[filter], Some(&admitted)).is_empty());
     source.put(shown_by(&local.event, &relay));
     assert_eq!(ids(&view), vec![local.id()]);
 }
@@ -252,12 +249,10 @@ async fn live_filters_refilter_same_view_and_close_ends_signals() {
     let profile = record(&keys, Kind::METADATA, 2, None).await;
     source.put(note.clone());
     source.put(profile.clone());
-    let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
-    let view = views.observe(FilterInput::live(filters.live()), None);
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let view = views.observe(&filter, None);
     let mut changed = view.events().changes();
-    filters
-        .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
-        .unwrap();
+    filter.kinds(Kind::METADATA);
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![profile.id()]);
     view.close();
@@ -440,18 +435,17 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     let alice = TestAccount::new("k17");
     let old = record(&alice, Kind::METADATA, 1, None).await;
     source.put(old.clone());
-    let filters = Value::new(vec![FilterSnapshot::new().id(old.id())]);
-    let view = views.observe(FilterInput::live(filters.live()), None);
-    source.put(record(&alice, Kind::METADATA, 2, None).await);
+    let filter = Filter::new().ids(old.id());
+    let view = views.observe(&filter, None);
+    let new = record(&alice, Kind::METADATA, 2, None).await;
+    source.put(new.clone());
     source.evict();
     assert_eq!(ids(&view), vec![old.id()]);
     // A later same-ID contribution must not reset the interpreted disposition. fava-events
     // sends a replaced version's re-arrival as `superseded`.
     source.put(old);
     let mut changed = view.events().changes();
-    filters
-        .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
-        .unwrap();
+    filter.ids(new.id());
     tokio::time::timeout(std::time::Duration::from_secs(3), changed.changed())
         .await
         .unwrap()
@@ -780,17 +774,17 @@ async fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
 async fn callback_can_query_open_an_observation_change_filters_and_close_itself() {
     let source = Source::new();
     let registry = source.views.0.clone();
-    let filters = Arc::new(Value::new(vec![FilterSnapshot::new().kind(Kind::METADATA)]));
+    let filters = Filter::new().kinds(Kind::METADATA);
     let held = Arc::new(Mutex::new(None::<Observation>));
     let received = Arc::new(Mutex::new(Vec::new()));
     let callback: ObservationChangeCallback = {
         let registry = registry.clone();
-        let filters = Arc::clone(&filters);
+        let filters = filters.clone();
         let held = Arc::clone(&held);
         let received = Arc::clone(&received);
         Arc::new(move |change| {
             received.lock().unwrap().push(change.clone());
-            assert!(!registry.query(&[FilterSnapshot::new()], None).is_empty());
+            assert!(!read(&registry, &[FilterSnapshot::new()], None).is_empty());
             let other = registry.observe(
                 FilterSnapshot::new().limit(0).input(),
                 None,
@@ -798,15 +792,13 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
                 Arc::new(|_| {}),
             );
             other.close();
-            filters
-                .set(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)])
-                .unwrap();
+            filters.kinds(Kind::TEXT_NOTE);
             if !change.removed.is_empty() {
                 held.lock().unwrap().as_ref().unwrap().close();
             }
         })
     };
-    let observation = registry.observe(FilterInput::live(filters.live()), None, true, callback);
+    let observation = registry.observe(&filters, None, true, callback);
     *held.lock().unwrap() = Some(observation);
     let keys = TestAccount::new("k28");
     let first = record(&keys, Kind::METADATA, 1, None).await;
@@ -869,24 +861,17 @@ async fn refilter_invalidates_a_previously_completed_negative() {
 #[tokio::test]
 async fn callback_filter_changes_refilter_after_delivery_and_invalidate_completed_work() {
     let source = Source::new();
-    let filters = Arc::new(Value::new(vec![
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE),
-    ]));
+    let filters = Filter::new().kinds(Kind::TEXT_NOTE);
     let output = Arc::new(Mutex::new(Vec::new()));
     let callback = {
-        let filters = Arc::clone(&filters);
+        let filters = filters.clone();
         let output = Arc::clone(&output);
         Arc::new(move |change| {
             output.lock().unwrap().push(change);
-            filters
-                .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
-                .unwrap();
+            filters.kinds(Kind::METADATA);
         })
     };
-    let view = source
-        .views
-        .0
-        .observe(FilterInput::live(filters.live()), None, true, callback);
+    let view = source.views.0.observe(&filters, None, true, callback);
     let mut changed = view.filters().changes();
     let event = record(&TestAccount::new("k31"), Kind::TEXT_NOTE, 1, None).await;
     source.put(event.clone());

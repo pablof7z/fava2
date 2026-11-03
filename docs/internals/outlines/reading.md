@@ -4,7 +4,7 @@ Plans `docs/internals/reading.md`. For each section: what it teaches, and the il
 uses.
 
 **Teaches:** `Scoped::query`/`subscribe` as the one real entry point into one combined
-selection; `Filter` (every field plain or live) and `FilterInput`; what a scope's fields change about one read's
+selection; `Filter` (every field plain or live), the only filter type an app names; what a scope's fields change about one read's
 demand and admission; one relay demand per URL and what sharing is actually built at the relay;
 what a subscription exposes to read and exactly what keeps it alive.
 **Depth:** the two operations, request mechanics, scope-driven demand/admission, per-relay
@@ -16,7 +16,7 @@ built-vs-not-built split) — referenced, not repeated. A relay's own wire frami
 subscription's demand looks like from outside it.
 
 **Opening.** Two calls read one combined selection: `Scoped::query` takes
-filters, reads their current value and returns once; `Scoped::subscribe` takes a `FilterInput` and stays open, adding
+filters, reads their current value and returns once; `Scoped::subscribe` takes filters (`impl Into<Vec<Filter>>`) and stays open, adding
 relay demand only when the scope's `use_relays` field is on. With it off, `subscribe` is a purely
 local, no-REQ read, fed by whatever other reads bring into that same selection.
 
@@ -30,27 +30,26 @@ Teaches `Scoped::query` and `Scoped::subscribe` as the whole read surface:
 the only one that can add relay demand, and only when the scope's `uses_relays()` is true and the
 request's filters are non-empty.
 
-- Real signatures: `Scoped::query(&self, filters: impl Into<FilterInput>) -> Vec<Arc<Event>>`,
-  `subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder`, whose
+- Real signatures: `Scoped::query(&self, filters: impl Into<Vec<Filter>>) -> Vec<Arc<Event>>`,
+  `subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder`, whose
   `.start()` returns the `Subscription`.
 - Table: the two calls against what they take, whether they can add relay demand, and lifetime.
 
-## 2. Filter and FilterInput: every input is live
+## 2. Filter: every field is live
 
 Teaches `Filter`, a shared handle whose every field holds a `Live` (a plain value is a `Live` that
-never changes) and whose setters change it later, and `FilterInput`, the one input: a `Filter`,
-`&Filter`, `Vec<Filter>` or filter array converts to it, and an input that can never change reads
-closed, so `observe` spawns nothing for it. `FilterInput::live(filters)` wraps the *whole* filter list as one live value — a single `Live<Vec<FilterSnapshot>>` that replaces the
-entire list at once when it changes, refiltering the same observation and relay demand in place
-rather than opening a second one.
+never changes) and whose setters change it later. A `Filter`, `&Filter`, `Vec<Filter>` or filter
+array is what `subscribe` and `query` take; the number of filters is fixed when the subscription
+starts, and each filter changes through its own handle, refiltering the same observation and relay
+demand in place rather than opening a second one. A filter whose values are all plain and whose
+handles are dropped can never change, so `observe` spawns nothing for it.
 
-- Real example: `fava_follows::follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) ->
-  Live<BTreeSet<PublicKey>>` maps the live author set into that whole `Live<Vec<FilterSnapshot>>` — one
-  filter naming every author when the set is non-empty, an **empty filter vector** (not a
-  wildcard filter) when it is empty — and subscribes with `FilterInput::live(filters)`.
-- Consequence to show explicitly: an empty filter vector asks for nothing — no observation match,
-  no route, no relay demand, every held `RelayRequest` released. The next author added produces a
-  filter and, from it, demand again.
+- Real example: `fava_follows::follows(fava: &Fava, authors: impl Values<PublicKey>) ->
+  Live<BTreeSet<PublicKey>>` builds `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`, so
+  a `Live` author set moves the one filter as the set changes, and subscribes with `&filter`.
+- Consequence to show explicitly: an empty author set matches nothing — no observation match,
+  no route, no relay demand, every held `RelayRequest` released. The next author added widens
+  the filter and, from it, demand again.
 
 ## 3. Scope: demand and admission
 

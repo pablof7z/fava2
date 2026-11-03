@@ -1116,6 +1116,7 @@ dependencies = [
  "fava-live",
  "fava-nip19",
  "fava-nip49",
+ "fava-observations",
  "fava-primitives",
  "fava-publications",
  "fava-relay",

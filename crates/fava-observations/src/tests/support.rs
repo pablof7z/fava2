@@ -270,30 +270,62 @@ impl Source {
 
 /// Test inputs: the plain snapshot lists these tests were written with, as fixed inputs.
 pub(super) trait AsInput {
-    fn input(self) -> FilterInput;
-}
-impl AsInput for FilterInput {
-    fn input(self) -> FilterInput {
-        self
-    }
+    fn input(self) -> Vec<Filter>;
 }
 impl AsInput for FilterSnapshot {
-    fn input(self) -> FilterInput {
-        vec![self].input()
+    fn input(self) -> Vec<Filter> {
+        vec![handle(&self)]
     }
 }
 impl AsInput for Vec<FilterSnapshot> {
-    fn input(self) -> FilterInput {
-        FilterInput::live(Live::fixed(self))
+    fn input(self) -> Vec<Filter> {
+        self.iter().map(handle).collect()
     }
 }
 impl<const N: usize> AsInput for [FilterSnapshot; N] {
-    fn input(self) -> FilterInput {
+    fn input(self) -> Vec<Filter> {
         Vec::from(self).input()
     }
 }
 impl AsInput for &Filter {
-    fn input(self) -> FilterInput {
-        self.into()
+    fn input(self) -> Vec<Filter> {
+        vec![self.clone()]
     }
+}
+
+/// A `Filter` holding what `snapshot` holds, every field plain.
+pub(super) fn handle(snapshot: &FilterSnapshot) -> Filter {
+    let filter = Filter::new();
+    if let Some(ids) = &snapshot.ids {
+        filter.ids(ids.clone());
+    }
+    if let Some(authors) = &snapshot.authors {
+        filter.authors(authors.clone());
+    }
+    if let Some(kinds) = &snapshot.kinds {
+        filter.kinds(kinds.clone());
+    }
+    if let Some(since) = snapshot.since {
+        filter.since(since);
+    }
+    if let Some(until) = snapshot.until {
+        filter.until(until);
+    }
+    if let Some(limit) = snapshot.limit {
+        filter.limit(limit);
+    }
+    for (letter, values) in &snapshot.generic_tags {
+        filter.custom_tags(*letter, values.clone());
+    }
+    filter
+}
+
+/// Reads `filters` once the way an application would hand them in: snapshots become handles.
+pub(super) fn read(
+    views: &FavaObservations,
+    filters: &[FilterSnapshot],
+    admitted: Option<&BTreeSet<RelayUrl>>,
+) -> Vec<Arc<Event>> {
+    let handles: Vec<Filter> = filters.iter().map(handle).collect();
+    views.query(&handles, admitted)
 }

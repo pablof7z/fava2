@@ -345,22 +345,22 @@ fn fava_type() -> TypeBinding {
             Function::sync(
                 "query",
                 Some(Receiver::Ref),
-                params![("filters", "impl Into<FilterInput>")],
-                "pub fn query(&self, filters: impl Into<FilterInput>) -> QueryBuilder",
+                params![("filters", "impl Into<Vec<Filter>>")],
+                "pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder",
                 "A QueryBuilder for the known events matching any of filters; `.get()` reads them. A query requests no relay work. Nothing is read before `.get()`.",
                 |call| {
-                    let filters = call.convert(0, convert::filter_input)?;
+                    let filters = call.convert(0, convert::filter_list)?;
                     Ok(native!(QueryBuilder, this!(call, Fava).query(filters)))
                 },
             ),
             Function::sync(
                 "subscribe",
                 Some(Receiver::Ref),
-                params![("filter_input", "impl Into<FilterInput>")],
-                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder",
+                params![("filters", "impl Into<Vec<Filter>>")],
+                "pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder",
                 "A SubscribeBuilder for the filters; relay settings are chained on it and `.start()` starts the live subscription. Nothing runs before `.start()`.",
                 |call| {
-                    let filters = call.convert(0, convert::filter_input)?;
+                    let filters = call.convert(0, convert::filter_list)?;
                     Ok(native!(
                         SubscribeBuilder,
                         Box::new(Subscribing::new(this!(call, Fava), filters))
