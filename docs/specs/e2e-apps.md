@@ -2308,8 +2308,8 @@ A11.
   ([fava](fava.md) A30). On top of A97: the conversion of a filter literal, a list of them or a
   `Filter` argument returns `Vec<Filter>`, and `Subscribing::new` takes it. `Subscribing` reads a
   builder's filters from `SubscribeBuilder::filters()`. Showing a `Filter` as JSON reads its
-  current value through `fava_observations::snapshot(&filter)`; the REPL adds `fava-observations`
-  to its dependencies, as it depends on `fava-relay` and `fava-routing` to inspect them. The help
+  current value through `fava_observations::snapshot(&filter)` (since 2026-11-03 `fava::snapshot`,
+  A102; the REPL no longer depends on `fava-observations`). The help
   strings that mirror `subscribe` and `query` read `filters: impl Into<Vec<Filter>>`.
 - A100. **`$fava` is an ordinary variable that an init file builds (2026-11-03; built; supersedes
   the settings of A98 and the app hooks of A24 and A72; the user's words are in the ledger).**
@@ -2378,6 +2378,18 @@ A11.
     as `$event_cache`), and installs the routers it uses. `occurrences` takes the cache:
     `occurrences($event_cache, $id)`. The terminal tests type the statement that builds `$fava` as
     their first line. `Terminal::spawn` takes the program's arguments.
+- A102. **The REPL binds `LiveQuery` and `ValueSubscription` (2026-11-03; built; the user's two
+  messages are under [fava](fava.md) A31).** `follows(fava, authors)` returns a `LiveQuery` of keys,
+  so a filter field takes it (`{ kinds: 1, authors: follows($fava, $fava.current_pubkey()) }`, and
+  `Filter`'s `kinds` and `authors`), and the subscription that reads the filter runs it under its
+  own relay settings. `LiveQuery.start()` returns a `ValueSubscription`, which is moved like a
+  `Subscription`: `.live` is the set as a list of keys and waits like any `Live`, and `requests`,
+  `close` and `stop` are bound. `feed/scripts/following.txt` reads `$following` through `.start()`
+  (`wait!($following.live == [$bob])`). `fava::snapshot` replaces `fava_observations::snapshot` in
+  showing a filter, so a query field shows as `authors: []` ([fava](fava.md) A36), and the REPL
+  drops its `fava-observations` dependency. The REPL writes no mapping (`flat_map`): that waits
+  ([fava](fava.md) A41). A filter field converts through a `Field` that is a live set or a query,
+  because `Values` cannot be built from a dynamic value ([fava](fava.md) A44).
 - A101. **The relay pool chip counts relays by connection state (2026-11-03; built; the user's
   words are under "Live widgets", Requested; the state is [Relays](relays.md) A51).** The user
   asked for the pool on the status bar as `[connected-indicator] x [connecting-indicator] y` "and

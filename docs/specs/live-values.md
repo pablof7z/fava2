@@ -387,6 +387,14 @@ primitive, payload, public method or replacement of readable current values.
 unavailable. [fava-observations](observations.md#incremental-event-delivery) records approval of
 the incremental delivery plan. It does not change fava-live's state-value contract.
 
+> do we support something like the original idea I had of doing like: fava.subscribe({ kinds:[1], authors: < { kinds:[3], authors: [current_pubkey} > }) where current_pubkey is a reactive value that holds the currently logged in user in fava (sub1) { kinds:[3], authors: ... } is a subscription that remains open and signals when it's value changes (sub2) { kinds:[1], authors: .... } is a subscription that reacts when the sub1 value changes so basically I would log in, a subscription starts and remains open pulling the kind:3 of that pubkey and mapping it to the p tags basically so sub2 is a kinds:[1] and authors has all the pubkeys tagged in the kind:3 retrieved
+
+> this should be something built at the primitive level, and fava-follows should just provide a nicer DSL on top of the primitive!!!
+
+2026-11-03, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is unavailable. The first message asks for a
+subscription whose filter field is another subscription's mapped, live result; the second puts the
+mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacent*: a nested query's result is an ordinary live set ([fava](fava.md) A31).
+
 ## Assumptions
 
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
@@ -402,7 +410,7 @@ the incremental delivery plan. It does not change fava-live's state-value contra
   the mechanism is the agent's.
 - A4. A read never mixes old and new inputs: after computing, it checks that no source moved and
   computes again if one did. The follows-minus-mutes example is the agent's.
-- A5. Derivations are ordinary Rust closures (`map`, `derived`, and `Subscription::flat_map` in
+- A5. Derivations are ordinary Rust closures (`map`, `derived`, and `SubscribeBuilder::flat_map` in
   [fava-subscriptions](subscriptions.md)). In NMP the user agreed to reduce query output without
   closures, for performance and FFI reasons (2026-08-12); fava2 has no FFI, and the user has not
   spoken about closures for fava2 derivations (the user's fava2 messages mention "closure" only in pasted
@@ -498,6 +506,9 @@ closes when all its inputs have (A8).
 - [fava](fava.md): `Fava::defaults()` exposes the default scope, including the default signer, as a `Live<ResolvedScope>`; signing returns a future.
 - [fava-relay and fava-relay-pools](relays.md): `Relay::connection()`, `Relay::nip11()` and `Req::progress()`.
 - [fava-routing](routing.md): `Route::live()`.
-- [Protocols](protocols.md): `fava_follows::follows` and `fava_simple_groups::saved_by` take a live
-  set of authors and return a live set; `fava_simple_groups::state_of` returns a live value.
+- [fava](fava.md): a `LiveQuery` goes into a filter field, and `LiveQuery::start()` gives its
+  result as a live set (`ValueSubscription::live()`).
+- [Protocols](protocols.md): `fava_follows::follows` takes a live set of authors and returns a
+  `LiveQuery`; `fava_simple_groups::saved_by` takes a live set of authors and returns a live set;
+  `fava_simple_groups::state_of` returns a live value.
 - [fava-scope](scope.md) takes plain relay sets: no live relay set can be given.

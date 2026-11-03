@@ -227,3 +227,44 @@ independently of the original `Fava` handle, until the last holder drops. `close
 relay demand at once, even while such values are held; matching events that reach the event cache by
 other means (a publish, another subscription) still arrive. `stop()` also ends the observation.
 Both are idempotent. Relay-enabled subscriptions require Tokio.
+
+## Nested queries
+
+A filter field takes a query's result. `flat_map` turns a subscription into a `LiveQuery`: the
+values a closure gives for the events it selects. Put it in any field of another filter, and the
+subscription that reads that filter starts it, so the inner and the outer follow each other:
+
+```rust,ignore
+let notes = fava
+    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(
+        fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(fava.current_pubkey()))
+            .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
+    ))
+    .only_on_relays([relay])   // the contact lists are asked on `relay` too
+    .start();
+```
+
+Logging in as someone else changes the inner filter, which moves the set, which refilters the
+outer. A new contact list from another device does the same. A value stays in the set while at
+least one selected event gives it, and `f` skips whatever it cannot read.
+
+- **Settings.** The outer's session, `use_relays`, `skip_cache` and relay sets reach the nested
+  query unless it chains its own: a setting chained on the inner builder, or on the `LiveQuery`
+  (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `skip_cache`), wins, and the later
+  call wins as on a builder. An inherited `only_on_relays` also limits which events the nested query
+  admits. The session is the one resolved when the outer started.
+- **Combining.** `a.combine(b, |x, y| x | y)` is a `LiveQuery` of two, under the same inherited
+  settings: the union, or `x - y` the difference. Settings chained on the combination apply to every
+  part that sets none. The two refilter separately when the account changes, so a difference can
+  briefly combine one account's set with the other's.
+- **Once per operation.** A `LiveQuery` held by several fields, or inside a `combine` and in
+  another field, is started once by the subscription that reads them.
+- **Closing.** `close()` and `stop()` on the outer reach every nested query, including one a rebound
+  field starts later (it starts closed).
+- **Reading the set.** `.start()` gives a `ValueSubscription`: `live()` is the set, `requests()`
+  its relay demand, `close()` and `stop()` end it.
+- **Queries.** `fava.query(&filter).get()` reads a nested field once with no relay work; it needs a
+  Tokio runtime.
+
+Protocol crates spell common cases as functions that return a `LiveQuery`, such as
+`fava_follows::follows(&fava, authors)`.

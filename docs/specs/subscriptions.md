@@ -440,8 +440,8 @@ independently of routing; the message goes on about combining REQs on a relay (q
 
 2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, from a request to capture the
 scoped design. This changes the 2026-09-07 09:53 agreement that nested follow queries keep their
-own scopes: one scope applies to both. Master does not do this
-([Requested, not met by master](#requested-not-met-by-master)).
+own scopes: one scope applies to both. Met for a query held in a filter field: `LiveQuery`
+([fava](fava.md) A31, A38).
 
 > when you say "query running code" what do you mean? shouldn't that code, what actually executes a REQ in a query, live in fava-relays?
 
@@ -1044,6 +1044,14 @@ rule: no splitting, a mixed filter is sent whole.
 
 2026-10-29 12:22, same session. The first line accepts no splitting (A40).
 
+> do we support something like the original idea I had of doing like: fava.subscribe({ kinds:[1], authors: < { kinds:[3], authors: [current_pubkey} > }) where current_pubkey is a reactive value that holds the currently logged in user in fava (sub1) { kinds:[3], authors: ... } is a subscription that remains open and signals when it's value changes (sub2) { kinds:[1], authors: .... } is a subscription that reacts when the sub1 value changes so basically I would log in, a subscription starts and remains open pulling the kind:3 of that pubkey and mapping it to the p tags basically so sub2 is a kinds:[1] and authors has all the pubkeys tagged in the kind:3 retrieved
+
+> this should be something built at the primitive level, and fava-follows should just provide a nicer DSL on top of the primitive!!!
+
+2026-11-03, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is unavailable. The first message asks for a
+subscription whose filter field is another subscription's mapped, live result; the second puts the
+mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacent*: A16 and A25 now point to `fava`'s `LiveQuery` ([fava](fava.md) A31).
+
 ## Assumptions
 
 - A48. **A filter that matches nothing is not sent (proposed 2026-11-02, awaiting the user).** A
@@ -1359,9 +1367,13 @@ rule: no splitting, a mixed filter is sent whole.
   reader keeps its own queue.
 - A15. A reader keeps at most one unread change per event id, a later change replacing it; relay
   items are all kept in order. A stalled reader delays no other reader and no acceptance.
-- A16. `Subscription::flat_map(f)` maps each current record to values with a closure and keeps a
-  value while at least one current record gives it. In NMP the user agreed to a non-closure
-  mapping (2026-08-12), where an FFI was involved; fava2 has none.
+- A16. `SubscribeBuilder::flat_map(f)` maps each selected event to values with a closure and keeps
+  a value while at least one selected event gives it; the result is a `LiveQuery` that goes into a
+  filter field or is started to read the set ([fava](fava.md) A31). The fold is
+  `fava_observations::mapped` ([fava-observations](observations.md) A19). The first version,
+  `Subscription::flat_map`, started eagerly and could not inherit a scope; it was deleted with the
+  old subscription core (2026-10-13) and its replacement is this one. In NMP the user agreed to a
+  non-closure mapping (2026-08-12), where an FFI was involved; fava2 has none.
 - A17. A publication's event, with the relays that accepted it, is emitted on the shared sink from
   admission, on signing and on each new acceptance; fava's drain forwards it into fava-events, which holds that
   event and does the one combined selection every read shares ([fava-publications](publications.md)
@@ -1395,10 +1407,10 @@ rule: no splitting, a mixed filter is sent whole.
 - A24. The scope's account is used only to choose a relay connection, the one authenticated as
   that account or else the unattributed one ([Authentication](authentication.md) A12); it never
   filters results.
-- A25. A live input is an ordinary value built by its own call (for example
-  `fava_follows::follows(&fava, ..)`, which subscribes with `Fava`'s defaults); a subscription does
-  not pass its scope to the observations behind its inputs. This is master's behavior, not the
-  user's requirement ([Requested, not met by master](#requested-not-met-by-master)).
+- A25. A live set built by its own call (a `Live` from another subscription's `start()`) keeps the
+  scope it was started with ([fava](fava.md) A34). A `LiveQuery` in a filter field is a description,
+  not a started set: the subscription that reads the filter starts it under its own scope
+  ([fava](fava.md) A31, A38). This meets the user's requirement that the scope reaches the nested queries.
 - A26. Pagination is built above subscriptions, in [fava-feed](feed.md). The user excluded it
   from the first API contract on 2026-09-07 and asked for it again on 2026-10-29 ("a wrapper to
   consult a feed of events … pagination"); this changes the 2026-09-07 ruling. A subscription
@@ -1478,11 +1490,6 @@ work. A relay connects or closes according to the work its own retained handles 
 
 The user decided these; master does not do them.
 
-- One scope applies to a subscription and to the queries nested inside it: "this scope applies
-  to the two fava.queries inside the subscribe" (2026-09-10 08:57), changing the 2026-09-07
-  agreement that nested follow queries keep their own scopes. Firm; no later message reverses it.
-  The same message allowed the scoped form to come "in a followup … whatever is simpler". Master
-  builds a live input with its own call and scope (A25); [fava-scope](scope.md) A13 states the same requirement.
 - Remove everything related to NIP-50 search: "completely remove from everything anything related
   to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. `fava_primitives::FilterSnapshot` has
   no `search` field (A19), and the event store's suite and benchmark no longer test search.

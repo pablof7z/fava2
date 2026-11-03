@@ -242,7 +242,7 @@ publishing.
 2026-09-07 09:53, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent said that
 `fava.scoped(Scope { … }).query()` applies its settings to the outer query while nested follow
 queries keep their own scopes; the user agreed. Changed by the 2026-09-10 08:57 message below,
-which applies one scope to both ([Requested, not met by master](#requested-not-met-by-master)).
+which applies one scope to both (met for a query in a filter field: ([fava](fava.md) A31, A38)).
 
 > … 2. "explicitly empty relay set" => error -- empty relay set and a use_relays: true or .publish() is a failure, right?
 >
@@ -276,7 +276,7 @@ it's easy to implement"); master differs on both halves (A7, A8). The name becam
 account-only `with_account` door and relays passed with each call: one scope carries account,
 cache, relays and relay set for every operation. The parenthesis changes the 2026-09-07 09:53
 agreement that nested queries keep their own scopes; the later statement holds
-([Requested, not met by master](#requested-not-met-by-master)).
+([fava](fava.md) A31, A38).
 
 > … outbox could keep a use_cache true, use_relay false for kinds:[10002] -> that way any new 10002 that comes in for whatever reason matches it and it updates its LRU
 
@@ -749,18 +749,6 @@ nothing gates a relay's EOSE on matching, cache or app consumption finishing fir
 ordinary coordinate replacements keep streaming from whichever source, cache or relay, delivers
 first.
 
-### Requested, not met by master
-
-The user decided these; master does not do them.
-
-- A scope applies to the queries nested inside the operation it scopes: "this scope applies to the
-  two fava.queries inside the subscribe (i.e. fava.query kinds:0 and fava_nip02::follows_for"
-  (2026-09-10 08:57). This changes the user's 2026-09-07 09:53 agreement that nested queries keep their
-  own scopes, and no later words change it. Firm. Master follows the earlier agreement: a request's
-  live inputs come from observations opened elsewhere, and the protocol helpers that open them
-  (`fava_follows::follows`, `follow_lists`, the `fava-simple-groups` reads) take `&Fava` and run
-  under the shared defaults, not under the scope of the operation that uses them (A13).
-
 ### Unsourced
 
 None. The scope rule agents' working notes recorded as the user's comes from the user's 2026-09-11
@@ -880,6 +868,14 @@ the 2026-09-17 ".scoped() to be the only way" ruling. This reverses that ruling 
 an agent's questions (the identity door's name, `Fava::new`'s signers, and whether `follows`
 takes relay settings), then answers to the next three (what `use_cache(false)` meant, app-wide
 relay defaults, `Session`). Proposed answer: A28.
+
+> do we support something like the original idea I had of doing like: fava.subscribe({ kinds:[1], authors: < { kinds:[3], authors: [current_pubkey} > }) where current_pubkey is a reactive value that holds the currently logged in user in fava (sub1) { kinds:[3], authors: ... } is a subscription that remains open and signals when it's value changes (sub2) { kinds:[1], authors: .... } is a subscription that reacts when the sub1 value changes so basically I would log in, a subscription starts and remains open pulling the kind:3 of that pubkey and mapping it to the p tags basically so sub2 is a kinds:[1] and authors has all the pubkeys tagged in the kind:3 retrieved
+
+> this should be something built at the primitive level, and fava-follows should just provide a nicer DSL on top of the primitive!!!
+
+2026-11-03, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is unavailable. The first message asks for a
+subscription whose filter field is another subscription's mapped, live result; the second puts the
+mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacent*: the scope reaches the nested queries ([fava](fava.md) A31, A38).
 
 ## Assumptions
 
@@ -1374,9 +1370,11 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
   keeps its author. Visibility across accounts is the user's (2026-09-11 15:42, item 9); the user's
   earlier-repository agreement that "NIP-42 visibility is connection-scoped" (2026-08-17) does not
   change it.
-- A13. How a scope reaches a request's inner inputs (for example, whether protocol helpers take a
-  `FavaHandle` instead of `&Fava`) is not chosen; the user's requirement is only that the outer
-  scope applies to them ([Requested, not met by master](#requested-not-met-by-master)).
+- A13. An operation's settings reach the queries nested in its filter fields: the session resolved
+  at start, `skip_cache`, `use_relays` and the relay sets, unless the nested query chains its own
+  (built 2026-11-03: a `LiveQuery` is a description the holding subscription starts, [fava](fava.md)
+  A31, A38). Protocol helpers that start their own subscription still run under the shared defaults.
+  The user's requirement is that the outer scope applies to the nested queries.
 - A14. `watch` is `subscribe` with relay work disabled, through the same code path.
   `query` reads the current event level once and never opens relay work.
 - A15. A protocol crate that needs relays expresses them as a `Scope` and its event content as a
@@ -1482,10 +1480,10 @@ and unfinished publications (A20), unless `skip_cache()` (A28). A session's read
 connection authenticated as that key if there is one, otherwise its unattributed connection
 ([Authentication](authentication.md)).
 
-Chained settings cover only the operation they are chained on. A request's live inputs, such as the
-follow list from `fava_follows::follows(&fava, …)`, come from observations their helper opened
-on `&Fava` with no relay settings, so routing decides where they ask
-([Requested, not met by master](#requested-not-met-by-master)).
+Chained settings cover the operation they are chained on and the `LiveQuery`s in its filter
+fields, such as `fava_follows::follows(&fava, …)` ([fava](fava.md) A38): a nested query inherits
+the session, `skip_cache`, `use_relays` and relay sets unless it chains its own. A set an app
+started with `start()` runs under the settings it was started with.
 
 ### Publishing
 

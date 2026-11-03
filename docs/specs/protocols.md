@@ -311,6 +311,8 @@ Android and iOS guides.
 
 2026-08-12 11:37, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. A protocol crate's calls
 should not each need the engine passed in ([Requested, not met by master](#requested-not-met-by-master)).
+`fava_follows::follows` takes `&Fava` and runs under the scope of the subscription that holds it
+([fava](fava.md) A31, A38).
 
 > … 8. I think we are still not aligned here; the groups.observeAll() should just be, mostly, a wrapper around nmp.observe(), using the LiveQuery stuff. …
 
@@ -371,7 +373,8 @@ should not each need the engine passed in ([Requested, not met by master](#reque
 scope reaches the query a protocol crate builds inside a subscription; scoping, relays included,
 is one verb shared by publishing and subscribing (A13). The parenthesis changes the user's
 2026-09-07 09:53 agreement that nested queries keep their own scopes (quoted in
-[fava-scope](scope.md)); the later statement holds and master does not meet it ([Requested, not met by master](#requested-not-met-by-master)).
+[fava-scope](scope.md)); the later statement holds; `follows` meets it ([fava](fava.md) A31, A38), and the other protocol reads do not yet
+([Requested, not met by master](#requested-not-met-by-master)).
 
 > … does that mean that in something like
 >
@@ -850,8 +853,9 @@ The user decided these; master does not do them.
 - A scope applies to the protocol queries nested in the operation it scopes: "this scope applies
   to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and
   fava_nip02::follows_for" (2026-09-10 08:57), changing the 2026-09-07 09:53 agreement. Firm.
-  Master's `follow_lists`, `follows`, `saved_by`, `events_in` and `state_of` take `&Fava` and run under the
-  shared defaults; a scope made with `Fava::scoped` does not reach them.
+  Met for `follows`, which is a `LiveQuery` the holding subscription runs under its own scope
+  ([fava](fava.md) A31, A38). Master's `follow_lists`, `saved_by`, `events_in` and `state_of` take `&Fava` and run
+  under the shared defaults; a scope made with `Fava::scoped` does not reach them.
 - Who saved a group is kept and exposed: an agent's choice the user answered "YES" to (2026-08-12,
   NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
   met by the raw list events, A24.)
@@ -875,6 +879,14 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 *Adjacent*: protocol construction returns the builder owned by
 [fava-event-builder](event-builder.md).
 
+> do we support something like the original idea I had of doing like: fava.subscribe({ kinds:[1], authors: < { kinds:[3], authors: [current_pubkey} > }) where current_pubkey is a reactive value that holds the currently logged in user in fava (sub1) { kinds:[3], authors: ... } is a subscription that remains open and signals when it's value changes (sub2) { kinds:[1], authors: .... } is a subscription that reacts when the sub1 value changes so basically I would log in, a subscription starts and remains open pulling the kind:3 of that pubkey and mapping it to the p tags basically so sub2 is a kinds:[1] and authors has all the pubkeys tagged in the kind:3 retrieved
+
+> this should be something built at the primitive level, and fava-follows should just provide a nicer DSL on top of the primitive!!!
+
+2026-11-03, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is unavailable. The first message asks for a
+subscription whose filter field is another subscription's mapped, live result; the second puts the
+mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows` is that DSL ([fava](fava.md) A31).
+
 ## Assumptions
 
 - A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
@@ -889,7 +901,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 - A3. `events_in` and `state_of` supply the fixed group hosts as an exclusive set, with no routers,
   to the defaults they
   run under. How protocol reads meet the user's scope requirement is in
-  [Requested, not met by master](#requested-not-met-by-master).
+  [Requested, not met by master](#requested-not-met-by-master); `follows` meets it as a `LiveQuery`
+  ([fava](fava.md) A31, A38).
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys. A `p` row whose second value is not lowercase hex of a key is skipped (A5a).
 - A5. `FollowList` is the typed kind-3 list on `fava_nip51::List` ([fava-nip51](nip51.md) A11,
   A12; the free `follow` and `unfollow` that returned an `EventBuilder` are deleted).
@@ -979,11 +992,15 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   its own scoped kind-3 or kind-10009 query; `saved_by` and `followed_keys` skip them in their
   typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
-- A25. `follows(&Fava, authors)` ([fava-scope](scope.md) A28, built; it took a `&Scoped`) opens one
-  ordinary kind-3 subscription with no relay settings and maps its
-  selected records to readable `p` keys. An empty author set becomes the existing zero-filter
-  request, so it selects no records and holds no route or relay demand; it never builds an
-  `authors: []` filter. Its returned `Live` retains that subscription.
+- A25. `follows(&Fava, authors)` is the DSL over the nested-query primitive ([fava](fava.md) A31,
+  built 2026-11-03, on the user's "fava-follows should just provide a nicer DSL on top of the
+  primitive"): `fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(authors))
+  .flat_map(followed_keys)`, three lines. It returns a `LiveQuery<PublicKey>`, not a live set, and
+  chains no relay settings: put it in a filter field and that filter's subscription runs it under
+  its own session and relay settings; `.start()` it to read the set. The fold of the selected
+  records to keys is `fava_observations::mapped`, not `fava-follows`' (it kept its own until
+  then). An empty author set becomes the existing zero-filter request, so it selects no records and
+  holds no route or relay demand; it never builds an `authors: []` filter.
 - A26. `fava-nip19` is the pure codec owner specified in [fava-nip19](nip19.md). It depends on
   `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
 - A28. **A feed of the current account's follows (proposed 2026-11-02, awaiting the user).**
@@ -992,6 +1009,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   ```rust
   pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
   ```
+
+  (A25 replaces the return type: `follows` now returns a `LiveQuery<PublicKey>`.)
 
   `Values` is the input trait of `Filter`'s setters ([fava-observations](observations.md)
   A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
@@ -1086,8 +1105,9 @@ it is a product question ([Product](product.md)).
 ### fava-follows
 
 NIP-02 follow sets. The supported vertical is
-`follows(&fava, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists, read where
-routing sends them, ignores malformed and non-`p` rows, and can feed a `Filter`'s `authors` (A25, A28).
+`follows(&fava, authors) -> LiveQuery<PublicKey>`: the selected kind-3 lists mapped to keys, read
+where routing sends them unless the subscription holding it says otherwise, ignoring malformed and
+non-`p` rows. It goes into a `Filter`'s `authors`, or `.start()` reads the set (A25, A28).
 
 `followed_keys` is a pure decoder on the ordinary `fava_primitives::Event` and shares its `p`-row
 decoder with `follows` (A4). `FollowList` edits a list (A5): `follow` and `unfollow` preserve the

@@ -478,7 +478,19 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - Nothing polls, and state propagates through state machines and signals (see Product); "signals or
   other primitives" propagate side effects (2026-09-09).
 - Idea, not settled: the output of a live query fed into another needs "more richness", "more like a
-  map/reduce style?", because follow lists contain broken entries (2026-08-12, NMP).
+  map/reduce style?", because follow lists contain broken entries (2026-08-12, NMP). Settled in
+  direction on 2026-11-03 (next entry): a query's result feeds another query's filter.
+- A query's result feeds a filter field (2026-11-03). The user asked whether this was supported:
+
+  > do we support something like the original idea I had of doing like: fava.subscribe({ kinds:[1], authors: < { kinds:[3], authors: [current_pubkey} > }) where current_pubkey is a reactive value that holds the currently logged in user in fava (sub1) { kinds:[3], authors: ... } is a subscription that remains open and signals when it's value changes (sub2) { kinds:[1], authors: .... } is a subscription that reacts when the sub1 value changes so basically I would log in, a subscription starts and remains open pulling the kind:3 of that pubkey and mapping it to the p tags basically so sub2 is a kinds:[1] and authors has all the pubkeys tagged in the kind:3 retrieved
+
+  and decided where it lives:
+
+  > this should be something built at the primitive level, and fava-follows should just provide a nicer DSL on top of the primitive!!!
+
+  A subscription's filter field takes another subscription's result, mapped to values and kept
+  live (here the `p` tags of the logged-in key's kind 3); the mechanism belongs to the primitive
+  level, and `fava-follows` is only a nicer DSL over it.
 - In NMP the user recalled an agent keeping a non-closure way of reducing query output, the reason
   given being performance and "crossing the ffi thing I guess -- I don't know", and asked whether
   that held; an agent answered that the earlier decision still held, the new work extending it; the

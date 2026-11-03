@@ -244,7 +244,27 @@ filters becomes empty, given as a reason a page needs a list whose length change
 `[a, b, c]`, while a live field such as `.hashtags(live_tags)` covers a set that grows; the user
 accepted it. A18.
 
+> do we support something like the original idea I had of doing like: fava.subscribe({ kinds:[1], authors: < { kinds:[3], authors: [current_pubkey} > }) where current_pubkey is a reactive value that holds the currently logged in user in fava (sub1) { kinds:[3], authors: ... } is a subscription that remains open and signals when it's value changes (sub2) { kinds:[1], authors: .... } is a subscription that reacts when the sub1 value changes so basically I would log in, a subscription starts and remains open pulling the kind:3 of that pubkey and mapping it to the p tags basically so sub2 is a kinds:[1] and authors has all the pubkeys tagged in the kind:3 retrieved
+
+> this should be something built at the primitive level, and fava-follows should just provide a nicer DSL on top of the primitive!!!
+
+2026-11-03, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is unavailable. The first message asks for a
+subscription whose filter field is another subscription's mapped, live result; the second puts the
+mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold of an observation's events to values is `mapped`, here (A19).
+
 ## Assumptions
+
+- A19. **`mapped` folds an observation to values; `observe` and `query` take one-instant filters
+  (2026-11-03, [fava](fava.md) A31, A32).** `fava_observations::mapped(f)` returns an `on_change`
+  callback and a `Live<BTreeSet<V>>`: the values `f` gives for the selected events, `f` running once
+  per selected event, a value staying while at least one selected event gives it. A replacement
+  removes the old event's values and adds the new one's in one change, and the set is written only
+  when it differs from the last one written, so a republished list wakes nobody. It is a projection
+  of membership, so it belongs here; `fava` uses it to turn a query's result into the values
+  another filter's field takes. The crate's dependencies do not change. `observe(filters:
+  Live<Vec<FilterSnapshot>>, admitted_relays, backfill, on_change)` and `query(&[FilterSnapshot],
+  admitted_relays)` replace the versions that took `Filter`: the crate no longer folds the app's
+  handle, because a handle's field can hold a query only `fava` can start.
 
 - A18. **Apps name only `Filter`, and `FilterInput` is deleted (decided 2026-11-03 on the user's
   "go", his "close the subscription to relay A" and his "that's fine" to a fixed number of
@@ -259,14 +279,13 @@ accepted it. A18.
   pub fn filters(&self) -> &[Filter];   // on SubscribeBuilder; replaces filter_input()
   ```
 
-  - **The conversion.** This crate implements `From<Filter>` and `From<&Filter>` for
+  - **The conversion.** `fava` implements `From<Filter>` and `From<&Filter>` for
     `Vec<Filter>`; the orphan rule allows both because `Filter` is local (checked with rustc,
     2026-11-03). `[Filter; N]` and `Vec<Filter>` convert by std's own impls. A subscription holds
-    the number of filters it was given; each stays live. `FavaObservations::observe` takes
-    `impl Into<Vec<Filter>>` and `FavaObservations::query` takes `&[Filter]`, reading its current
-    value once; folding the handles into one `Live<Vec<FilterSnapshot>>` (today's
-    `FilterInput::of`) becomes private here, and `Observation::filters()` still gives
-    `fava-subscriptions` that value. `FilterInput`, `FilterInput::live` and
+    the number of filters it was given; each stays live. `FavaObservations::observe` takes a
+    `Live<Vec<FilterSnapshot>>` and `FavaObservations::query` takes `&[FilterSnapshot]` (A19);
+    `fava` folds the handles into that `Live` (today's `FilterInput::of`), and
+    `Observation::filters()` still gives `fava-subscriptions` the value the observation applied. `FilterInput`, `FilterInput::live` and
     `FilterInput::filters()` are deleted.
   - **Why `fava-feed` needs no list whose length changes** ([fava-feed](feed.md) A21). A head is
     the caller's own `Filter`, so it follows every change with nothing moved. A page is a fixed
@@ -280,8 +299,8 @@ accepted it. A18.
     the caller's handle and pages rebuilt, nothing needs it.
   - **Reading a filter's current value.** The REPL shows a `Filter` and a builder's filters as
     JSON ([End-to-end apps](e2e-apps.md) A99). With `FilterInput::filters()` gone, this crate has
-    one public read, `snapshot(&Filter) -> FilterSnapshot`, a free function `fava` does not
-    re-export: it reads, it opens nothing. Nothing else shows the REPL a filter's value
+    one public read, `snapshot(&Filter) -> FilterSnapshot`, now `fava::snapshot`: it reads, it opens
+    nothing (a `LiveQuery` field reads as the empty set, [fava](fava.md) A36). Nothing else shows the REPL a filter's value
     (`Subscription` has no filter read; `Observation::filters()` needs a `FavaObservations` the
     REPL does not hold), and the REPL changes filters with setters, so it cannot keep a copy. A
     read on `Filter` itself would put `FilterSnapshot` in front of every app; no app asks for it.
@@ -304,7 +323,8 @@ accepted it. A18.
   follows }`, "why isn't the whole filter live?", "why not always a live value only?" and "later
   do filter.kinds([1, 30023]) and feed automatically becomes correct?".
 
-  **`Filter` is a shared handle.** Owned here and re-exported by `fava`. Each
+  **`Filter` is a shared handle.** Owned by `fava` since 2026-11-03 ([fava](fava.md) A32; it was
+  built here first). Each
   field holds a `Live` of its value. A setter takes `&self` and returns a clone of the handle, so
   building and a later change are the same call:
 
@@ -332,7 +352,7 @@ accepted it. A18.
   handle: `kinds(Kind::TEXT_NOTE)` already takes one value, so a singular would be a second way to
   set the same field.
 
-  Set fields take one input trait owned here, `Values<V>` (re-exported by `fava`), which
+  Set fields take one input trait, `Values<V>` (owned by `fava`), which
   `fava-follows`' `follows` takes too ([Protocols](protocols.md) A28). A plain
   `impl Into<Live<A>>` does not work: for a `Live<BTreeSet<PublicKey>>` argument both
   `From<T> for T` and `fava-live`'s `From<T> for Live<T>` apply, and rustc stops with E0283
@@ -547,7 +567,9 @@ accepted it. A18.
   agent mechanism choice, not an extension of the user's deletion-only ruling or a product
   guarantee.
 
-- A1. fava-observations owns filters, held membership, live relay admission and notification. The
+- A1. fava-observations owns one-instant filters (`FilterSnapshot`), held membership, live relay
+  admission and notification; the app's live `Filter` and `Values` are `fava`'s ([fava](fava.md)
+  A32). The
   cache applies backfill limits and relay admission to what it returns (A13).
 - A2. Incoming records use A11's indexed registrations and prepared model matcher. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
