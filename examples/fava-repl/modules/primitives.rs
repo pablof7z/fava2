@@ -2,12 +2,13 @@
 
 use super::{params, this};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::Mapping;
 use crate::value::Value;
 
 pub fn fava_primitives() -> Module {
     Module {
         name: "fava_primitives",
-        types: vec![public_key_type(), event_type()],
+        types: vec![public_key_type(), event_type(), tags_type()],
         functions: Vec::new(),
     }
 }
@@ -24,6 +25,37 @@ fn public_key_type() -> TypeBinding {
             "The key as 64 lowercase hexadecimal digits.",
             |call| Ok(Value::Text(this!(call, PublicKey).to_hex())),
         )],
+    }
+}
+
+/// `Tags`' kind-agnostic readers, named for `flat_map`: each is applied to the event's tags.
+fn tags_type() -> TypeBinding {
+    TypeBinding {
+        name: "Tags",
+        widget: None,
+        functions: vec![
+            Function::mapping(
+                "public_keys",
+                params![("tags", "&Tags")],
+                "pub fn public_keys(&self) -> impl Iterator<Item = PublicKey> + '_",
+                "The public keys of the event's `p` rows, whatever its kind. Passed by name to `flat_map`: `$fava.subscribe($f).flat_map(Tags::public_keys)`.",
+                Mapping::Keys(|event| event.tags.public_keys().collect()),
+            ),
+            Function::mapping(
+                "event_ids",
+                params![("tags", "&Tags")],
+                "pub fn event_ids(&self) -> impl Iterator<Item = EventId> + '_",
+                "The event ids of the event's `e` rows, whatever its kind. Passed by name to `flat_map`.",
+                Mapping::Ids(|event| event.tags.event_ids().collect()),
+            ),
+            Function::mapping(
+                "identifier",
+                params![("tags", "&Tags")],
+                "pub fn identifier(&self) -> Option<String>",
+                "The value of the event's first `d` row, if it has one. Passed by name to `flat_map`.",
+                Mapping::Texts(|event| event.tags.identifier().into_iter().collect()),
+            ),
+        ],
     }
 }
 

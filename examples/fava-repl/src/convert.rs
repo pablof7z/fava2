@@ -1,7 +1,6 @@
 //! Arguments convert to the parameter's Rust type (`docs/specs/e2e-apps.md`, A70). No other
 //! conversion exists; a failed one names the parameter and its type and is the REPL's error.
 
-use std::any::Any;
 use std::collections::BTreeSet;
 
 use fava::{Filter, LiveQuery};
@@ -325,9 +324,8 @@ where
             })
             .map(Field::Live)
             .ok_or_else(|| "expected a Live of keys, kinds or ids of the field's type".to_owned()),
-        Value::Native(Native::LiveQuery(query)) => (query as &dyn Any)
-            .downcast_ref::<LiveQuery<T>>()
-            .cloned()
+        Value::Native(Native::LiveQuery(query)) => query
+            .get::<T>()
             .map(Field::Query)
             .ok_or_else(|| "expected a query of keys, kinds or ids of the field's type".to_owned()),
         Value::List(_) => Ok(Field::Live(Live::fixed(
@@ -336,6 +334,17 @@ where
         other => Ok(Field::Live(Live::fixed(
             [item(other)?].into_iter().collect(),
         ))),
+    }
+}
+
+/// A Rust function by name, as `flat_map` takes it.
+pub(crate) fn mapping(value: &Value) -> Converted<crate::query::Mapping> {
+    match value {
+        Value::Native(Native::Mapping(mapping)) => Ok(*mapping),
+        other => expected(
+            "a function named, not called (`Tags::public_keys`, `Tags::event_ids`, `Tags::identifier`, `followed_keys`)",
+            other,
+        ),
     }
 }
 

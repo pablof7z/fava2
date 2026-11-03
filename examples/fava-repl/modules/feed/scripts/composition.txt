@@ -1,0 +1,47 @@
+# Queries composed by hand: a mapping written as a Rust function named, not a closure. Run through
+# the ordinary fixture profile with `--var relay={relay}`.
+
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$fava.log_in($alice_signer)
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+
+# Notes from the people Alice follows: the kind-3 lists' `p` rows are the authors. This is what
+# `follows($fava, $fava.current_pubkey())` is, written out.
+$bob_note = seed($bob_signer, $relay, EventBuilder::new().kind(1).set_content("bob: good morning").created_at(1700000010))
+$carol_note = seed($carol_signer, $relay, EventBuilder::new().kind(1).set_content("carol: hello").created_at(1700000011))
+$list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
+$list_published = $fava.publish($list).only_on_relays([$relay]).start()
+$lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })
+$following = $lists.flat_map(Tags::public_keys)
+$notes = $fava.subscribe({ kinds: 1, authors: $following }).only_on_relays([$relay]).start()
+wait!($notes.events == [$bob_note])
+
+# A mapping is any named function: `followed_keys` reads a contact list's rows the same way.
+$listed = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).flat_map(followed_keys).start()
+wait!($listed.live == [$bob])
+
+# Groups: kind 39001 lists a group's admins in `p` rows and names the group in its `d` row. The
+# groups whose admins Alice follows are the ones whose kind 39000 metadata she reads.
+$g1 = seed($bob_signer, $relay, EventBuilder::new().kind(39001).tag(["d", "g1"]).tag_pubkey($bob).created_at(1700000020))
+$g2 = seed($carol_signer, $relay, EventBuilder::new().kind(39001).tag(["d", "g2"]).tag_pubkey($carol).created_at(1700000021))
+$meta1 = seed($bob_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g1"]).set_content("group one").created_at(1700000022))
+$meta2 = seed($carol_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g2"]).set_content("group two").created_at(1700000023))
+$meta3 = seed($carol_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g3"]).set_content("group three").created_at(1700000024))
+$admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
+$group_ids = $admins.flat_map(Tags::identifier)
+$groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
+wait!($groups.events == [$meta1])
+
+# She follows Carol: Carol's group joins, and the group nobody she follows administers stays out.
+$current = $fava.query({ kinds: 3, authors: $alice }).get()
+$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002).finalize($alice_signer)
+$with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
+wait!($groups.event_count == 2)
+assert_eq!($groups.events.0.id, $meta2.id)
+assert_eq!($groups.events.1.id, $meta1.id)

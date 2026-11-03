@@ -67,7 +67,7 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`nip19`](modules/nip19/) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19`. |
 | [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
-| [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). |
+| [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). Queries composed by hand with `flat_map`: the follows written out, and the groups whose admins the user follows. |
 | [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; a `Subscription` is drawn as a card. |
 | [`relays`](modules/relays/) | Reads the relay pool: which relays it holds, their REQs, their holders and EOSE, and a relay's NIP-11 document. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
@@ -103,7 +103,8 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
   `{ authors: [$alice] }`). An object key is a name (`kinds`), `#` and a letter (`#e`) or a
   quoted string. There are no other bare words: text is a quoted string, so a relay is
-  `"wss://a"`.
+  `"wss://a"`. The one bare path is a function named, not called, as an argument, which `flat_map` takes
+  (`Tags::public_keys`); there is no closure syntax.
 - **Struct literals.** `Path { field: expr, .. }` builds a struct or a struct-like enum variant as
   Rust writes it: `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. Every field is
   written (an `Option` takes `null`), in any order, and each converts by its Rust type like an
@@ -375,15 +376,15 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`new`, `routing`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`), `ValueSubscription` (`live`, `requests`, `close`, `stop`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`new`, `routing`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`), `ValueSubscription` (`live`, `requests`, `close`, `stop`), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
-| `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
+| `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), `Tags` (`public_keys`, `event_ids`, `identifier`: functions to name, not call, for `flat_map`) |
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
-| `fava_follows` | `follows` (a `LiveQuery` of keys), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
+| `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` and `FallbackRouter` (`new`), `OutboxRouter` (`new($fava)`), and on each `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |

@@ -217,6 +217,17 @@ impl Engine {
                     let args = self.eval_args(args, env).await?;
                     self.invoke(function, Some(receiver), args, env).await
                 }
+                Expr::Path(path) => {
+                    let function = self.registry.function(path).map_err(Failure::repl)?;
+                    let mapping = function.mapping.ok_or_else(|| {
+                        Failure::repl(format!(
+                            "`{}` is a function, called `{}`; only a function that maps an event to values is named without `(`",
+                            path.join("::"),
+                            function.signature
+                        ))
+                    })?;
+                    Ok(Evaluated::of(Value::Native(Native::Mapping(mapping))))
+                }
                 Expr::Call { path, args } => {
                     if path.as_slice() == ["drop"] {
                         return self.drop_variable(args, env);

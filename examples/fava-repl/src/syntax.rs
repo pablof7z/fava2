@@ -179,6 +179,8 @@ pub(crate) enum Expr {
     Object(Vec<(Template, Expr)>),
     /// `$name`.
     Var(String),
+    /// `Path::function`: a function named and not called, passed to `flat_map` (A103).
+    Path(Vec<String>),
     /// `Path::function(args)`.
     Call {
         path: Vec<String>,
@@ -575,6 +577,7 @@ fn word(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
             Ok(Expr::Struct { path, fields })
         }
         None if nested => incomplete(),
+        _ if nested => Ok(Expr::Path(path)),
         _ => label(
             "a name is called with `(` or given fields with `{`; bare words are written as quoted text",
         ),
@@ -851,6 +854,17 @@ mod tests {
                 Expr::Number(12.into()),
             ])
         );
+    }
+
+    #[test]
+    fn a_path_without_a_call_is_a_function_named_inside_a_call() {
+        let Expr::Method { name, args, .. } = expression("$q.flat_map(Tags::identifier)") else {
+            panic!()
+        };
+        assert_eq!(name, "flat_map");
+        assert_eq!(args, [Expr::Path(vec!["Tags".into(), "identifier".into()])]);
+        assert!(unfinished("$q.flat_map(Tags::identifier"));
+        assert!(parse("Tags::identifier").is_err());
     }
 
     #[test]

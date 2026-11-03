@@ -1143,7 +1143,8 @@ A11.
   `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
   whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
-  `"wss://a"`. A script reads no environment variable; `--var` binds text (A98). The parse result carries the
+  `"wss://a"`. The one bare path is a function named and not called, passed to `flat_map`
+  (A103). A script reads no environment variable; `--var` binds text (A98). The parse result carries the
   meaning, so nothing after parsing re-reads text. Unlike RFC 8259, a `string` may contain line
   breaks. A string's escapes are JSON's plus `\$`, a literal `$`: `\n` is a line break, and any
   other backslash sequence is an error.
@@ -2378,6 +2379,21 @@ A11.
     as `$event_cache`), and installs the routers it uses. `occurrences` takes the cache:
     `occurrences($event_cache, $id)`. The terminal tests type the statement that builds `$fava` as
     their first line. `Terminal::spawn` takes the program's arguments.
+- A103. **A mapping is a Rust function named by its path (2026-11-03; built; replaces the
+  deferral in [fava](fava.md) A41).** `SubscribeBuilder.flat_map(f)` takes `f` as a path with no
+  call: `$fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).flat_map(followed_keys)`.
+  The grammar gains a path with no call as an argument (`Path::function`, `function`; at the start of a statement or after `=` it is still an error), which evaluates to a
+  function only where a binding marked it a mapping (`Function::mapping`); naming any other
+  function without `(` is an error that gives its signature. Four are bound: `Tags::public_keys`
+  (`PublicKey`, for `authors` and `#p`), `Tags::event_ids` (`EventId`, for `ids` and `#e`),
+  `Tags::identifier` (text, for `#d` and any `#<letter>`) in `fava_primitives`, and
+  `followed_keys` in `fava_follows`. A `Tags` function is applied to the event's tags. Each is a
+  plain `fn(&Event) -> Vec<_>`, so it runs on the event worker; there is no closure syntax. The
+  result is a `LiveQuery` of the function's value type, which a filter field of that type takes
+  and `start()` reads (`.live` is a list of keys, event ids as hex, or text); a query put in a
+  field of another type fails at the field, naming it. The chain from a NIP-29 shape:
+  `{ kinds: 39000, "#d": $fava.subscribe({ kinds: 39001, "#p": follows($fava, $me) }).flat_map(Tags::identifier) }`.
+  `feed/scripts/composition.txt` runs both against the ordinary fixture.
 - A102. **The REPL binds `LiveQuery` and `ValueSubscription` (2026-11-03; built; the user's two
   messages are under [fava](fava.md) A31).** `follows(fava, authors)` returns a `LiveQuery` of keys,
   so a filter field takes it (`{ kinds: 1, authors: follows($fava, $fava.current_pubkey()) }`, and
@@ -2387,8 +2403,7 @@ A11.
   `close` and `stop` are bound. `feed/scripts/following.txt` reads `$following` through `.start()`
   (`wait!($following.live == [$bob])`). `fava::snapshot` replaces `fava_observations::snapshot` in
   showing a filter, so a query field shows as `authors: []` ([fava](fava.md) A36), and the REPL
-  drops its `fava-observations` dependency. The REPL writes no mapping (`flat_map`): that waits
-  ([fava](fava.md) A41). A filter field converts through a `Field` that is a live set or a query,
+  drops its `fava-observations` dependency. Mappings are A103. A filter field converts through a `Field` that is a live set or a query,
   because `Values` cannot be built from a dynamic value ([fava](fava.md) A44).
 - A101. **The relay pool chip counts relays by connection state (2026-11-03; built; the user's
   words are under "Live widgets", Requested; the state is [Relays](relays.md) A51).** The user

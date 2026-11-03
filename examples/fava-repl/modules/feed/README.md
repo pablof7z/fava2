@@ -19,6 +19,9 @@ $LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
 $LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var cache=/tmp/following.db \
   < examples/fava-repl/modules/feed/scripts/following.txt
+$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
+  --var relay={relay} \
+  < examples/fava-repl/modules/feed/scripts/composition.txt
 $LAUNCH --profile feed -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var fallback={fallback} --var offline={offline} --var closing={closing} \
   --var reversed={reversed} --var capped={capped} --var cache=/tmp/relays.db \
@@ -124,6 +127,32 @@ wait!($feed.event_count == 0)
 
 `.skip_cache()` on a `subscribe(..)` line reads nothing stored: the subscription hears its relays
 and what arrives afterwards (`$fava.subscribe($notes).skip_cache().only_on_relays([$relay]).start()`).
+
+## Compose the queries yourself
+
+`follows` is a subscription of kind-3 lists with a mapping on it. Write the mapping by naming a Rust
+function, not a closure: `flat_map(Tags::public_keys)` turns each list's `p` rows into the set, and
+the set goes into any filter field of its type. `scripts/composition.txt` runs these lines:
+
+```text
+$lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })
+$following = $lists.flat_map(Tags::public_keys)
+$notes = $fava.subscribe({ kinds: 1, authors: $following }).only_on_relays([$relay]).start()
+```
+
+`Tags::public_keys` gives keys (`authors`, `#p`), `Tags::event_ids` event ids (`ids`, `#e`),
+`Tags::identifier` the `d` value (`#d`), and `followed_keys` is `fava_follows`' reading of a contact
+list. A query nests in another: the groups whose administrators (kind 39001 `p` rows) the user
+follows, read through their `d` rows as kind 39000 metadata:
+
+```text
+$admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
+$group_ids = $admins.flat_map(Tags::identifier)
+$groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
+```
+
+Following another administrator adds that group to `$groups`. `.start()` on `$following` or
+`$group_ids` reads the set itself (`.live`).
 
 ## See it
 

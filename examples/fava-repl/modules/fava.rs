@@ -9,6 +9,7 @@ use super::{SubscriptionCard, native, params, this};
 use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::{Mapping, Query};
 use crate::value::{Collected, LiveView, Value, request_json};
 
 pub fn fava() -> Module {
@@ -164,6 +165,25 @@ fn subscribe_builder_type() -> TypeBinding {
             },
         ),
         Function::sync(
+            "flat_map",
+            Some(Receiver::Value),
+            params![("f", "impl Fn(&Event) -> I + Send + Sync + 'static")],
+            "pub fn flat_map<V, I>(self, f: impl Fn(&Event) -> I + Send + Sync + 'static) -> LiveQuery<V>",
+            "The subscription's events mapped to a set of values, as a query: each event's values, joined (union) over the events it holds, live. `f` is a Rust function named, not called: `Tags::public_keys`, `Tags::event_ids`, `Tags::identifier` or `followed_keys`. Put the query in a filter field (`authors`, `#p`, `#e`, `#d`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set.",
+            |call| {
+                let mapping = call.convert(0, convert::mapping)?;
+                let builder = this!(call, SubscribeBuilder).builder();
+                Ok(native!(
+                    LiveQuery,
+                    match mapping {
+                        Mapping::Keys(f) => Query::Keys(builder.flat_map(f)),
+                        Mapping::Ids(f) => Query::Ids(builder.flat_map(f)),
+                        Mapping::Texts(f) => Query::Texts(builder.flat_map(f)),
+                    }
+                ))
+            },
+        ),
+        Function::sync(
             "start",
             Some(Receiver::Value),
             params![],
@@ -243,12 +263,7 @@ fn live_query_type() -> TypeBinding {
             params![],
             "pub fn start(self) -> ValueSubscription<V>",
             "Starts the query to read its set: `.live` is the set, live. Put the query itself in a filter field instead and the subscription that reads the filter starts it, under its own session and relay settings.",
-            |call| {
-                Ok(native!(
-                    ValueSubscription,
-                    Arc::new(this!(call, LiveQuery).clone().start())
-                ))
-            },
+            |call| Ok(native!(ValueSubscription, this!(call, LiveQuery).start())),
         )],
     }
 }

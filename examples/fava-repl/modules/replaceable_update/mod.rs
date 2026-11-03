@@ -5,11 +5,12 @@ use std::any::Any;
 use std::sync::Arc;
 
 use fava_event_builder::Draft;
-use fava_follows::{FollowList, follows};
+use fava_follows::{FollowList, followed_keys, follows};
 
 use super::{native, params};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::{Mapping, Query};
 use crate::value::{AppObject, Native, Value};
 
 pub fn fava_follows() -> Module {
@@ -26,9 +27,18 @@ pub fn fava_follows() -> Module {
                     call.convert(1, |value| convert::values(value, convert::public_key))?;
                 Ok(native!(
                     LiveQuery,
-                    authors.apply(|live| follows(fava, live), |query| follows(fava, query))
+                    Query::Keys(
+                        authors.apply(|live| follows(fava, live), |query| follows(fava, query))
+                    )
                 ))
             },
+        ))
+        .function(Function::mapping(
+            "followed_keys",
+            params![("event", "&Event")],
+            "pub fn followed_keys(event: &Event) -> Vec<PublicKey>",
+            "The keys named by the event's readable `p` rows of a kind-3 contact list; nothing for any other kind. Passed by name to `flat_map`.",
+            Mapping::Keys(followed_keys),
         ))
         .with_type(TypeBinding::new(
         "FollowList",

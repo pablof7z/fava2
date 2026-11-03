@@ -568,12 +568,12 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   filter, so three filters sharing one follow set start three kind-3 queries per source. Equal REQs
   share one relay `REQ`; the cost is one more observation and fold each.
 
-- A41. **REPL mappings wait.** `flat_map` in the REPL, as Rust functions by name or closures, is not
-  built. Closures would need a synchronous evaluator, because REPL evaluation is async and
-  non-`Send` while the mapping runs synchronously on the event worker. Functions by name need a
-  path-as-value grammar form and the kind-agnostic `Tags` functions (`public_keys`, `event_ids`,
-  `identifier`, `coordinates`, `hashtags`). The REPL binds `LiveQuery` and `ValueSubscription`
-  for `follows`' type.
+- A41. **REPL mappings are Rust functions named, not closures (built; [e2e-apps](e2e-apps.md)
+  A103).** `$fava.subscribe($filter).flat_map(Tags::public_keys)` passes the function by its path.
+  Closures are not built: they would need a synchronous evaluator, because REPL evaluation is async
+  and non-`Send` while the mapping runs synchronously on the event worker. The named functions are
+  `Tags::public_keys`, `Tags::event_ids`, `Tags::identifier` and `followed_keys`;
+  `Tags::coordinates` and `Tags::hashtags` wait for a REPL `Coordinate` and a borrowed-text field.
 
 - A40. **Unions, differences and intersections are `LiveQuery::combine` only,** with one closure
   (`|a, b| a | b`, `|a, b| a - b`, `|a, b| a & b`). With `Values` in `fava`,

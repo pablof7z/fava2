@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::console::Console;
+use crate::query::Mapping;
 use crate::value::Value;
 use crate::widget::{Drawing, Widget};
 
@@ -92,6 +93,8 @@ pub struct Function {
     /// A struct or struct-like enum variant, written `Path { field: expr }` (A11): its `params`
     /// are the fields in declaration order.
     pub(crate) record: bool,
+    /// A function a session names without calling it, to pass to `flat_map` (A103).
+    pub(crate) mapping: Option<Mapping>,
     forward: Forward,
 }
 
@@ -131,6 +134,7 @@ impl Function {
             signature,
             doc,
             record: false,
+            mapping: None,
             forward: Arc::new(move |call| Box::pin(forward(call))),
         }
     }
@@ -147,6 +151,25 @@ impl Function {
         Self {
             record: true,
             ..Self::sync(name, None, fields, signature, doc, forward)
+        }
+    }
+
+    /// A Rust function from an event to values, which a session names (`Tags::public_keys`) and
+    /// passes to `flat_map`. `signature` is the item's own; calling it with `(..)` is an error.
+    pub fn mapping(
+        name: &'static str,
+        params: &'static [Param],
+        signature: &'static str,
+        doc: &'static str,
+        apply: Mapping,
+    ) -> Self {
+        Self {
+            mapping: Some(apply),
+            ..Self::sync(name, None, params, signature, doc, move |_| {
+                Err(Failure::repl(format!(
+                    "`{name}` is passed by name, as in `flat_map({name})`, not called"
+                )))
+            })
         }
     }
 

@@ -13,6 +13,7 @@ mod engine;
 mod entry;
 mod error;
 mod module;
+mod query;
 mod render;
 mod run;
 mod screen;
