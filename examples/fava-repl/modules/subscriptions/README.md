@@ -9,14 +9,14 @@ the builder, and reads `events` and `heard` as they change. `Fava::subscribe`, i
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- --var relay={relay} --var fallback={fallback} \
+  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var fallback={fallback} \
   --var cache=/tmp/subscribe.db < examples/fava-repl/modules/subscriptions/scripts/subscribe.txt
 ```
 
 Without `<` a person types instead. The launcher (profile `ordinary`) starts local relays and
 fills in their addresses, which `--var` gives the REPL: `$relay` (relay A here) and `$fallback`
-(relay B). The scripts begin with a `setup!` that keeps the event cache in the SQLite file
-`$cache`.
+(relay B). The scripts begin by building `$fava` over the SQLite file `$cache` as their event cache, so
+they run with no init file (`-c /dev/null`).
 
 ## Keep a subscription
 

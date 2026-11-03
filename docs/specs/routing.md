@@ -974,7 +974,7 @@ is unchanged.
     out-of-range index is. There is no `Option` twin (one door). The app therefore keeps no
     handle of its own.
   - The REPL: `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (the language has no
-    bare type name, so the type is text). It installed all three here; since A33 it installs the ones the command line names,
+    bare type name, so the type is text). It installed all three here; since A33 a script installs the ones it builds,
     and a name that is not installed is the line's error. The `routing` module's `outbox()` and
     `fallback()` are deleted: `$fava.router("OutboxRouter")` and `("FallbackRouter")` are the one door.
 - A32. **Router crate paths and type names (2026-11-03; built).** The crates live at
@@ -989,21 +989,20 @@ is unchanged.
   receive their reads through a trait so they stop depending on `fava`, which would allow
   `fava::routers::..`. Nothing builds toward it until he picks it up. The REPL names are
   `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (A31).
-- A33. **The REPL installs the routers its command line names (2026-11-03; built).** The user's
-  "REPL router flags" request. `fava-repl --routers <list>` takes app, outbox and fallback,
-  comma-separated. `--app-router-relay <url>`, `--outbox-router-relay <url>` and
-  `--fallback-router-relay <url>` (each repeatable) install that router too and give it the relay
-  (for the outbox router, an indexer). Each installed router is predefined as `$app_router`,
-  `$outbox_router` or `$fallback_router`; a router not installed has no variable. The install
-  order is always app, outbox, fallback, whatever the order of the flags, because the fallback
-  covers what the earlier ones leave (A18). With no router setting no router is installed. `--relay`
-  is deleted; `--app-router-relay` replaces it. `$fava.router("AppRouter")` stays as the REPL's
-  binding of `Fava::router::<R>()` (A31); for a router that is not installed it is the line's
-  error, where the Rust call panics. Since 2026-11-03 the same routers are also set by a config
-  file (`[routers.<router>]` with `relays`) and by a script's first statement `setup!({ routers:
-  { .. } })`, and any router flag keeps the config file out of the run ([E2E apps](e2e-apps.md)
-  A98). The e2e scripts install the routers they use with `setup!` (`routing.txt`: app, outbox
-  and fallback; `progress.txt`: outbox and fallback), and add relays through the variables.
+- A33. **The REPL's routers are installed by a script (2026-11-03; built; changed the same day by
+  [E2E apps](e2e-apps.md) A100).** The user's "REPL router flags" request first became the flags
+  `--routers`, `--app-router-relay`, `--outbox-router-relay` and `--fallback-router-relay`, then a
+  config file and `setup!` (A98); all of them are deleted. A `Fava` has no router until a
+  statement installs them: `AppRouter::new(relays)`, `OutboxRouter::new($fava)` and
+  `FallbackRouter::new()` build them, `Routers::new().with(..)` lists them in the order they run
+  (the fallback last, because it covers what the earlier ones leave, A18) and
+  `$fava.routing().install($routers)` installs them once; a second install is the line's error,
+  where the Rust call panics. The variables that held the routers are the handles, so `$fallback_router.add('relay2')`
+  works as the user wrote. `$fava.router("AppRouter")` stays as the REPL's binding of
+  `Fava::router::<R>()` (A31); for a router that is not installed on that `Fava` it is the line's
+  error, where the Rust call panics. The e2e scripts install the routers they use
+  (`routing.txt`: app, outbox and fallback; `progress.txt`: outbox and fallback), and add relays
+  through the variables.
 
 ## Design
 

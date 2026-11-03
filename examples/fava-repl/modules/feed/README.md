@@ -7,19 +7,19 @@ event once, loads older events when the person reaches the end, and says where e
 [README](../../../../crates/fava-feed/README.md) describes the feed. The lines are
 [`fava-repl`](../../README.md)'s language.
 
-The scripts keep the event cache in a SQLite file, `$cache` (`setup!`), and get their relays from
-the launcher:
+The scripts open the SQLite file `$cache` as their event cache and build their own `$fava` over it
+(hence `-c /dev/null`: no init file), and get their relays from the launcher:
 
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 LAUNCH="python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin $RELAY"
-$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- \
+$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var fallback={fallback} --var cache=/tmp/feed.db \
   < examples/fava-repl/modules/feed/scripts/feed.txt
-$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- \
+$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var cache=/tmp/following.db \
   < examples/fava-repl/modules/feed/scripts/following.txt
-$LAUNCH --profile feed -- tools/cargow run -p fava-repl -- \
+$LAUNCH --profile feed -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var fallback={fallback} --var offline={offline} --var closing={closing} \
   --var reversed={reversed} --var capped={capped} --var cache=/tmp/relays.db \
   < examples/fava-repl/modules/feed/scripts/relays.txt
@@ -76,8 +76,8 @@ reaching the end of its history (row `ended`, no cursor).
 
 A signed-in user's "Following" feed: kind 1 notes from the people the user follows, which follows
 changes as the user follows and unfollows. `scripts/following.txt` runs these lines against the
-ordinary fixture's relay; for your own relays, start with `fava-repl --app-router-relay wss://r.example` so
-the contact list and the notes are asked there. Bob and Carol each have a note on `$relay`, and
+ordinary fixture's relay; for your own relays, install an `AppRouter` for them in your init file (the shipped
+one does) so the contact list and the notes are asked there. Bob and Carol each have a note on `$relay`, and
 Alice signs in with her nsec:
 
 ```text

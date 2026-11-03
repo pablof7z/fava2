@@ -8,7 +8,7 @@ document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- --var relay={relay} --var cache=/tmp/relays.db \
+  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var cache=/tmp/relays.db \
   < examples/fava-repl/modules/relays/scripts/relays.txt
 ```
 

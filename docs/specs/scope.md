@@ -1035,8 +1035,8 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
     `QueryBuilder` has `only_on_relays` and `get`; `Scope`, `Scoped`, `apply`, `scoped` and
     `default` are gone. `LocalSigner` gains `sign`, the way an app signs as a signer that is not
     logged in. `fava-repl --relay <url>` (repeatable) configured the `AppRouter` router it installed
-    at startup, ahead of the empty outbox and fallback (replaced on 2026-11-03 by `--routers` and
-    `--app-router-relay`, [routing](routing.md) A33); `App::configure` receives the options. The
+    at startup, ahead of the empty outbox and fallback (replaced on 2026-11-03 by flags and then by a script that
+    installs its own routers, [routing](routing.md) A33). The
     e2e launcher gives relay addresses to the REPL only as `--var` names a script reads (e2e A98),
     so the e2e scripts chain `.only_on_relays([$relay])`. `subscriptions::query(..)` adds its relay
     to the session's fallback router so its `follows` read reaches it.

@@ -13,7 +13,7 @@ ordinary fixture's relay, which the launcher gives it as `$relay`:
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- --var relay={relay} \
+  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} \
   < examples/fava-repl/modules/replaceable_update/scripts/update.txt
 ```
 

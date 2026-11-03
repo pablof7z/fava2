@@ -3,36 +3,34 @@
 An app that reads without naming relays lets routers choose them: fava-router-outbox sends an
 author's read to the write relays of the author's NIP-65 list, found on an indexer, and
 fava-router-fallback covers authors meanwhile. `modules/routing` binds the three routers
-(`AppRouter`, `OutboxRouter`, `FallbackRouter`). A session installs the ones its settings
-name, and defines each as a variable: `$app_router`, `$outbox_router`, `$fallback_router`. With
-no setting it installs none.
+(`AppRouter`, `OutboxRouter`, `FallbackRouter`) and `fava_routing` (`Routers`, `FavaRouting`). A
+`Fava` has no router until a statement installs them, once, in the order they were added:
 
 ```text
-fava-repl --routers app,outbox                     # $app_router and $outbox_router, both empty
-fava-repl --app-router-relay wss://a --app-router-relay wss://b   # $app_router with two relays
-fava-repl --routers fallback --outbox-router-relay wss://i
-# $outbox_router holds the indexer wss://i and $fallback_router holds none;
-# $fallback_router.add("wss://f") gives it a relay later
+$app_router = AppRouter::new(["wss://a", "wss://b"])
+$outbox_router = OutboxRouter::new($fava)
+$outbox_router.add("wss://i")
+$fallback_router = FallbackRouter::new()
+$fava.routing().install(Routers::new().with($app_router).with($outbox_router).with($fallback_router))
+# each variable is the router that was installed, so $fallback_router.add("wss://f") gives it a
+# relay later
 ```
 
-`--routers` takes app, outbox and fallback, comma-separated. `--<router>-router-relay <url>`
-(repeatable) installs that router too and gives it the relay (for the outbox router, an indexer).
-The config file does the same with a `[routers.<router>]` table and `relays`, and a script with
-`setup!({ routers: { outbox: { relays: ["wss://i"] }, fallback: {} } })` ([settings](../../README.md#settings)).
-The routers always run in the order app, outbox, fallback, whatever the order they are given in,
-because the fallback covers what the earlier ones leave.
+The fallback covers what the earlier routers leave, so it goes last. Installing twice is an
+error. The shipped [`init.fava`](../../init.fava) installs an app router and an outbox router
+this way ([the init file](../../README.md#the-init-file)).
 
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- --var relay={relay} --var indexer={indexer} \
+  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var indexer={indexer} \
   --var fallback={fallback} --var cache=/tmp/routing.db \
   < examples/fava-repl/modules/routing/scripts/routing.txt
 ```
 
 The launcher gives `$relay` (an ordinary relay), `$indexer` (where relay lists are looked up) and
-`$fallback` (the fallback router's relay). The script's first statement installs all three
-routers, empty, and keeps the event cache in `$cache`.
+`$fallback` (the fallback router's relay). The script's opening statements build `$fava` over the
+SQLite file `$cache` (as `$event_cache`) and install all three routers, empty.
 
 ## Give the routers relays
 
@@ -57,7 +55,7 @@ $first.requests().count
 # 1
 wait!($first.requests().count == 2)
 wait!($first.event_count == 1)
-assert_eq!(occurrences($ordinary_note.id), [$relay])
+assert_eq!(occurrences($event_cache, $ordinary_note.id), [$relay])
 ```
 
 An author with no relay list anywhere is covered by the fallback alone. The script puts its notes
@@ -74,8 +72,8 @@ read and publication.
 
 ## Change the relays at run time
 
-`$app_router`, `$outbox_router` and `$fallback_router` are the installed routers, defined at startup
-(only the installed ones). `$fava.router("AppRouter")`, `$fava.router("OutboxRouter")` and
+`$app_router`, `$outbox_router` and `$fallback_router` are the routers that were installed.
+`$fava.router("AppRouter")`, `$fava.router("OutboxRouter")` and
 `$fava.router("FallbackRouter")` give the same handles, as `fava.router::<AppRouter>()` does in
 Rust (the language has no bare type name, so the type is text; a router that is not installed, or
 any other name, is the line's error). Each has the same four methods, and the changes reach reads

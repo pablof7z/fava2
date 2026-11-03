@@ -5,63 +5,56 @@ writes: calls on fava's own types. Nothing in fava2 depends on this program. It 
 end to end against real relays, and its showcases show what an app writes to do a thing.
 
 ```sh
-tools/cargow run -p fava-repl                          # a person types
-tools/cargow run -p fava-repl < some-script.txt        # a script runs
-tools/cargow run -p fava-repl -- --event-cache x.db    # the event cache in a SQLite file
-tools/cargow run -p fava-repl -- --app-router-relay wss://r.example   # install the app router: every read and publication also goes there; it is $app_router
-tools/cargow run -p fava-repl -- --routers app,outbox,fallback       # install all three routers, empty: $app_router, $outbox_router, $fallback_router
-tools/cargow run -p fava-repl -- -c work.toml          # the settings from this file instead of the default one
+tools/cargow run -p fava-repl                          # a person types, after the init file
+tools/cargow run -p fava-repl < some-script.txt        # a script runs, after the init file
+tools/cargow run -p fava-repl -- -c work.fava          # run this init file instead of the default one
+tools/cargow run -p fava-repl -- -c /dev/null < some-script.txt   # run no init file: the script builds its own $fava
 tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.txt   # $indexer is "wss://purplepag.es"
 ```
 
-## Settings
+## The init file
 
-The event cache and the routers must exist before the first line. They are the session's
-settings, and one of these chooses them, in this order:
+`$fava` is an ordinary variable. The REPL defines none: an init file builds it with fava2's own
+constructors, in the same language as the prompt, and the REPL runs that file before the first
+input, at a terminal and in a script alike. Each of its statements is echoed as a typed line is. A
+terminal's prompt is `fava>` until `$fava` holds a `Fava` somebody is logged in on, and then the
+shortened key.
 
-1. **Flags.** `--event-cache <path>` keeps the event cache in a SQLite file (it is in memory
-   otherwise), `--routers app,outbox,fallback` installs those routers empty, and
-   `--app-router-relay`, `--outbox-router-relay` and `--fallback-router-relay` (repeatable) install
-   a router with a relay. When one of these is given, the config file is ignored.
-2. **`setup!`**, the first statement of a script: it names the same settings, and the session is
-   built from it (before it, the prompt is plain `fava`).
-3. **The config file**, `$XDG_CONFIG_HOME/fava-repl/config.toml` (`~/.config/fava-repl/config.toml`
-   without `XDG_CONFIG_HOME`), read only if it exists. `-c <path>` reads that file instead, and it has
-   to exist. The flags that choose the session and `setup!` keep the file out of the run.
-4. **The defaults**: an event cache in memory and no router.
-
-```toml
-[event_cache]
-adapter = "sqlite"                 # "memory" (the default) or "sqlite", which needs a path
-path = "~/.local/share/fava-repl/events.db"
-
-[routers.app]                      # a router that has a table is installed
-relays = ["wss://relay1.example"]
-
-[routers.outbox]
-relays = ["wss://purplepag.es"]    # the outbox router's indexers
-
-[routers.fallback]                 # `relays` may be left out
-```
-
-An unknown key or adapter is an error. Routers run in the order app, outbox, fallback, whatever the
-order they are written in; each installed one is the predefined `$app_router`, `$outbox_router` or
-`$fallback_router`.
-
-A script declares its own session with the same fields, as the first statement. A router is a
-table with `relays`, as in the file, and the values are literals and the `$names` that `--var`
-bound:
+The file is `$XDG_CONFIG_HOME/fava-repl/init.fava` (`~/.config/fava-repl/init.fava` without
+`XDG_CONFIG_HOME`); `-c <path>` runs that file instead, and it has to exist. With neither, the REPL
+runs the [`init.fava`](init.fava) it ships:
 
 ```
-setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { outbox: { relays: [$indexer] }, fallback: {} } })
+$event_cache = EventStore::new(MemoryStoreBackend::new(1000))
+# $event_cache = EventStore::new(SqliteStoreBackend::open("/tmp/fava-repl.db"))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$app_router = AppRouter::new(["wss://relay.primal.net"])
+$outbox_router = OutboxRouter::new($fava)
+$outbox_router.add("wss://purplepag.es")
+$routers = Routers::new()
+$routers = $routers.with($app_router)
+$routers = $routers.with($outbox_router)
+$fava.routing().install($routers)
+# $me = LocalSigner::try_from("nsec1...")
+# $fava.log_in($me)
 ```
 
-`setup!` is an error anywhere but first, and with `-c` or a flag that chooses the session. A script
-that begins with it never reads the config file. `--var <name>=<text>` (repeatable) binds `$name`
-to text before the first statement; it is how a script gets a relay, an indexer or a cache path
-without a hand-edited copy. The fixture launcher fills the addresses of its relays in:
-`run-supervised.py --profile ordinary --relay-bin <relay> -- fava-repl --var relay={relay}`. A
-value is checked where it is used.
+There is no `if` and no list to push to: you choose by commenting a whole statement in or out
+(`#` comments a whole statement, not a line inside brackets, so each choice is a statement of
+its own). A backend, a publication store and a `Routers` are consumed by the call that takes them,
+as Rust moves them, and a variable used again is an error; an event cache, a transport and a router
+can serve more than one `Fava`. A `Fava` installs its routers once; `$fava.router("AppRouter")`
+reads an installed one. Two `Fava`s can coexist.
+
+A failing statement prints `<file> line N: message` and skips the rest of the file. A terminal
+stays at its prompt; a script exits 1 before it reads its first line. A statement that spans
+lines is told by the line it starts on.
+
+`--var <name>=<text>` (repeatable) binds `$name` to text before the init file runs; it is how a
+script gets a relay, an indexer or a cache path without a hand-edited copy. The fixture launcher
+fills the addresses of its relays in: `run-supervised.py --profile ordinary --relay-bin <relay> --
+fava-repl -c /dev/null --var relay={relay}`. A value is checked where it is used. The showcases'
+scripts build their own `$fava` in their opening lines, so they run with `-c /dev/null`.
 
 ## Showcases
 
@@ -127,8 +120,9 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   next line: at a terminal Enter asks the parser (Alt-Enter always breaks the line), and a script joins lines
   while the statement is unfinished. A chain broken over lines continues only inside an open
   bracket or after a `\`. An error points at the line the statement starts on.
-- **`$fava`** is the session's `Fava`, the one name a session starts with, besides the `$names`
-  that `--var` bound and the installed routers. `drop($x)` ends a value.
+- **`$fava`** is an ordinary variable: the init file binds it to a `Fava` built with
+  `Fava::new(..)`, and a statement may bind it again. A session starts with no name but the
+  `$names` that `--var` bound. `drop($x)` ends a value.
 - **Printing.** A statement that is an expression prints its value. A call that returns `Ok(x)`
   gives `x`, `Err(e)` fails the line, `Some(x)` gives `x`, `None` and `()` give `null`.
 
@@ -217,7 +211,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
 same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
 and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
-and the session's settings (`--app-router-relay <url>`, the config file or `setup!`) install the `AppRouter` router with those relays, defined as `$app_router` ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
+and an `AppRouter` installed with `$fava.routing().install($routers)` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -383,7 +377,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list or a `Live`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`new`, `routing`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list or a `Live`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
@@ -394,9 +388,10 @@ is from.
 | `fava_follows` | `follows` (a live set of keys), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
-| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` (`new`), `OutboxRouter`, `FallbackRouter` (`relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
-| `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers the session's settings install (the flags, the config file or `setup!`), always in the order app, outbox, fallback; each installed one is a predefined `$app_router`, `$outbox_router` or `$fallback_router`, and `$fava.router("OutboxRouter")` gives the same handle. With no setting no router is installed |
-| `fixture` | `seed`, `occurrences` |
+| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` and `FallbackRouter` (`new`), `OutboxRouter` (`new($fava)`), and on each `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
+| `fava_routing` | `Routers` (`new`, `with`: the routers run in the order they are added), `FavaRouting` (`install`: once per `Fava`; `$fava.routing()` gives it) |
+| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from |
+| `fixture` | `seed`, `occurrences(cache, id)` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
 bare or after `Path::`. The prompt shows the current account (shortened

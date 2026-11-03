@@ -1205,9 +1205,9 @@ A11.
   should be treated special"): a draft without `kind` fails to sign with `MissingKind`.
 - A23. Generated private-key material prints in full (2026-08-29, 2026-08-30); its field names
   and encodings follow A41.
-- A24. An app keeps state that outlives a line (a live composition, say) with
-  `Session::state::<T>()`: one `Default` value per type, dropped with the session. The
-  engine keeps no app-specific field.
+- A24. An app keeps state that outlives a line (a live composition, say) in a variable or in a
+  value of its own type (`Native::App`, A72). The engine keeps no app-specific field and no
+  session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
   the REPL with `tools/cargow run -p fava-repl`; a showcase's script drives the same binary, piped
   into the launcher's fixture profile, and its test (`modules/<showcase>/tests/scripts.rs`, one
@@ -1242,8 +1242,8 @@ A11.
   Connection-owned challenge handling and app-selected policy remain the intended behavior in
   [Authentication](authentication.md).
 - A32. The shared REPL owns line parsing, evaluation, values and their rendering (A68), argument
-  conversion (A70), the macros (A71) and the bindings of fava's crates (A72). Session setup is
-  the engine's: the event cache and the routers, from the flags, the config file or `setup!` (A98). The Rust helpers apps call (`collect_events`,
+  conversion (A70), the macros (A71) and the bindings of fava's crates (A72). The session has no
+  setup of the engine's: the init file builds `$fava` with fava2's own constructors (A100). The Rust helpers apps call (`collect_events`,
   `live_author_filters`, `wait_for_events`) stay while an app module uses them.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
   attempt; they remain authentication work.
@@ -1294,8 +1294,9 @@ A11.
 
   Calls are expressions and chain (`EventBuilder::new().kind(1).set_content("hi")`); a line that is
   an expression prints its value. A call that waits (an `async fn`, or a returned `Future`) blocks
-  its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is the one
-  name a session starts with: the app's `Fava` after `configure`, besides the `--var` names (A98).
+  its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is an
+  ordinary variable the init file binds to a `Fava` it builds (A100); a session starts with no name
+  but the `--var` names (A98).
   Rust's prelude `drop` is the one function in scope that no module defines
   (A69). When a line needs something fava lacks, it is a fava gap (A75), never a REPL operation;
   the one exception is argument conversion (A70), which the user approved and which hides gaps 1
@@ -1410,15 +1411,14 @@ A11.
     arguments (A70) and renders the result (A68), carrying the item's Rust signature and one doc
     line for help and completion. A change to fava's API breaks the forward when it compiles, so a
     binding cannot drift from fava.
-  - An app lists the modules it mounts, beside its `event_cache` and `configure`; that list
-    replaces its clap command enum. An app's module function reaches the session without a
-    global (A80). Every mounted module's types and functions are in scope by their bare name from the
+  - An app lists the modules it mounts; that list replaces its clap command enum. (It once also
+    listed `event_cache` and `configure`, deleted by A100.) Every mounted module's types and functions are in scope by their bare name from the
     first line, and `module::Item::f()` also works (2026-10-29: `use` is deleted; the user's words are
     under "Mounted modules are in scope without `use`"). A name two mounted modules export fails
     only when used, naming both: ``follow is in account and fava_follows; write the full path``.
     A first name that is neither a mounted module nor a mounted item is
-    ``no module or item is named `X`; `help!()` lists the modules``. A script starts with `$fava`,
-    the `--var` names, `drop`, the macros (A71, A98) and every mounted item.
+    ``no module or item is named `X`; `help!()` lists the modules``. A script starts with the `--var`
+    names and whatever the init file (A100) bound, `drop`, the macros (A71) and every mounted item.
   - Mounting decides only which names resolve. A value's methods are callable
     whatever crate its type is from, as inherent methods are in Rust, so `$fava.scoped(..)` works
     in every app.
@@ -1454,7 +1454,7 @@ A11.
   `Scope`, `Scoped`, `apply`, `scoped` and `default` bindings below were replaced on 2026-11-02 by
   chained relay settings on `$fava.subscribe`, `$fava.publish` and `$fava.query`, with `LocalSigner`'s
   `sign` for signing as a signer that is not logged in, and `--relay <url>` for the `AppRouter` the
-  REPL installs at startup (replaced on 2026-11-03 by `--app-router-relay`, [routing](routing.md) A33, and then by the session's settings, A98): [fava-scope](scope.md) A28, "As built (build step 10)").** These
+  REPL installs at startup (replaced on 2026-11-03 by `--app-router-relay`, [routing](routing.md) A33, and then by the session's settings, A98, and then by the init file, A100): [fava-scope](scope.md) A28, "As built (build step 10)").** These
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
   - A scope is `Scope::new()` with `with_signer`, `with_on_relays`, `with_exclusive_relays` and
@@ -1483,7 +1483,7 @@ A11.
     it creates and connects nothing. `$doc = $fava.relays().relay($url).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
   - The explorer's `configure` installs `OutboxRouter` then `FallbackRouter`, both empty
-    ([routing](routing.md) A29; since 2026-11-03 only the routers the session's settings name, A33, A98), and
+    ([routing](routing.md) A29; since 2026-11-03 only the routers the session's settings name, A33, A98; since the same day the routers a script installs itself, A100), and
     `$outbox_router` and `$fallback_router` (also `$fava.router("OutboxRouter")`) are their handles:
     `$outbox_router.add($url)` is the user's "outbox.add(<relay>)" (2026-10-28) and
     `.relays()` reads them.
@@ -1697,23 +1697,15 @@ A11.
     signed event; `sent(relay, filters)` and `occurrences(id)` are the cache reads of A75 item 5.
   - A `wait!` that finds the comparison false and no `Live` read fails at once with `nothing in
     this line can change`, and the 30 s deadline error ends with the last value it found.
-- A80. **An app module function gets the session (2026-10-28 design).** The step-2 explorer kept
-  its `Fava`, routers and event cache in statics because a function received only its call. That
-  is ceremony the REPL forced on apps (the product's no-boilerplate rule), so the call carries
-  the session:
-  - `Call::fava()` is the `Fava` behind `$fava`, as `configure` returned it.
-  - `Call::event_cache()` is the event cache `App::event_cache` gave that `Fava`.
-  - `Call::state::<T>()` is the app's value of type `T`. `App::configure(fava, state)` receives
-    an empty `State` and puts in it (`state.set(value)`) what its module functions read: one
-    value per type, shared by every call of the session. Reading a type `configure` never kept
-    is the REPL's error `the app's configure kept no `T``.
-  - A value an app defines (`AppObject`) still carries its own state; `Call::state` is for what
-    belongs to the session, such as the routers `configure` installed.
+- A80. **An app module function got the session (2026-10-28 design; deleted 2026-11-03, A100).**
+  The step-2 explorer kept its `Fava`, routers and event cache in statics because a function
+  received only its call, so the call carried the session: `Call::fava()`, `Call::event_cache()`
+  and `Call::state::<T>()`, filled by `App::configure`. A100 deleted them with the session: a
+  function that needs the `Fava` or the cache takes it as an argument (`occurrences($event_cache,
+  $id)`), and a value an app defines (`AppObject`) carries its own state.
 
-  Interpreted: the cache is session-wide because the explorer's `occurrences` and `sent` read
-  the cache the session's `Fava` was built with, and `Fava` exposes no accessor to it. No app
-  keeps the cache itself. The state is built before the session, so no function can run
-  before it exists, and no lock guards it.
+  Interpreted: `Fava` exposes no accessor to its cache, so a function that reads the cache is
+  given the one the script built `Fava` with.
 - A81. **Step 3 as built (2026-10-28).** The `account` app is the object-shaped REPL with one
   module of its own:
   - `account::follow(kind, relay)` returns a `Subscription` (A74) on that relay whose authors are
@@ -1767,7 +1759,7 @@ A11.
   a `FallbackRouter` router targeting the fixture's two relays, as before. The old language is deleted.
   Changed by A85: `configure` installs the `FallbackRouter` empty, so the app starts with no
   environment, and the app's module `publication_progress` has one function, `fallback()`, as the
-  explorer's has (A74); the script gives it the fixture's two relays with `$fallback_router.add(..)` (its first statement is `setup!({ routers: { outbox: {}, fallback: {} } })`, A98).
+  explorer's has (A74); the script gives it the fixture's two relays with `$fallback_router.add(..)` (it installs the outbox and fallback routers itself in its opening statements, A100).
   - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
     workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
     system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
@@ -2051,9 +2043,9 @@ A11.
   - **Startup.** The session installs fava-router-outbox then fava-router-fallback, both empty, as
     routing A29 has the REPL do; `$fava.router("OutboxRouter")` and `("FallbackRouter")` hand them out (`routing::outbox()` and `routing::fallback()` are deleted; they
     were `relay_query_routing_explorer::{outbox, fallback}` and `publication_progress::fallback`).
-    Per-app `configure` code is gone. The event cache is the one thing that must exist before the
-    first line, so it is a setting (A98): `--event-cache <path>`, the config file or `setup!`
-    keeps it in a SQLite file (the explorer's), and without one the cache is in memory.
+    Per-app `configure` code is gone. The event cache is an argument of `Fava::new`, so a script
+    chooses it itself (A100): `EventStore::new(SqliteStoreBackend::open($cache))` keeps it in a
+    SQLite file (the explorer's), and `EventStore::new(MemoryStoreBackend::new(1000))` in memory.
     `App::event_cache` is gone.
   - **The REPL's own functions live with their showcase.** `query` (the explorer's) and `follow`
     (the account app's) were `subscriptions::query` and `account::follow`; both are deleted now
@@ -2215,7 +2207,7 @@ A11.
   Its own doc said it existed "until fava has a reactive follows filter" (A75 item 4), and A95
   made that filter a REPL line. `query(relay, direct, live_author, viewer)`, its `Query` type and
   `set_author`, its `query.txt` script and test, the `subscriptions` module in `modules/mod.rs`,
-  and the `--routers fallback` requirement it introduced (it added its relay to the fallback
+  and the fallback router it needed (it added its relay to the fallback
   router so `follows` could read the kind-3 list) are gone; `modules/subscriptions/` keeps
   `Subscription`'s card, `subscribe.txt` and `staleness.txt`. Replacements: a read whose authors
   follow a kind-3 list is `Filter::new().kinds(1).authors(follows($fava, ..))` (the `feed`
@@ -2245,10 +2237,10 @@ A11.
   test function), and `Subscribing` reads its filters from `SubscribeBuilder::filter_input()`.
   A99 changes the parameter type (`impl Into<Vec<Filter>>`) and the reader
   (`SubscribeBuilder::filters()`).
-- A98. **The session's settings come from flags, a config file or `setup!`; the environment lookup
-  is deleted; the launcher takes flags (2026-11-03; the user's words are in the ledger; supersedes the flags-only
-  startup of A87 and routing A33's "command line names", and the environment variables A4's
-  launcher passed addresses in).**
+- A98. **The environment lookup is deleted; the launcher takes flags; `--var` binds text
+  (2026-11-03; the user's words are in the ledger; supersedes the environment variables A4's
+  launcher passed addresses in). The session settings it first introduced (flags, a TOML config
+  file, `setup!`) were replaced the same day by the init file (A100).**
   The user:
 
   > I want to be able to have some kind of configuration so that I can set defaults like routers
@@ -2267,37 +2259,14 @@ A11.
 
   > go with setup!, update the proposal
 
-  - **One settings struct.** `Settings` is the event cache choice plus `RouterOptions`
-    (`src/settings.rs`). The flags, the config file and `setup!` each read into the same `Raw`
-    fields and go through one validator, `Raw::into_settings`: relay URLs parse, an adapter is
-    known, the SQLite adapter has a `path` (a leading `~/` is the home directory), and an unknown
-    key is an error. Library crates take no TOML dependency; the file is `fava-repl`'s.
-  - **The config file** is `$XDG_CONFIG_HOME/fava-repl/config.toml`, else
-    `~/.config/fava-repl/config.toml`, read only if it exists; `-c <path>` reads that file instead
-    and it has to exist and be valid: it is read at startup, and an error is reported as
-    `<path>: ...` before any statement. The default file is read only when the first statement is
-    not `setup!`. `[event_cache]` has `adapter` (`"memory"`, the default, or `"sqlite"`) and
-    `path`; `[routers.app]`, `[routers.outbox]` and `[routers.fallback]` each have `relays`, and a
-    router with a table is installed, so `[routers.fallback]` alone installs it empty. Routers
-    still run app, outbox, fallback (routing A18).
-  - **The flags stay**: `--event-cache`, `--routers`, `--app-router-relay`,
-    `--outbox-router-relay` and `--fallback-router-relay`. These session flags keep the config file
-    out of the run (`--var` does not); they with `-c`, or with `setup!`, are an error (the session
-    is chosen once). The tests set `XDG_CONFIG_HOME` to a temporary directory, so a user's config
-    never reaches them.
-  - **`setup!({ .. })`** is a macro with the same fields (`event_cache`, and `routers` whose
-    router is a table, `{ relays: [..] }`, as in the file; a bare list is an error), valid only as the first statement (comments
-    and blank lines before it do not count; anywhere else is an error). The session is built
-    after the first statement is read, so the prompt is the plain `fava` until then. Its argument
-    holds literals and the `$names` `--var` bound: no `Fava` exists, and it is read by
-    `settings::from_setup` over the same `Bindings::text_of` and `read` the engine uses, not by a
-    second evaluator. A script that begins with `setup!` never reads the config file, and it
-    shows in `help!()` and completion. It is an error with `-c` or a session flag, where
-    ignoring one of the two would hide it.
+  - **The settings are gone.** The `Settings` struct, `Raw`, `src/settings.rs`, the TOML config
+    file, `--event-cache`, `--routers`, the three `--<router>-router-relay` flags and the
+    `setup!` macro this item introduced are deleted (A100): the session is a script.
   - **The environment lookup is deleted** from the language, `help!()`, completion and the
     READMEs: no variable reads the environment, and `env` is an ordinary name. `--var
-    <name>=<text>` (repeatable) binds `$<name>` as text before the engine exists; a URL is
-    checked where it is used. `$fava` cannot be a `--var` name.
+    <name>=<text>` (repeatable) binds `$<name>` as text before the init file runs; a URL is
+    checked where it is used. Any name may be a `--var` name, `fava` included: the init file
+    rebinds it.
   - **The launcher takes flags.** `run-supervised.py --profile <name> --relay-bin <path> --
     <app> <args>` replaces the environment variables that named the profile and the relay
     executable, and fills each `{name}` in the app's arguments with the address of the profile's
@@ -2312,13 +2281,12 @@ A11.
     Cargo, `tools/cargow` exports the relay path as `FAVA_TEST_RELAY_BIN` for the tests, which
     pass it on as `--relay-bin`.
   - **Scripts.** The module scripts bind what they use with `--var` (`relay`, `fallback`,
-    `indexer`, `offline`, `closing`, `reversed`, `capped`, `accept`, `refuse`, `cache`) and
-    declare their session with `setup!` where they need a SQLite cache (`feed`, `relays`,
-    `routing`, `subscriptions`) or routers (`routing`, `publication_progress`); their tests pass
-    `--var name={name}` and `--var cache=<temp file>`. A hand run matches the test:
+    `indexer`, `offline`, `closing`, `reversed`, `capped`, `accept`, `refuse`, `cache`) and build
+    their own `$fava` in their opening statements (A100); their tests pass
+    `-c /dev/null`, `--var name={name}` and `--var cache=<temp file>`. A hand run matches the test:
     `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
-    <path> -- fava-repl --var relay={relay} --var indexer={indexer} --var fallback={fallback}
-    --var cache=/tmp/routing.db < examples/fava-repl/modules/routing/scripts/routing.txt`.
+    <path> -- fava-repl -c /dev/null --var relay={relay} --var indexer={indexer} --var
+    fallback={fallback} --var cache=/tmp/routing.db < examples/fava-repl/modules/routing/scripts/routing.txt`.
 - A99. **The REPL passes only `Filter`s (decided 2026-11-03 on the user's "go" to "apps should see
   only `Filter`"; built 2026-11-03; [fava-observations](observations.md) A18).** `FilterInput` is
   deleted and `subscribe`, `query` and `with_filters` take `impl Into<Vec<Filter>>`
@@ -2328,6 +2296,69 @@ A11.
   current value through `fava_observations::snapshot(&filter)`; the REPL adds `fava-observations`
   to its dependencies, as it depends on `fava-relay` and `fava-routing` to inspect them. The help
   strings that mirror `subscribe` and `query` read `filters: impl Into<Vec<Filter>>`.
+- A100. **`$fava` is an ordinary variable that an init file builds (2026-11-03; built; supersedes
+  the settings of A98 and the app hooks of A24 and A72; the user's words are in the ledger).**
+  The user, on the config holding REPL lines:
+
+  > let's add some way to run some arbitrary repl when the repl starts; that way we'll load the
+  > session signer
+
+  then:
+
+  > this is a really good idea and you know wht it's starting to sound like to me? like we might
+  > be able to not define $fava at all hardcoded. we could literally just ship with a default
+  > init.fava that configures $fava like [... $fava = FavaBuilder::new()...., $limit = 50,
+  > $filter1 = { kinds: [1], ..., $fava.log_in($alice)]
+
+  and on the flags:
+
+  > I'm fine with killing the flags
+
+  - **The REPL builds nothing.** `Engine::new` takes the registry and the variables; there is no
+    `Session`, `State`, `App::configure`, `App::predefined`, `Call::state` or `Call::event_cache`,
+    no deferred session build, no `RouterOptions`, and the REPL's `toml` dependency is gone.
+    `$fava` may be bound by any statement (`$fava = ..` was refused). The prompt reads the key from
+    the `$fava` variable when it holds a `Fava`, else it is the plain `fava`.
+  - **Constructors, not a builder.** The user's `FavaBuilder::new()` is the shape of his sample;
+    fava2 has no `FavaBuilder`, so no one is added (A98's "one door"): `Fava::new(publication_store,
+    event_cache, transport)` stays the only way in, and the REPL mounts it with the types it takes:
+    `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `EventStore::new(backend)`,
+    `WebSocketTransport::new()`, `MemoryPublicationStore::new()`; and for routing
+    `AppRouter::new(relays)`, `OutboxRouter::new(&fava)`, `FallbackRouter::new()`,
+    `Routers::new().with(router)` and `$fava.routing().install($routers)`. They are
+    `Native::App` values (A72), so no fava crate and no `Native` variant knows them.
+  - **Moves.** A backend, a publication store and a `Routers` are consumed by the call that
+    takes them, as Rust moves them (`AppObject::is_clone` is false for them): a variable used
+    again is `$x was moved on line N`. An event cache, a transport and a router are shared handles
+    and stay usable, so two `Fava`s can share a cache; `fixture::seed` builds a second `Fava`.
+  - **Installed routers.** `Native::Fava` holds a `ReplFava`: the `Fava` and the record of which
+    routers its install binding installed. A second `install` is a REPL error, where
+    `FavaRouting::install` panics, and `$fava.router("AppRouter")` reads the record, where
+    `Fava::router` panics for a router that is not installed.
+  - **The init file** is `$XDG_CONFIG_HOME/fava-repl/init.fava`, else `~/.config/fava-repl/init.fava`;
+    `-c <path>` runs that file instead (it has to exist, else the program exits 2 with
+    `error: <path>: ..`); with neither, the REPL runs the `init.fava` embedded in the crate
+    (`examples/fava-repl/init.fava`: the memory cache of 1000 events, an app router for
+    `wss://relay.primal.net` and an outbox router with the indexer `wss://purplepag.es`, the
+    SQLite cache and the sign-in as commented statements). It runs before the first input, at a
+    terminal and in a script, through the same `statement` path as a typed line (`run_init` in
+    `src/run.rs`, over the same `Script` statement splitting): there is no second evaluator. Each
+    statement is echoed as an input line is (`Ask::Echo`, drawn by `Entry::echo` at a terminal,
+    by `script_echo` in a script); blank lines and comments are not. There is no control flow: you
+    choose by commenting whole statements in and out (`#` comments a whole statement, not a line
+    inside brackets, so each choice is a statement of its own; `$routers = $routers.with($a)` is one
+    per router).
+  - **A failure** prints `<file> line N: message` (`N` is the line the statement starts on;
+    a terminal puts `error: ` before it), skips the rest of the file, and then a terminal stays at
+    its prompt while a script exits 1 without reading its input.
+  - **Flags.** `-c <init>` and `--var <name>=<text>` are the only flags; `--event-cache`,
+    `--routers` and the `--<router>-router-relay` flags are deleted. Tests pass `-c /dev/null` and
+    still set `XDG_CONFIG_HOME` to an empty temporary directory.
+  - **Scripts and tests.** Every script under `modules/*/scripts` that uses `$fava` builds it in its
+    opening statements (memory cache, or `EventStore::new(SqliteStoreBackend::open($cache))`
+    as `$event_cache`), and installs the routers it uses. `occurrences` takes the cache:
+    `occurrences($event_cache, $id)`. The terminal tests type the statement that builds `$fava` as
+    their first line. `Terminal::spawn` takes the program's arguments.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
@@ -2426,9 +2457,9 @@ The grammar (A11) adds Rust's calls and paths to JSON literals and `${name.field
 interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
 statement. The engine owns parsing, evaluation, prompting, JSON output and the macros; the
 bindings of fava's crates forward each call to fava (A72). Every module is mounted (A87).
-Session construction creates fava within Tokio once the first statement is read (A98), using the
-event cache the settings name (in memory without one) and the normal assembled owners, installs
-the routers the settings name, and binds it as `$fava`.
+The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::new` over the
+event cache, publication store and transport it names, installs its routers and binds it as
+`$fava` (A100).
 
 ### Running the REPL
 
@@ -2442,9 +2473,10 @@ progress. The support package retains its own fixture checks separately.
 Each checked script runs the same binary a person uses. A person opens the REPL on a terminal
 with `tools/cargow run -p fava-repl` (without relay fixtures: no `--var` names a relay). To use
 the fixture relays, a person runs the binary under the launcher, for example
-`python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin <relay> -- tools/cargow run -p fava-repl -- --var relay={relay}`
-(profile `publication-progress` for that showcase), with the script on standard input to replay it.
-Automated Cargo/Bazel runners fail if a command fails or
+`python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin <relay> -- tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay}`
+(profile `publication-progress` for that showcase), with the script on standard input to replay it;
+the scripts build their own `$fava`, so they run with no init file (A100).
+Automated Cargo/Bazel runners pass `-c /dev/null` and fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands
 are described in [Testing](../testing.md).
 

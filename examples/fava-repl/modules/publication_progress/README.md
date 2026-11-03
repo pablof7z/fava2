@@ -8,14 +8,14 @@ retry for a relay that refused, and a cancel button. A publication is that recor
 The lines are [`fava-repl`](../../README.md)'s language; what each field means is in
 [`fava-publications`' README](../../../../crates/fava-publications/README.md). The script runs
 against the fixture's relays, which the launcher gives it: `$accept` accepts events, `$refuse`
-refuses them, and `$indexer` holds relay lists. The script's first statement,
-`setup!({ routers: { outbox: {}, fallback: {} } })`, installs the outbox and fallback routers
-with no relay.
+refuses them, and `$indexer` holds relay lists. The script's opening statements build `$fava`
+and install the outbox and fallback routers with no relay (`OutboxRouter::new($fava)`,
+`FallbackRouter::new()`, `$fava.routing().install(..)`).
 
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile publication-progress --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- --var accept={accept} --var refuse={refuse} --var indexer={indexer} \
+  tools/cargow run -p fava-repl -- -c /dev/null --var accept={accept} --var refuse={refuse} --var indexer={indexer} \
   < examples/fava-repl/modules/publication_progress/scripts/progress.txt
 ```
 

@@ -2544,6 +2544,24 @@ fava-scope).
   > go with setup!, update the proposal
 
   (e2e A98).
+- REPL init file (2026-11-03, via the coordinating session; exact session and UTC message time
+  unavailable). The user said, on the config holding REPL lines:
+
+  > let's add some way to run some arbitrary repl when the repl starts; that way we'll load the
+  > session signer
+
+  then:
+
+  > this is a really good idea and you know wht it's starting to sound like to me? like we might
+  > be able to not define $fava at all hardcoded. we could literally just ship with a default
+  > init.fava that configures $fava like [... $fava = FavaBuilder::new()...., $limit = 50,
+  > $filter1 = { kinds: [1], ..., $fava.log_in($alice)]
+
+  and, on the flags:
+
+  > I'm fine with killing the flags
+
+  (e2e A100).
 
 ## fava-scope
 

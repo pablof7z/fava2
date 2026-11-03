@@ -10,7 +10,7 @@ The lines are [`fava-repl`](../../README.md)'s language; key formats are in
 needs no relay:
 
 ```sh
-tools/cargow run -p fava-repl < examples/fava-repl/modules/account/scripts/accounts.txt
+tools/cargow run -p fava-repl -- -c /dev/null < examples/fava-repl/modules/account/scripts/accounts.txt
 ```
 
 `events.txt` and `publish.txt` publish to the ordinary fixture's relay, which the launcher
@@ -19,7 +19,7 @@ gives them as `$relay` (`--var relay={relay}`):
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- --var relay={relay} < examples/fava-repl/modules/account/scripts/events.txt
+  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} < examples/fava-repl/modules/account/scripts/events.txt
 ```
 
 ## Join and keep a backup
