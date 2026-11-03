@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
 
-use fava::{Fava, FilterInput, SubscribeBuilder, Subscription};
+use fava::{Fava, Filter, SubscribeBuilder, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
 
@@ -70,7 +70,7 @@ pub struct Subscribing {
 
 impl Subscribing {
     /// `fava.subscribe(filters)`.
-    pub fn new(fava: &Fava, filters: impl Into<FilterInput>) -> Self {
+    pub fn new(fava: &Fava, filters: impl Into<Vec<Filter>>) -> Self {
         Self {
             builder: fava.subscribe(filters),
             accepted_staleness: None,
@@ -120,8 +120,12 @@ impl Subscribing {
     }
 
     /// The filters now.
-    pub fn filters(&self) -> Arc<Vec<FilterSnapshot>> {
-        self.builder.filter_input().filters().snapshot()
+    pub fn filters(&self) -> Vec<FilterSnapshot> {
+        self.builder
+            .filters()
+            .iter()
+            .map(fava_observations::snapshot)
+            .collect()
     }
 
     /// `skip_cache` removes the staleness and makes the subscription not groupable.

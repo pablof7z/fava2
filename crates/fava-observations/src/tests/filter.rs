@@ -2,8 +2,12 @@ use crate::*;
 use fava_primitives::{Kind, PublicKey, SingleLetterTag, Timestamp};
 use fava_test_support::TestAccount;
 
-fn current(input: impl Into<FilterInput>) -> Vec<FilterSnapshot> {
-    (*input.into().filters().snapshot()).clone()
+fn folded(input: impl Into<Vec<Filter>>) -> Live<Vec<FilterSnapshot>> {
+    crate::filter::fold(&input.into())
+}
+
+fn current(input: impl Into<Vec<Filter>>) -> Vec<FilterSnapshot> {
+    (*folded(input).snapshot()).clone()
 }
 
 #[test]
@@ -43,8 +47,7 @@ fn a_setter_replaces_its_field_and_the_input_follows() {
     let filter = Filter::new()
         .kinds(Kind::TEXT_NOTE)
         .authors(followed.live());
-    let input = FilterInput::from(&filter);
-    let view = input.filters();
+    let view = folded(&filter);
     let expect = |authors: &[PublicKey], kinds: &[Kind]| {
         FilterSnapshot::new()
             .kinds(kinds.iter().copied())
@@ -88,13 +91,13 @@ fn an_empty_set_matches_nothing_and_several_filters_are_one_input() {
 #[test]
 fn an_input_of_plain_values_reads_closed_once_the_filter_is_dropped() {
     let kept = Filter::new().kinds(Kind::TEXT_NOTE);
-    let by_ref = FilterInput::from(&kept);
-    assert!(!by_ref.filters().is_closed());
+    let by_ref = folded(&kept);
+    assert!(!by_ref.is_closed());
     drop(kept);
-    assert!(by_ref.filters().is_closed());
-    let temporary = FilterInput::from(Filter::new().kinds(Kind::TEXT_NOTE));
-    assert!(temporary.filters().is_closed());
+    assert!(by_ref.is_closed());
+    let temporary = folded(Filter::new().kinds(Kind::TEXT_NOTE));
+    assert!(temporary.is_closed());
     let followed = Value::new(BTreeSet::<PublicKey>::new());
-    let live = FilterInput::from(Filter::new().authors(followed.live()));
-    assert!(!live.filters().is_closed());
+    let live = folded(Filter::new().authors(followed.live()));
+    assert!(!live.is_closed());
 }

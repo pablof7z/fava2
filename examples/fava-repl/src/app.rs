@@ -723,7 +723,7 @@ pub(crate) mod tests {
             "help!([path | $x])",
             "fava_event_builder",
             "pub fn with_session(self, session: impl Into<Session>) -> SubscribeBuilder",
-            "pub fn query(&self, filters: impl Into<FilterInput>) -> QueryBuilder",
+            "pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder",
         ] {
             assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
         }

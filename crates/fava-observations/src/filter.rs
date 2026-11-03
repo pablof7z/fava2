@@ -8,54 +8,32 @@ use fava_primitives::{
 
 use crate::Values;
 
-/// What a filter reads, live: a [`FilterSnapshot`] per filter.
-///
-/// Every observation and query takes one. It comes from a [`Filter`], `&Filter`, an array or
-/// `Vec` of them, or [`FilterInput::live`].
-#[derive(Clone)]
-pub struct FilterInput {
-    filters: Live<Vec<FilterSnapshot>>,
-}
-impl FilterInput {
-    /// A list of filters computed from other live values, whose number can change: one filter per
-    /// joined group, or a feed's heads and pages. One filter is a [`Filter`].
-    pub fn live(filters: Live<Vec<FilterSnapshot>>) -> Self {
-        Self { filters }
-    }
-    /// The filters now, changing as the input does. It reads closed once nothing can change.
-    pub fn filters(&self) -> Live<Vec<FilterSnapshot>> {
-        self.filters.clone()
-    }
-    fn of<'a>(filters: impl IntoIterator<Item = &'a Filter>) -> Self {
-        let lives: Vec<Live<FilterSnapshot>> = filters.into_iter().map(Filter::snapshot).collect();
-        let inputs: Vec<Input> = lives.iter().map(Input::from).collect();
-        Self::live(Live::derived(inputs, move || {
-            lives
-                .iter()
-                .map(|live| (*live.snapshot()).clone())
-                .collect()
-        }))
-    }
-}
-impl From<&Filter> for FilterInput {
+impl From<&Filter> for Vec<Filter> {
     fn from(filter: &Filter) -> Self {
-        Self::of([filter])
+        vec![filter.clone()]
     }
 }
-impl From<Filter> for FilterInput {
+impl From<Filter> for Vec<Filter> {
     fn from(filter: Filter) -> Self {
-        Self::of([&filter])
+        vec![filter]
     }
 }
-impl<const N: usize> From<[Filter; N]> for FilterInput {
-    fn from(filters: [Filter; N]) -> Self {
-        Self::of(&filters)
-    }
+
+/// The filters folded into one live list of one-instant filters, one per handle.
+pub(crate) fn fold(filters: &[Filter]) -> Live<Vec<FilterSnapshot>> {
+    let lives: Vec<Live<FilterSnapshot>> = filters.iter().map(Filter::snapshot).collect();
+    let inputs: Vec<Input> = lives.iter().map(Input::from).collect();
+    Live::derived(inputs, move || {
+        lives
+            .iter()
+            .map(|live| (*live.snapshot()).clone())
+            .collect()
+    })
 }
-impl From<Vec<Filter>> for FilterInput {
-    fn from(filters: Vec<Filter>) -> Self {
-        Self::of(&filters)
-    }
+
+/// What `filter` holds now, as a one-instant [`FilterSnapshot`]. It reads and opens nothing.
+pub fn snapshot(filter: &Filter) -> FilterSnapshot {
+    (*filter.snapshot().snapshot()).clone()
 }
 
 /// One field of a filter and its current values. Each applies [`FilterSnapshot`]'s setter of the
@@ -138,15 +116,15 @@ struct Fields {
 /// built from the filter follows its changes:
 ///
 /// ```
-/// # use fava_observations::{Filter, FilterInput};
+/// # use fava_observations::Filter;
 /// # use fava_primitives::{Kind, PublicKey};
 /// # use fava_live::Live;
 /// # use std::collections::BTreeSet;
 /// # fn demo(followed: Live<BTreeSet<PublicKey>>, carol: PublicKey) {
 /// let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
-/// let input = FilterInput::from(&filter); // what a subscription reads
+/// let subscribed: Vec<Filter> = (&filter).into(); // what a subscription reads
 ///
-/// filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // the input now holds both kinds
+/// filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // the subscription now reads both kinds
 /// filter.authors([carol]); // a plain value replaces the binding
 /// # }
 /// ```

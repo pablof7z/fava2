@@ -248,7 +248,7 @@ accepted it. A18.
 
 - A18. **Apps name only `Filter`, and `FilterInput` is deleted (decided 2026-11-03 on the user's
   "go", his "close the subscription to relay A" and his "that's fine" to a fixed number of
-  filters; not built).** What an app writes does not change: `fava.subscribe(&filter)`,
+  filters; built 2026-11-03).** What an app writes does not change: `fava.subscribe(&filter)`,
   `fava.subscribe([notes, replies])`, `fava.default().query(&filter).get()`. The signatures name
   only `Filter` ([fava](fava.md) A30):
 
@@ -419,9 +419,9 @@ accepted it. A18.
   `Coordinate` and `String` by a macro (a blanket `impl<V> Values<V> for V` is the E0119 overlap
   described above), and generically for `Option<V>`, `[V; N]`, `Vec<V>` and `BTreeSet<V>`.
   `identifier` writes the `d` tag through `FilterSnapshot::custom_tags`, because the snapshot's
-  `identifier` takes one value and the setter takes a set. Until A18 is built, `fava-feed`'s
-  heads and pages read live lists of `FilterSnapshot`s through `FilterInput::live`: a head over a
-  `Value` it moves, a page over its relay's request.
+  `identifier` takes one value and the setter takes a set. (Before A18 was built, `fava-feed`'s
+  heads and pages read live lists of `FilterSnapshot`s through `FilterInput::live`; now a head
+  rides the caller's `Filter` and a page is a fixed list of `Filter`s, fava-feed A21.)
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
   backfilling. Every store step reaches the callback as one `ObservationChange`: a struct with

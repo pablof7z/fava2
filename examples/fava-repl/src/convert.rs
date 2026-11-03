@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use fava::{Filter, FilterInput, Values};
+use fava::{Filter, Values};
 use fava_event_builder::{Content, EventBuilder};
 use fava_live::Live;
 use fava_nip19::{Nip19, decode};
@@ -305,16 +305,12 @@ pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
     }
 }
 
-/// What `subscribe` and `query` take (`impl Into<FilterInput>`): a `Filter`, a filter literal
+/// What `subscribe` and `query` take (`impl Into<Vec<Filter>>`): a `Filter`, a filter literal
 /// (which becomes one), or a list of either.
-pub(crate) fn filter_input(value: &Value) -> Converted<FilterInput> {
+pub(crate) fn filter_list(value: &Value) -> Converted<Vec<Filter>> {
     match value {
-        Value::List(items) => items
-            .iter()
-            .map(filter_item)
-            .collect::<Converted<Vec<Filter>>>()
-            .map(FilterInput::from),
-        other => filter_item(other).map(FilterInput::from),
+        Value::List(items) => items.iter().map(filter_item).collect(),
+        other => filter_item(other).map(|filter| vec![filter]),
     }
 }
 
@@ -452,8 +448,11 @@ mod tests {
     fn a_filter_object_goes_key_by_key() {
         let key = PublicKey::from_byte_array([9; 32]);
         let snapshot = |value| {
-            let input = filter_input(&value).unwrap();
-            (*input.filters().snapshot()).clone()
+            let filters = filter_list(&value).unwrap();
+            filters
+                .iter()
+                .map(fava_observations::snapshot)
+                .collect::<Vec<_>>()
         };
         let converted = snapshot(value(json!({
             "authors": key.to_hex(), "kinds": 1, "since": 5, "limit": 3, "#t": "a", "#e": []
@@ -466,9 +465,9 @@ mod tests {
             .custom_tags(SingleLetterTag::from_char('t').unwrap(), ["a"])
             .events([]);
         assert_eq!(converted, vec![expected]);
-        let error = filter_input(&value(json!({ "nope": 1 }))).err().unwrap();
+        let error = filter_list(&value(json!({ "nope": 1 }))).err().unwrap();
         assert!(error.contains("`nope`"), "{error}");
-        let error = filter_input(&value(json!({ "kinds": "x" }))).err().unwrap();
+        let error = filter_list(&value(json!({ "kinds": "x" }))).err().unwrap();
         assert!(error.contains("`kinds`"), "{error}");
         assert_eq!(snapshot(value(json!([{}, {}]))).len(), 2);
     }

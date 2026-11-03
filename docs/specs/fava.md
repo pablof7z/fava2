@@ -509,8 +509,8 @@ takes and re-exports. A30.
 
 ## Assumptions
 
-- A30. **`fava`'s reads take only `Filter`s (decided 2026-11-03 on the user's words above; not
-  built).** The signatures:
+- A30. **`fava`'s reads take only `Filter`s (decided 2026-11-03 on the user's words above; built
+  2026-11-03).** The signatures:
 
   ```rust
   impl Fava {

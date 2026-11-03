@@ -2232,7 +2232,7 @@ A11.
   way to write a filter: `$filter = { kinds: 1, authors: $follows }`. The parser takes an object
   key as a name (`kinds`), `#` and a letter (`#e`) or a quoted string, so strict JSON still
   parses and the macro wrapper the user allowed as a fallback is not needed. A parameter that
-  takes `impl Into<FilterInput>` (`subscribe`, `query`) converts the literal, or a list of them,
+  takes `impl Into<Vec<Filter>>` (`subscribe`, `query`; A99) converts the literal, or a list of them,
   to the live `fava::Filter` through `Filter`'s own setters: one path, and no
   `FilterSnapshot` conversion in the REPL. Every field is accepted (`ids`, `authors`, `kinds`,
   `since`, `until`, `limit`, `#e`, `#p` and any other `#<letter>`). A field that takes `Values`
@@ -2320,7 +2320,7 @@ A11.
     <path> -- fava-repl --var relay={relay} --var indexer={indexer} --var fallback={fallback}
     --var cache=/tmp/routing.db < examples/fava-repl/modules/routing/scripts/routing.txt`.
 - A99. **The REPL passes only `Filter`s (decided 2026-11-03 on the user's "go" to "apps should see
-  only `Filter`"; not built; [fava-observations](observations.md) A18).** `FilterInput` is
+  only `Filter`"; built 2026-11-03; [fava-observations](observations.md) A18).** `FilterInput` is
   deleted and `subscribe`, `query` and `with_filters` take `impl Into<Vec<Filter>>`
   ([fava](fava.md) A30). On top of A97: the conversion of a filter literal, a list of them or a
   `Filter` argument returns `Vec<Filter>`, and `Subscribing::new` takes it. `Subscribing` reads a

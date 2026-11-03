@@ -16,7 +16,7 @@ mod items;
 mod routing;
 mod selection;
 mod values;
-pub use filter::{Filter, FilterInput};
+pub use filter::{Filter, snapshot};
 pub use items::Items;
 use routing::Routing;
 use selection::{Generation, Selection};
@@ -81,13 +81,12 @@ impl FavaObservations {
     /// event that arrives afterwards, repeats included.
     pub fn observe(
         &self,
-        filter_input: impl Into<FilterInput>,
+        filters: impl Into<Vec<Filter>>,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
         backfill: bool,
         on_change: ObservationChangeCallback,
     ) -> Observation {
-        let filter_input = filter_input.into();
-        let input = filter_input.filters();
+        let input = filter::fold(&filters.into());
         // Nothing to watch when the input can never change.
         let mut changes = (!input.is_closed()).then(|| input.changes());
         let filters = (*input.snapshot()).clone();
@@ -130,16 +129,17 @@ impl FavaObservations {
         }
         Observation { inner: view }
     }
-    /// Reads stored events once, newest first, as the cache answers: it applies each filter's
-    /// limit (500 when a filter has none), relay admission and version selection, so the answer
-    /// can hold fewer events than a limit.
+    /// Reads stored events once for what `filters` hold now, newest first, as the cache answers:
+    /// it applies each filter's limit (500 when a filter has none), relay admission and version
+    /// selection, so the answer can hold fewer events than a limit.
     pub fn query(
         &self,
-        filters: &[FilterSnapshot],
+        filters: &[Filter],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
+        let filters: Vec<FilterSnapshot> = filters.iter().map(snapshot).collect();
         self.events
-            .query(filters, admitted_relays)
+            .query(&filters, admitted_relays)
             .into_iter()
             .map(|record| record.event)
             .collect()

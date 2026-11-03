@@ -280,13 +280,13 @@ struct OnRelay {
 }
 
 impl OnRelay {
-    fn subscribe(&self, filters: impl Into<FilterInput>) -> SubscribeBuilder {
+    fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder {
         self.fava
             .subscribe(filters)
             .only_on_relays([self.relay.clone()])
     }
 
-    fn query(&self, filters: impl Into<FilterInput>) -> Vec<Arc<Event>> {
+    fn query(&self, filters: impl Into<Vec<Filter>>) -> Vec<Arc<Event>> {
         self.fava
             .query(filters)
             .only_on_relays([self.relay.clone()])
@@ -584,8 +584,8 @@ async fn a_live_filter_change_stops_the_pages() {
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
-    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
-    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     harness.world.silent.store(true, Ordering::Release);
@@ -595,9 +595,7 @@ async fn a_live_filter_change_stops_the_pages() {
     assert!(!harness.world.closed(&page), "silent: no EOSE closed it");
 
     harness.world.silent.store(false, Ordering::Release);
-    authors
-        .set(vec![FilterSnapshot::new().author(bob.public_key())])
-        .unwrap();
+    authors.authors(bob.public_key());
 
     eventually("page stopped", || harness.world.closed(&page)).await;
     eventually("list follows the new filters", || times(&events) == [107]).await;
@@ -618,8 +616,8 @@ async fn a_filter_change_keeps_the_head_and_the_loaded_pages() {
         .on("a")
         .subscribe(Filter::new().authors(bob.public_key()))
         .start();
-    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
-    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 108]).await;
     head_answered(&feed).await;
@@ -635,13 +633,7 @@ async fn a_filter_change_keeps_the_head_and_the_loaded_pages() {
 
     // Following bob: his cached event inside the page's window joins, and his newest joins
     // through the head's new REQ. Nothing is emptied or asked of the relay as a page again.
-    authors
-        .set(vec![
-            FilterSnapshot::new()
-                .authors([harness.alice.public_key(), bob.public_key()])
-                .limit(2),
-        ])
-        .unwrap();
+    authors.authors([harness.alice.public_key(), bob.public_key()]);
     eventually("bob joins head and page", || {
         times(&events) == [110, 109, 108, 106, 105, 104]
     })
@@ -655,44 +647,42 @@ async fn a_filter_change_keeps_the_head_and_the_loaded_pages() {
     assert_eq!(feed.inner.sources[0].pages.0.lock().unwrap().pages.len(), 1);
 
     // Unfollowing alice: her events leave the head and the page.
-    authors
-        .set(vec![
-            FilterSnapshot::new().author(bob.public_key()).limit(2),
-        ])
-        .unwrap();
+    authors.authors(bob.public_key());
     eventually("alice leaves", || times(&events) == [109, 105]).await;
     assert_eq!(feed.inner.sources[0].pages.0.lock().unwrap().pages.len(), 1);
 }
 
 #[tokio::test]
-async fn removing_one_entry_of_a_list_keeps_the_other_heads() {
+async fn a_replaced_page_keeps_the_held_events_that_still_match() {
     let harness = Harness::new();
     let bob = TestAccount::new("bob");
-    harness.relay("a").store(harness.notes(&[100]).await);
-    harness.relay("a").store([bob.note("b", 90).await]);
-    let both = fava_live::Value::new(vec![
-        harness.alice_snapshot(),
-        FilterSnapshot::new().author(bob.public_key()),
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness.relay("a").store([
+        bob.note("b1", 109).await,
+        bob.note("b2", 107).await,
+        bob.note("b3", 105).await,
     ]);
-    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(both.live()))]);
+    let _bob_reader = harness
+        .on("a")
+        .subscribe(Filter::new().authors(bob.public_key()))
+        .start();
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
     let events = feed.events();
-    eventually("both", || times(&events) == [100, 90]).await;
-    let keys = |feed: &Feed| -> Vec<Key> {
-        feed.inner.sources[0]
-            .heads
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|head| head.key)
-            .collect()
-    };
-    let before = keys(&feed);
+    eventually("head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+    feed.load_older(2);
+    eventually("page", || times(&events) == [110, 108, 106, 104]).await;
 
-    both.set(vec![FilterSnapshot::new().author(bob.public_key())])
-        .unwrap();
-
-    eventually("alice's head ends", || times(&events) == [90]).await;
-    assert_eq!(keys(&feed), [before[1]], "bob's head stays");
+    // The page's window now holds bob's newer notes, which fill its limit of 3 (108, 107, 106).
+    // Alice's note at 104 is below them: only the copy restricted to the held ids keeps it.
+    authors.authors([harness.alice.public_key(), bob.public_key()]);
+    eventually("alice's held note stays", || {
+        times(&events) == [110, 109, 108, 107, 106, 104]
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -778,15 +768,13 @@ async fn a_page_requested_during_a_filter_change_does_not_outlive_it() {
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
-    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
-    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     head_answered(&feed).await;
 
-    authors
-        .set(vec![FilterSnapshot::new().author(bob.public_key())])
-        .unwrap();
+    authors.authors(bob.public_key());
     feed.load_older(2);
 
     eventually("list follows the new filters", || times(&events) == [107]).await;
@@ -1504,8 +1492,8 @@ async fn a_page_waiting_for_its_relay_sends_nothing_more_after_a_filter_change()
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
-    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
-    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     head_answered(&feed).await;
@@ -1514,9 +1502,7 @@ async fn a_page_waiting_for_its_relay_sends_nothing_more_after_a_filter_change()
     eventually("page asked", || harness.world.page_requests().len() == 1).await;
     let (_, page, _) = harness.world.page_requests().remove(0);
 
-    authors
-        .set(vec![FilterSnapshot::new().author(bob.public_key())])
-        .unwrap();
+    authors.authors(bob.public_key());
 
     eventually("page closed", || harness.world.closed(&page)).await;
     for _ in 0..20 {
@@ -1536,8 +1522,8 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
     harness
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
-    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
-    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     head_answered(&feed).await;
@@ -1562,30 +1548,27 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
         key,
         lane,
         base: Arc::clone(&request.filters),
+        until: Timestamp::from_secs(105),
+        limit: 2,
         subscription: Arc::clone(&slot),
         done: Arc::clone(&done),
     };
     assert!(source.pages.add(page, &requests).is_none());
 
     // The filter change marks the page done while the slot is empty.
-    authors
-        .set(vec![FilterSnapshot::new().author(bob.public_key())])
-        .unwrap();
+    authors.authors(bob.public_key());
     eventually("page marked done", || done.is_set()).await;
     assert!(slot.get().is_none());
 
     let started = Arc::new(
         harness
             .on("a")
-            .subscribe(FilterInput::live(
-                fava_live::Value::new(vec![
-                    harness
-                        .alice_snapshot()
-                        .until(Timestamp::from_secs(105))
-                        .limit(2),
-                ])
-                .live(),
-            ))
+            .subscribe(
+                harness
+                    .alice_notes()
+                    .until(Timestamp::from_secs(105))
+                    .limit(2),
+            )
             .start(),
     );
     eventually("page asked", || harness.world.page_requests().len() == 1).await;

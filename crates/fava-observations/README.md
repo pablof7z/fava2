@@ -26,8 +26,8 @@ through `FavaEvents::on_change`, the callback that delivers its resolved changes
 `FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays, on_change)` returns an
 `Observation`.
 
-`filters` accepts a `Filter`, `&Filter`, a vector or array of them, or
-`FilterInput::live(Live<Vec<FilterSnapshot>>)` for a list whose length changes. A `Filter` is a handle: every field
+`filters` accepts a `Filter`, `&Filter`, or a vector or array of them; the number of filters is fixed at
+`observe`. A `Filter` is a handle: every field
 takes a plain value or a `Live` of it (`Values`), a setter called later changes the filter, and the observation
 refilters. A filter whose values are all plain and whose handle is dropped can never change, and `observe` spawns
 nothing for it. Each filter selects independently; their union contains
@@ -94,7 +94,7 @@ Deleting a held event does not fetch another event to refill the backfill count.
 
 ## Change filters
 
-An input that can change (a `Filter` handle, a `Filter` field bound to a `Live`, or `FilterInput::live`) requires a Tokio runtime. Changing it
+An input that can change (a `Filter` handle or a `Filter` field bound to a `Live`) requires a Tokio runtime. Changing it
 updates the observation's registered filters, rematches held events and requests a new limited
 backfill. Still-matching held events survive, including events evicted from the cache while some
 holder (usually the app) still has them; the limit applies to the new backfill rather than their
@@ -113,6 +113,7 @@ filter.kinds(Kind::METADATA);
 ```
 
 `filters()` exposes the filters currently in effect as `Live<Vec<FilterSnapshot>>`.
+`snapshot(&Filter) -> FilterSnapshot` reads what one filter holds now, once.
 After a refilter, a held replaced event is retained only by filters that explicitly name its ID
 and whose other predicates still match.
 
@@ -124,10 +125,10 @@ the result can be shorter than a limit. Results are ordered by descending `creat
 ascending event ID on ties.
 
 ```rust
-use fava_observations::FavaObservations;
-use fava_primitives::{FilterSnapshot, Kind};
+use fava_observations::{FavaObservations, Filter};
+use fava_primitives::Kind;
 # fn example(observations: &FavaObservations) {
-let filters = [FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20)];
+let filters = [Filter::new().kinds(Kind::TEXT_NOTE).limit(20)];
 for event in observations.query(&filters, None) {
     println!("{}: {}", event.id, event.content);
 }

@@ -335,7 +335,7 @@ boilerplate (the feed adds behavior: merging, order, paging).
   head, drop its pages, backfill afresh) is what the 2026-11-02 answer rejects.
 - A21. **Heads ride the caller's handles; pages are fixed lists, replaced when their request
   changes (decided 2026-11-03 on the user's "close the subscription to relay A?" and his "that's
-  fine" to a fixed number of filters; not built).** The feed needs no list whose length changes,
+  fine" to a fixed number of filters; built 2026-11-03).** The feed needs no list whose length changes,
   so `FilterInput::live` is deleted ([fava-observations](observations.md) A18) and every
   subscription the feed opens takes `Filter`s through `with_filters`. Its dependencies stay
   `fava`, `fava-live` and `fava-primitives`.
@@ -358,26 +358,22 @@ boilerplate (the feed adds behavior: merging, order, paging).
     be the reset the user said no to. When the relay leaves, `reconcile` already stops the page
     (A9; `reconcile` and `Pages::retain` in lib.rs), which is the user's "just close the
     subscription to relay A". A page never reads an empty list.
-  - *Open, for the user: what a replaced page keeps.* A refilter keeps every held event that still
-    matches ([fava-observations](observations.md) A14); a new observation reads only its newest
-    `limit` events in the window. Example: a page over relay A holds Bob's 20 notes, `limit` 20.
-    Alice follows Carol, and the cache holds 20 newer Carol notes in that window. Following the
-    request, as today, the page holds all 40. A plain replacement holds the newest 20, Carol's:
-    Bob's notes leave unless a head or another page holds them, and the cursor stays below them,
-    so no later `load_older` reads that range again. The source's own `on_change` also hears the
-    replacement's initial set again. Under a `skip_cache()` source the replacement reads nothing
-    and the page empties. Three ways:
-    1. Accept the loss.
-    2. The replacement also carries, for each new filter, an unlimited copy restricted to the ids
-       the old page held (`ids` set, same `until`): the cache returns exactly the held events that
-       still match, as a refilter does. Private to the feed, a fixed list built once; it does not
-       help a `skip_cache()` source, whose page still empties.
-    3. Keep the page following its request, which needs a list whose length changes: `FilterInput`
-       and `FilterInput::live` stay public in `fava-observations`, unexported by `fava`, and
-       `subscribe` keeps `impl Into<FilterInput>` in its signature (this branch's first commit).
-
-    The recommendation is 2: it keeps A20 for every source that reads the cache, adds no surface,
-    and lets `FilterInput` leave the signatures.
+  - *Decided: what a replaced page keeps (option 2; an agent decision made on 2026-11-03 under
+    the user's "let's not worry about how these changes affect pagination on fava-feed -- I don't
+    care about that part so much").* A refilter keeps every held event that still matches
+    ([fava-observations](observations.md) A14); a new observation reads only its newest `limit`
+    events in the window. So the replacement carries, for each new filter, a second filter
+    restricted to the event ids the old page held (`ids` set, or intersected with the filter's own
+    `ids`; same `until`; `limit` set to the number of ids, which reads all of them where the
+    cache's default of 500 would not). The cache returns exactly the held events that still
+    match, as a refilter does. Example: a page over relay A holds Bob's 20 notes, `limit` 20.
+    Alice follows Carol, and the cache holds 20 newer Carol notes in that window. The page holds
+    Carol's 20 and Bob's 20. The conversion and the copy are private to the feed. Not done, and
+    why: accepting the loss would drop held events the cursor never reads again; keeping the page
+    following its request needs a list whose length changes, which would keep `FilterInput` and
+    `FilterInput::live` public. Costs that stay: the source's own `on_change` hears the
+    replacement's initial set again, and a `skip_cache()` source's replacement reads nothing, so
+    its page empties.
   - *Two filters on one relay are real.* `fava-routing` adds every router's picks per relay and
     removes none ("every pick is added and nothing already selected is removed", `refresh` in
     `crates/fava-routing/src/lib.rs`), so a relay can hold the whole filter and a narrowed one at

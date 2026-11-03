@@ -1,6 +1,6 @@
 //! File-backed full-pipeline release diagnostic. Run alone with one test thread.
 
-use super::support::{AsInput, plain_selection};
+use super::support::{AsInput, plain_selection, read};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
@@ -716,7 +716,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         let mut samples = Vec::with_capacity(16);
         for _ in 0..16 {
             let started = Instant::now();
-            let result = observations.query(std::slice::from_ref(&filter), None);
+            let result = read(&observations, std::slice::from_ref(&filter), None);
             samples.push(started.elapsed().as_nanos() as u64);
             assert_eq!(
                 result.iter().map(|event| event.id).collect::<Vec<_>>(),

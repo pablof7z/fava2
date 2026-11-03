@@ -10,9 +10,7 @@ use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
-pub use fava_observations::{
-    Filter, FilterInput, Items, ObservationChange, ObservationChangeCallback, Values,
-};
+pub use fava_observations::{Filter, Items, ObservationChange, ObservationChangeCallback, Values};
 use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
@@ -219,22 +217,22 @@ impl Fava {
 
     /// Begins a one-shot read of the known events matching any of `filters`. A live filter is
     /// read once. It requests no relay work and ends in [`QueryBuilder::get`].
-    pub fn query(&self, filters: impl Into<FilterInput>) -> QueryBuilder {
+    pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder {
         QueryBuilder {
             observations: self.inner.observations.clone(),
-            filter_input: filters.into(),
+            filters: filters.into(),
             only_on_relays: None,
         }
     }
-    /// Begins a live observation of `filter_input`. Its relay demand goes to the relays routers
+    /// Begins a live observation of `filters`. Its relay demand goes to the relays routers
     /// choose, plus any chained [`on_relays`](SubscribeBuilder::on_relays), or only to
     /// [`only_on_relays`](SubscribeBuilder::only_on_relays). Nothing takes effect until
     /// [`SubscribeBuilder::start`].
-    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder {
+    pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder {
         SubscribeBuilder {
             ops: self.ops(),
             settings: Settings::default(),
-            filter_input: filter_input.into(),
+            filters: filters.into(),
             on_change: None,
             on_event_seen: None,
             on_eose: None,
@@ -285,7 +283,7 @@ impl Fava {
 #[must_use = "a query does nothing until `.get()`"]
 pub struct QueryBuilder {
     observations: FavaObservations,
-    filter_input: FilterInput,
+    filters: Vec<Filter>,
     only_on_relays: Option<BTreeSet<RelayUrl>>,
 }
 
@@ -299,10 +297,8 @@ impl QueryBuilder {
 
     /// The known events matching any of the filters now, newest first. A live filter is read once.
     pub fn get(self) -> Vec<Arc<Event>> {
-        self.observations.query(
-            &self.filter_input.filters().snapshot(),
-            self.only_on_relays.as_ref(),
-        )
+        self.observations
+            .query(&self.filters, self.only_on_relays.as_ref())
     }
 }
 
@@ -402,7 +398,7 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 pub struct SubscribeBuilder {
     ops: Ops,
     settings: Settings,
-    filter_input: FilterInput,
+    filters: Vec<Filter>,
     on_change: Option<ObservationChangeCallback>,
     on_event_seen: Option<SeenHook>,
     on_eose: Option<RelayHook>,
@@ -442,14 +438,14 @@ impl SubscribeBuilder {
         self
     }
 
-    /// The filters the subscription reads.
-    pub fn filter_input(&self) -> &FilterInput {
-        &self.filter_input
+    /// The filters the subscription reads, as given.
+    pub fn filters(&self) -> &[Filter] {
+        &self.filters
     }
 
-    /// The same description reading `filter_input`, callbacks and settings kept.
-    pub fn with_filters(mut self, filter_input: impl Into<FilterInput>) -> Self {
-        self.filter_input = filter_input.into();
+    /// The same description reading `filters`, callbacks and settings kept.
+    pub fn with_filters(mut self, filters: impl Into<Vec<Filter>>) -> Self {
+        self.filters = filters.into();
         self
     }
 
@@ -578,7 +574,7 @@ impl SubscribeBuilder {
         let scope = self.settings.resolve(&self.ops);
         let Self {
             ops,
-            filter_input,
+            filters,
             on_change,
             on_event_seen,
             on_eose,
@@ -606,7 +602,7 @@ impl SubscribeBuilder {
             None => Arc::new(|_| {}),
         };
         let observation = Arc::new(ops.observations.observe(
-            filter_input,
+            filters,
             scope.exclusive_relays().cloned(),
             !skip_cache,
             on_change,

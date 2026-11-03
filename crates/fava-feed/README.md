@@ -26,8 +26,9 @@ feed.load_older(20);                   // "load more": up to 20 older events per
 
 `Feed::new` takes unstarted `fava::SubscribeBuilder`s, the value `Fava::subscribe` returns. Each
 builder's chained relay settings and `with_session` decide which relays are asked and as which
-session, so builders can read from different relay sets. A builder's filters may be several, or live (a `Filter` with a field bound to a `Live`, or `FilterInput::live`): the feed
-opens a request for a filter that appears and ends the one of a filter that goes.
+session, so builders can read from different relay sets. A builder's filters may be several, and a
+`Filter` can change later (a setter, or a field bound to a `Live`): each request follows its
+`Filter` handle. The number of filters is fixed when the feed starts.
 
 The feed starts the builders itself, one request per filter. It overrides two settings of a
 builder: `groupable(false)` (its requests join no other request, so a relay's `EOSE` is the answer
@@ -98,9 +99,10 @@ is not paged: the last frame says nothing about the others.
 - A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
   still reaches the list.
 - A page stays until its relay leaves the subscription's requests. When the filters sent to that
-  relay change (a live filter change, outbox routing), the page re-reads the cache for its window
-  and drops what no longer matches; a page still waiting for its relay is closed, and the next
-  `load_older` pages that relay from its cursor. Older events that only the new filter selects and
+  relay change (a live filter change, outbox routing), the page is replaced by one that re-reads
+  the cache for its window and keeps the events it held that still match, dropping the rest; a
+  page still waiting for its relay is closed, and the next `load_older` pages that relay from its
+  cursor. Older events that only the new filter selects and
   only a relay holds are not fetched into the pages already loaded.
 
 ## Where each relay stands
