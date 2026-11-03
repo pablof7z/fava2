@@ -105,7 +105,12 @@ fn begin<A: App>(
 }
 
 /// Runs one statement of a session.
-async fn statement(engine: &mut Engine, text: &str, start: usize, console: &Console) -> Result<Reply, CommandError> {
+async fn statement(
+    engine: &mut Engine,
+    text: &str,
+    start: usize,
+    console: &Console,
+) -> Result<Reply, CommandError> {
     // A line starting with `/` is an instruction to the terminal, never the language (A85).
     if text.trim_start().starts_with('/') {
         engine.screen_instruction(text, console).await

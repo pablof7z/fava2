@@ -7,13 +7,16 @@ retry for a relay that refused, and a cancel button. A publication is that recor
 
 The lines are [`fava-repl`](../../README.md)'s language; what each field means is in
 [`fava-publications`' README](../../../../crates/fava-publications/README.md). The script runs
-against the fixture's relays: `$env.FAVA_E2E_ACCEPT_URL` accepts events,
-`$env.FAVA_E2E_REFUSE_URL` refuses them, and `$env.FAVA_E2E_INDEXER_URL` holds relay lists.
+against the fixture's relays, which the launcher gives it: `$accept` accepts events, `$refuse`
+refuses them, and `$indexer` holds relay lists. The script's first statement,
+`setup!({ routers: { outbox: [], fallback: [] } })`, installs the outbox and fallback routers
+with no relay.
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=publication-progress python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/publication_progress/scripts/progress.txt
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+python3 examples/crates/e2e-support/live/run-supervised.py --profile publication-progress --relay-bin "$RELAY" -- \
+  tools/cargow run -p fava-repl -- --var accept={accept} --var refuse={refuse} --var indexer={indexer} \
+  < examples/fava-repl/modules/publication_progress/scripts/progress.txt
 ```
 
 ## Post and watch it land
@@ -22,7 +25,6 @@ FAVA_E2E_PROFILE=publication-progress python3 examples/crates/e2e-support/live/r
 straight away. Signing and delivery go on; the state is current each time it is read:
 
 ```text
-$accept = $env.FAVA_E2E_ACCEPT_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $fava.log_in($alice_signer)
@@ -41,7 +43,6 @@ A relay that refuses says why, in its own words, and the client shows it next to
 Retrying sends the same signed event again, to that relay only, as a new publication:
 
 ```text
-$refuse = $env.FAVA_E2E_REFUSE_URL
 $second = EventBuilder::new().kind(1).set_content("Same sunset, better photo").finalize($alice)
 $second_id = $fava.publish($second).only_on_relays([$refuse]).start()
 $refused = $fava.publication($second_id)
@@ -62,7 +63,7 @@ fava-router-fallback's two relays are the targets. The post is done once both ha
 ```text
 $fallback_router.add($accept)
 $fallback_router.add($refuse)
-$outbox_router.add($env.FAVA_E2E_INDEXER_URL)
+$outbox_router.add($indexer)
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
 $routed_id = $fava.publish($routed_post).start()
 $routed = $fava.publication($routed_id)

@@ -6,9 +6,10 @@ document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap
 `fava_relay` (`Relay`), and draws both as chips and live cards at a terminal.
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/relays/scripts/relays.txt
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
+  tools/cargow run -p fava-repl -- --var relay={relay} --var cache=/tmp/relays.db \
+  < examples/fava-repl/modules/relays/scripts/relays.txt
 ```
 
 ## Read the pool

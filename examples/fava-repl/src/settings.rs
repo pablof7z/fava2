@@ -147,10 +147,11 @@ impl<'de> Deserialize<'de> for RawRouter {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawRouter, A::Error> {
-                RawRouterTable::deserialize(de::value::MapAccessDeserializer::new(map))
-                    .map(|table| RawRouter {
+                RawRouterTable::deserialize(de::value::MapAccessDeserializer::new(map)).map(
+                    |table| RawRouter {
                         relays: table.relays,
-                    })
+                    },
+                )
             }
         }
 
@@ -210,7 +211,8 @@ fn relays(router: &str, raw: Option<RawRouter>) -> Result<Option<Vec<RelayUrl>>,
         raw.relays
             .iter()
             .map(|relay| {
-                RelayUrl::parse(relay).map_err(|error| format!("routers.{router}: {relay}: {error}"))
+                RelayUrl::parse(relay)
+                    .map_err(|error| format!("routers.{router}: {relay}: {error}"))
             })
             .collect()
     })
@@ -239,7 +241,8 @@ pub(crate) fn default_config_path() -> Option<PathBuf> {
 
 /// Reads a config file into settings. `path` names it in errors.
 pub(crate) fn read_config(path: &Path) -> Result<Settings, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     Raw::from_toml(&text)
         .and_then(Raw::into_settings)
         .map_err(|error| format!("{}: {error}", path.display()))
@@ -333,10 +336,16 @@ mod tests {
             ("nope = 1", "unknown field `nope`"),
             ("[routers.app]\nrelay = []", "unknown field `relay`"),
             ("[routers.other]", "unknown field `other`"),
-            ("[event_cache]\nadapter = \"redb\"", "`redb` is not memory or sqlite"),
+            (
+                "[event_cache]\nadapter = \"redb\"",
+                "`redb` is not memory or sqlite",
+            ),
             ("[event_cache]\nadapter = \"sqlite\"", "needs a `path`"),
             ("[event_cache]\npath = \"/x\"", "is for the sqlite adapter"),
-            ("[routers.app]\nrelays = [\"not a url\"]", "routers.app: not a url"),
+            (
+                "[routers.app]\nrelays = [\"not a url\"]",
+                "routers.app: not a url",
+            ),
         ] {
             let error = toml(text).unwrap_err();
             assert!(error.contains(expected), "{text}: {error}");

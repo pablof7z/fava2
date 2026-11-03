@@ -3,9 +3,9 @@
 An app that reads without naming relays lets routers choose them: fava-router-outbox sends an
 author's read to the write relays of the author's NIP-65 list, found on an indexer, and
 fava-router-fallback covers authors meanwhile. `modules/routing` binds the three routers
-(`AppRouter`, `OutboxRouter`, `FallbackRouter`). A session installs the ones the command line
-names, and defines each as a variable: `$app_router`, `$outbox_router`, `$fallback_router`. No
-flag installs none.
+(`AppRouter`, `OutboxRouter`, `FallbackRouter`). A session installs the ones its settings
+name, and defines each as a variable: `$app_router`, `$outbox_router`, `$fallback_router`. With
+no setting it installs none.
 
 ```text
 fava-repl --routers app,outbox                     # $app_router and $outbox_router, both empty
@@ -17,24 +17,28 @@ fava-repl --routers fallback --outbox-router-relay wss://i
 
 `--routers` takes app, outbox and fallback, comma-separated. `--<router>-router-relay <url>`
 (repeatable) installs that router too and gives it the relay (for the outbox router, an indexer).
-The routers always run in the order app, outbox, fallback, whatever the order of the flags,
+The config file does the same with a `[routers.<router>]` table and `relays`, and a script with
+`setup!({ routers: { outbox: ["wss://i"], fallback: [] } })` ([settings](../../README.md#settings)).
+The routers always run in the order app, outbox, fallback, whatever the order they are given in,
 because the fallback covers what the earlier ones leave.
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl -- --routers app,outbox,fallback \
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
+  tools/cargow run -p fava-repl -- --var relay={relay} --var indexer={indexer} \
+  --var fallback={fallback} --var cache=/tmp/routing.db \
   < examples/fava-repl/modules/routing/scripts/routing.txt
 ```
 
-The launcher gives `$env.FAVA_E2E_RELAY_URL` (an ordinary relay), `_INDEXER_URL` (where relay
-lists are looked up) and `_FALLBACK_URL` (the fallback router's relay).
+The launcher gives `$relay` (an ordinary relay), `$indexer` (where relay lists are looked up) and
+`$fallback` (the fallback router's relay). The script's first statement installs all three
+routers, empty, and keeps the event cache in `$cache`.
 
 ## Give the routers relays
 
 ```text
-$outbox_router.add($env.FAVA_E2E_INDEXER_URL)
-$fallback_router.add($env.FAVA_E2E_FALLBACK_URL)
+$outbox_router.add($indexer)
+$fallback_router.add($fallback)
 $outbox_router.relays()
 # ["<indexer>"]
 ```
@@ -53,7 +57,7 @@ $first.requests().count
 # 1
 wait!($first.requests().count == 2)
 wait!($first.event_count == 1)
-assert_eq!(occurrences($ordinary_note.id), [$env.FAVA_E2E_RELAY_URL])
+assert_eq!(occurrences($ordinary_note.id), [$relay])
 ```
 
 An author with no relay list anywhere is covered by the fallback alone. The script puts its notes
@@ -89,13 +93,13 @@ $outbox_router.set_author_max_write_relays(2)
 ## The Rust behind it
 
 The session installs the routers once, when its `Fava` is built, and keeps no handle;
-`$fava.router(..)` asks `Fava::router::<R>()` for the installed one; for `--routers app,outbox,fallback`:
+`$fava.router(..)` asks `Fava::router::<R>()` for the installed one; for all three routers:
 
 ```rust
 fava.routing().install(
     Routers::new()
-        .with(AppRouter::new(app_relays))      // --app-router-relay, empty by default
-        .with(OutboxRouter::new(&fava))        // then .add(relay) per --outbox-router-relay
-        .with(FallbackRouter::new()),          // then .add(relay) per --fallback-router-relay
+        .with(AppRouter::new(app_relays))      // the app router's relays, empty by default
+        .with(OutboxRouter::new(&fava))        // then .add(relay) per indexer
+        .with(FallbackRouter::new()),          // then .add(relay) per relay
 );
 ```

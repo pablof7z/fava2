@@ -34,5 +34,10 @@ fn relays_script_runs_against_the_feed_fixture() {
 #[test]
 fn following_script_runs_against_the_ordinary_fixture() {
     let cache = support::cache_var("feed-following");
-    support::against_the_fixture("ordinary", "feed", "following.txt", &["relay={relay}", &cache]);
+    support::against_the_fixture(
+        "ordinary",
+        "feed",
+        "following.txt",
+        &["relay={relay}", &cache],
+    );
 }

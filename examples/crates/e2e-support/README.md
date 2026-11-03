@@ -59,18 +59,16 @@ handed — it does not advance, route, or answer a publication.
 
 `tests/ordinary_checks.rs` is this crate's own proof that the shared fixture lifetime behaves as
 described in `live/README.md`. The `ordinary` profile (the launcher's default) starts the
-ordinary/indexer/fallback/failure fixtures from `FAVA_E2E_ORDINARY_RELAY_BIN` and
-injects `FAVA_E2E_RELAY_URL`/`FAVA_E2E_INDEXER_URL`/`FAVA_E2E_FALLBACK_URL`/
-`FAVA_E2E_FAILURE_INDEXER_URL` for the real program it launches after `--`.
-`fava-repl`'s showcase tests (`examples/fava-repl/tests/support.rs`) are exactly this, against
-the compiled `fava-repl`:
+ordinary/indexer/fallback/failure fixtures from `--relay-bin` and fills the `{relay}`,
+`{indexer}`, `{fallback}` and `{failure_indexer}` placeholders in the arguments of the real program
+it launches after `--`. `fava-repl`'s showcase tests (`examples/fava-repl/tests/support.rs`) are
+exactly this, against the compiled `fava-repl`:
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=/path/to/nostr-rs-relay
-cargo test -p fava-repl --test routing
+tools/cargow test -p fava-repl --test routing
 ```
 
-which runs `run-supervised.py -- fava-repl` under `FAVA_E2E_PROFILE=ordinary` and feeds a showcase's
-script (`modules/routing/scripts/routing.txt`) over its stdin, in the language `fava-repl`'s README
-documents. See `live/README.md` for the other fixture profiles and the environment variables each
-one injects.
+which runs `run-supervised.py --profile ordinary --relay-bin <relay> -- fava-repl --var relay={relay}
+...` and feeds a showcase's script (`modules/routing/scripts/routing.txt`) over its stdin, in the
+language `fava-repl`'s README documents. See `live/README.md` for the other fixture profiles and
+the placeholders each one fills.

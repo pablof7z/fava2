@@ -17,8 +17,7 @@ use crate::engine::{Bindings, Engine};
 use crate::module::{Module, Registry, Session, State};
 use crate::run::{drive, execute};
 use crate::settings::{
-    EventCacheChoice, Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings,
-    default_config_path,
+    Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings, default_config_path,
 };
 use crate::value::Value;
 use crate::{screen, syntax};
@@ -172,7 +171,10 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
                     "--outbox-router-relay" => &mut routers.outbox,
                     _ => &mut routers.fallback,
                 };
-                router.get_or_insert_with(RawRouter::default).relays.push(url);
+                router
+                    .get_or_insert_with(RawRouter::default)
+                    .relays
+                    .push(url);
                 session_flag.get_or_insert(arg);
             }
             "-h" | "--help" => return Err(String::new()),
@@ -181,9 +183,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
     }
     let origin = match (config, session_flag) {
         (Some(_), Some(flag)) => {
-            return Err(format!(
-                "-c and {flag} both choose the session: give one"
-            ));
+            return Err(format!("-c and {flag} both choose the session: give one"));
         }
         (Some(path), None) => Origin::Config(path),
         (None, Some(_)) => Origin::Flags(chosen.into_settings()?),
@@ -254,6 +254,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::console::Input;
+    use crate::settings::EventCacheChoice;
 
     pub(crate) struct Mounts;
 
@@ -469,12 +470,6 @@ pub(crate) mod tests {
         assert!(!outcome.passed);
         let outcome = script(&["$fava"]).await;
         assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["$env"]).await;
-        assert!(
-            outcome.err.contains("`$env` is not bound"),
-            "{}",
-            outcome.err
-        );
         let outcome = script(&["$nobody"]).await;
         assert!(
             outcome.err.contains("`$nobody` is not bound"),
@@ -1371,7 +1366,11 @@ pub(crate) mod tests {
         )
         .await;
         assert!(!outcome.passed);
-        assert!(outcome.err.contains("`$app_router` is not bound"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("`$app_router` is not bound"),
+            "{}",
+            outcome.err
+        );
         let outcome = play_routed::<crate::bindings::Repl>(
             &only_outbox,
             Bindings::default(),
@@ -1383,7 +1382,9 @@ pub(crate) mod tests {
         .await;
         assert!(!outcome.passed);
         assert!(
-            outcome.err.contains("`AppRouter` is not an installed router"),
+            outcome
+                .err
+                .contains("`AppRouter` is not an installed router"),
             "{}",
             outcome.err
         );
@@ -1415,7 +1416,10 @@ pub(crate) mod tests {
         assert!(matches!(origin(&["-c", "x.toml"]), Origin::Config(_)));
         assert!(matches!(
             origin(&["--event-cache", "/tmp/e.db"]),
-            Origin::Flags(Settings { event_cache: EventCacheChoice::Sqlite(_), .. })
+            Origin::Flags(Settings {
+                event_cache: EventCacheChoice::Sqlite(_),
+                ..
+            })
         ));
         // The config file and the flags that choose the session do not mix.
         for flags in [
@@ -1502,7 +1506,10 @@ pub(crate) mod tests {
         let outcome = play_in::<crate::bindings::Repl>(
             bound(&[("cache", path.to_str().unwrap())]),
             false,
-            &["setup!({ event_cache: { adapter: \"sqlite\", path: $cache } })", "$fava"],
+            &[
+                "setup!({ event_cache: { adapter: \"sqlite\", path: $cache } })",
+                "$fava",
+            ],
             &[],
             &[],
         )
@@ -1517,24 +1524,48 @@ pub(crate) mod tests {
         let later = script(&["$fava", "setup!({})"]).await;
         assert!(!later.passed);
         assert!(
-            later.err.starts_with("line 2: `setup!` is only the first statement"),
+            later
+                .err
+                .starts_with("line 2: `setup!` is only the first statement"),
             "{}",
             later.err
         );
         for (line, expected) in [
             ("setup!({ routers: { nope: [] } })", "unknown field `nope`"),
-            ("setup!({ routers: { app: [$missing] } })", "`$missing` is not bound"),
-            ("setup!({ routers: { app: [$fava.router(\"x\")] } })", "takes literals"),
-            ("setup!({ event_cache: { adapter: \"sqlite\" } })", "needs a `path`"),
-            ("setup!({ routers: { app: [\"not a url\"] } })", "routers.app: not a url"),
+            (
+                "setup!({ routers: { app: [$missing] } })",
+                "`$missing` is not bound",
+            ),
+            (
+                "setup!({ routers: { app: [$fava.router(\"x\")] } })",
+                "takes literals",
+            ),
+            (
+                "setup!({ event_cache: { adapter: \"sqlite\" } })",
+                "needs a `path`",
+            ),
+            (
+                "setup!({ routers: { app: [\"not a url\"] } })",
+                "routers.app: not a url",
+            ),
         ] {
             let outcome = script(&[line]).await;
             assert!(!outcome.passed, "{line}");
             assert!(outcome.err.contains(expected), "{line}: {}", outcome.err);
         }
         // A failed `setup!` builds nothing: the next statement is still a first statement.
-        let outcome = play(true, &["setup!({ nope: 1 })", "setup!({})", "$fava"], &[], &[]).await;
-        assert!(outcome.err.contains("unknown field `nope`"), "{}", outcome.err);
+        let outcome = play(
+            true,
+            &["setup!({ nope: 1 })", "setup!({})", "$fava"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(
+            outcome.err.contains("unknown field `nope`"),
+            "{}",
+            outcome.err
+        );
         assert!(!outcome.err.contains("only the first"), "{}", outcome.err);
     }
 
@@ -1551,7 +1582,11 @@ pub(crate) mod tests {
         )
         .await;
         assert!(!outcome.passed);
-        assert!(outcome.err.contains("--event-cache, --routers"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("--event-cache, --routers"),
+            "{}",
+            outcome.err
+        );
         let outcome = play_origin::<crate::bindings::Repl>(
             Origin::Config("/nowhere/config.toml".into()),
             Bindings::default(),
@@ -1561,13 +1596,22 @@ pub(crate) mod tests {
             &[],
         )
         .await;
-        assert!(outcome.err.contains("cannot follow `-c`"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("cannot follow `-c`"),
+            "{}",
+            outcome.err
+        );
     }
 
     #[tokio::test]
     async fn the_config_file_is_read_for_an_ordinary_first_statement_and_not_for_setup() {
-        let file = std::env::temp_dir().join(format!("fava-repl-config-{}.toml", std::process::id()));
-        std::fs::write(&file, "[routers.fallback]\nrelays = [\"wss://f.example\"]\n").unwrap();
+        let file =
+            std::env::temp_dir().join(format!("fava-repl-config-{}.toml", std::process::id()));
+        std::fs::write(
+            &file,
+            "[routers.fallback]\nrelays = [\"wss://f.example\"]\n",
+        )
+        .unwrap();
         let open = Origin::Open {
             config: Some(file.clone()),
         };
@@ -1623,7 +1667,11 @@ pub(crate) mod tests {
         )
         .await;
         assert!(!outcome.passed);
-        assert!(outcome.err.contains("/nowhere/config.toml"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("/nowhere/config.toml"),
+            "{}",
+            outcome.err
+        );
     }
 
     #[tokio::test]

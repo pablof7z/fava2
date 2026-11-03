@@ -996,12 +996,14 @@ is unchanged.
   (for the outbox router, an indexer). Each installed router is predefined as `$app_router`,
   `$outbox_router` or `$fallback_router`; a router not installed has no variable. The install
   order is always app, outbox, fallback, whatever the order of the flags, because the fallback
-  covers what the earlier ones leave (A18). With no router flag no router is installed. `--relay`
+  covers what the earlier ones leave (A18). With no router setting no router is installed. `--relay`
   is deleted; `--app-router-relay` replaces it. `$fava.router("AppRouter")` stays as the REPL's
   binding of `Fava::router::<R>()` (A31); for a router that is not installed it is the line's
-  error, where the Rust call panics. The e2e tests start the REPL with the routers their scripts
-  use (`--routers app,outbox,fallback` for `routing.txt`, `--routers outbox,fallback` for
-  `progress.txt`), and the scripts add relays through the variables.
+  error, where the Rust call panics. Since 2026-11-03 the same routers are also set by a config
+  file (`[routers.<router>]` with `relays`) and by a script's first statement `setup!({ routers:
+  { .. } })`, and any router flag keeps the config file out of the run ([E2E apps](e2e-apps.md)
+  A98). The e2e scripts install the routers they use with `setup!` (`routing.txt`: app, outbox
+  and fallback; `progress.txt`: outbox and fallback), and add relays through the variables.
 
 ## Design
 

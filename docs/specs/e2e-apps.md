@@ -1043,8 +1043,8 @@ A11.
   binary directly.
 - A4. Relays in automated runs are local processes started by one launcher,
   `examples/crates/e2e-support/live/run-supervised.py`, for one named profile
-  (`FAVA_E2E_PROFILE`), each bound to a loopback port the system picks and passed to the app as a
-  `FAVA_E2E_*` variable.
+  (`--profile`), each bound to a loopback port the system picks and passed to the app by filling
+  the `{name}` placeholders of its arguments (A98).
 - A5. Keys, the app's and the fixtures', are made for each run and discarded; no app keeps key
   material.
 - A6. An automated run never reaches the network. A person may point a read at any relay; it is
@@ -1130,13 +1130,13 @@ A11.
   `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
   whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
-  `"wss://a"`. `$env.NAME` reads the environment variable `NAME`. The parse result carries the
+  `"wss://a"`. A script reads no environment variable; `--var` binds text (A98). The parse result carries the
   meaning, so nothing after parsing re-reads text. Unlike RFC 8259, a `string` may contain line
   breaks. A string's escapes are JSON's plus `\$`, a literal `$`: `\n` is a line break, and any
   other backslash sequence is an error.
 
   A string interpolates `${name.field}`, a variable and its field reads (no calls), as a
-  JavaScript template literal does: `"hi from ${alice.npub}"`, `"${env.HOME}/keys"`. A `$` not
+  JavaScript template literal does: `"hi from ${alice.npub}"`, `"${alice.pubkey}/keys"`. A `$` not
   followed by `{` is text, so `"${ x}"` is an error. When the statement runs, each interpolation is
   resolved as `$name.field` would be and replaced by the value's text if it is text, otherwise by the
   value as one line of JSON, as a script prints it (A14). The result is text, never a reference.
@@ -1243,7 +1243,7 @@ A11.
   [Authentication](authentication.md).
 - A32. The shared REPL owns line parsing, evaluation, values and their rendering (A68), argument
   conversion (A70), the macros (A71) and the bindings of fava's crates (A72). Session setup is
-  the engine's: the event cache from `--event-cache`, and the routers (A87). The Rust helpers apps call (`collect_events`,
+  the engine's: the event cache and the routers, from the flags, the config file or `setup!` (A98). The Rust helpers apps call (`collect_events`,
   `live_author_filters`, `wait_for_events`) stay while an app module uses them.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
   attempt; they remain authentication work.
@@ -1295,8 +1295,8 @@ A11.
   Calls are expressions and chain (`EventBuilder::new().kind(1).set_content("hi")`); a line that is
   an expression prints its value. A call that waits (an `async fn`, or a returned `Future`) blocks
   its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is the one
-  name a session starts with: the app's `Fava` after `configure`. `$env` reads the environment
-  (A11); it holds no value. Rust's prelude `drop` is the one function in scope that no module defines
+  name a session starts with: the app's `Fava` after `configure`, besides the `--var` names (A98).
+  Rust's prelude `drop` is the one function in scope that no module defines
   (A69). When a line needs something fava lacks, it is a fava gap (A75), never a REPL operation;
   the one exception is argument conversion (A70), which the user approved and which hides gaps 1
   and 6 of A75.
@@ -1422,7 +1422,7 @@ A11.
     only when used, naming both: ``follow is in account and fava_follows; write the full path``.
     A first name that is neither a mounted module nor a mounted item is
     ``no module or item is named `X`; `help!()` lists the modules``. A script starts with `$fava`,
-    `$env`, `drop`, the macros (A71) and every mounted item.
+    the `--var` names, `drop`, the macros (A71, A98) and every mounted item.
   - Mounting decides only which names resolve. A value's methods are callable
     whatever crate its type is from, as inherent methods are in Rust, so `$fava.scoped(..)` works
     in every app.
@@ -1458,7 +1458,7 @@ A11.
   `Scope`, `Scoped`, `apply`, `scoped` and `default` bindings below were replaced on 2026-11-02 by
   chained relay settings on `$fava.subscribe`, `$fava.publish` and `$fava.query`, with `LocalSigner`'s
   `sign` for signing as a signer that is not logged in, and `--relay <url>` for the `AppRouter` the
-  REPL installs at startup (replaced on 2026-11-03 by `--app-router-relay`, [routing](routing.md) A33): [fava-scope](scope.md) A28, "As built (build step 10)").** These
+  REPL installs at startup (replaced on 2026-11-03 by `--app-router-relay`, [routing](routing.md) A33, and then by the session's settings, A98): [fava-scope](scope.md) A28, "As built (build step 10)").** These
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
   - A scope is `Scope::new()` with `with_signer`, `with_on_relays`, `with_exclusive_relays` and
@@ -1487,7 +1487,7 @@ A11.
     it creates and connects nothing. `$doc = $fava.relays().relay($url).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
   - The explorer's `configure` installs `OutboxRouter` then `FallbackRouter`, both empty
-    ([routing](routing.md) A29; since 2026-11-03 only the routers `--routers` names, A33), and
+    ([routing](routing.md) A29; since 2026-11-03 only the routers the session's settings name, A33, A98), and
     `$outbox_router` and `$fallback_router` (also `$fava.router("OutboxRouter")`) are their handles:
     `$outbox_router.add($url)` is the user's "outbox.add(<relay>)" (2026-10-28) and
     `.relays()` reads them.
@@ -1771,7 +1771,7 @@ A11.
   a `FallbackRouter` router targeting the fixture's two relays, as before. The old language is deleted.
   Changed by A85: `configure` installs the `FallbackRouter` empty, so the app starts with no
   environment, and the app's module `publication_progress` has one function, `fallback()`, as the
-  explorer's has (A74); the script gives it the fixture's two relays with `$fallback_router.add(..)` (the test starts the REPL with `--routers outbox,fallback`).
+  explorer's has (A74); the script gives it the fixture's two relays with `$fallback_router.add(..)` (its first statement is `setup!({ routers: { outbox: [], fallback: [] } })`, A98).
   - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
     workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
     system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
@@ -2056,8 +2056,9 @@ A11.
     routing A29 has the REPL do; `$fava.router("OutboxRouter")` and `("FallbackRouter")` hand them out (`routing::outbox()` and `routing::fallback()` are deleted; they
     were `relay_query_routing_explorer::{outbox, fallback}` and `publication_progress::fallback`).
     Per-app `configure` code is gone. The event cache is the one thing that must exist before the
-    first line, so it is a flag: `fava-repl --event-cache <path>` keeps it in a SQLite file
-    (the explorer's), and without it the cache is in memory. `App::event_cache` is gone.
+    first line, so it is a setting (A98): `--event-cache <path>`, the config file or `setup!`
+    keeps it in a SQLite file (the explorer's), and without one the cache is in memory.
+    `App::event_cache` is gone.
   - **The REPL's own functions live with their showcase.** `query` (the explorer's) and `follow`
     (the account app's) were `subscriptions::query` and `account::follow`; both are deleted now
     that fava has a reactive follows filter (A75 item 4, A95, A96).
@@ -2073,7 +2074,7 @@ A11.
     stories' lines and content so the scripts prove them; `publication_progress/scripts/progress.txt`
     gained the retry of a refused post.
   - **Script changes.** Only `use` lines (deleted 2026-10-29) (`fixture::..`, `routing::..`), and one line in
-    `publication_progress/scripts/progress.txt`: `$outbox_router.add($env.FAVA_E2E_INDEXER_URL)` before
+    `publication_progress/scripts/progress.txt`: `$outbox_router.add($indexer)` before
     the routed publication. With fava-router-outbox installed and no indexer, an author it knows
     no list for stays unresolved and the publication's routing never finishes (`OutboxRouter::new`'s
     documented behaviour); with the profile's indexer it finds no list and fava-router-fallback's
@@ -2181,10 +2182,10 @@ A11.
     card state, bound as functions because a card key runs a REPL line (A85).
   - Misbehaving relays for scripts are in a profile, `feed`, of the shared launcher
     (`run-supervised.py`): two ordinary relays, the unreachable endpoint
-    (`FAVA_E2E_OFFLINE_URL`, HTTP 503 on connect) and three instances of
+    (`{offline}`, HTTP 503 on connect) and three instances of
     `run-scripted-relay.py`, a relay that stores what it is given and misbehaves in one scripted
-    way: `closed` (`FAVA_E2E_CLOSING_URL`: CLOSED on every REQ), `reversed`
-    (`FAVA_E2E_REVERSED_URL`: oldest first), `capped` (`FAVA_E2E_CAPPED_URL`: two events at most
+    way: `closed` (`{closing}`: CLOSED on every REQ), `reversed`
+    (`{reversed}`: oldest first), `capped` (`{capped}`: two events at most
     per filter). The ordinary relay cannot misbehave, and the repository's existing in-process
     fake relay belongs to `fava-feed`'s unit tests, which cover the same cases. A scripted relay
     does not push events to an open REQ, so live arrivals use the ordinary relays.
@@ -2246,6 +2247,73 @@ A11.
   `Filter` over the same live values. `Filter::new().kinds(1)` stays as the binding of the Rust
   API. The scripts and READMEs write the literal. `Call::fava()` is deleted (its one caller was a
   test function), and `Subscribing` reads its filters from `SubscribeBuilder::filter_input()`.
+- A98. **The session's settings come from flags, a config file or `setup!`; the environment lookup
+  is deleted; the launcher takes flags (2026-11-03; the user's words are in the ledger; supersedes the flags-only
+  startup of A87 and routing A33's "command line names", and the environment variables A4's
+  launcher passed addresses in).**
+  The user:
+
+  > I want to be able to have some kind of configuration so that I can set defaults like routers
+  > to enable, which configuration they would have (i.e. outbox with relay1, relay2, etc), event
+  > cache adapter x with configuration y, etc
+
+  > don't replace the parameters -- when using the parameters the config file is ignored
+
+  > add a -c <config> to load the config from somewhere else
+
+  > relays, nor anything else should come at all from $env -- in fact $env should likely not be
+  > defined; I don't know what it's even doing there
+
+  On scripts he asked "are they able to establish which routers to use and how to configure them?
+  should they?" and chose a `setup!` statement.
+  - **One settings struct.** `Settings` is the event cache choice plus `RouterOptions`
+    (`src/settings.rs`). The flags, the config file and `setup!` each read into the same `Raw`
+    fields and go through one validator, `Raw::into_settings`: relay URLs parse, an adapter is
+    known, the SQLite adapter has a `path` (a leading `~/` is the home directory), and an unknown
+    key is an error. Library crates take no TOML dependency; the file is `fava-repl`'s.
+  - **The config file** is `$XDG_CONFIG_HOME/fava-repl/config.toml`, else
+    `~/.config/fava-repl/config.toml`, read only if it exists; `-c <path>` reads that file instead
+    and it has to exist. `[event_cache]` has `adapter` (`"memory"`, the default, or `"sqlite"`) and
+    `path`; `[routers.app]`, `[routers.outbox]` and `[routers.fallback]` each have `relays`, and a
+    router with a table is installed, so `[routers.fallback]` alone installs it empty. Routers
+    still run app, outbox, fallback (routing A18).
+  - **The flags stay**: `--event-cache`, `--routers`, `--app-router-relay`,
+    `--outbox-router-relay` and `--fallback-router-relay`. Any flag, `--var` too, keeps the
+    default config file out of the run; the four session flags with `-c`, or with `setup!`, are an
+    error (the session is chosen once).
+  - **`setup!({ .. })`** is a macro with the same fields (`event_cache`, and `routers` whose
+    router is its relay list or `{ relays: [..] }`), valid only as the first statement (comments
+    and blank lines before it do not count; anywhere else is an error). The session is built
+    after the first statement is read, so the prompt is the plain `fava` until then. Its argument
+    holds literals and the `$names` `--var` bound: no `Fava` exists, and it is read by
+    `settings::from_setup` over the same `Bindings::text_of` and `read` the engine uses, not by a
+    second evaluator. A script that begins with `setup!` never reads the config file, and it
+    shows in `help!()` and completion. It is an error with `-c` or a session flag, where
+    ignoring one of the two would hide it.
+  - **The environment lookup is deleted** from the language, `help!()`, completion and the
+    READMEs: no variable reads the environment, and `env` is an ordinary name. `--var
+    <name>=<text>` (repeatable) binds `$<name>` as text before the engine exists; a URL is
+    checked where it is used. `$fava` cannot be a `--var` name.
+  - **The launcher takes flags.** `run-supervised.py --profile <name> --relay-bin <path> --
+    <app> <args>` replaces the environment variables that named the profile and the relay
+    executable, and fills each `{name}` in the app's arguments with the address of the profile's
+    fixture of that name (the fixtures in lowercase: `relay`, `indexer`, `fallback`,
+    `failure_indexer`, `offline`, `closing`, `reversed`, `capped`, `failure`, `accept`, `refuse`,
+    `silence`, `later`, `silence_receipt_socket`) instead of exporting one variable per address;
+    a name the profile lacks is an error. The launcher stays generic. Its other inputs that
+    configured it are flags too: `--total-timeout`, `--cleanup-timeout`,
+    `--fault-required-fixture`, and the app command is only what follows `--` (the JSON command
+    override is gone). What stays environment is the contract with the processes it starts (the
+    relay script's binary, port and ready FIFO, and the ownership descriptor) and `TMPDIR`. Under
+    Cargo, `tools/cargow` exports the relay path as `FAVA_TEST_RELAY_BIN` for the tests, which
+    pass it on as `--relay-bin`.
+  - **Scripts.** The module scripts bind what they use with `--var` (`relay`, `fallback`,
+    `indexer`, `offline`, `closing`, `reversed`, `capped`, `accept`, `refuse`, `cache`) and
+    declare their session with `setup!` where they need a SQLite cache (`feed`, `relays`,
+    `routing`, `subscriptions`) or routers (`routing`, `publication_progress`); their tests pass
+    `--var name={name}` and `--var cache=<temp file>`. A hand run matches the test:
+    `run-supervised.py --profile ordinary --relay-bin <path> -- fava-repl --var indexer={indexer}
+    < routing.txt`.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
@@ -2317,7 +2385,7 @@ what it prints:
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
-$relay = $env.FAVA_E2E_RELAY_URL
+$relay = "ws://127.0.0.1:7777"
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
 
 $d = EventBuilder::new().kind(1).set_content("hello")
@@ -2344,22 +2412,23 @@ The grammar (A11) adds Rust's calls and paths to JSON literals and `${name.field
 interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
 statement. The engine owns parsing, evaluation, prompting, JSON output and the macros; the
 bindings of fava's crates forward each call to fava (A72). Every module is mounted (A87).
-Session construction creates fava within Tokio, using the event cache `--event-cache` names (in
-memory without it) and the normal assembled owners, installs the routers empty, and binds it as
-`$fava`.
+Session construction creates fava within Tokio once the first statement is read (A98), using the
+event cache the settings name (in memory without one) and the normal assembled owners, installs
+the routers the settings name, and binds it as `$fava`.
 
 ### Running the REPL
 
 `examples/crates/e2e-support/live/run-supervised.py` starts a fixture profile, supplies its
-bound relay URLs through `FAVA_E2E_*`, runs the REPL and tears down the fixture processes.
+bound relay URLs into the `{name}` placeholders of the REPL's arguments (A98), runs the REPL and
+tears down the fixture processes.
 The ordinary profile serves account, replacement, subscription, relay and routing readback; the
 publication profile supplies accepting/refusing destinations and an indexer for live publication
 progress. The support package retains its own fixture checks separately.
 
 Each checked script runs the same binary a person uses. A person opens the REPL on a terminal
-with `tools/cargow run -p fava-repl` (without relay fixtures: the `$env.FAVA_E2E_*` URLs are
-unset). To use the fixture relays, a person runs the binary under the launcher, for example
-`FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- tools/cargow run -p fava-repl`
+with `tools/cargow run -p fava-repl` (without relay fixtures: no `--var` names a relay). To use
+the fixture relays, a person runs the binary under the launcher, for example
+`python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin <relay> -- tools/cargow run -p fava-repl -- --var relay={relay}`
 (profile `publication-progress` for that showcase), with the script on standard input to replay it.
 Automated Cargo/Bazel runners fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands

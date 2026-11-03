@@ -14,9 +14,9 @@ use fava_router_outbox::OutboxRouter;
 use fava_routing::Routers;
 
 use super::{native, params, this};
-use crate::settings::RouterOptions;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::settings::RouterOptions;
 use crate::value::{LiveView, Value};
 
 /// Installs the routers the command line named, always in the order app, outbox, fallback
@@ -72,9 +72,7 @@ pub(super) fn predefined(fava: &Fava, options: &RouterOptions) -> Vec<(&'static 
 /// since `Fava::router` panics for one.
 pub(super) fn router(fava: &Fava, options: &RouterOptions, name: &str) -> Result<Value, Failure> {
     match name {
-        "AppRouter" if options.app.is_some() => {
-            Ok(native!(AppRouter, fava.router::<AppRouter>()))
-        }
+        "AppRouter" if options.app.is_some() => Ok(native!(AppRouter, fava.router::<AppRouter>())),
         "OutboxRouter" if options.outbox.is_some() => {
             Ok(native!(OutboxRouter, fava.router::<OutboxRouter>()))
         }

@@ -1037,7 +1037,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
     logged in. `fava-repl --relay <url>` (repeatable) configured the `AppRouter` router it installed
     at startup, ahead of the empty outbox and fallback (replaced on 2026-11-03 by `--routers` and
     `--app-router-relay`, [routing](routing.md) A33); `App::configure` receives the options. The
-    e2e launcher gives relay addresses to the REPL only as environment variables read by a script,
+    e2e launcher gives relay addresses to the REPL only as `--var` names a script reads (e2e A98),
     so the e2e scripts chain `.only_on_relays([$relay])`. `subscriptions::query(..)` adds its relay
     to the session's fallback router so its `follows` read reaches it.
 

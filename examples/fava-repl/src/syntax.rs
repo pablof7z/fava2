@@ -645,7 +645,6 @@ fn bare_key(input: &mut Input<'_>) -> ModalResult<Template> {
         .parse_next(input)
 }
 
-
 /// An RFC 8259 number. Inside a bracket (`nested`) a number that stops short of its digits is
 /// unfinished.
 fn number(input: &mut Input<'_>, nested: bool) -> ModalResult<serde_json::Number> {
@@ -827,7 +826,6 @@ mod tests {
         };
         assert_eq!(binding.as_deref(), Some("a"));
         assert!(parse("$fava = $a").is_err());
-        assert!(parse("$env = $a").is_ok());
         assert!(parse("$a == $b").is_err());
     }
 

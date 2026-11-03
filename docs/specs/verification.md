@@ -882,7 +882,7 @@ Tests that need a relay start a real one on the machine. The ordinary relay is B
 `examples/crates/e2e-support/live/run-supervised.py` starts a named profile (`ordinary`,
 `post-handshake-close`, `publication-progress`; NIP-42 is not supported yet, so it has no
 profiles), passes each
-relay's bound URL to the app as `FAVA_E2E_*_URL`, and tears every process down (A6). Its README is
+relay's bound URL to the app by filling the `{name}` placeholders of its arguments, and tears every process down (A6). Its README is
 the reference for each profile. Test keys are generated per run (A7). What each app proves is in
 [E2E apps](e2e-apps.md).
 

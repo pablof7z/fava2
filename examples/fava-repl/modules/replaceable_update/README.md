@@ -8,12 +8,13 @@ binds `fava_follows` (`FollowList`).
 
 The lines are [`fava-repl`](../../README.md)'s language; the rules for the edits are in
 [`fava-follows`' README](../../../../crates/fava-follows/README.md). The script runs against the
-ordinary fixture's relay, `$env.FAVA_E2E_RELAY_URL`:
+ordinary fixture's relay, which the launcher gives it as `$relay`:
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/replaceable_update/scripts/update.txt
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
+  tools/cargow run -p fava-repl -- --var relay={relay} \
+  < examples/fava-repl/modules/replaceable_update/scripts/update.txt
 ```
 
 ## Follow someone
@@ -22,7 +23,6 @@ Alice's list came from another client: relays in the content, a petname for Bob,
 can read, and rows another app wrote. The screen shows it with a subscription:
 
 ```text
-$relay = $env.FAVA_E2E_RELAY_URL
 $following = $fava.subscribe({ kinds: 3, authors: $alice }).on_relays([$relay]).start()
 wait!($following.events == [$base])
 ```

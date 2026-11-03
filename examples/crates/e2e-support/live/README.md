@@ -1,19 +1,28 @@
 # Shared E2E fixtures
 
-`run-supervised.py` is the only launcher for runnable examples. `ordinary`
-starts ordinary, indexer, fallback, and continuously-bound failure fixtures.
-Pass the application executable after `--`; it must use the injected
-`FAVA_E2E_*_URL` values and perform its own scenario through public fava APIs.
+`run-supervised.py [--profile <name>] [--relay-bin <path>] -- <app> <args>...` is the only launcher
+for runnable examples. `--profile` names the fixtures to start (default `ordinary`); `--relay-bin`
+is the ordinary relay executable the profiles with ordinary relays need. The launcher knows
+nothing of the app: it starts the profile's fixtures, replaces each `{name}` in the application's
+arguments with the address of the fixture of that name, and runs the application, which performs
+its own scenario through public fava APIs. A `{name}` the profile does not have is an error naming
+the ones it has. Other flags: `--total-timeout <seconds>` (default 300), `--cleanup-timeout
+<seconds>` (default 2) and `--fault-required-fixture <name>`, which terminates one fixture to check
+that the launcher notices.
+
+The names are the profile's fixtures in lowercase. `ordinary` starts ordinary, indexer, fallback,
+and continuously-bound failure fixtures: `{relay}`, `{indexer}`, `{fallback}` and
+`{failure_indexer}`.
 
 `post-handshake-close` starts only the publication-progress transport fault and
-injects `FAVA_E2E_FAILURE_URL`. It is intentionally not an ordinary
+fills `{failure}`. It is intentionally not an ordinary
 profile and does not claim to satisfy that app's other relay or durable-store
 requirements.
 
-`feed` starts two ordinary relays (`FAVA_E2E_RELAY_URL`, `FAVA_E2E_FALLBACK_URL`), the
-unreachable endpoint (`FAVA_E2E_OFFLINE_URL`) and three `run-scripted-relay.py` relays that keep
-the events they are given and misbehave in one way: `FAVA_E2E_CLOSING_URL` answers every REQ with
-`CLOSED`, `FAVA_E2E_REVERSED_URL` sends events oldest first, `FAVA_E2E_CAPPED_URL` returns at most
+`feed` starts two ordinary relays (`{relay}`, `{fallback}`), the
+unreachable endpoint (`{offline}`) and three `run-scripted-relay.py` relays that keep
+the events they are given and misbehave in one way: `{closing}` answers every REQ with
+`CLOSED`, `{reversed}` sends events oldest first, `{capped}` returns at most
 two events per filter. They send nothing to a REQ after its `EOSE`.
 
 Each relay binds `127.0.0.1:0` and reports its actual bound endpoint before
@@ -28,9 +37,9 @@ WebSocket upgrade, one real masked Nostr `EVENT`, then a WebSocket close
 without a Nostr `OK`; it is not a
 substitute for the HTTP discovery failure.
 
-`ordinary` requires the declared `FAVA_E2E_ORDINARY_RELAY_BIN`. The launcher never
+The profiles with ordinary relays require the declared `--relay-bin`. The launcher never
 downloads or compiles a fixture during test execution. Cargo integration tests
-invoke the runner with their `CARGO_BIN_EXE_*` value. Bazel tests pass fixture
+invoke the runner with the path `tools/cargow` prepared. Bazel tests pass fixture
 executables from runfiles. The launcher
 uses process groups, ownership-descriptor closure, bounded cancellation, and
 event-loop descriptor readiness; callers must not launch detached children or
@@ -39,16 +48,15 @@ to every owned group. It deletes an ownership record only after descriptor EOF,
 all tracked leaders have exited, and a post-KILL group-existence check confirms
 each owned group is gone; descriptor EOF alone is not process termination.
 
-For publication-progress, `FAVA_E2E_SILENCE_RECEIPT_SOCKET` is an owned Unix
+For publication-progress, `{silence_receipt_socket}` is an owned Unix
 socket in the disposable fixture directory. The silence relay writes the exact
 event id only after it has received the app's actual WebSocket `EVENT`, then
 sends no Nostr acknowledgement. The app must verify that receipt before making
 its bounded silence observation; a local `Waiting` snapshot alone is not
 receipt proof.
 
-The publication-progress profile gives the app `FAVA_E2E_ACCEPT_URL`,
-`FAVA_E2E_REFUSE_URL`, `FAVA_E2E_SILENCE_URL`, `FAVA_E2E_FAILURE_URL`,
-`FAVA_E2E_INDEXER_URL`, `FAVA_E2E_LATER_URL` and the receipt socket, all disposable
+The publication-progress profile fills `{accept}`, `{refuse}`, `{silence}`, `{failure}`,
+`{indexer}`, `{later}` and `{silence_receipt_socket}` (the receipt socket), all disposable
 loopback endpoints. The accept relay returns matching `OK true` and the refuse relay
 matching `OK false` ("refused by owned fixture") for every event. The silence relay
 completes the handshake, consumes its `EVENT`, emits no response and stays connected
@@ -71,7 +79,7 @@ patch uses `Server::try_bind`, writes `BOUND:<actual socket address>` to
 
 prepare this executable with `tools/bazelw build` before running Cargo
 scenarios. resolve the label with `tools/bazelw cquery --output=files` and
-export its absolute executable path as `FAVA_E2E_ORDINARY_RELAY_BIN`.
+pass its absolute executable path as `--relay-bin`.
 Cargo's `fava-e2e-relay-fixture` package carries dependencies; it is not a
 relay executable. Bazel app tests already declare and resolve their required
 executable runfiles. the runner refuses missing required inputs before

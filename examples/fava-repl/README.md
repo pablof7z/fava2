@@ -10,11 +10,58 @@ tools/cargow run -p fava-repl < some-script.txt        # a script runs
 tools/cargow run -p fava-repl -- --event-cache x.db    # the event cache in a SQLite file
 tools/cargow run -p fava-repl -- --app-router-relay wss://r.example   # install the app router: every read and publication also goes there; it is $app_router
 tools/cargow run -p fava-repl -- --routers app,outbox,fallback       # install all three routers, empty: $app_router, $outbox_router, $fallback_router
+tools/cargow run -p fava-repl -- -c work.toml          # the settings from this file instead of the default one
+tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.txt   # $indexer is "wss://purplepag.es"
 ```
 
-The event cache is in memory unless `--event-cache <path>` names a SQLite file; it is the one
-thing that must exist before the first line. Everything else a session needs, it writes in the
-language.
+## Settings
+
+The event cache and the routers must exist before the first line. They are the session's
+settings, and one of these chooses them, in this order:
+
+1. **Flags.** `--event-cache <path>` keeps the event cache in a SQLite file (it is in memory
+   otherwise), `--routers app,outbox,fallback` installs those routers empty, and
+   `--app-router-relay`, `--outbox-router-relay` and `--fallback-router-relay` (repeatable) install
+   a router with a relay. When one of these is given, the config file is ignored.
+2. **`setup!`**, the first statement of a script: it names the same settings, and the session is
+   built from it (before it, the prompt is plain `fava`).
+3. **The config file**, `$XDG_CONFIG_HOME/fava-repl/config.toml` (`~/.config/fava-repl/config.toml`
+   without `XDG_CONFIG_HOME`), read only if it exists. `-c <path>` reads that file instead, and it has
+   to exist. Any flag, `--var` too, keeps the default file out of the run.
+4. **The defaults**: an event cache in memory and no router.
+
+```toml
+[event_cache]
+adapter = "sqlite"                 # "memory" (the default) or "sqlite", which needs a path
+path = "~/.local/share/fava-repl/events.db"
+
+[routers.app]                      # a router that has a table is installed
+relays = ["wss://relay1.example"]
+
+[routers.outbox]
+relays = ["wss://purplepag.es"]    # the outbox router's indexers
+
+[routers.fallback]                 # `relays` may be left out
+```
+
+An unknown key or adapter is an error. Routers run in the order app, outbox, fallback, whatever the
+order they are written in; each installed one is the predefined `$app_router`, `$outbox_router` or
+`$fallback_router`.
+
+A script declares its own session with the same fields, as the first statement. A router is its
+relays, or a table that holds them, and the values are literals and the `$names` that `--var`
+bound:
+
+```
+setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { outbox: [$indexer], fallback: [] } })
+```
+
+`setup!` is an error anywhere but first, and with `-c` or a flag that chooses the session. A script
+that begins with it never reads the config file. `--var <name>=<text>` (repeatable) binds `$name`
+to text before the first statement; it is how a script gets a relay, an indexer or a cache path
+without a hand-edited copy. The fixture launcher fills the addresses of its relays in:
+`run-supervised.py --profile ordinary --relay-bin <relay> -- fava-repl --var relay={relay}`. A
+value is checked where it is used.
 
 ## Showcases
 
@@ -80,8 +127,8 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   next line: at a terminal Enter asks the parser (Alt-Enter always breaks the line), and a script joins lines
   while the statement is unfinished. A chain broken over lines continues only inside an open
   bracket or after a `\`. An error points at the line the statement starts on.
-- **`$fava`** is the session's `Fava`, the one name a session starts with. `$env.NAME` reads an
-  environment variable. `drop($x)` ends a value.
+- **`$fava`** is the session's `Fava`, the one name a session starts with, besides the `$names`
+  that `--var` bound and the installed routers. `drop($x)` ends a value.
 - **Printing.** A statement that is an expression prints its value. A call that returns `Ok(x)`
   gives `x`, `Err(e)` fails the line, `Some(x)` gives `x`, `None` and `()` give `null`.
 
@@ -170,7 +217,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
 same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
 and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
-and `--app-router-relay <url>` (repeatable) installs the `AppRouter` router with those relays, defined as `$app_router` ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
+and the session's settings (`--app-router-relay <url>`, the config file or `setup!`) install the `AppRouter` router with those relays, defined as `$app_router` ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -348,7 +395,7 @@ is from.
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` (`new`), `OutboxRouter`, `FallbackRouter` (`relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
-| `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers `--routers` and `--<router>-router-relay` install, always in the order app, outbox, fallback; each installed one is a predefined `$app_router`, `$outbox_router` or `$fallback_router`, and `$fava.router("OutboxRouter")` gives the same handle. With no flag no router is installed |
+| `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers the session's settings install (the flags, the config file or `setup!`), always in the order app, outbox, fallback; each installed one is a predefined `$app_router`, `$outbox_router` or `$fallback_router`, and `$fava.router("OutboxRouter")` gives the same handle. With no setting no router is installed |
 | `fixture` | `seed`, `occurrences` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,

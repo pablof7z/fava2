@@ -389,15 +389,17 @@ fn fava_type() -> TypeBinding {
                 "The current state of a publication, or null for an unknown id.",
                 |call| {
                     let id = call.convert(0, convert::publication_id)?;
-                    Ok(this!(call, Fava).publication(id).map_or(Value::Null, |live| {
-                        native!(
-                            Live,
-                            LiveView::new(live, |state| native!(
-                                PublicationState,
-                                state.clone()
-                            ))
-                        )
-                    }))
+                    Ok(this!(call, Fava)
+                        .publication(id)
+                        .map_or(Value::Null, |live| {
+                            native!(
+                                Live,
+                                LiveView::new(live, |state| native!(
+                                    PublicationState,
+                                    state.clone()
+                                ))
+                            )
+                        }))
                 },
             ),
             Function::sync(

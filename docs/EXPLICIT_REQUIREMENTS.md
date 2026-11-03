@@ -2495,6 +2495,22 @@ fava-scope).
   > $fallback_router.add('relay2')
 
   (routing A33).
+- REPL configuration, `setup!` and the environment (2026-11-03, via the coordinating session; exact
+  session and UTC message time unavailable). The user said:
+
+  > I want to be able to have some kind of configuration so that I can set defaults like routers
+  > to enable, which configuration they would have (i.e. outbox with relay1, relay2, etc), event
+  > cache adapter x with configuration y, etc
+
+  > don't replace the parameters -- when using the parameters the config file is ignored
+
+  > add a -c <config> to load the config from somewhere else
+
+  > relays, nor anything else should come at all from $env -- in fact $env should likely not be
+  > defined; I don't know what it's even doing there
+
+  On scripts he asked "are they able to establish which routers to use and how to configure them?
+  should they?" and chose a `setup!` statement (e2e A98).
 
 ## fava-scope
 

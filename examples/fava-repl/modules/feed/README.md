@@ -7,14 +7,22 @@ event once, loads older events when the person reaches the end, and says where e
 [README](../../../../crates/fava-feed/README.md) describes the feed. The lines are
 [`fava-repl`](../../README.md)'s language.
 
+The scripts keep the event cache in a SQLite file, `$cache` (`setup!`), and get their relays from
+the launcher:
+
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/feed/scripts/feed.txt
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/feed/scripts/following.txt
-FAVA_E2E_PROFILE=feed python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/feed/scripts/relays.txt
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+LAUNCH="python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin $RELAY"
+$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- \
+  --var relay={relay} --var fallback={fallback} --var cache=/tmp/feed.db \
+  < examples/fava-repl/modules/feed/scripts/feed.txt
+$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- \
+  --var relay={relay} --var cache=/tmp/following.db \
+  < examples/fava-repl/modules/feed/scripts/following.txt
+$LAUNCH --profile feed -- tools/cargow run -p fava-repl -- \
+  --var relay={relay} --var fallback={fallback} --var offline={offline} --var closing={closing} \
+  --var reversed={reversed} --var capped={capped} --var cache=/tmp/relays.db \
+  < examples/fava-repl/modules/feed/scripts/relays.txt
 ```
 
 ## Merge two relays
@@ -23,8 +31,8 @@ A feed takes subscription builders, the value `subscribe` returns before `.start
 is filters plus the relays chained on it; `limit` bounds what it reads at first:
 
 ```text
-$on_a = [$env.FAVA_E2E_RELAY_URL]
-$on_b = [$env.FAVA_E2E_FALLBACK_URL]
+$on_a = [$relay]
+$on_b = [$fallback]
 $filter = {"authors": [$author], "kinds": [1], "limit": 2}
 $feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_b)])
 wait!($feed.event_count == 4)         # the two newest of relay A and the two newest of relay B

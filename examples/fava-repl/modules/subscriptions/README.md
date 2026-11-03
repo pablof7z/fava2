@@ -7,15 +7,16 @@ the builder, and reads `events` and `heard` as they change. `Fava::subscribe`, i
 [`feed`](../feed/README.md). The language is [`fava-repl`](../../README.md)'s.
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/subscriptions/scripts/subscribe.txt
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
+  tools/cargow run -p fava-repl -- --var relay={relay} --var fallback={fallback} \
+  --var cache=/tmp/subscribe.db < examples/fava-repl/modules/subscriptions/scripts/subscribe.txt
 ```
 
 Without `<` a person types instead. The launcher (profile `ordinary`) starts local relays and
-gives their addresses to the REPL: `$env.FAVA_E2E_RELAY_URL` (relay A here) and
-`_FALLBACK_URL` (relay B). The tests run the scripts with `--event-cache <file>`, a SQLite
-cache.
+fills in their addresses, which `--var` gives the REPL: `$relay` (relay A here) and `$fallback`
+(relay B). The scripts begin with a `setup!` that keeps the event cache in the SQLite file
+`$cache`.
 
 ## Keep a subscription
 
@@ -24,13 +25,13 @@ is a live `Fava::subscribe` read whose `events`, `event_count` and `heard` are c
 you read them:
 
 ```text
-$on_a = [$env.FAVA_E2E_RELAY_URL]
-$on_b = [$env.FAVA_E2E_FALLBACK_URL]
+$on_a = [$relay]
+$on_b = [$fallback]
 $sub = $fava.subscribe({ authors: $author, kinds: 1 }).only_on_relays($on_a).start()
-wait!($sub.heard.eose == [$env.FAVA_E2E_RELAY_URL])     # relay A sent EOSE
+wait!($sub.heard.eose == [$relay])     # relay A sent EOSE
 wait!($sub.event_count == 1)          # backfill: one event held
 $sub_b = $fava.subscribe({ authors: $author, kinds: 1 }).only_on_relays($on_b).start()
-wait!($sub_b.heard.eose == [$env.FAVA_E2E_FALLBACK_URL]) # the event was seen only on relay A
+wait!($sub_b.heard.eose == [$fallback]) # the event was seen only on relay A
 assert_eq!($sub_b.event_count, 0)
 ```
 
@@ -57,11 +58,11 @@ check up to that many seconds old asks a relay only for the authors not checked 
 
 ```text
 $first = $fava.subscribe({ authors: $alice, kinds: 0 }).only_on_relays($on_a).start()
-wait!($first.heard.eose == [$env.FAVA_E2E_RELAY_URL])
+wait!($first.heard.eose == [$relay])
 $first.close()                        # records the check on relay A
 $covered = $fava.subscribe({ authors: $alice, kinds: 0 }).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($covered.requests().count, 0)      # no REQ; the card reads "no relay requests"
-wait!($covered.heard.skipped == [$env.FAVA_E2E_RELAY_URL])   # no relay owes anything; events come from the cache
+wait!($covered.heard.skipped == [$relay])   # no relay owes anything; events come from the cache
 $mixed = $fava.subscribe({ authors: [$alice, $bob], kinds: 0 }).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($mixed.requests().0.filters.0.authors, [$bob])   # relay A is asked for Bob alone
 ```

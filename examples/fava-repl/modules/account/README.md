@@ -13,13 +13,13 @@ needs no relay:
 tools/cargow run -p fava-repl < examples/fava-repl/modules/account/scripts/accounts.txt
 ```
 
-`events.txt` and `publish.txt` publish to the ordinary fixture's relay,
-`$env.FAVA_E2E_RELAY_URL`:
+`events.txt` and `publish.txt` publish to the ordinary fixture's relay, which the launcher
+gives them as `$relay` (`--var relay={relay}`):
 
 ```sh
-export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
-FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/account/scripts/events.txt
+RELAY=...   # the ordinary relay executable (docs/testing.md)
+python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
+  tools/cargow run -p fava-repl -- --var relay={relay} < examples/fava-repl/modules/account/scripts/events.txt
 ```
 
 ## Join and keep a backup
@@ -64,7 +64,6 @@ Signing and publishing are separate steps: the signed event is what goes out, so
 no signer publishes it as it is (`scripts/publish.txt`):
 
 ```text
-$relay = $env.FAVA_E2E_RELAY_URL
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $id = $fava.publish($walk).only_on_relays([$relay]).start()
 $back = $fava.subscribe({ ids: $walk.id }).only_on_relays([$relay]).start()

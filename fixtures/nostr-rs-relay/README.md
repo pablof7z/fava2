@@ -10,8 +10,8 @@ The declared executable is Bazel's `//:nostr-rs-relay`. Bazel reads this
 workspace through the `nostr_rs_relay_crates` crate repository, applies
 [`nostr-rs-relay-post-bind.patch`](../../nostr-rs-relay-post-bind.patch), builds
 the relay, and exposes it as a test runfile. A Bazel E2E target must declare
-that label as `data` and set `FAVA_E2E_ORDINARY_RELAY_BIN` from its runfile
-location. The launcher only receives that path; it never downloads or builds a
+that label as `data` and pass its runfile location to the launcher as `--relay-bin`.
+The launcher only receives that path; it never downloads or builds a
 relay while a test is running.
 
 Prepare a Cargo-run E2E test from the repository root with the fixture commands

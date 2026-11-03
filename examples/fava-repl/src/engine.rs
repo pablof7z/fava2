@@ -168,7 +168,9 @@ impl Engine {
                 Expr::Null => Ok(Evaluated::of(Value::Null)),
                 Expr::Bool(value) => Ok(Evaluated::of(Value::Bool(*value))),
                 Expr::Number(number) => Ok(Evaluated::of(Value::Number(number.clone()))),
-                Expr::String(template) => Ok(Evaluated::of(Value::Text(self.bindings.text_of(template)?))),
+                Expr::String(template) => {
+                    Ok(Evaluated::of(Value::Text(self.bindings.text_of(template)?)))
+                }
                 Expr::Array(items) => {
                     let mut values = Vec::new();
                     for item in items {
@@ -811,7 +813,8 @@ Modules:",
                 "`{instruction}` takes one variable, such as `{instruction} $p`"
             ))
         })?;
-        self.bindings.read(name)
+        self.bindings
+            .read(name)
             .map_err(|failure| CommandError::new(failure.message()))?;
         let Some(id) = self.widgets.get(name) else {
             return Err(CommandError::new(format!(

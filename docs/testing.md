@@ -22,9 +22,10 @@ paths. the ordinary relay lives in its own Cargo workspace and Bazel dependency
 graph so its SQLite dependency does not enter the root Cargo lockfile.
 
 `tools/cargow test` and `tools/cargow run` do this themselves: unless
-`FAVA_E2E_ORDINARY_RELAY_BIN` is already set, they build `//:nostr-rs-relay` with Bazel and
+`FAVA_TEST_RELAY_BIN` is already set, they build `//:nostr-rs-relay` with Bazel and
 export its absolute path (a Cargo-run app can start from its package directory, not the
-repository root). Plain `cargo test` does not, and its fixture tests panic on the unset variable.
+repository root). The tests hand that path to the launcher as `--relay-bin`. Plain `cargo test`
+does not set it, and its fixture tests panic on the unset variable.
 
 `cargo nextest` is unsupported: the `bdd` targets use cucumber with `harness = false`, which
 rejects the `--list` flag nextest passes. Bazel is the test runner.
