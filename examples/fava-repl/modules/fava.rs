@@ -21,6 +21,8 @@ pub fn fava() -> Module {
             query_builder_type(),
             subscription_type(),
             filter_type(),
+            live_query_type(),
+            value_subscription_type(),
         ],
         functions: Vec::new(),
     }
@@ -204,7 +206,11 @@ fn filter_type() -> TypeBinding {
                 "Accepted kinds: a number, a list of them, or a Live of them. Replaces the earlier kinds, and changes every subscription that reads this filter.",
                 |call| {
                     let kinds = call.convert(0, |value| convert::values(value, convert::kind))?;
-                    Ok(native!(Filter, this!(call, Filter).kinds(kinds)))
+                    let filter = this!(call, Filter);
+                    Ok(native!(
+                        Filter,
+                        kinds.apply(|live| filter.kinds(live), |query| filter.kinds(query))
+                    ))
                 },
             ),
             Function::sync(
@@ -212,11 +218,87 @@ fn filter_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("authors", "impl Values<PublicKey>")],
                 "pub fn authors(&self, authors: impl Values<PublicKey>) -> Self",
-                "Accepted authors: a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`, `follows(..)`) that the filter follows: when it changes, every subscription that reads this filter changes its authors, events of an author that left go, and an empty set matches nothing. Replaces the earlier authors.",
+                "Accepted authors: a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`) that the filter follows, or a query such as `follows(..)` that the subscription reading the filter runs under its own session and relay settings: when it changes, every subscription that reads this filter changes its authors, events of an author that left go, and an empty set matches nothing. Replaces the earlier authors.",
                 |call| {
                     let authors =
                         call.convert(0, |value| convert::values(value, convert::public_key))?;
-                    Ok(native!(Filter, this!(call, Filter).authors(authors)))
+                    let filter = this!(call, Filter);
+                    Ok(native!(
+                        Filter,
+                        authors.apply(|live| filter.authors(live), |query| filter.authors(query))
+                    ))
+                },
+            ),
+        ],
+    }
+}
+
+fn live_query_type() -> TypeBinding {
+    TypeBinding {
+        name: "LiveQuery",
+        widget: None,
+        functions: vec![Function::sync(
+            "start",
+            Some(Receiver::Value),
+            params![],
+            "pub fn start(self) -> ValueSubscription<V>",
+            "Starts the query to read its set: `.live` is the set, live. Put the query itself in a filter field instead and the subscription that reads the filter starts it, under its own session and relay settings.",
+            |call| {
+                Ok(native!(
+                    ValueSubscription,
+                    Arc::new(this!(call, LiveQuery).clone().start())
+                ))
+            },
+        )],
+    }
+}
+
+fn value_subscription_type() -> TypeBinding {
+    TypeBinding {
+        name: "ValueSubscription",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "requests",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
+                "The relay demand of the subscriptions that fill the set, live.",
+                |call| {
+                    let requests = this!(call, ValueSubscription).requests();
+                    Ok(native!(
+                        Live,
+                        LiveView::new(requests, |requests| {
+                            Value::List(
+                                requests
+                                    .iter()
+                                    .map(|request| Value::from_json(request_json(request)))
+                                    .collect(),
+                            )
+                        })
+                    ))
+                },
+            ),
+            Function::sync(
+                "close",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn close(&self)",
+                "Releases the relay REQs of every query that fills the set, now.",
+                |call| {
+                    this!(call, ValueSubscription).close();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "stop",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn stop(&self)",
+                "Ends every query that fills the set.",
+                |call| {
+                    this!(call, ValueSubscription).stop();
+                    Ok(Value::Null)
                 },
             ),
         ],

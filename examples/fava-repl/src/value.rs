@@ -2,10 +2,10 @@
 //! know, rendered as one JSON value.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use fava::{Fava, Filter, RelayRequest, Signer, Subscription};
+use fava::{Fava, Filter, LiveQuery, RelayRequest, Signer, Subscription, ValueSubscription};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
@@ -237,6 +237,10 @@ pub enum Native {
     QueryBuilder(Box<fava::QueryBuilder>),
     /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
     Subscription(Arc<Collected>),
+    /// `fava::LiveQuery`: a query whose result goes into a filter field (here, a set of keys).
+    LiveQuery(LiveQuery<PublicKey>),
+    /// `fava::ValueSubscription`: a started `LiveQuery`. Not `Clone`: it is moved.
+    ValueSubscription(Arc<ValueSubscription<PublicKey>>),
     Live(LiveView),
     RelayPools(FavaRelayPools),
     /// What `FavaRelayPools::relays` holds.
@@ -267,6 +271,8 @@ impl Native {
             Self::PublishBuilder(_) => "PublishBuilder",
             Self::QueryBuilder(_) => "QueryBuilder",
             Self::Subscription(_) => "Subscription",
+            Self::LiveQuery(_) => "LiveQuery",
+            Self::ValueSubscription(_) => "ValueSubscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
             Self::RelayMap(_) => "RelayMap",
@@ -283,7 +289,7 @@ impl Native {
 
     /// Whether Rust would copy this value where a call takes it by value.
     pub(crate) const fn is_clone(&self) -> bool {
-        !matches!(self, Self::Subscription(_))
+        !matches!(self, Self::Subscription(_) | Self::ValueSubscription(_))
     }
 
     /// Cursors that wake when something this value shows changes (A71).
@@ -293,6 +299,7 @@ impl Native {
             Self::Subscription(collected) => {
                 vec![collected.events.changes(), collected.conversation.changes()]
             }
+            Self::ValueSubscription(started) => vec![started.live().changes()],
             Self::Relay(relay) => relay_changes(relay),
             Self::App(object) => object.watch(),
             _ => Vec::new(),
@@ -322,6 +329,9 @@ impl Native {
             }
             (Self::Subscription(collected), "events") => {
                 return Ok(Value::Native(Self::Live(collected.events_view())));
+            }
+            (Self::ValueSubscription(started), "live") => {
+                return Ok(Value::Native(Self::Live(keys_view(started.live()))));
             }
             (Self::Subscription(collected), "event_count") => {
                 return Ok(Value::Number(collected.events.snapshot().len().into()));
@@ -354,7 +364,11 @@ impl Native {
                 "accepted_staleness": builder.staleness().map(|age| age.as_secs()),
                 "groupable": builder.is_groupable(),
             }),
-            Self::Filter(filter) => json!([fava_observations::snapshot(filter)]),
+            Self::Filter(filter) => json!([fava::snapshot(filter)]),
+            Self::LiveQuery(_) => json!("LiveQuery"),
+            Self::ValueSubscription(started) => json!({
+                "live": keys_view(started.live()).read().to_json(false),
+            }),
             Self::PublishBuilder(_) => json!("PublishBuilder"),
             Self::QueryBuilder(_) => json!("QueryBuilder"),
             Self::Live(view) => view.read().to_json(whole),
@@ -397,6 +411,17 @@ impl Native {
             _ => unreachable!("rendered by `render`"),
         }
     }
+}
+
+/// A set of keys as the list of them it reads as.
+fn keys_view(keys: Live<BTreeSet<PublicKey>>) -> LiveView {
+    LiveView::new(keys, |keys| {
+        Value::List(
+            keys.iter()
+                .map(|key| Value::Native(Native::PublicKey(*key)))
+                .collect(),
+        )
+    })
 }
 
 /// What a subscription's relays said: `eose` (relays whose request reached EOSE), `closed`

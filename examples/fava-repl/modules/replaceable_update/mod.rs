@@ -10,7 +10,7 @@ use fava_follows::{FollowList, follows};
 use super::{native, params};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::{AppObject, LiveView, Native, Value};
+use crate::value::{AppObject, Native, Value};
 
 pub fn fava_follows() -> Module {
     Module::new("fava_follows")
@@ -18,17 +18,15 @@ pub fn fava_follows() -> Module {
             "follows",
             None,
             params![("fava", "&Fava"), ("authors", "impl Values<PublicKey>")],
-            "pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>",
-            "The keys named by the current kind-3 contact lists of authors, live: a key joins when an author follows it and leaves when the author's newest list drops it. authors is a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`). Routing decides where the lists are asked; a list published through `$fava` is known at once.",
+            "pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>",
+            "The keys named by the current kind-3 contact lists of authors, as a query: a key joins when an author follows it and leaves when the author's newest list drops it. Put it in a filter field (`{ kinds: 1, authors: follows($fava, $me) }`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set (`.live`). authors is a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`). Routing decides where the lists are asked; a list published through `$fava` is known at once.",
             |call| {
                 let fava = call.convert(0, convert::fava)?;
                 let authors =
                     call.convert(1, |value| convert::values(value, convert::public_key))?;
                 Ok(native!(
-                    Live,
-                    LiveView::new(follows(fava, authors), |keys| Value::List(
-                        keys.iter().map(|key| native!(PublicKey, *key)).collect()
-                    ))
+                    LiveQuery,
+                    authors.apply(|live| follows(fava, live), |query| follows(fava, query))
                 ))
             },
         ))

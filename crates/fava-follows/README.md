@@ -1,157 +1,51 @@
 # fava-follows
 
 Interprets NIP-02 contact-list events as a live set of followed public keys, and edits one with
-`FollowList`. `follows` retains each selected event's followed keys and derives their union as a
-live set. `followed_keys` is a pure function over `fava_primitives::Event`. `FollowList` is the
+`FollowList`. `follows` is the kind-3 spelling of a nested query: a few lines over `fava`'s
+`flat_map`. `followed_keys` is a pure function over `fava_primitives::Event`. `FollowList` is the
 kind-3 list of [`fava-nip51`](../fava-nip51/README.md) with `follow` and `unfollow`.
 
-## `follows`: a live set of followed keys
+## `follows`: the followed keys as a query
 
 ```text
-pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
+pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>
 ```
+
+`follows` is the kind-3 contact lists of `authors` `flat_map`ped by `followed_keys`:
+
+```text
+fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)).flat_map(followed_keys)
+```
+
+Nothing about the set is special to kind 3: `fava` owns the nesting, the settings and the teardown
+(see `fava`'s README, "Nested queries"), and `follows` only names the list and the mapping.
 
 `authors` is anything `Filter::authors` takes: a key, an array, a `Vec` or a set of keys, or a
-`Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`) that `follows` follows.
-`follows` opens one live subscription for kind-3 events authored by the current `authors`,
-with `fava.subscribe(..)` and no relay settings: routing decides where it asks, so with the outbox
-router installed it reaches the authors' write relays. Its callback adds keys for newly selected event IDs and removes them
-when those IDs leave the observation. Reading the returned `Live` derives the union.
+`Live` of keys (a `Live<Option<PublicKey>>` such as `fava.current_pubkey()`). An empty `authors`
+set matches nothing, so no request goes out for it. `follows` chains no relay settings: the filter
+that holds it passes its own, and routing decides the rest (with the outbox router installed it
+reaches the authors' write relays).
 
-`follows` uses live filters and requires an active Tokio runtime.
+Put it in a filter field, and that filter's subscription runs it with its own session and relay
+settings:
 
-An empty `authors` set matches nothing, so no request goes out for it.
-
-**Outside follows:** a newer kind-3 list for the same author, made in another app and arriving from
-a relay routing reads, replaces the older list and moves the set.
-
-**Lifetime:** `follows` never returns a handle to the `Subscription` it opens; the returned `Live`
-alone keeps that subscription and its relay demand alive.
-
-```rust
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use fava::Fava;
-use fava_follows::follows;
-use fava_live::Value;
-use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{
-    BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
-    TransportWriter,
-};
-use fava_router_app::AppRouter;
-use fava_routing::Routers;
-use fava_event_builder::{Draft, EventBuilder};
-use fava_test_support::TestAccount;
-use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
-use tokio::sync::{mpsc, oneshot};
-
-# #[derive(Clone, Default)]
-# struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
-# impl PublicationStore for MemoryStore {
-#     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> { Ok(self.0.lock().unwrap().clone()) }
-#     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-#         let mut records = self.0.lock().unwrap();
-#         records.retain(|record| record.id != publication.id);
-#         records.push(publication.clone());
-#         Ok(())
-#     }
-# }
-# #[derive(Clone)]
-# struct TestTransport {
-#     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
-# }
-# impl Transport for TestTransport {
-#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         let connects = self.connects.clone();
-#         Box::pin(async move {
-#             let (session, opened) = oneshot::channel();
-#             connects.send(session).map_err(|_| TransportError::new("stopped"))?;
-#             opened.await.map_err(|_| TransportError::new("refused"))
-#         })
-#     }
-#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Ok(None) })
-#     }
-# }
-# struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportWriter for TestWriter {
-#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(message);
-#         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
-#     }
-# }
-
-# #[tokio::main]
-# async fn main() {
-let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
-let fava = Fava::new(
-    MemoryStore::default(),
-    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-    Arc::new(TestTransport { connects }),
-)
-.unwrap();
-let relay = RelayUrl::parse("wss://relay.example").unwrap();
-// The app's relays are a router: `follows` asks wherever routing sends a read.
-fava.routing().install(Routers::new().with(AppRouter::new([relay])));
-
-let viewer = TestAccount::new("viewer");
-let followed = TestAccount::new("followed").public_key();
-let viewers = Value::new(BTreeSet::from([viewer.public_key()]));
-
-// The `Subscription` `follows` opens internally goes out of reach after this
-// call; only `following` is kept.
-let following = follows(&fava, viewers.live());
-let mut changed = following.changes();
-
-let connection = awaiting_connection.recv().await.unwrap();
-let (writes, mut outbound) = mpsc::unbounded_channel();
-let (incoming, received) = mpsc::channel(1);
-assert!(
-    connection
-        .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received })
-        .is_ok()
-);
-let subscription_id = match outbound.recv().await.unwrap() {
-    ClientMessage::Req { subscription_id, .. } => subscription_id,
-    message => panic!("expected a contact-list REQ, got {message:?}"),
-};
-
-// Still alive with no handle but `following` itself: the event below reaches it.
-let list = EventBuilder::new().kind(Kind::CONTACT_LIST)
-    .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
-    .created_at(Timestamp::from_secs(1))
-    .finalize(viewer.public_key()).unwrap();
-let list = viewer.sign(list).await;
-incoming
-    .send(Ok(RelayMessage::Event { subscription_id, event: list }))
-    .await
-    .unwrap();
-changed.changed().await.unwrap();
-assert_eq!(*following.snapshot(), BTreeSet::from([followed]));
-# }
+```text
+let notes = fava
+    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, fava.current_pubkey())))
+    .start();
 ```
 
-A realistic consumer wires `follows` into another live subscription, so that the notes feed itself
-refilters whenever the followed set changes:
+`start()` it to read the set itself, for example on a "Following" screen:
 
 ```rust
-# use std::collections::BTreeSet;
 # use std::sync::{Arc, Mutex};
-# use fava::Fava;
+# use fava::{Fava, Filter};
+# use fava_follows::follows;
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-# use fava_relay::{
-#     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
-#     TransportWriter,
-# };
-# use fava_router_app::AppRouter;
-# use fava_routing::Routers;
+# use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+# use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
-# use fava_primitives::{FilterSnapshot, RelayUrl, Tag, Timestamp};
-# use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
 # impl PublicationStore for MemoryStore {
@@ -163,104 +57,44 @@ refilters whenever the followed set changes:
 #         Ok(())
 #     }
 # }
-# #[derive(Clone)]
-# struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
-# impl Transport for TestTransport {
+# struct NoTransport;
+# impl Transport for NoTransport {
 #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         let connects = self.connects.clone();
-#         Box::pin(async move {
-#             let (session, opened) = oneshot::channel();
-#             connects.send(session).map_err(|_| TransportError::new("stopped"))?;
-#             opened.await.map_err(|_| TransportError::new("refused"))
-#         })
+#         Box::pin(async { Err(TransportError::new("no connection")) })
 #     }
 #     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Ok(None) })
+#         Box::pin(async { Err(TransportError::new("no document")) })
 #     }
 # }
-# struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportWriter for TestWriter {
-#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(message);
-#         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
-#     }
-# }
-use fava::{Filter, Subscription};
-use fava_follows::follows;
-use fava_live::Live;
-use fava_primitives::{Kind, PublicKey};
-
-fn notes_from_followed(
-    fava: &Fava,
-    viewer: PublicKey,
-) -> (Live<BTreeSet<PublicKey>>, Subscription) {
-    let following = follows(fava, viewer);
-    // The live set goes straight into `authors`. An empty set matches nothing, so
-    // no request goes out until the viewer follows someone.
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(following.clone());
-    let notes = fava.subscribe(&filter).start();
-    (following, notes)
-}
-
 # #[tokio::main]
 # async fn main() {
-let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
-let fava = Fava::new(
-    MemoryStore::default(),
-    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-    Arc::new(TestTransport { connects }),
-)
-.unwrap();
-let relay = RelayUrl::parse("wss://relay.example").unwrap();
-fava.routing().install(Routers::new().with(AppRouter::new([relay])));
-
+# let fava = Fava::new(
+#     MemoryStore::default(),
+#     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
+#     Arc::new(NoTransport),
+# )
+# .unwrap();
 let viewer = TestAccount::new("viewer");
-let (following, notes) = notes_from_followed(&fava, viewer.public_key());
-let mut following_changes = following.changes();
-
-let connection = awaiting_connection.recv().await.unwrap();
-let (writes, mut outbound) = mpsc::unbounded_channel();
-let (incoming, received) = mpsc::channel(2);
-assert!(
-    connection
-        .send(TransportSession { writer: Arc::new(TestWriter(writes)), incoming: received })
-        .is_ok()
-);
-
-// Only the contact-list REQ goes out: with no followed keys yet, the notes
-// subscription's filters are empty, so it holds zero relay demand.
-let contact_list_subscription_id = match outbound.recv().await.unwrap() {
-    ClientMessage::Req { subscription_id, filters } => {
-        assert_eq!(
-            filters,
-            vec![FilterSnapshot::new().kind(Kind::CONTACT_LIST).author(viewer.public_key())]
-        );
-        subscription_id
-    }
-    message => panic!("expected the contact-list REQ, got {message:?}"),
-};
-
-// Deliver a real contact list naming one followed key.
 let followed = TestAccount::new("followed").public_key();
-let list = EventBuilder::new().kind(Kind::CONTACT_LIST)
-    .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
-    .created_at(Timestamp::from_secs(1))
-    .finalize(viewer.public_key()).unwrap();
-let list = viewer.sign(list).await;
-incoming
-    .send(Ok(RelayMessage::Event {
-        subscription_id: contact_list_subscription_id,
-        event: list,
-    }))
-    .await
-    .unwrap();
-following_changes.changed().await.unwrap();
+# let list = EventBuilder::new().kind(Kind::CONTACT_LIST)
+#     .tag(Tag::public_key(followed))
+#     .created_at(Timestamp::from_secs(1))
+#     .finalize(viewer.public_key()).unwrap();
+# fava.publish(Arc::new(viewer.sign(list).await)).start().unwrap();
 
-// The followed set the notes subscription filters on now holds the key.
-assert_eq!(*following.snapshot(), BTreeSet::from([followed]));
+let following = follows(&fava, viewer.public_key()).start();
+assert_eq!(*following.live().snapshot(), [followed].into());
+
+// The same query goes into a field of another filter; the notes subscription starts it.
+let notes = fava
+    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, viewer.public_key())))
+    .start();
 # drop(notes);
 # }
 ```
+
+**Outside follows:** a newer kind-3 list for the same author, made in another app and arriving from
+a relay routing reads, replaces the older list and moves the set.
 
 ## `followed_keys`: reading one event's followed keys
 
@@ -270,8 +104,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey>
 
 A pure decode: every readable kind-3 `p` row's key, in the rows' order, keeping duplicates if the
 event has any; any other kind yields an empty vec, since it names no contact-list rows at all. This
-is what `follows` itself calls internally to turn one selected event into keys before folding them
-into the union.
+is the mapping `follows` gives `flat_map`.
 
 ```rust
 use fava_primitives::Event;

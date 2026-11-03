@@ -1,9 +1,10 @@
 //! Arguments convert to the parameter's Rust type (`docs/specs/e2e-apps.md`, A70). No other
 //! conversion exists; a failed one names the parameter and its type and is the REPL's error.
 
+use std::any::Any;
 use std::collections::BTreeSet;
 
-use fava::{Filter, Values};
+use fava::{Filter, LiveQuery};
 use fava_event_builder::{Content, EventBuilder};
 use fava_live::Live;
 use fava_nip19::{Nip19, decode};
@@ -247,9 +248,9 @@ pub(crate) fn filter(value: &Value) -> Converted<Filter> {
 
 fn filter_field(filter: &Filter, key: &str, value: &Value) -> Converted<()> {
     match key {
-        "ids" => filter.ids(values(value, event_id)?),
-        "authors" => filter.authors(values(value, public_key)?),
-        "kinds" => filter.kinds(values(value, kind)?),
+        "ids" => set_field!(filter.ids, value, event_id),
+        "authors" => set_field!(filter.authors, value, public_key),
+        "kinds" => set_field!(filter.kinds, value, kind),
         "since" => filter.since(timestamp(value)?),
         "until" => filter.until(timestamp(value)?),
         "limit" => filter
@@ -264,37 +265,78 @@ fn filter_field(filter: &Filter, key: &str, value: &Value) -> Converted<()> {
             };
             let letter = SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
             if letter == SingleLetterTag::LOWERCASE_E {
-                filter.events(values(value, event_id)?)
+                set_field!(filter.events, value, event_id)
             } else if letter == SingleLetterTag::LOWERCASE_P {
-                filter.pubkeys(values(value, public_key)?)
+                set_field!(filter.pubkeys, value, public_key)
             } else {
-                filter.custom_tags(letter, values(value, text)?)
+                values(value, text)?.apply(
+                    |live| filter.custom_tags(letter, live),
+                    |query| filter.custom_tags(letter, query),
+                )
             }
         }
     };
     Ok(())
 }
 
-/// What a `Filter` field takes (`impl Values<T>`): a value, a list of them, or a `Live` of them
-/// (a `Live<Option<T>>` such as `$fava.current_pubkey()`, or a `Live` set such as `follows(..)`).
-pub(crate) fn values<T>(
-    value: &Value,
-    item: impl Fn(&Value) -> Converted<T>,
-) -> Converted<Live<BTreeSet<T>>>
+/// What a `Filter` field takes (`impl Values<T>`), before the setter runs: a live set, or a query
+/// the subscription that reads the filter starts.
+pub(crate) enum Field<T> {
+    Live(Live<BTreeSet<T>>),
+    Query(LiveQuery<T>),
+}
+
+impl<T> Field<T> {
+    /// The setter's result, from the setter called with what the field holds.
+    pub(crate) fn apply<R>(
+        self,
+        live: impl FnOnce(Live<BTreeSet<T>>) -> R,
+        query: impl FnOnce(LiveQuery<T>) -> R,
+    ) -> R {
+        match self {
+            Self::Live(values) => live(values),
+            Self::Query(values) => query(values),
+        }
+    }
+}
+
+/// Runs the filter setter `$filter.$setter` with what `$value` is for the field: a value, a list
+/// of them, a `Live` of them or a query.
+macro_rules! set_field {
+    ($filter:ident . $setter:ident, $value:expr, $item:expr) => {
+        values($value, $item)?.apply(|live| $filter.$setter(live), |query| $filter.$setter(query))
+    };
+}
+pub(crate) use set_field;
+
+/// What a `Filter` field takes (`impl Values<T>`): a value, a list of them, a `Live` of them (a
+/// `Live<Option<T>>` such as `$fava.current_pubkey()`, or a `Live` set), or a `LiveQuery` such as
+/// `follows(..)`.
+pub(crate) fn values<T>(value: &Value, item: impl Fn(&Value) -> Converted<T>) -> Converted<Field<T>>
 where
     T: Ord + Clone + Send + Sync + 'static,
 {
-    if let Value::Native(Native::Live(view)) = value {
-        return view
+    match value {
+        Value::Native(Native::Live(view)) => view
             .live::<BTreeSet<T>>()
-            .or_else(|| view.live::<Option<T>>().map(Values::into_live))
-            .ok_or_else(|| "expected a Live of keys, kinds or ids of the field's type".to_owned());
+            .or_else(|| {
+                view.live::<Option<T>>()
+                    .map(|live| live.map(|key| key.iter().cloned().collect()))
+            })
+            .map(Field::Live)
+            .ok_or_else(|| "expected a Live of keys, kinds or ids of the field's type".to_owned()),
+        Value::Native(Native::LiveQuery(query)) => (query as &dyn Any)
+            .downcast_ref::<LiveQuery<T>>()
+            .cloned()
+            .map(Field::Query)
+            .ok_or_else(|| "expected a query of keys, kinds or ids of the field's type".to_owned()),
+        Value::List(_) => Ok(Field::Live(Live::fixed(
+            list(value, item)?.into_iter().collect(),
+        ))),
+        other => Ok(Field::Live(Live::fixed(
+            [item(other)?].into_iter().collect(),
+        ))),
     }
-    let items = match value {
-        Value::List(_) => list(value, item)?,
-        other => vec![item(other)?],
-    };
-    Ok(Live::fixed(items.into_iter().collect()))
 }
 
 /// The `Fava` a call is given.
@@ -465,10 +507,7 @@ mod tests {
         let key = PublicKey::from_byte_array([9; 32]);
         let snapshot = |value| {
             let filters = filter_list(&value).unwrap();
-            filters
-                .iter()
-                .map(fava_observations::snapshot)
-                .collect::<Vec<_>>()
+            filters.iter().map(fava::snapshot).collect::<Vec<_>>()
         };
         let converted = snapshot(value(json!({
             "authors": key.to_hex(), "kinds": 1, "since": 5, "limit": 3, "#t": "a", "#e": []

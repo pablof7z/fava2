@@ -121,11 +121,7 @@ impl Subscribing {
 
     /// The filters now.
     pub fn filters(&self) -> Vec<FilterSnapshot> {
-        self.builder
-            .filters()
-            .iter()
-            .map(fava_observations::snapshot)
-            .collect()
+        self.builder.filters().iter().map(fava::snapshot).collect()
     }
 
     /// `skip_cache` removes the staleness and makes the subscription not groupable.

@@ -273,7 +273,9 @@ mod tests {
                 "fava::PublishBuilder::",
                 "fava::QueryBuilder::",
                 "fava::Subscription::",
-                "fava::Filter::"
+                "fava::Filter::",
+                "fava::LiveQuery::",
+                "fava::ValueSubscription::"
             ]
         );
         assert_eq!(

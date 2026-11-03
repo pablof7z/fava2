@@ -86,16 +86,17 @@ $alice = $alice_signer.public_key()
 $fava.log_in($alice_signer)
 ```
 
-`follows` is the live set of keys the logged-in key's newest contact list names, and a `Filter`
-field can follow a live value, so the feed's authors are that set. Alice's first list follows Bob;
-`$fava.current_pubkey()` is live, so logging in as someone else changes whose list it reads:
+`follows` is a query: the keys the logged-in key's newest contact list names. A `Filter` field takes
+a query, and the subscription that reads the filter starts it with its own relay settings, so the
+feed's authors are that set. `.start()` reads the set itself (`.live`). Alice's first list follows
+Bob; `$fava.current_pubkey()` is live, so logging in as someone else changes whose list it reads:
 
 ```text
 $first_list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
 $first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
-$following = follows($fava, $fava.current_pubkey())
-wait!($following == [$bob])
-$notes = { kinds: 1, authors: $following }
+$following = follows($fava, $fava.current_pubkey()).start()
+wait!($following.live == [$bob])
+$notes = { kinds: 1, authors: follows($fava, $fava.current_pubkey()) }
 $feed = Feed::new([$fava.subscribe($notes).only_on_relays([$relay])])
 wait!($feed.events == [$bob_note])
 ```

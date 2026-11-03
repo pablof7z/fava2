@@ -1,65 +1,27 @@
 //! Live NIP-02 follow sets.
 #![doc = include_str!("../README.md")]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use fava::{Fava, Filter, Signer, Values};
+use fava::{Fava, Filter, LiveQuery, Signer, Values};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_live::{Live, Value};
 use fava_nip51::{Error, List};
-use fava_primitives::{Event, EventId, Kind, PublicKey, Tag};
+use fava_primitives::{Event, Kind, PublicKey, Tag};
 
-/// The keys named by the current kind-3 contact lists of `authors`.
+/// The keys named by the current kind-3 contact lists of `authors`: the contact lists'
+/// subscription [`flat_map`](fava::SubscribeBuilder::flat_map)ped by [`followed_keys`].
 ///
-/// The contact-list subscription takes no relay settings of its own: routing decides where it
-/// asks, so with the outbox router installed it reaches the authors' write relays. fava2 owns
-/// selection and replacement of those events; this function only ignores malformed and unrelated
-/// tag rows while mapping the selected records into one key set.
+/// Put it in a filter field and that filter's subscription runs it with its own session and
+/// relay settings; [`start`](LiveQuery::start) it to read the set. `follows` chains no relay
+/// settings, so routing decides where it asks: with the outbox router installed it reaches the
+/// authors' write relays.
 ///
 /// `authors` is anything a [`Filter`]'s `authors` takes: a key, an array, a `Vec` or a set of
 /// keys, or a `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`). An empty
 /// set matches nothing, so no request goes out for it.
-pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>> {
-    let filter = Filter::new().kinds(Kind::CONTACT_LIST).authors(authors);
-    let lists = Arc::new(Mutex::new(BTreeMap::<EventId, Vec<PublicKey>>::new()));
-    let revision = Value::new(0_u64);
-    let output_lists = Arc::clone(&lists);
-    let output = revision.live().map(move |_| {
-        output_lists
-            .lock()
-            .expect("follow lists poisoned")
-            .values()
-            .flatten()
-            .copied()
-            .collect()
-    });
-    let subscription = fava
-        .subscribe(&filter)
-        .on_change(move |change| {
-            let changed = {
-                let mut lists = lists.lock().expect("follow lists poisoned");
-                let mut changed = false;
-                for id in change.removed {
-                    changed |= lists.remove(&id).is_some();
-                }
-                for event in change.added_or_updated {
-                    if let std::collections::btree_map::Entry::Vacant(entry) = lists.entry(event.id)
-                    {
-                        entry.insert(followed_keys(&event));
-                        changed = true;
-                    }
-                }
-                changed
-            };
-            if changed {
-                revision
-                    .set(revision.snapshot().wrapping_add(1))
-                    .expect("follow output is open");
-            }
-        })
-        .start();
-    output.keep_alive(Arc::new(subscription))
+pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
+    fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(authors))
+        .flat_map(followed_keys)
 }
 
 /// The keys named by `event`'s readable kind-3 `p` rows, in the rows' order, keeping duplicates.
@@ -204,18 +166,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use fava_live::Value;
-    use fava_primitives::{FilterSnapshot, RelayUrl, Timestamp};
+    use fava_primitives::{RelayUrl, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-    use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-        TransportWriter,
-    };
-    use fava_router_app::AppRouter;
-    use fava_routing::Routers;
+    use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
     use fava_test_support::TestAccount;
-    use serde_json::Value as JsonValue;
-    use tokio::sync::{mpsc, oneshot};
 
     use super::*;
 
@@ -235,54 +189,25 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
-    struct TestTransport {
-        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
-    }
+    struct NoTransport;
 
-    impl Transport for TestTransport {
+    impl Transport for NoTransport {
         fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            let connects = self.connects.clone();
-            Box::pin(async move {
-                let (session, received) = oneshot::channel();
-                connects
-                    .send(session)
-                    .map_err(|_| TransportError::new("test transport stopped"))?;
-                received
-                    .await
-                    .map_err(|_| TransportError::new("test connection refused"))
-            })
+            Box::pin(async { Err(TransportError::new("no test connection")) })
         }
 
-        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
-            Box::pin(async { Ok(None) })
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Err(TransportError::new("no test document")) })
         }
     }
 
-    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
-
-    impl TransportWriter for TestWriter {
-        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(message);
-            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
-        }
-    }
-
-    async fn list(author: &TestAccount, created_at: u64, keys: &[PublicKey]) -> Event {
-        let event = EventBuilder::new()
-            .kind(Kind::CONTACT_LIST)
-            .add_tags(keys.iter().map(|key| {
-                Tag::parse(["p".to_owned(), key.to_hex()]).expect("a public key is a p tag")
-            }))
-            .created_at(Timestamp::from_secs(created_at))
-            .finalize(author.public_key())
-            .unwrap();
-        author.sign(event).await
-    }
-
+    /// `follows` reads kind 3 through `followed_keys`: only contact lists, only readable rows. The
+    /// query machinery (nesting, settings, replacement, teardown) is `fava`'s to test.
     #[tokio::test]
-    async fn follows_moves_viewers_and_requests_nothing_for_an_empty_set() {
-        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+    async fn follows_reads_the_keys_of_kind_3_lists_only() {
         let fava = Fava::new(
             MemoryStore::default(),
             Arc::new(fava_event_store::EventStore::new(
@@ -290,203 +215,43 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(TestTransport { connects }),
+            Arc::new(NoTransport),
         )
         .unwrap();
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        fava.routing()
-            .install(Routers::new().with(AppRouter::new([relay])));
-        let first_viewer = TestAccount::new("first-viewer");
-        let second_viewer = TestAccount::new("second-viewer");
-        let first_follow = TestAccount::new("first-follow").public_key();
-        let second_follow = TestAccount::new("second-follow").public_key();
-        let viewers = Value::new(BTreeSet::from([first_viewer.public_key()]));
-        let following = follows(&fava, viewers.live());
-        let mut changed = following.changes();
-
-        let connection = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (writes, mut outbound) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(2);
-        assert!(
-            connection
-                .send(TransportSession {
-                    writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                })
-                .is_ok()
-        );
-        let (first_subscription_id, filters) =
-            match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
-                ClientMessage::Req {
-                    subscription_id,
-                    filters,
-                } => (subscription_id, filters),
-                message => panic!("expected contact-list request, got {message:?}"),
-            };
-        assert_eq!(
-            filters,
-            vec![
-                FilterSnapshot::new()
-                    .kind(Kind::CONTACT_LIST)
-                    .author(first_viewer.public_key())
-            ]
-        );
-
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id: first_subscription_id.clone(),
-                event: list(&first_viewer, 1, &[first_follow]).await,
-            }))
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), changed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(*following.snapshot(), BTreeSet::from([first_follow]));
-
-        viewers
-            .set(BTreeSet::from([second_viewer.public_key()]))
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), changed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(following.snapshot().is_empty());
-
-        // Relay message lifecycle (CLOSE of the superseded REQ) is fava-relay's; only the filters
-        // `follows` hands over are asserted.
-        let second_subscription_id = loop {
-            if let ClientMessage::Req {
-                subscription_id,
-                filters,
-            } = tokio::time::timeout(Duration::from_secs(1), outbound.recv())
-                .await
-                .unwrap()
-                .unwrap()
-            {
-                assert_eq!(
-                    filters,
-                    vec![
-                        FilterSnapshot::new()
-                            .kind(Kind::CONTACT_LIST)
-                            .author(second_viewer.public_key())
-                    ]
-                );
-                break subscription_id;
-            }
-        };
-
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id: second_subscription_id.clone(),
-                event: list(&second_viewer, 2, &[second_follow]).await,
-            }))
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), changed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(*following.snapshot(), BTreeSet::from([second_follow]));
-
-        viewers.set(BTreeSet::new()).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), changed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(following.snapshot().is_empty());
-        // An empty author set requests zero filters: no REQ goes out for it.
-        tokio::task::yield_now().await;
-        while let Ok(message) = outbound.try_recv() {
-            assert!(
-                !matches!(message, ClientMessage::Req { .. }),
-                "an empty author set sent {message:?}"
-            );
-        }
-    }
-
-    /// Protocols A29: a newer kind 3 for the same author, made in another app and arriving from a
-    /// relay, replaces the older list and moves the follow set. The author is a plain key.
-    #[tokio::test]
-    async fn a_newer_list_from_a_relay_moves_the_follow_set() {
-        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
-        let fava = Fava::new(
-            MemoryStore::default(),
-            Arc::new(fava_event_store::EventStore::new(
-                fava_event_store_memory::MemoryStoreBackend::new(
-                    std::num::NonZeroUsize::new(1000).unwrap(),
-                ),
-            )),
-            Arc::new(TestTransport { connects }),
-        )
-        .unwrap();
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        fava.routing()
-            .install(Routers::new().with(AppRouter::new([relay])));
         let alice = TestAccount::new("alice");
-        let inside = TestAccount::new("inside").public_key();
-        let outside = TestAccount::new("outside").public_key();
-        let following = follows(&fava, alice.public_key());
-        let mut changed = following.changes();
-
-        let connection = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (writes, mut outbound) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(2);
-        assert!(
-            connection
-                .send(TransportSession {
-                    writer: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                })
-                .is_ok()
+        let (bob, carol) = (
+            TestAccount::new("bob").public_key(),
+            TestAccount::new("carol").public_key(),
         );
-        let subscription_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            ClientMessage::Req {
-                subscription_id, ..
-            } => subscription_id,
-            message => panic!("expected contact-list request, got {message:?}"),
+        let build = |kind: Kind, at: u64, tags: Vec<Tag>| {
+            EventBuilder::new()
+                .kind(kind)
+                .add_tags(tags)
+                .created_at(Timestamp::from_secs(at))
+                .finalize(alice.public_key())
+                .unwrap()
         };
+        let contacts = build(
+            Kind::CONTACT_LIST,
+            1,
+            vec![Tag::public_key(bob), Tag::parse(["p", "not-hex"]).unwrap()],
+        );
+        let mutes = build(Kind::from(10000), 1, vec![Tag::public_key(carol)]);
+        for event in [contacts, mutes] {
+            fava.publish(Arc::new(alice.sign(event).await))
+                .start()
+                .unwrap();
+        }
 
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id: subscription_id.clone(),
-                event: list(&alice, 1, &[inside]).await,
-            }))
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), changed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(*following.snapshot(), BTreeSet::from([inside]));
-
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id,
-                event: list(&alice, 2, &[inside, outside]).await,
-            }))
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), changed.changed())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(*following.snapshot(), BTreeSet::from([inside, outside]));
+        let following = follows(&fava, alice.public_key()).start();
+        let live = following.live();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while *live.snapshot() != BTreeSet::from([bob]) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the contact list's key joins the set");
     }
 
     mod editing {

@@ -10,7 +10,6 @@ description = "NIP-02 follow sets and follow lists for fava2"
 fava-event-builder.workspace = true
 fava.workspace = true
 fava-primitives.workspace = true
-fava-live.workspace = true
 fava-nip51.workspace = true
 
 [dev-dependencies]
@@ -18,8 +17,6 @@ fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
-fava-router-app.workspace = true
-fava-routing.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 fava-test-support.workspace = true
