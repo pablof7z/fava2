@@ -19,7 +19,7 @@ fn query_script_runs_against_the_ordinary_fixture() {
         "ordinary",
         "subscriptions",
         "query.txt",
-        &["--event-cache", &cache],
+        &["--event-cache", &cache, "--routers", "fallback"],
     );
 }
 

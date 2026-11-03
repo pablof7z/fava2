@@ -14,7 +14,8 @@ FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervise
 
 Without `<` a person types instead. The launcher (profile `ordinary`) starts local relays and
 gives their addresses to the REPL: `$env.FAVA_E2E_RELAY_URL` (relay A here) and
-`_FALLBACK_URL` (relay B). The same line replays `query.txt`. The tests run both with
+`_FALLBACK_URL` (relay B). The same line replays `query.txt`, which needs `--routers fallback`
+(its `query(..)` reads the follows through the fallback router). The tests run both with
 `--event-cache <file>`, a SQLite cache.
 
 ## Keep a subscription

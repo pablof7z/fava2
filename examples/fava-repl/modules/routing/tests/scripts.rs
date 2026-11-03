@@ -8,6 +8,6 @@ fn routing_script_runs_against_the_ordinary_fixture() {
         "ordinary",
         "routing",
         "routing.txt",
-        &["--event-cache", &cache],
+        &["--event-cache", &cache, "--routers", "app,outbox,fallback"],
     );
 }

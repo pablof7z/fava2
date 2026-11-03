@@ -2,14 +2,29 @@
 
 An app that reads without naming relays lets routers choose them: fava-router-outbox sends an
 author's read to the write relays of the author's NIP-65 list, found on an indexer, and
-fava-router-fallback covers authors meanwhile. `modules/routing` binds both routers and
-`AppRouter`, which every session installs, the last two empty, when it starts: `$fava.router("OutboxRouter")` and
-`$fava.router("FallbackRouter")` give their handles.
+fava-router-fallback covers authors meanwhile. `modules/routing` binds the three routers
+(`AppRouter`, `OutboxRouter`, `FallbackRouter`). A session installs the ones the command line
+names, and defines each as a variable: `$app_router`, `$outbox_router`, `$fallback_router`. No
+flag installs none.
+
+```text
+fava-repl --routers app,outbox                     # $app_router and $outbox_router, both empty
+fava-repl --app-router-relay wss://a --app-router-relay wss://b   # $app_router with two relays
+fava-repl --routers fallback --outbox-router-relay wss://i
+# $outbox_router holds the indexer wss://i and $fallback_router holds none;
+# $fallback_router.add("wss://f") gives it a relay later
+```
+
+`--routers` takes app, outbox and fallback, comma-separated. `--<router>-router-relay <url>`
+(repeatable) installs that router too and gives it the relay (for the outbox router, an indexer).
+The routers always run in the order app, outbox, fallback, whatever the order of the flags,
+because the fallback covers what the earlier ones leave.
 
 ```sh
 export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
 FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
-  tools/cargow run -p fava-repl < examples/fava-repl/modules/routing/scripts/routing.txt
+  tools/cargow run -p fava-repl -- --routers app,outbox,fallback \
+  < examples/fava-repl/modules/routing/scripts/routing.txt
 ```
 
 The launcher gives `$env.FAVA_E2E_RELAY_URL` (an ordinary relay), `_INDEXER_URL` (where relay
@@ -18,9 +33,9 @@ lists are looked up) and `_FALLBACK_URL` (the fallback router's relay).
 ## Give the routers relays
 
 ```text
-$fava.router("OutboxRouter").add($env.FAVA_E2E_INDEXER_URL)
-$fava.router("FallbackRouter").add($env.FAVA_E2E_FALLBACK_URL)
-$fava.router("OutboxRouter").relays()
+$outbox_router.add($env.FAVA_E2E_INDEXER_URL)
+$fallback_router.add($env.FAVA_E2E_FALLBACK_URL)
+$outbox_router.relays()
 # ["<indexer>"]
 ```
 
@@ -49,38 +64,38 @@ Until fava-router-outbox has an indexer, an author it knows no list for stays un
 routed publication never finishes routing; `publication_progress` gives it one.
 
 `fava_router_app::AppRouter::new([...])` builds an `AppRouter` value. A `Fava` installs its routers
-once, so the session cannot install another; the REPL installs one at startup over its `--relay
-<url>` list (none by default), ahead of the outbox and the fallback, and puts that router's relays
-in every read and publication.
+once, so the session cannot install another; the REPL installs the routers named on its command
+line at startup, in the order app, outbox, fallback, and the app router puts its relays in every
+read and publication.
 
 ## Change the relays at run time
 
-`$fava.router("AppRouter")`, `$fava.router("OutboxRouter")` and `$fava.router("FallbackRouter")` give the
-installed routers (Rust: `fava.router::<AppRouter>()`; the language has no bare type name, so the
-type is text, and any other name is the line's error). Each has the same four methods, and the
-changes reach reads already open when they add a relay; a removal affects only later reads, because
-a route only grows:
+`$app_router`, `$outbox_router` and `$fallback_router` are the installed routers, defined at startup
+(only the installed ones). `$fava.router("AppRouter")`, `$fava.router("OutboxRouter")` and
+`$fava.router("FallbackRouter")` give the same handles, as `fava.router::<AppRouter>()` does in
+Rust (the language has no bare type name, so the type is text; a router that is not installed, or
+any other name, is the line's error). Each has the same four methods, and the changes reach reads
+already open when they add a relay; a removal affects only later reads, because a route only grows:
 
 ```text
-$app = $fava.router("AppRouter")
-$app.add("wss://a.example")
-$app.set(["wss://b.example", "wss://c.example"])
-$app.remove("wss://b.example")
-$app.relays()
+$app_router.add("wss://a.example")
+$app_router.set(["wss://b.example", "wss://c.example"])
+$app_router.remove("wss://b.example")
+$app_router.relays()
 # ["wss://c.example"]
-$fava.router("OutboxRouter").set_author_max_write_relays(2)
+$outbox_router.set_author_max_write_relays(2)
 ```
 
 ## The Rust behind it
 
 The session installs the routers once, when its `Fava` is built, and keeps no handle;
-`$fava.router(..)` asks `Fava::router::<R>()` for the installed one:
+`$fava.router(..)` asks `Fava::router::<R>()` for the installed one; for `--routers app,outbox,fallback`:
 
 ```rust
 fava.routing().install(
     Routers::new()
-        .with(AppRouter::new(relays))          // the --relay list, empty by default
-        .with(OutboxRouter::new(&fava))
-        .with(FallbackRouter::new()),
+        .with(AppRouter::new(app_relays))      // --app-router-relay, empty by default
+        .with(OutboxRouter::new(&fava))        // then .add(relay) per --outbox-router-relay
+        .with(FallbackRouter::new()),          // then .add(relay) per --fallback-router-relay
 );
 ```

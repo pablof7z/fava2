@@ -42,7 +42,16 @@ pub(super) fn subscriptions() -> Module {
                 let live_author = call.public_key(2)?;
                 let viewer = call.public_key(3)?;
                 // `follows` names no relay: routing sends its kind-3 read, so the relay joins the
-                // session's fallback router.
+                // session's fallback router, which `--routers fallback` installs.
+                if call
+                    .state::<crate::app::RouterOptions>()?
+                    .fallback
+                    .is_none()
+                {
+                    return Err(Failure::repl(
+                        "query() routes its follows read through the fallback router: start with `--routers fallback`",
+                    ));
+                }
                 call.fava().router::<FallbackRouter>().add(relay.clone());
                 let query = open_query(call.fava(), relay, direct, live_author, viewer);
                 Ok(Value::Native(Native::App(Arc::new(query))))

@@ -2462,6 +2462,19 @@ fava-scope).
 
   meaning no re-export from `fava` for now; each router is imported from its own crate (routing
   A32).
+- REPL router flags (2026-11-03, via the coordinating session; exact session and UTC message time
+  unavailable). The user said:
+
+  > let's make the repl have $<router>_router predefined for the routers installed. fava-repl
+  > --routers app,outbox would install and define $app_router and $outbox_router or fava-repl
+  > --app-router-relay relay1 --app-router-relay relay2 would install and define $app_router and
+  > configure it with relay1,relay2 -- same command with --routers outbox would do exactly the
+  > same but also install and define $outbox_router -- for example: fava-repl --routers fallback
+  > --outbox-router-relay relay1 would install and define $outbox_router and configure it with
+  > relay1 and install and define $fallback_router with [] later I could do
+  > $fallback_router.add('relay2')
+
+  (routing A33).
 
 ## fava-scope
 

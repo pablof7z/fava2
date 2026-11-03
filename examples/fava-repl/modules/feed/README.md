@@ -68,7 +68,7 @@ reaching the end of its history (row `ended`, no cursor).
 
 A signed-in user's "Following" feed: kind 1 notes from the people the user follows, which follows
 changes as the user follows and unfollows. `scripts/following.txt` runs these lines against the
-ordinary fixture's relay; for your own relays, start with `fava-repl --relay wss://r.example` so
+ordinary fixture's relay; for your own relays, start with `fava-repl --app-router-relay wss://r.example` so
 the contact list and the notes are asked there. Bob and Carol each have a note on `$relay`, and
 Alice signs in with her nsec:
 

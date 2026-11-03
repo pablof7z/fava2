@@ -19,6 +19,7 @@ use crate::console::{Console, Script, serve_input};
 use crate::engine::{Bindings, Engine};
 use crate::module::{Module, Registry, Session, State};
 use crate::run::{drive_with, execute, memory_cache};
+use crate::value::Value;
 use crate::{screen, syntax};
 
 /// What a session mounts and how its `Fava` is completed.
@@ -28,17 +29,32 @@ pub trait App: 'static {
     fn modules() -> Vec<Module>;
 
     /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
-    /// module functions read through `Call::state`. `relays` is the relay list the command line
-    /// configured (`--relay`), for the app to route through. The default keeps the `Fava`
-    /// unchanged and the state empty. A module function reaches the `Fava` and the event cache
+    /// module functions read through `Call::state`. `routers` is what the command line asked to
+    /// install (`--routers`, `--<router>-router-relay`). The default keeps the `Fava` unchanged
+    /// and the state empty. A module function reaches the `Fava` and the event cache
     /// through `Call::fava` and `Call::event_cache`, so neither needs keeping.
     fn configure(
         fava: Fava,
-        _relays: Vec<RelayUrl>,
+        _routers: &RouterOptions,
         _state: &mut State,
     ) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
     }
+
+    /// The variables bound when the session starts, besides `$fava`, for the `Fava` `configure`
+    /// returned. The default binds none.
+    fn predefined(_fava: &Fava, _routers: &RouterOptions) -> Vec<(&'static str, Value)> {
+        Vec::new()
+    }
+}
+
+/// The routers the command line installs, each with the relays it was given. A router the command
+/// line does not name is not installed.
+#[derive(Clone, Debug, Default)]
+pub struct RouterOptions {
+    pub app: Option<Vec<RelayUrl>>,
+    pub outbox: Option<Vec<RelayUrl>>,
+    pub fallback: Option<Vec<RelayUrl>>,
 }
 
 /// Assembles the session's `Fava` through its normal construction path. Call it within Tokio:
@@ -46,7 +62,7 @@ pub trait App: 'static {
 pub(crate) fn engine<A: App>(
     bindings: Bindings,
     event_cache: Arc<dyn EventCache>,
-    relays: Vec<RelayUrl>,
+    routers: &RouterOptions,
 ) -> Result<Engine, Box<dyn Error>> {
     let fava = Fava::new(
         MemoryPublicationStore::new(),
@@ -54,7 +70,10 @@ pub(crate) fn engine<A: App>(
         Arc::new(WebSocketTransport::new()),
     )?;
     let mut state = State::default();
-    let fava = A::configure(fava, relays, &mut state)?;
+    let fava = A::configure(fava, routers, &mut state)?;
+    for (name, value) in A::predefined(&fava, routers) {
+        bindings.bind(name, value);
+    }
     Ok(Engine::new(
         Arc::new(Session {
             fava,
@@ -66,29 +85,58 @@ pub(crate) fn engine<A: App>(
     ))
 }
 
-const USAGE: &str = "usage: fava-repl [--event-cache <path>] [--relay <url>]...
+const USAGE: &str = "usage: fava-repl [--event-cache <path>] [--routers <list>]
+                 [--app-router-relay <url>]... [--outbox-router-relay <url>]...
+                 [--fallback-router-relay <url>]...
 
 Reads fava calls from a terminal, or runs standard input as a script.
 
-  --event-cache <path>  keep the event cache in this SQLite file (default: in memory)
-  --relay <url>         an app relay: every read and publication also goes there (repeatable)";
+  --event-cache <path>             keep the event cache in this SQLite file (default: in memory)
+  --routers <list>                 install these routers, comma-separated from app, outbox and
+                                   fallback; each is defined as $app_router, $outbox_router or
+                                   $fallback_router (default: none)
+  --app-router-relay <url>         install the app router with this relay, which every read and
+                                   publication also goes to (repeatable)
+  --outbox-router-relay <url>      install the outbox router with this indexer (repeatable)
+  --fallback-router-relay <url>    install the fallback router with this relay (repeatable)
 
-/// What the command line configures: the event cache, and the app's relay list.
+Routers run in the order app, outbox, fallback, whatever the order of the flags.";
+
+/// What the command line configures: the event cache, and the routers to install.
 fn options(
     mut args: impl Iterator<Item = String>,
-) -> Result<(Arc<dyn EventCache>, Vec<RelayUrl>), String> {
+) -> Result<(Arc<dyn EventCache>, RouterOptions), String> {
     let mut path: Option<PathBuf> = None;
-    let mut relays = Vec::new();
+    let mut routers = RouterOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--event-cache" if path.is_none() => {
                 path = Some(args.next().ok_or("--event-cache needs a path")?.into());
             }
-            "--relay" => {
-                let url = args.next().ok_or("--relay needs a url")?;
-                relays.push(
-                    RelayUrl::parse(&url).map_err(|error| format!("--relay {url}: {error}"))?,
-                );
+            "--routers" => {
+                let list = args.next().ok_or("--routers needs a list")?;
+                for name in list.split(',') {
+                    match name {
+                        "app" => routers.app.get_or_insert_with(Vec::new),
+                        "outbox" => routers.outbox.get_or_insert_with(Vec::new),
+                        "fallback" => routers.fallback.get_or_insert_with(Vec::new),
+                        other => {
+                            return Err(format!(
+                                "--routers {list}: `{other}` is not app, outbox or fallback"
+                            ));
+                        }
+                    };
+                }
+            }
+            "--app-router-relay" | "--outbox-router-relay" | "--fallback-router-relay" => {
+                let url = args.next().ok_or(format!("{arg} needs a url"))?;
+                let url = RelayUrl::parse(&url).map_err(|error| format!("{arg} {url}: {error}"))?;
+                let relays = match arg.as_str() {
+                    "--app-router-relay" => &mut routers.app,
+                    "--outbox-router-relay" => &mut routers.outbox,
+                    _ => &mut routers.fallback,
+                };
+                relays.get_or_insert_with(Vec::new).push(url);
             }
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unexpected argument `{arg}`")),
@@ -100,7 +148,7 @@ fn options(
             .map(|backend| Arc::new(EventStore::new(backend)) as Arc<dyn EventCache>)
             .map_err(|error| format!("{}: {error}", path.display()))?,
     };
-    Ok((cache, relays))
+    Ok((cache, routers))
 }
 
 /// Runs the REPL on standard input and returns the exit status.
@@ -108,7 +156,7 @@ fn options(
 /// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
 /// the run stops at the first failure.
 pub fn run<A: App>() -> ExitCode {
-    let (event_cache, relays) = match options(std::env::args().skip(1)) {
+    let (event_cache, routers) = match options(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(message) if message.is_empty() => {
             println!("{USAGE}");
@@ -133,7 +181,7 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so it is built on the runtime.
-        let mut passed = match engine::<A>(bindings, event_cache, relays) {
+        let mut passed = match engine::<A>(bindings, event_cache, &routers) {
             Ok(engine) => drive_with(engine, console).await,
             Err(error) => {
                 console.finish().await;
@@ -250,6 +298,26 @@ pub(crate) mod tests {
         answers: &[&str],
         passwords: &[&str],
     ) -> Outcome {
+        play_routed::<A>(
+            &RouterOptions::default(),
+            bindings,
+            interactive,
+            lines,
+            answers,
+            passwords,
+        )
+        .await
+    }
+
+    /// Plays a session of app `A` that the command line asked to install `routers`.
+    pub(crate) async fn play_routed<A: App>(
+        routers: &RouterOptions,
+        bindings: Bindings,
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+    ) -> Outcome {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let (console, asks) = Console::new(interactive);
         let input = Lines {
@@ -260,7 +328,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let engine = engine::<A>(bindings, memory_cache(), Vec::new()).unwrap();
+        let engine = engine::<A>(bindings, memory_cache(), routers).unwrap();
         let passed = drive_with(engine, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
@@ -899,7 +967,7 @@ pub(crate) mod tests {
 
         fn configure(
             fava: Fava,
-            _relays: Vec<RelayUrl>,
+            _routers: &RouterOptions,
             state: &mut State,
         ) -> Result<Fava, Box<dyn Error>> {
             state.set(Greeting("hello"));
@@ -1169,10 +1237,16 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_installed_routers_are_handles_the_session_changes_at_runtime() {
+        let all = RouterOptions {
+            app: Some(Vec::new()),
+            outbox: Some(Vec::new()),
+            fallback: Some(Vec::new()),
+        };
         let repl = |lines: &'static [&'static str]| {
-            play_in::<crate::bindings::Repl>(Bindings::default(), false, lines, &[], &[])
+            play_routed::<crate::bindings::Repl>(&all, Bindings::default(), false, lines, &[], &[])
         };
         let outcome = repl(&[
+            "assert_eq!($app_router.relays(), [])",
             "$app = $fava.router(\"AppRouter\")",
             "assert_eq!($app.relays(), [])",
             "$app.add(\"wss://a.example\")",
@@ -1203,6 +1277,75 @@ pub(crate) mod tests {
             "{}",
             outcome.err
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_routers_the_command_line_named_are_installed_and_defined() {
+        let only_outbox = RouterOptions {
+            outbox: Some(vec!["wss://i.example".parse().unwrap()]),
+            fallback: Some(Vec::new()),
+            ..RouterOptions::default()
+        };
+        let outcome = play_routed::<crate::bindings::Repl>(
+            &only_outbox,
+            Bindings::default(),
+            false,
+            &[
+                "assert_eq!($outbox_router.relays(), [\"wss://i.example\"])",
+                "assert_eq!($fallback_router.relays(), [])",
+                "$fallback_router.add(\"wss://f.example\")",
+                "assert_eq!($fava.router(\"FallbackRouter\").relays(), [\"wss://f.example\"])",
+                "$app_router",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("`$app_router` is not bound"), "{}", outcome.err);
+        let outcome = play_routed::<crate::bindings::Repl>(
+            &only_outbox,
+            Bindings::default(),
+            false,
+            &["$fava.router(\"AppRouter\")"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("`AppRouter` is not an installed router"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    fn arguments(flags: &[&str]) -> Result<RouterOptions, String> {
+        options(flags.iter().map(|flag| (*flag).to_owned())).map(|(_, routers)| routers)
+    }
+
+    #[test]
+    fn router_flags_install_the_routers_they_name_with_the_relays_they_give() {
+        let none = arguments(&[]).unwrap();
+        assert!(none.app.is_none() && none.outbox.is_none() && none.fallback.is_none());
+        let listed = arguments(&["--routers", "fallback,app"]).unwrap();
+        assert_eq!(listed.app, Some(Vec::new()));
+        assert_eq!(listed.fallback, Some(Vec::new()));
+        assert_eq!(listed.outbox, None);
+        let relayed = arguments(&[
+            "--fallback-router-relay",
+            "wss://f.example",
+            "--app-router-relay",
+            "wss://1.example",
+            "--app-router-relay",
+            "wss://2.example",
+        ])
+        .unwrap();
+        assert_eq!(relayed.app.unwrap().len(), 2);
+        assert_eq!(relayed.fallback.unwrap().len(), 1);
+        assert_eq!(relayed.outbox, None);
+        assert!(arguments(&["--routers", "app,nope"]).is_err());
+        assert!(arguments(&["--relay", "wss://r.example"]).is_err());
     }
 
     #[tokio::test]

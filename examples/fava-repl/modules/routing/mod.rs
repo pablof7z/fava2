@@ -1,6 +1,7 @@
 //! `fava_router_app`: `AppRouter`, `fava_router_outbox`: `OutboxRouter`, and `fava_router_fallback`: `FallbackRouter`,
-//! and the routers every session installs (`docs/specs/routing.md`, A29). `Fava::router` gives
-//! all three (A11); `$fava.router("..")` is the REPL's door to them.
+//! and the routers a session installs when the command line names them (`docs/specs/routing.md`,
+//! A29, A33). `$app_router`, `$outbox_router` and `$fallback_router` are the installed ones;
+//! `$fava.router("..")` is `Fava::router` (A11).
 
 use std::collections::BTreeSet;
 
@@ -13,34 +14,75 @@ use fava_router_outbox::OutboxRouter;
 use fava_routing::Routers;
 
 use super::{native, params, this};
+use crate::app::RouterOptions;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{LiveView, Value};
 
-/// Routes through `AppRouter` over the session's configured relay list (none by default), then
-/// fava-router-outbox and fava-router-fallback, both with no relay; `$fava.router("OutboxRouter").add(..)`
-/// and `$fava.router("FallbackRouter").add(..)` give them relays. A session installs its routers once,
-/// here.
-pub(super) fn install(fava: Fava, relays: Vec<RelayUrl>) -> Fava {
-    fava.routing().install(
-        Routers::new()
-            .with(AppRouter::new(relays))
-            .with(OutboxRouter::new(&fava))
-            .with(FallbackRouter::new()),
-    );
+/// Installs the routers the command line named, always in the order app, outbox, fallback
+/// (fallback covers what the earlier ones leave, so it runs last), each with the relays it was
+/// given. A session installs its routers once, here; no router named installs none.
+pub(super) fn install(fava: Fava, options: &RouterOptions) -> Fava {
+    let mut routers = Routers::new();
+    if let Some(relays) = &options.app {
+        routers = routers.with(AppRouter::new(relays.iter().cloned()));
+    }
+    if let Some(relays) = &options.outbox {
+        let outbox = OutboxRouter::new(&fava);
+        for relay in relays {
+            outbox.add(relay.clone());
+        }
+        routers = routers.with(outbox);
+    }
+    if let Some(relays) = &options.fallback {
+        let fallback = FallbackRouter::new();
+        for relay in relays {
+            fallback.add(relay.clone());
+        }
+        routers = routers.with(fallback);
+    }
+    fava.routing().install(routers);
     fava
 }
 
-/// `Fava::router::<R>()` for the router types the session installs, `R` named as text:
-/// `$fava.router("AppRouter")`. A name that is not one of them is the line's error; the session
-/// installs all three, so a bound name never panics.
-pub(super) fn router(fava: &Fava, name: &str) -> Result<Value, Failure> {
+/// The handles of the installed routers as the session's first variables: `$app_router`,
+/// `$outbox_router` and `$fallback_router`, each only when installed.
+pub(super) fn predefined(fava: &Fava, options: &RouterOptions) -> Vec<(&'static str, Value)> {
+    let mut variables = Vec::new();
+    if options.app.is_some() {
+        variables.push(("app_router", native!(AppRouter, fava.router::<AppRouter>())));
+    }
+    if options.outbox.is_some() {
+        variables.push((
+            "outbox_router",
+            native!(OutboxRouter, fava.router::<OutboxRouter>()),
+        ));
+    }
+    if options.fallback.is_some() {
+        variables.push((
+            "fallback_router",
+            native!(FallbackRouter, fava.router::<FallbackRouter>()),
+        ));
+    }
+    variables
+}
+
+/// `Fava::router::<R>()` for the router types the session installed, `R` named as text:
+/// `$fava.router("AppRouter")`. A name that is not an installed router is the line's error,
+/// since `Fava::router` panics for one.
+pub(super) fn router(fava: &Fava, options: &RouterOptions, name: &str) -> Result<Value, Failure> {
     match name {
-        "AppRouter" => Ok(native!(AppRouter, fava.router::<AppRouter>())),
-        "OutboxRouter" => Ok(native!(OutboxRouter, fava.router::<OutboxRouter>())),
-        "FallbackRouter" => Ok(native!(FallbackRouter, fava.router::<FallbackRouter>())),
+        "AppRouter" if options.app.is_some() => {
+            Ok(native!(AppRouter, fava.router::<AppRouter>()))
+        }
+        "OutboxRouter" if options.outbox.is_some() => {
+            Ok(native!(OutboxRouter, fava.router::<OutboxRouter>()))
+        }
+        "FallbackRouter" if options.fallback.is_some() => {
+            Ok(native!(FallbackRouter, fava.router::<FallbackRouter>()))
+        }
         other => Err(Failure::repl(format!(
-            "`{other}` is not an installed router: AppRouter, OutboxRouter or FallbackRouter"
+            "`{other}` is not an installed router (installed with `--routers`): AppRouter, OutboxRouter or FallbackRouter"
         ))),
     }
 }
