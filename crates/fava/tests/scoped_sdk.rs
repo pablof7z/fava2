@@ -273,12 +273,7 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
 
     let accepted = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let publication = fava
-                .publication(id)
-                .unwrap()
-                .snapshot()
-                .record
-                .clone();
+            let publication = fava.publication(id).unwrap().snapshot().record.clone();
             if matches!(
                 publication.answers.get(&relay),
                 Some(RelayAnswer::Accepted { .. })
@@ -329,12 +324,7 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
         }),
     )
     .unwrap();
-    let reopened_publication = reopened
-        .publication(id)
-        .unwrap()
-        .snapshot()
-        .record
-        .clone();
+    let reopened_publication = reopened.publication(id).unwrap().snapshot().record.clone();
     assert_eq!(reopened_publication, accepted);
     let reopened_records = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
@@ -1012,7 +1002,7 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let author = TestAccount::new("author");
-    let sign =|builder: EventBuilder| {
+    let sign = |builder: EventBuilder| {
         let author = &author;
         async move {
             author
@@ -1166,9 +1156,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     assert_eq!(reading.events.snapshot().len(), 1);
 
     let later = sign("later").await;
-    fava.publish(Arc::new(later.clone()))
-        .start()
-        .unwrap();
+    fava.publish(Arc::new(later.clone())).start().unwrap();
     wait_for(|| {
         skipping
             .1

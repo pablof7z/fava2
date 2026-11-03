@@ -795,15 +795,9 @@ mod tests {
         let fava = quiet_fava();
         let alice = TestAccount::new("alice").public_key();
 
-        assert_eq!(
-            fava.sign(note_draft(alice)).await,
-            Err(SignError::NoSigner)
-        );
+        assert_eq!(fava.sign(note_draft(alice)).await, Err(SignError::NoSigner));
         fava.log_in(alice);
-        assert_eq!(
-            fava.sign(note_draft(alice)).await,
-            Err(SignError::NoSigner)
-        );
+        assert_eq!(fava.sign(note_draft(alice)).await, Err(SignError::NoSigner));
     }
 
     fn key(scope: &Scope) -> Option<PublicKey> {

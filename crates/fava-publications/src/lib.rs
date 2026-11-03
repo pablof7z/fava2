@@ -504,11 +504,7 @@ impl FavaPublications {
     /// missing or is not its author, or [`PublishError::Store`] if the first `save` itself fails.
     /// Either way, nothing is retained and no id is returned. See [`FavaPublications::open`] for a
     /// full example exercising this method.
-    pub fn publish(
-        &self,
-        event: Arc<Event>,
-        scope: Scope,
-    ) -> Result<PublicationId, PublishError> {
+    pub fn publish(&self, event: Arc<Event>, scope: Scope) -> Result<PublicationId, PublishError> {
         if !scope.has_delivery_path() {
             return Err(PublishError::NoDeliveryPath);
         }

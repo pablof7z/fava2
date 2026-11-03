@@ -285,10 +285,7 @@ mod tests {
             read_only.session().map(Session::public_key),
             Some(alice.public_key())
         );
-        assert_eq!(
-            read_only,
-            Scope::default().with_session(alice.public_key())
-        );
+        assert_eq!(read_only, Scope::default().with_session(alice.public_key()));
         let signing = Scope::default().with_session(alice.signer());
         assert_ne!(read_only, signing);
         assert!(signing.signer().is_some());
@@ -309,7 +306,11 @@ mod tests {
                 .has_delivery_path()
         );
         assert!(!off().has_delivery_path());
-        assert!(!off().with_exclusive_relays([relay("a")]).has_delivery_path());
+        assert!(
+            !off()
+                .with_exclusive_relays([relay("a")])
+                .has_delivery_path()
+        );
     }
 
     #[test]

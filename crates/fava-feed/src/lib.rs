@@ -734,7 +734,7 @@ impl OpenSource {
             .lock()
             .expect("feed state poisoned")
             .open(key);
-        let slot: Arc<OnceLock<Arc<Subscription>>> = Arc::default();
+        let slot = PageSlot::default();
         let done = Arc::new(Done::default());
         // The head's request to this relay changed while this page was built: it belongs to
         // filters the source no longer has. Registered before the page starts, so its answer
@@ -958,13 +958,16 @@ struct Lane {
     relay: RelayUrl,
 }
 
+/// Where a page's subscription lands once it has started.
+type PageSlot = Arc<OnceLock<Arc<Subscription>>>;
+
 struct Page {
     key: Key,
     lane: Lane,
     /// The filters of the head's request to the relay that the page was built from.
     base: Arc<[FilterSnapshot]>,
     /// Set once the page's subscription has started.
-    subscription: Arc<OnceLock<Arc<Subscription>>>,
+    subscription: PageSlot,
     /// The page's relay demand is closed: its relay answered.
     done: Arc<Done>,
 }
@@ -1149,7 +1152,7 @@ impl Pages {
         &self,
         head: Key,
         requests: &Live<Arc<[RelayRequest]>>,
-    ) -> Vec<(Arc<OnceLock<Arc<Subscription>>>, Arc<Done>)> {
+    ) -> Vec<(PageSlot, Arc<Done>)> {
         let set = self.0.lock().expect("feed pages poisoned");
         let current = requests.snapshot();
         set.pages
