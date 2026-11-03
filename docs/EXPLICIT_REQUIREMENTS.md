@@ -1267,6 +1267,26 @@ a replacement should be one change, and the backfill too, the user answered:
 2026-10-28, Claude Code session; exact UTC time and session identifier unavailable. This changes
 the per-item delivery of 2026-10-22 for replacement and for backfill.
 
+### Unknown filter keys: deferred, needed later
+
+Asked whether an app can use a filter key fava does not know, the user asked:
+
+> do we need to explicitly name all filter names explciitly in the repl? like what would happen if I do `$filter = { some_bullshit: "hello" } ?
+>
+> same question for the actual rust code; can an app use a filter like "{ some_made_up_filter: "...." }" ?
+
+Told that unknown keys are rejected because the cache could not match them, he asked:
+
+> why wouldn't it be able to compare filter1 = { something: [1] } with filter2 = { something: [2] } ?
+
+Told that comparing opaque keys is easy and the obstacle is local matching (a subscription matches
+every event from fava-events against its filter, and cannot evaluate an unknown key), he said:
+
+> re: unknown keys in filters: ok, that's fine; jot down as something to revisit in the future because we will need it
+
+2026-11-03, Claude Code session `e36bbda3-6238-472d-bd71-66d4fcfde555`. Unknown keys stay rejected
+for now; the capability is wanted later ([Wanted capabilities](notes/wanted-capabilities.md#reactive-queries)).
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required

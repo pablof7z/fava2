@@ -1188,6 +1188,26 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 event selection, and fava-subscriptions owns relay demand. The query/routing explorer demonstrates live
 author and follow inputs. The removed group-dependent feed is not proof of the desired full chain.
 
+### Unknown filter keys (revisit)
+
+> re: unknown keys in filters: ok, that's fine; jot down as something to revisit in the future because we will need it
+
+2026-11-03, Claude Code session `e36bbda3-6238-472d-bd71-66d4fcfde555` (the questions are in the
+[ledger](../EXPLICIT_REQUIREMENTS.md#unknown-filter-keys-deferred-needed-later)).
+
+**Wants:** an app can send a filter key fava does not know (`{ some_made_up_filter: [..] }`), such
+as a relay-side NIP extension.
+
+**Today:** rejected. `FilterSnapshot` has fixed fields (`crates/fava-primitives/src/filter.rs`),
+and the REPL errors with "`x` is not a NIP-01 filter key".
+
+**What it needs:** comparing filters is easy (keep unknown keys as opaque values; equal only if
+equal, so such a filter shares a REQ only with an identical one). The hard part is matching: a
+subscription matches every event from fava-events against its filter and cannot evaluate an unknown
+key. The likely shape is that a filter with unknown keys reads nothing from the cache and admits
+only events that arrived on its own REQ, which needs per-REQ provenance that fava-observations and
+fava-subscriptions do not track today. Design it against the first concrete extension that needs it.
+
 ## Platform bindings
 
 > f-01.. wasm is not for v1 -- so reprioritize anything on backlog about wasm to be on backlog-v2.md -- let's start cutting down the crap we have on backlog.md
