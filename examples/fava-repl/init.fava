@@ -23,3 +23,6 @@ $fava.routing().install($routers)
 # ncryptsec (it asks for its password).
 # $me = LocalSigner::try_from("nsec1...")
 # $fava.log_in($me)
+
+# The relay pool chip on the status bar: connected, connecting, retrying and idle relay counts.
+$pool = $fava.relays().relays()

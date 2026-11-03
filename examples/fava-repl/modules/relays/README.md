@@ -18,11 +18,11 @@ Nothing has used a relay at the start, and reading the pool creates and connects
 
 ```text
 assert_eq!($fava.relays().relays(), [])
-$id = $fava.publish($note).with_session($writer_signer).only_on_relays([$relay]).start()        # the relay: idle, no REQ
+$id = $fava.publish($note).with_session($writer_signer).only_on_relays([$relay]).start()        # the relay: disconnected, no REQ
 $first = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays([$relay]).start()
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
-assert_eq!($one.0.connected, true)
+assert_eq!($one.0.connection, "Connected")
 assert_eq!($one.0.subscriptions.0.progress.eose, true)
 ```
 
@@ -44,7 +44,7 @@ fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/qu
 
 ## Watch it
 
-At a terminal each bound value is a chip on the status bar (the pool as `1/2 ●`, a relay as
+At a terminal each bound value is a chip on the status bar (the pool as `● 1 ✕ 1`, a relay as
 `● relay.damus.io ⇄1`), `/show` or Enter expands it to a live card, and `o` on a pool row opens
 that relay into `$relay_HOST` with its own chip and card ([`fava-repl`'s README](../../README.md)
 shows both). The relay card opens on its Overview tab (connection and REQs); `Tab` on its chip

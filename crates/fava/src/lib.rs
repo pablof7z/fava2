@@ -15,8 +15,8 @@ use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
-pub use fava_relay::ReqState;
 use fava_relay::Transport;
+pub use fava_relay::{Connection, ReqState};
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::{FavaRouting, Router};
 use fava_scope::Scope;

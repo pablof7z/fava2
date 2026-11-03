@@ -24,7 +24,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   open for exactly that long, whether or not anything still wants the relay by then.
 - **Demand** is retaining a `Req` (from `request`) or an unreleased `SendHandle` (from `send`), until it
   resolves, is dropped, or is released. Holding, cloning or merely observing a `Relay` —
-  `connected()`, `nip11()` — creates no demand by itself, and neither does holding a `SendReply`.
+  `connection()`, `nip11()` — creates no demand by itself, and neither does holding a `SendReply`.
   The connection opens once anything creates demand and closes once nothing holds any.
 - Pending sends are keyed by event id: two `send()` calls for the same `Event` share one tracked
   entry and one wire write, but each caller's own `SendHandle` keeps an independent `SendProgress`.
@@ -39,8 +39,8 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   progress }`, republished whenever one opens, moves, closes or changes progress. `holders` counts
   the `Req`s sharing the REQ; the same `ReqProgress` reaches each of them. A REQ leaves the list
   once its `CLOSE` is written, or when a disconnect finds no holder left. Reading it is passive,
-  like `connected()`.
-- `relay.connected()` is fully passive: reading it never has a side effect. `relay.nip11()` is not:
+  like `connection()`.
+- `relay.connection()` is fully passive: reading it never has a side effect. `relay.nip11()` is not:
   its first call always starts one HTTP fetch — a real side effect — even though it never opens a
   WebSocket, and it arms every later connection (opened for some other reason) to fetch again. A
   fetch that fails after a document was already read keeps the last document.
@@ -106,7 +106,10 @@ written on the current connection; one that never made it onto the wire — for 
 is not currently connected — is simply forgotten, since there is nothing on the wire to close. A
 `Req` yields no events itself — see [Accepted events](#accepted-events).
 
-`relay.connected()` is a `Live<bool>`: true from the moment an actual transport session is acquired
+`relay.connection()` is a `Live<Connection>`, `Connection` being `Disconnected` (no session, no attempt:
+initially, and whenever the relay waits with no demand), `Connecting` (an attempt is in flight),
+`Connected` or `Retrying` (the last attempt failed and the relay waits to try again).
+`Connected` runs from the moment an actual transport session is acquired
 until the relay stops using it — on a failed initial write, no remaining work, or the session's
 `incoming` ending or erroring. It reflects whether the relay currently has a usable session, not
 whether that session's own background work (such as a `Transport`'s reader/writer tasks) has
@@ -171,8 +174,9 @@ fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, Trans
   kind `fava-relay` does not handle, should be skipped rather than sent — it must not end the
   session.
 
-When a session ends, `connected()` reports `false` right away; a `connect` call itself failing is
-retried after a short pause, and its error is kept in `relay.connect_error()` (a `Live<Option<TransportError>>`)
+When a session ends, `connection()` leaves `Connected` right away (`Disconnected` with no demand left,
+`Connecting` otherwise); a `connect` call itself failing shows `Retrying` and is retried after a
+short pause, and its error is kept in `relay.connect_error()` (a `Live<Option<TransportError>>`)
 until a connection opens. A session ending does not set it. Stopping a reader and writer promptly on each other's end is the
 implementation's own concern.
 
@@ -188,7 +192,7 @@ impl Relay {
     fn url(&self) -> &RelayUrl
     fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<FilterSnapshot>, options: ReqOptions) -> Req
-    fn connected(&self) -> Live<bool>
+    fn connection(&self) -> Live<Connection>
     fn connect_error(&self) -> Live<Option<TransportError>>
     fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
@@ -270,7 +274,7 @@ same `Transport` interface a network implementation supplies.
 use std::sync::Arc;
 use fava_event_model::EventWithRelays;
 use fava_relay::{
-    BoxFuture, RelayMessage, ClientMessage, Relay, SendOutcome, Transport, TransportError,
+    BoxFuture, Connection, RelayMessage, ClientMessage, Relay, SendOutcome, Transport, TransportError,
     TransportSession, TransportWriter,
 };
 use fava_test_support::TestAccount;
@@ -326,8 +330,8 @@ async fn main() {
         transport,
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
-    let mut connected = relay.connected();
-    assert!(!*connected.snapshot());
+    let mut connection = relay.connection();
+    assert_eq!(*connection.snapshot(), Connection::Disconnected);
 
     let event = TestAccount::new("alice").note("hello", 1).await;
     let send = relay.send(event);
@@ -349,8 +353,9 @@ async fn main() {
         ClientMessage::Event(written) => written.id,
         other => panic!("expected EVENT, got {other:?}"),
     };
-    connected.changed().await.unwrap();
-    assert!(*connected.snapshot());
+    while *connection.snapshot() != Connection::Connected {
+        connection.changed().await.unwrap();
+    }
 
     // The transport decodes the relay's answer and hands it to `incoming`;
     // here the test plays the relay's part directly.
@@ -372,8 +377,9 @@ async fn main() {
 
     // Nothing retains any demand anymore (the only `SendHandle` already resolved),
     // so the relay disconnects on its own, the ordinary way.
-    connected.changed().await.unwrap();
-    assert!(!*connected.snapshot());
+    while *connection.snapshot() != Connection::Disconnected {
+        connection.changed().await.unwrap();
+    }
 }
 ```
 

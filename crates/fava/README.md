@@ -218,7 +218,7 @@ lists the new event as added and the old ID as removed), serialized per observat
 result (500 when a filter has none). A subscription's limits bound only the stored backfill at opening or refiltering;
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
 `requests()` exposes relay demand and each relay's progress independently; each `RelayRequest::relay`
-is the `Relay` connection holding the REQ, so its `connected()` and `connect_error()` say whether
+is the `Relay` connection holding the REQ, so its `connection()` and `connect_error()` say whether
 a `Pending` request is waiting for the relay to come online. EOSE reports that a
 relay finished its initial response; the subscription continues delivering later events.
 

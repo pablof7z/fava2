@@ -11,7 +11,9 @@ mod relay_cards;
 
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{LiveView, Native, Value, relay_changes, relay_subscription_json};
+use crate::value::{
+    LiveView, Native, Value, connection_name, relay_changes, relay_subscription_json,
+};
 pub(crate) use relay_cards::open_line;
 use relay_cards::{PoolCard, RelayCard};
 
@@ -26,7 +28,7 @@ pub fn fava_relay_pools() -> Module {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn relays(&self) -> Live<Arc<RelayMap>>",
-                "Every relay the pool holds, by URL, each with whether it is connected, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
+                "Every relay the pool holds, by URL, each with its connection state, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
                 |call| {
                     Ok(native!(
                         Live,
@@ -70,16 +72,16 @@ pub fn fava_relay() -> Module {
         "Relay",
         vec![
             Function::sync(
-                "connected",
+                "connection",
                 Some(Receiver::Ref),
                 params![],
-                "pub fn connected(&self) -> Live<bool>",
-                "Whether a transport session is open now. Opens no connection.",
+                "pub fn connection(&self) -> Live<Connection>",
+                "The connection state: Disconnected, Connecting, Connected or Retrying. Opens no connection.",
                 |call| {
                     Ok(native!(
                         Live,
-                        LiveView::new(this!(call, Relay).connected(), |connected| Value::Bool(
-                            *connected
+                        LiveView::new(this!(call, Relay).connection(), |connection| Value::Text(
+                            connection_name(*connection).to_owned()
                         ))
                     ))
                 },

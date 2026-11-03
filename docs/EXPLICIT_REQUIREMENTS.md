@@ -3609,6 +3609,21 @@ fava-scope).
   is the way to write a filter; a `$variable` in a field is whatever value it holds. This
   supersedes the two forms of A95, e2e-apps A97.
 
+- The relay pool on the status bar, with a count per connection state (2026-11-03, Claude Code
+  session; exact UTC message time unavailable). The user asked:
+
+  > do we have any widget that shows relays in the pool? I would like it mounted to it shows in the status bar whatever relays we have in the pool and something like [connected-indicator] x [connecting-indicator] y...." and whatever other states
+
+  An agent proposed four connection states on `Relay` (fava-relay and fava-relay-pools, above) and a
+  chip counting relays per state; the user agreed:
+
+  > yes, that's good, and update the init.fava to have that defined so it's always showing
+
+  Of the resting state, he asked "so it means "disconnected"?" and said yes to naming it
+  `Disconnected` rather than `Idle`. What holds now: `Relay::connection()` is `Disconnected`,
+  `Connecting`, `Connected` or `Retrying`; the pool chip counts relays in each; the shipped
+  `init.fava` binds the pool so the chip is always on the bar.
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

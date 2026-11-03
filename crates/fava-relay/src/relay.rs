@@ -122,6 +122,21 @@ impl Default for ReqOptions {
     }
 }
 
+/// Where a [`Relay`] is in its connection life: [`Relay::connection`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Connection {
+    /// No session and no attempt in flight: nothing wants the relay, or it has not been needed yet.
+    #[default]
+    Disconnected,
+    /// A connection attempt is in flight.
+    Connecting,
+    /// A transport session is open.
+    Connected,
+    /// The last attempt failed, or an open session ended with demand left; the relay waits to try
+    /// again.
+    Retrying,
+}
+
 /// Whether a retained REQ is currently on the relay connection.
 ///
 /// `Closed` is per-connection, not terminal: a reconnect resets every
@@ -453,7 +468,7 @@ struct Inner {
     document: Value<DocumentState>,
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
-    connected: Value<bool>,
+    connection: Value<Connection>,
     connect_error: Value<Option<TransportError>>,
     subscriptions: Value<Arc<[RelaySubscription]>>,
     wake: Arc<Wake>,
@@ -534,8 +549,8 @@ impl Relay {
     ///     Arc::new(TestTransport { connects }),
     ///     fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     /// );
-    /// let mut connected = relay.connected();
-    /// assert!(!*connected.snapshot());
+    /// let mut connection = relay.connection();
+    /// assert_eq!(*connection.snapshot(), fava_relay::Connection::Disconnected);
     ///
     /// let event = TestAccount::new("alice").note("hello", 1).await;
     /// let send = relay.send(event);
@@ -550,8 +565,9 @@ impl Relay {
     ///     fava_relay::ClientMessage::Event(written) => written.id,
     ///     other => panic!("expected EVENT, got {other:?}"),
     /// };
-    /// connected.changed().await.unwrap();
-    /// assert!(*connected.snapshot());
+    /// while *connection.snapshot() != fava_relay::Connection::Connected {
+    ///     connection.changed().await.unwrap();
+    /// }
     /// assert_eq!(send.progress().snapshot().attempts, 1);
     ///
     /// // The transport decodes the relay's answer and hands it to `incoming`;
@@ -567,8 +583,9 @@ impl Relay {
     /// assert_eq!(arrived.recv().await.unwrap().id(), sent_id);
     ///
     /// // Nothing retains any demand anymore, so the relay disconnects on its own.
-    /// connected.changed().await.unwrap();
-    /// assert!(!*connected.snapshot());
+    /// while *connection.snapshot() != fava_relay::Connection::Disconnected {
+    ///     connection.changed().await.unwrap();
+    /// }
     /// # }
     /// ```
     pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Self {
@@ -586,7 +603,7 @@ impl Relay {
             document: Value::new(None),
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
-            connected: Value::new(false),
+            connection: Value::new(Connection::Disconnected),
             connect_error: Value::new(None),
             subscriptions: Value::new(Arc::from([])),
             wake: Arc::clone(&wake),
@@ -809,13 +826,15 @@ impl Relay {
         &self.0.relay
     }
 
-    /// Whether an actual transport session is open: true from the moment one
-    /// is acquired until it ends, whether through a failed initial write, no
-    /// work, or a read failure. Observing it opens no connection. See
-    /// [`Relay::new`]'s example, which reads this both before any demand
+    /// The relay's connection state. [`Connection::Disconnected`] initially and whenever it waits with no
+    /// demand; [`Connection::Connecting`] while an attempt is in flight; [`Connection::Connected`]
+    /// from the moment a transport session is acquired until it ends (a failed initial write, no
+    /// work, or a read failure); [`Connection::Retrying`] after a failed attempt while it waits to
+    /// try again. A session that ends with demand left goes back through `Connecting`. Observing
+    /// it opens no connection. See [`Relay::new`]'s example, which reads this before any demand
     /// exists and after the relay disconnects on its own.
-    pub fn connected(&self) -> Live<bool> {
-        self.0.connected.live()
+    pub fn connection(&self) -> Live<Connection> {
+        self.0.connection.live()
     }
 
     /// Why the last connection attempt failed: the transport's error, or
@@ -1097,11 +1116,13 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
             // Release the strong handle before an indefinite wait: holding it
             // here would keep `Inner` alive forever once the last `Relay`
             // handle is gone, defeating the exit this loop exists to take.
+            set_connection(&strong, Connection::Disconnected);
             drop(strong);
             wake.notify.notified().await;
             continue;
         }
         note_send_attempt(&strong);
+        set_connection(&strong, Connection::Connecting);
         let session = match strong.transport.connect(strong.relay.clone()).await {
             Ok(session) => session,
             Err(error) => {
@@ -1109,6 +1130,7 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                     let _ = strong.connect_error.set(Some(error));
                 }
                 failures = failures.saturating_add(1);
+                set_connection(&strong, Connection::Retrying);
                 drop(strong);
                 if !wait_to_reconnect(&inner, &wake, failed_attempt_wait(failures)).await {
                     return;
@@ -1125,7 +1147,7 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
             mut incoming,
         } = session;
         connection += 1;
-        let _ = strong.connected.set(true);
+        set_connection(&strong, Connection::Connected);
         note_connection_opened(&strong);
         if write_pending(&strong, &writer, connection).await.is_ok()
             && has_session_work(&strong, connection)
@@ -1146,13 +1168,28 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                 }
             }
         }
-        let _ = strong.connected.set(false);
         disconnect_pending(&strong, connection);
         disconnect_requests(&strong);
+        // Demand left after the session: the next attempt follows the short wait below.
+        set_connection(
+            &strong,
+            if has_demand(&strong) {
+                Connection::Connecting
+            } else {
+                Connection::Disconnected
+            },
+        );
         drop(strong);
         if !wait_to_reconnect(&inner, &wake, RECONNECT_AFTER_DROP).await {
             return;
         }
+    }
+}
+
+/// Publishes `state` unless it is already current, so watchers see only real changes.
+fn set_connection(inner: &Inner, state: Connection) {
+    if *inner.connection.snapshot() != state {
+        let _ = inner.connection.set(state);
     }
 }
 
@@ -1572,6 +1609,13 @@ mod tests {
         immediate(Arc::new(move |record, _| {
             let _ = records.send(record);
         }))
+    }
+
+    /// Waits until `live` shows `state`.
+    async fn reaches(live: &mut Live<Connection>, state: Connection) {
+        while *live.snapshot() != state {
+            live.changed().await.unwrap();
+        }
     }
 
     fn discarded_records() -> EventInput {
@@ -3142,7 +3186,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connected_stays_false_while_merely_observed_with_no_demand() {
+    async fn connection_stays_disconnected_while_merely_observed_with_no_demand() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             RelayUrl::parse("wss://relay.example").unwrap(),
@@ -3150,9 +3194,9 @@ mod tests {
             discarded_records(),
         );
 
-        let connected = relay.connected();
+        let connection = relay.connection();
 
-        assert!(!*connected.snapshot());
+        assert_eq!(*connection.snapshot(), Connection::Disconnected);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), requested.recv())
                 .await
@@ -3161,7 +3205,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connected_toggles_true_false_true_across_a_reconnect() {
+    async fn connection_is_retrying_after_a_failed_attempt() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             RelayUrl::parse("wss://relay.example").unwrap(),
@@ -3172,23 +3216,46 @@ mod tests {
             vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
-        let mut connected = relay.connected();
+        let mut connection = relay.connection();
+
+        drop(requested.recv().await.unwrap());
+        reaches(&mut connection, Connection::Retrying).await;
+
+        let (_writes, _incoming, retry_session) = session();
+        assert!(requested.recv().await.unwrap().send(retry_session).is_ok());
+        reaches(&mut connection, Connection::Connected).await;
+
+        drop(request);
+        reaches(&mut connection, Connection::Disconnected).await;
+    }
+
+    #[tokio::test]
+    async fn connection_goes_through_connecting_across_a_reconnect() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let request = relay.request(
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
+            Default::default(),
+        );
+        let mut connection = relay.connection();
 
         let first = requested.recv().await.unwrap();
+        assert_eq!(*connection.snapshot(), Connection::Connecting);
         let (_writes, incoming, first_session) = session();
         assert!(first.send(first_session).is_ok());
-        connected.changed().await.unwrap();
-        assert!(*connected.snapshot());
+        reaches(&mut connection, Connection::Connected).await;
 
         drop(incoming);
-        connected.changed().await.unwrap();
-        assert!(!*connected.snapshot());
+        reaches(&mut connection, Connection::Connecting).await;
 
         let second = requested.recv().await.unwrap();
         let (_writes, _incoming, second_session) = session();
         assert!(second.send(second_session).is_ok());
-        connected.changed().await.unwrap();
-        assert!(*connected.snapshot());
+        reaches(&mut connection, Connection::Connected).await;
 
         drop(request);
     }
@@ -3231,7 +3298,7 @@ mod tests {
         assert!(requested.recv().await.unwrap().send(session).is_ok());
         connect_error.changed().await.unwrap();
         assert!(connect_error.snapshot().is_none());
-        assert!(*relay.connected().snapshot());
+        reaches(&mut relay.connection(), Connection::Connected).await;
 
         // A session ending is not a connection attempt failing.
         drop(incoming);
@@ -3284,10 +3351,7 @@ mod tests {
         // and a failure right after waits 200 ms again.
         let (_writes, incoming, session) = session();
         assert!(third.send(session).is_ok());
-        let mut connected = relay.connected();
-        if !*connected.snapshot() {
-            connected.changed().await.unwrap();
-        }
+        reaches(&mut relay.connection(), Connection::Connected).await;
         let dropped_at = std::time::Instant::now();
         drop(incoming);
         let fourth = requested.recv().await.unwrap();

@@ -236,7 +236,7 @@ $pool = $fava.relays().relays()
 
 ```text
 fava>
- ⠹ 0/1   ◐ ↓0   1/1 ●
+ ⠹ 0/1   ◐ ↓0   ✕ 1
 ⌥↓ status bar
 ```
 
@@ -244,8 +244,8 @@ fava>
 |---|---|---|
 | publication | `⠹ 1/2`, `✓ 2/2`, `◑ 1/2`, `✕ 0/2`, `■ 0/2`, `✎` | spinner while sending with relays answered over targets; delivered, partly delivered, refused, stopped (accepted or answered over targets); awaiting a signature |
 | subscription | `◐ ↓37` | `◐◓◑◒` waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○` no relay requests; events collected |
-| relay | `● damus.io ⇄2` | `●` connected, `✕` last attempt failed, `○` not connected; host; REQs on the wire |
-| relay pool | `3/4 ●` | relays connected over relays; the dot is green, amber or red by how many failed |
+| relay | `● damus.io ⇄2` | `●` connected, `◌` connecting, `✕` retrying after a failed attempt, `○` disconnected; host; REQs on the wire |
+| relay pool | `● 3 ◌ 1 ✕ 1 ○ 2` | relays by connection state: connected (green), connecting (amber), retrying (red), disconnected (dim); a state with no relay is left out; `no relays` when the pool is empty. The shipped `init.fava` binds `$pool`, so it is always on the bar |
 
 Option+Down moves into the bar (iTerm2 works with defaults; Terminal.app needs Settings > Profiles
 > Keyboard > "Use Option as Meta key"). There ←/→ move between chips (the focused one shows its
@@ -278,7 +278,7 @@ chip. These two are instructions to the terminal, not statements: a script rejec
 draws nothing and prints the value as JSON.
 
 The relay pool's relays (`$pool = $fava.relays().relays()`) are a card with a row per relay:
-connected, not connected, or failed with the connection error, and its REQ count. `o` on a row
+connected, connecting, retrying with the connection error, or disconnected, and its REQ count. `o` on a row
 runs `$relay_relay_example = $fava.relays().relay("wss://relay.example")`, whose `Relay` has
 its own chip and card: the connection and each REQ with its id, state, EOSE, holders and filters on the Overview tab,
 and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected card switches tabs;
@@ -309,10 +309,10 @@ relay's chip. `drop($sub)` closes the REQs and ends the widget with its summary
 (`$sub: dropped, 5 events, EOSE received, 1 relay request`).
 
 ```text
-  1 OF 2 CONNECTED   Relay pool  2 relays · 1 failed                       2 REQs
+  1 OF 2 CONNECTED   Relay pool  2 relays · 0 connecting · 1 retrying · 0 disconnected   2 REQs
 
   ● 127.0.0.1:54003   connected      1 REQ
-  ✕ 127.0.0.1:9       failed         1 REQ    IO error: Connection refused (os error 61)
+  ✕ 127.0.0.1:9       retrying       1 REQ    IO error: Connection refused (os error 61)
 
   CONNECTED   Relay  ws://127.0.0.1:54003                                   1 REQ
 
@@ -382,7 +382,7 @@ is from.
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
-| `fava_relay` | `Relay` (`connected`, `connect_error`, `subscriptions`, `nip11`, its card) |
+| `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follows` (a live set of keys), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |

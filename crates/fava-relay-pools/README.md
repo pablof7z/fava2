@@ -58,7 +58,7 @@ shrinks. Reading it creates nothing and opens no connection.
 # use fava_relay_pools::FavaRelayPools;
 # fn example(pools: FavaRelayPools) {
 for (url, relay) in pools.relays().snapshot().iter() {
-    println!("{url} connected={}", relay.connected().snapshot());
+    println!("{url} {:?}", relay.connection().snapshot());
 }
 # }
 ```

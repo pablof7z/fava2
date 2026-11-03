@@ -526,9 +526,9 @@ about; whether a connection authenticates at all is the policy's decision (see A
 below).
 
 Observing a connection is passive. Reading its connected state or its NIP-11 document places no
-demand and opens no connection. And `connected` reflects whether an acquired session is still in
-use rather than the start of an attempt: it stays true across a failed write, a stall or a read
-failure, turning false as soon as that attempt ends.
+demand and opens no connection. And `Connection::Connected` reflects whether an acquired session
+is still in use rather than the start of an attempt: it stays so across a failed write, a stall or a
+read failure, leaving it as soon as that attempt ends.
 
 Creation and lifetime of the whole set of relays is the registry's concern (§1).
 

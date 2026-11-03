@@ -15,12 +15,12 @@ $note = $writer_signer.sign(EventBuilder::new().kind(1).set_content("pool inspec
 $published = $fava.publish($note).with_session($writer_signer).only_on_relays([$relay]).start()
 wait!($fava.publication($published).snapshot().record.is_terminal() == true)
 
-# The publish created the relay; it is idle and holds no REQ.
-$idle = $fava.relays().relays().snapshot()
-assert_eq!($idle.count, 1)
-assert_eq!($idle.0.relay, $relay)
-assert_eq!($idle.0.connected, false)
-assert_eq!($idle.0.subscriptions.count, 0)
+# The publish created the relay; it is disconnected and holds no REQ.
+$disconnected = $fava.relays().relays().snapshot()
+assert_eq!($disconnected.count, 1)
+assert_eq!($disconnected.0.relay, $relay)
+assert_eq!($disconnected.0.connection, "Disconnected")
+assert_eq!($disconnected.0.subscriptions.count, 0)
 
 # A read on that relay puts one REQ on its wire: the same URL is the same relay whatever account
 # asks. Once the relay has sent EOSE, the REQ says so.
@@ -30,7 +30,7 @@ wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
 assert_eq!($one.count, 1)
 assert_eq!($one.0.relay, $relay)
-assert_eq!($one.0.connected, true)
+assert_eq!($one.0.connection, "Connected")
 assert_eq!($one.0.subscriptions.count, 1)
 assert_eq!($one.0.subscriptions.0.holders, 1)
 assert_eq!($one.0.subscriptions.0.progress.state, "Active")

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use fava_live::Changes;
 use fava_primitives::RelayUrl;
-use fava_relay::{Relay, RelaySubscription, ReqState};
+use fava_relay::{Connection, Relay, RelaySubscription, ReqState};
 use fava_relay_pools::RelayMap;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -23,33 +23,39 @@ use crate::bindings::card::{
 use crate::value::{Native, Value, relay_changes};
 use crate::widget::{Action, Pulse, Row, Widget};
 
-/// Whether a relay's transport session is open, as `Relay::connected` and
-/// `Relay::connect_error` say.
+/// A relay's connection state, as `Relay::connection` and `Relay::connect_error` say.
 enum Link {
+    Disconnected,
+    Connecting,
     Connected,
-    /// Not connected, and the last connection attempt failed with this error.
-    Failed(String),
-    /// Not connected, and no attempt failed since the last one that succeeded, if any was made.
-    Idle,
+    /// The last attempt failed with this error, if the transport gave one.
+    Retrying(Option<String>),
 }
 
 impl Link {
     fn of(relay: &Relay) -> Self {
-        if *relay.connected().snapshot() {
-            return Self::Connected;
-        }
-        match relay.connect_error().snapshot().as_ref() {
-            Some(error) => Self::Failed(error.to_string()),
-            None => Self::Idle,
+        match *relay.connection().snapshot() {
+            Connection::Disconnected => Self::Disconnected,
+            Connection::Connecting => Self::Connecting,
+            Connection::Connected => Self::Connected,
+            Connection::Retrying => Self::Retrying(
+                relay
+                    .connect_error()
+                    .snapshot()
+                    .as_ref()
+                    .as_ref()
+                    .map(ToString::to_string),
+            ),
         }
     }
 
-    /// The mark, word and colour of the state.
+    /// The mark, word and colour of the state; the chip's counts use the same marks and colours.
     fn look(&self) -> (&'static str, &'static str, Color) {
         match self {
             Self::Connected => ("●", "connected", GREEN),
-            Self::Failed(_) => ("✕", "failed", RED),
-            Self::Idle => ("◌", "not connected", DIM),
+            Self::Connecting => ("◌", "connecting", AMBER),
+            Self::Retrying(_) => ("✕", "retrying", RED),
+            Self::Disconnected => ("○", "disconnected", DIM),
         }
     }
 }
@@ -88,30 +94,45 @@ fn hide(variable: &str) -> Action {
 /// Draws a pool's relays.
 pub(crate) struct PoolCard;
 
-/// A pool's counts: relays, connected, failed and REQs on every wire.
-fn pool_counts(relays: &RelayMap) -> (usize, usize, usize, usize) {
-    let mut connected = 0;
-    let mut failed = 0;
-    let mut requests = 0;
+/// A pool's counts: relays by connection state, and REQs on every wire.
+struct PoolCounts {
+    relays: usize,
+    connected: usize,
+    connecting: usize,
+    retrying: usize,
+    disconnected: usize,
+    requests: usize,
+}
+
+fn pool_counts(relays: &RelayMap) -> PoolCounts {
+    let mut counts = PoolCounts {
+        relays: relays.len(),
+        connected: 0,
+        connecting: 0,
+        retrying: 0,
+        disconnected: 0,
+        requests: 0,
+    };
     for relay in relays.values() {
         match Link::of(relay) {
-            Link::Connected => connected += 1,
-            Link::Failed(_) => failed += 1,
-            Link::Idle => {}
+            Link::Connected => counts.connected += 1,
+            Link::Connecting => counts.connecting += 1,
+            Link::Retrying(_) => counts.retrying += 1,
+            Link::Disconnected => counts.disconnected += 1,
         }
-        requests += relay.subscriptions().snapshot().len();
+        counts.requests += relay.subscriptions().snapshot().len();
     }
-    (relays.len(), connected, failed, requests)
+    counts
 }
 
 impl PoolCard {
-    /// The pool's colour: how many relays are connected and how many failed.
-    fn colour(connected: usize, failed: usize) -> Color {
-        if failed > 0 && connected == 0 {
+    /// The pool's colour: how many relays are connected and how many are retrying.
+    fn colour(counts: &PoolCounts) -> Color {
+        if counts.retrying > 0 && counts.connected == 0 {
             RED
-        } else if failed > 0 {
+        } else if counts.retrying > 0 {
             AMBER
-        } else if connected > 0 {
+        } else if counts.connected > 0 {
             GREEN
         } else {
             DIM
@@ -120,23 +141,30 @@ impl PoolCard {
 
     fn lines(relays: &RelayMap, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
         let selection = Selection(focus);
-        let (count, connected, failed, requests) = pool_counts(relays);
-        let colour = Self::colour(connected, failed);
+        let counts = pool_counts(relays);
+        let colour = Self::colour(&counts);
+        let count = counts.relays;
         let mut lines = vec![row(
             vec![
                 selection.margin(0, " "),
-                badge(&format!("{connected} of {count} connected"), colour),
+                badge(
+                    &format!("{} of {count} connected", counts.connected),
+                    colour,
+                ),
                 Span::raw("  "),
                 bold("Relay pool", FG),
                 styled(
                     format!(
-                        "  {count} relay{} · {failed} failed",
-                        if count == 1 { "" } else { "s" }
+                        "  {count} relay{} · {} connecting · {} retrying · {} disconnected",
+                        if count == 1 { "" } else { "s" },
+                        counts.connecting,
+                        counts.retrying,
+                        counts.disconnected
                     ),
                     DIM,
                 ),
             ],
-            vec![styled(reqs(requests), DIM), Span::raw(" ")],
+            vec![styled(reqs(counts.requests), DIM), Span::raw(" ")],
             width,
             selection.background(0, BAR),
         )];
@@ -167,7 +195,7 @@ impl PoolCard {
                 bold(pad(word, 15), colour),
                 styled(pad(&reqs(relay.subscriptions().snapshot().len()), 9), DIM),
             ];
-            if let Link::Failed(error) = link {
+            if let Link::Retrying(Some(error)) = link {
                 left.push(styled(error, DIM));
             }
             lines.push(row(
@@ -192,14 +220,32 @@ impl Widget for PoolCard {
         }
     }
 
-    /// `connected/relays` and a dot: green when some are connected and none failed, amber when
-    /// some failed, red when some failed and none is connected, dim otherwise.
+    /// The count of relays in each connection state, each after its mark: `● 3 ◌ 1 ✕ 1 ○ 2`
+    /// (connected, connecting, retrying, disconnected), in the card's colours. A state with no relay is
+    /// left out; an empty pool reads `no relays`.
     fn chip(&self, relays: &Arc<RelayMap>, _: Pulse) -> Vec<Span<'static>> {
-        let (count, connected, failed, _) = pool_counts(relays);
-        vec![
-            styled(format!("{connected}/{count} "), FG),
-            bold("●", Self::colour(connected, failed)),
-        ]
+        let counts = pool_counts(relays);
+        let mut spans = Vec::new();
+        for (count, link) in [
+            (counts.connected, Link::Connected),
+            (counts.connecting, Link::Connecting),
+            (counts.retrying, Link::Retrying(None)),
+            (counts.disconnected, Link::Disconnected),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            let (mark, _, colour) = link.look();
+            if !spans.is_empty() {
+                spans.push(Span::raw(" "));
+            }
+            spans.push(bold(mark, colour));
+            spans.push(styled(format!(" {count}"), FG));
+        }
+        if spans.is_empty() {
+            spans.push(styled("no relays", DIM));
+        }
+        spans
     }
 
     fn height(&self, relays: &Arc<RelayMap>, _: usize, width: u16) -> u16 {
@@ -236,16 +282,21 @@ impl Widget for PoolCard {
     }
 
     fn summary(&self, relays: &Arc<RelayMap>) -> Vec<Span<'static>> {
-        let (count, connected, failed, requests) = pool_counts(relays);
+        let counts = pool_counts(relays);
         let mut text = format!(
-            "{count} relay{}, {connected} connected, {failed} failed, {}",
-            if count == 1 { "" } else { "s" },
-            reqs(requests)
+            "{} relay{}, {} connected, {} connecting, {} retrying, {} disconnected, {}",
+            counts.relays,
+            if counts.relays == 1 { "" } else { "s" },
+            counts.connected,
+            counts.connecting,
+            counts.retrying,
+            counts.disconnected,
+            reqs(counts.requests)
         );
         let failures: Vec<String> = relays
             .iter()
             .filter_map(|(url, relay)| match Link::of(relay) {
-                Link::Failed(error) => Some(format!("{}: {error}", host(url))),
+                Link::Retrying(Some(error)) => Some(format!("{}: {error}", host(url))),
                 _ => None,
             })
             .collect();
@@ -323,7 +374,7 @@ impl RelayCard {
             selection.background(0, BAR),
         )];
         lines.push(blank(width));
-        if let Link::Failed(error) = &link {
+        if let Link::Retrying(Some(error)) = &link {
             lines.push(row(
                 vec![styled(
                     format!("  ✕ last connection attempt failed: {error}"),
@@ -441,14 +492,10 @@ impl Widget for RelayCard {
         }
     }
 
-    /// The connection's dot, the host and the REQs on the wire as `⇄N`: `●` connected, `✕`
-    /// the last attempt failed, `○` not connected.
+    /// The connection's mark, the host and the REQs on the wire as `⇄N`: `●` connected, `◌`
+    /// connecting, `✕` retrying, `○` disconnected.
     fn chip(&self, relay: &Relay, _: Pulse) -> Vec<Span<'static>> {
-        let (mark, colour) = match Link::of(relay) {
-            Link::Connected => ("●", GREEN),
-            Link::Failed(_) => ("✕", RED),
-            Link::Idle => ("○", DIM),
-        };
+        let (mark, _, colour) = Link::of(relay).look();
         vec![
             bold(mark, colour),
             styled(format!(" {} ", host(relay.url())), FG),
@@ -494,11 +541,13 @@ impl Widget for RelayCard {
         let requests = reqs(relay.subscriptions().snapshot().len());
         let text = match Link::of(relay) {
             Link::Connected => format!("{} connected, {requests}", relay.url()),
-            Link::Failed(error) => format!(
-                "{} not connected (last attempt failed: {error}), {requests}",
+            Link::Connecting => format!("{} connecting, {requests}", relay.url()),
+            Link::Retrying(Some(error)) => format!(
+                "{} retrying (last attempt failed: {error}), {requests}",
                 relay.url()
             ),
-            Link::Idle => format!("{} not connected, {requests}", relay.url()),
+            Link::Retrying(None) => format!("{} retrying, {requests}", relay.url()),
+            Link::Disconnected => format!("{} disconnected, {requests}", relay.url()),
         };
         vec![Span::raw(text)]
     }

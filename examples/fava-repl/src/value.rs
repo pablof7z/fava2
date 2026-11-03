@@ -11,7 +11,7 @@ use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, PublicKey};
 use fava_publications::{PublicationId, PublicationRecord, PublicationState};
-use fava_relay::{Relay, RelaySubscription, ReqProgress, ReqState};
+use fava_relay::{Connection, Relay, RelaySubscription, ReqProgress, ReqState};
 use fava_relay_pools::{FavaRelayPools, RelayMap};
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
@@ -424,12 +424,22 @@ pub(crate) fn progress_json(progress: &ReqProgress) -> serde_json::Value {
     json!({ "state": state, "eose": progress.eose })
 }
 
+/// A `Connection` as the name of its variant.
+pub(crate) fn connection_name(connection: Connection) -> &'static str {
+    match connection {
+        Connection::Disconnected => "Disconnected",
+        Connection::Connecting => "Connecting",
+        Connection::Connected => "Connected",
+        Connection::Retrying => "Retrying",
+    }
+}
+
 /// One `RelayRequest`: the relay's URL and the status of the connection holding the REQ, the
 /// filters sent to it and the REQ's progress.
 pub(crate) fn request_json(request: &RelayRequest) -> serde_json::Value {
     json!({
         "relay": request.relay.url().to_string(),
-        "connected": *request.relay.connected().snapshot(),
+        "connection": connection_name(*request.relay.connection().snapshot()),
         "connect_error": request
             .relay
             .connect_error()
@@ -456,21 +466,21 @@ pub(crate) fn relay_subscription_json(subscription: &RelaySubscription) -> serde
 /// NIP-11 document: asking for that starts a fetch.
 pub(crate) fn relay_changes(relay: &Relay) -> Vec<Changes> {
     vec![
-        relay.connected().changes(),
+        relay.connection().changes(),
         relay.connect_error().changes(),
         relay.subscriptions().changes(),
     ]
 }
 
 /// A pool's relays as a list, ordered as the pool orders them: each relay's URL, whether it is
-/// connected, why its last connection attempt failed, and its REQs.
+/// connection state, why its last connection attempt failed, and its REQs.
 fn relay_map_json(relays: &RelayMap) -> serde_json::Value {
     relays
         .iter()
         .map(|(url, relay)| {
             json!({
                 "relay": url.to_string(),
-                "connected": *relay.connected().snapshot(),
+                "connection": connection_name(*relay.connection().snapshot()),
                 "connect_error": relay
                     .connect_error()
                     .snapshot()

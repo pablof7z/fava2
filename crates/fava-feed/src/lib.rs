@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use fava::{Filter, ObservationChange, RelayRequest, ReqState, SubscribeBuilder, Subscription};
+use fava::{
+    Connection, Filter, ObservationChange, RelayRequest, ReqState, SubscribeBuilder, Subscription,
+};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp, matches_filter};
 use tokio::sync::watch;
@@ -306,15 +308,15 @@ impl RequestWatch {
                 .iter()
                 .map(|request| {
                     let shared = Arc::clone(shared);
-                    let (mut progress, mut connected) = (
+                    let (mut progress, mut connection) = (
                         request.progress.changes(),
-                        request.relay.connected().changes(),
+                        request.relay.connection().changes(),
                     );
                     tokio::spawn(async move {
                         loop {
                             let ended = tokio::select! {
                                 changed = progress.changed() => changed.is_err(),
-                                changed = connected.changed() => changed.is_err(),
+                                changed = connection.changed() => changed.is_err(),
                             };
                             if ended {
                                 break;
@@ -601,7 +603,7 @@ impl OpenSource {
         let cursor = self.cursor(lane, request);
         let answered = !matches!(cursor, Cursor::Waiting);
         let (pages, refused) = self.pages.facts(lane);
-        let status = if !*request.relay.connected().snapshot() {
+        let status = if *request.relay.connection().snapshot() != Connection::Connected {
             RelayStatus::NotConnected
         } else if let ReqState::Closed(message) = &progress.state {
             RelayStatus::Closed(message.clone())

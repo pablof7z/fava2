@@ -87,7 +87,7 @@ fn line_with(screen: &str, wanted: &str) -> String {
         .to_owned()
 }
 
-/// A line binding the pool's relays puts a chip on the bar, `connected/relays` and a dot, and
+/// A line binding the pool's relays puts a chip on the bar, the relays counted by connection state, and
 /// `/show` expands the pool card, whose rows follow each relay; a relay row opens that relay into
 /// a variable, whose chip is the host and its REQs and whose card shows its NIP-11 document and
 /// its REQs; `x hide` on a card collapses it to its chip, which stays on the bar.
@@ -100,7 +100,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
 
     // Nothing has used a relay: the chip counts none, and the card says so.
     enter(&mut terminal, "$pool = $fava.relays().relays()");
-    terminal.wait_for("0/0 ●");
+    terminal.wait_for("no relays");
     let screen = terminal.screen();
     println!("--- the empty pool's chip\n{screen}");
     assert!(!screen.contains("Relay pool"), "{screen}");
@@ -129,7 +129,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
         ),
     );
     terminal.wait_for("1 OF 2 CONNECTED");
-    terminal.wait_for("1 failed");
+    terminal.wait_for("1 retrying");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
     println!("--- one relay connected, one failed\n{screen}");
@@ -139,9 +139,10 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     assert!(good.contains("1 REQ"), "{screen}");
     let bad = line_with(&screen, "127.0.0.1:9 ");
     assert!(bad.contains("✕ "), "{screen}");
-    assert!(bad.contains("failed"), "{screen}");
-    // The pool's chip is on the bar with the two subscriptions' chips beside it.
-    assert!(line_with(&screen, "1/2 ●").contains("↓0"), "{screen}");
+    assert!(bad.contains("retrying"), "{screen}");
+    // The pool's chip, one connected relay and one retrying, is on the bar with the two
+    // subscriptions' chips beside it.
+    assert!(line_with(&screen, "● 1 ✕ 1").contains("↓0"), "{screen}");
 
     // Option+Down moves into the bar, on the pool's chip; Up selects the pool's last row, then up
     // to the owned relay's row, which offers `o open`.
@@ -257,7 +258,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     assert!(!screen.contains(&format!("{variable}: ")), "{screen}");
     // Both chips stay on the bar.
     assert!(
-        line_with(&screen, "0/2 ●").contains(relay.host()),
+        line_with(&screen, "✕ 1 ○ 1").contains(relay.host()),
         "{screen}"
     );
     // No line failed.

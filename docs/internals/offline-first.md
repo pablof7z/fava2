@@ -98,8 +98,8 @@ A relay connection is retried automatically for as long as something holds it �
 demand, an unanswered send — and it is never given up on by the relay itself; giving up is the
 holder releasing its demand. A fresh connection gets back everything that's still held on it: each
 REQ is written again, unchanged, under its own subscription id, and every send still held is
-written again too. `relay.connected()` is the one live value exposed for any of this — it reports
-only whether a session is currently open, the same connection-state value the architecture
+written again too. `relay.connection()` is the one live value exposed for any of this — its `Connected`
+state reports only that a session is currently open, the same connection-state value the architecture
 overview's "Observing a value" section lists (§4); it goes true as soon as the session opens, not
 once the rewrite below has actually finished.
 
@@ -107,14 +107,14 @@ once the rewrite below has actually finished.
 connection drops (held demand unchanged: the subscription, the unanswered send, are still there)
         │
         ▼
-relay.connected() goes false
+relay.connection() leaves Connected
         │
    retries while held
         ▼
 new session opens
         │
         ▼
-relay.connected() goes true          — a session is open now; it does not say the rewrite below
+relay.connection() is Connected      — a session is open now; it does not say the rewrite below
                                         is done
         │
         ▼

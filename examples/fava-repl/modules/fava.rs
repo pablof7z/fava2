@@ -233,7 +233,7 @@ fn subscription_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
-                "The relay demand this subscription opened: each relay (URL, whether its connection is open, why its last connection attempt failed) and the filters sent to it, with the REQ's progress. Pending progress with connected false is a REQ waiting for the relay to come online. Keeping it keeps the subscription alive until it drops, even after close().",
+                "The relay demand this subscription opened: each relay (URL, its connection state, why its last connection attempt failed) and the filters sent to it, with the REQ's progress. Pending progress with a connection other than Connected is a REQ waiting for the relay to come online. Keeping it keeps the subscription alive until it drops, even after close().",
                 |call| {
                     let collected = this!(call, Subscription);
                     let requests = collected.subscription.requests();
@@ -254,7 +254,7 @@ fn subscription_type() -> TypeBinding {
                                 .iter()
                                 .flat_map(|request| {
                                     [
-                                        request.relay.connected().changes(),
+                                        request.relay.connection().changes(),
                                         request.relay.connect_error().changes(),
                                     ]
                                 })

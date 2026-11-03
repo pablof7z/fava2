@@ -222,9 +222,9 @@ impl Checks {
 /// One relay a subscription currently asks something of: the connection holding the REQ, the
 /// filters sent there, and that REQ's own progress.
 ///
-/// `relay` is the `fava_relay::Relay` the REQ was opened on, so `relay.connected()` and
-/// `relay.connect_error()` are the status of that connection and `relay.url()` is its URL. A `Pending` `progress` while `connected()` is
-/// false is a REQ waiting for the relay to come online. Holding `relay` keeps the connection
+/// `relay` is the `fava_relay::Relay` the REQ was opened on, so `relay.connection()` and
+/// `relay.connect_error()` are the status of that connection and `relay.url()` is its URL. A `Pending` `progress` while `connection()` is
+/// not `Connected` is a REQ waiting for the relay to come online. Holding `relay` keeps the connection
 /// handle, not the REQ.
 ///
 /// `filters` can be narrower than the subscription's own filters, when routing narrowed what one
@@ -799,8 +799,11 @@ mod tests {
         let requests = subscription.requests();
         let request = requests.snapshot()[0].clone();
         assert_eq!(request.relay.url(), &relay);
-        assert!(request.relay.connected().ptr_eq(&made.connected()));
-        assert!(!*request.relay.connected().snapshot());
+        assert!(request.relay.connection().ptr_eq(&made.connection()));
+        assert_ne!(
+            *request.relay.connection().snapshot(),
+            fava_relay::Connection::Connected
+        );
         assert_eq!(request.progress.snapshot().state, ReqState::Pending);
     }
 

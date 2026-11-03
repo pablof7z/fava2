@@ -922,6 +922,19 @@ to keep the last connect error on `Relay` next to `connected()`; the user answer
 2026-10-28, same conversation. Adjacent: a REQ has no connecting state ("there is no \"connecting\"
 state for REQ", 2026-09-10), so the reason lives on `Relay`, not on the REQ (A41).
 
+### The relay pool on the status bar
+
+> do we have any widget that shows relays in the pool? I would like it mounted to it shows in the status bar whatever relays we have in the pool and something like [connected-indicator] x [connecting-indicator] y...." and whatever other states
+
+2026-11-03, Claude Code session; exact UTC message time unavailable. Said of the e2e REPL
+([e2e-apps](e2e-apps.md) A101). An agent proposed four connection states on `Relay`; the user
+answered:
+
+> yes, that's good, and update the init.fava to have that defined so it's always showing
+
+He then asked "so it means "disconnected"?" and said yes to naming the resting state
+`Disconnected` rather than `Idle` (A51).
+
 ### Relay registry extraction
 
 > complete work of removing relay registry inside fava. Start by propsing a README.md for that crate per $write-readme
@@ -1098,8 +1111,8 @@ blocks (A49).
   fetch with `Option<JsonValue>`; `None` means the relay serves no document.
 - A18. Apps can observe relay `NOTICE` messages, as the user required on 2026-10-07.
   `Relay::notices()` streams their text from then on. A `NOTICE` leaves the connection open.
-- A19. `Relay::connected()` is a live `bool`, true while the connection is open: it is how
-  anything learns the connection was reset. There is no public connection number or
+- A19. `Relay::connection()` (A51; it was a live `bool`, `connected()`) is `Connection::Connected`
+  while the connection is open: it is how anything learns the connection was reset. There is no public connection number or
   authentication state on a `Relay`.
 - A20. A relay's connection starts unattributed and stays so until it authenticates, and when it
   authenticates as Bob it becomes `(relay, Bob)`; REQs of other accounts already on it keep
@@ -1179,12 +1192,13 @@ blocks (A49).
   re-exported either.
 - A41. **Why a relay did not connect (2026-10-28, user's "yes, keep the reason it didnt connect I
   guess"; agent decisions below).** `Relay::connect_error()` is a `Live<Option<TransportError>>`
-  next to `connected()` (A19), reusing the transport's own error type. A failed `Transport::connect`
-  sets it, replacing the previous one; an equal error does not republish. A connection opening
-  clears it, before `connected()` turns true. A session ending later does not set it, because
-  nothing failed to connect; a failed attempt after that does. It stays after the last holder
-  leaves, like `connected()`. An app reading a REQ's `Pending` progress on a relay that is not
-  connected reads this to say why it is not connecting; the REQ has no connecting state.
+  next to `connection()` (A19, A51), reusing the transport's own error type. A failed
+  `Transport::connect` sets it, replacing the previous one; an equal error does not republish. A
+  connection opening clears it, before `connection()` turns `Connected`. A session ending later
+  does not set it, because nothing failed to connect; a failed attempt after that does. It stays
+  after the last holder leaves, like `connection()`. An app reading a REQ's `Pending` progress on
+  a relay that is not connected reads this to say why it is not connecting; the REQ has no
+  connecting state (the relay has, A51).
 - A43. **EOSE and CLOSED follow the events before them (2026-10-30, user's "EOSE needs to be seen
   by apps in the right order, yes"; agent design).** `fava-events` delivers on its own worker, so
   a relay's `EVENT`s and the `EOSE` after them take different routes and the `EOSE` could win. The
@@ -1260,6 +1274,24 @@ blocks (A49).
      an app that counted frames now counts verified events. The REPL's `events_seen` is the count
      of those.
 
+- A51. **`Relay::connection()` replaces `connected()` (2026-11-03; built; the user's words are
+  under "The relay pool on the status bar", Requested; replaces A19's `bool`).** The user asked
+  for the pool on the status bar with a count per state, "something like [connected-indicator] x
+  [connecting-indicator] y...." and whatever other states". An agent proposed four states, the
+  user agreed ("yes, that's good"), and named the resting one `Disconnected` ("so it means
+  "disconnected"?", yes). `Relay::connection()` is a `Live<Connection>`, `pub enum Connection {
+  Disconnected, Connecting, Connected, Retrying }`, exported by `fava-relay` and by `fava`:
+  - `Disconnected`: no session and no attempt in flight. It is the initial state and the state
+    whenever the run loop waits with no demand.
+  - `Connecting`: set right before `Transport::connect`, and again, after a session ends with
+    demand left, for the short wait and the next attempt.
+  - `Connected`: a session is open (A19's old `true`, from acquiring it until it ends).
+  - `Retrying`: the last `Transport::connect` failed and the relay waits to try again (A4). It
+    holds until the next attempt starts. `connect_error()` (A41) stays the reason.
+  Only a real change republishes. `connected()` is deleted, with no shim; callers that asked "is
+  the session open" compare with `Connection::Connected`. Observing it opens no connection.
+  Agent decisions: the state after an open session ends is `Connecting` when demand remains and
+  `Disconnected` when none does (it is not `Retrying`, since nothing failed to connect).
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1288,7 +1320,7 @@ let req = relay.request(vec![FilterSnapshot::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>
 let sent = relay.send(signed_event).await;              // Option<SendOutcome>
 let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>
-let connected = relay.connected();                     // Live<bool>
+let connection = relay.connection();                   // Live<Connection>
 let why_not = relay.connect_error();                   // Live<Option<TransportError>>
 let reqs = relay.subscriptions();                      // Live<Arc<[RelaySubscription]>>
 let held = pools.relays();                             // Live<Arc<RelayMap>>
@@ -1305,9 +1337,10 @@ relay (A16, A20). The registry holds no connection and makes no decision about o
 
 A `Relay` is connected while something holds it (A2). The first holder starts connecting at once,
 in the background (A3); the last one leaving closes the connection, while the `Relay`, its
-`connected()` value and its document stay. A dropped connection is retried while held, with a
+`connection()` value and its document stay. A dropped connection is retried while held, with a
 growing wait capped at 5 min (A4), and every new connection gets back everything still
-held on it (A5). `connected()` says whether the connection is open (A19) and `connect_error()`
+held on it (A5). `connection()` says where the connection is: `Disconnected`, `Connecting`,
+`Connected` or `Retrying` (A19, A51), and `connect_error()`
 why the last attempt to open it failed (A41). A relay has one main
 connection, and one more per author whose send must authenticate as that author (A20).
 

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use fava::Subscription;
 use fava_live::{Changes, Live, Value as Settable};
 use fava_primitives::{Event, RelayUrl};
-use fava_relay::ReqState;
+use fava_relay::{Connection, ReqState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -96,7 +96,7 @@ impl Snapshot {
             .iter()
             .map(|request| RelayLine {
                 url: request.relay.url().clone(),
-                connected: *request.relay.connected().snapshot(),
+                connected: *request.relay.connection().snapshot() == Connection::Connected,
                 connect_error: request
                     .relay
                     .connect_error()
@@ -448,7 +448,7 @@ impl Widget for SubscriptionCard {
             changes.push(requests.changes());
             for request in requests.snapshot().iter() {
                 changes.push(request.progress.changes());
-                changes.push(request.relay.connected().changes());
+                changes.push(request.relay.connection().changes());
                 changes.push(request.relay.connect_error().changes());
             }
         }

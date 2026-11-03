@@ -888,6 +888,19 @@ Answered by A86.
 2026-10-29, same REPL; exact UTC message times unavailable. The last answers an agent's design,
 whose other points the user accepted. Answered by A89.
 
+The relay pool on the status bar (2026-11-03, Claude Code session; exact UTC message time
+unavailable):
+
+> do we have any widget that shows relays in the pool? I would like it mounted to it shows in the status bar whatever relays we have in the pool and something like [connected-indicator] x [connecting-indicator] y...." and whatever other states
+
+An agent proposed four connection states on `Relay` and a chip counting relays per state; the user
+answered:
+
+> yes, that's good, and update the init.fava to have that defined so it's always showing
+
+Of the resting state, the user asked "so it means "disconnected"?" and answered yes to naming it
+`Disconnected`, not `Idle`. Answered by A101; the states are [Relays](relays.md) A51.
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -1673,7 +1686,7 @@ A11.
     (`Live::changes`, created before the value is read, so a change in between wakes the wait),
     waits for any, and evaluates again. A `Subscription` holds its collection's `Live`, so any
     read of `$sub` or of a field of it is watched; `FavaRelayPools::relays()` also watches each
-    relay's `connected()` and `subscriptions()`. An evaluation error in a `wait!` (a missing
+    relay's `connection()` and `subscriptions()`. An evaluation error in a `wait!` (a missing
     index, an unbound variable) ends it like any other line: a `wait!` on `$sub.events.0.id`
     needs a collection that is never empty.
   - `Subscription` is the one non-`Clone` bound type: its binding is an `Arc` of the
@@ -1682,8 +1695,8 @@ A11.
   - `Event`, `PublicationId` (printed as its 32 hex digits), `PublicationState` (its `record` field
     is the `PublicationRecord`, whose `is_terminal()` and `accepted_relays()` are bound) and
     `ReqState` (printed `"Pending"`, `"Active"` or `{"Closed": "<message>"}`) are the
-    bound results; `requests()` prints each `RelayRequest` as `{ relay, connected, connect_error, filters,
-    progress }` (`relay` the URL; `connected` and `connect_error` the status of the connection
+    bound results; `requests()` prints each `RelayRequest` as `{ relay, connection, connect_error, filters,
+    progress }` (`relay` the URL; `connection` and `connect_error` the status of the connection
     holding the REQ, [fava-subscriptions](subscriptions.md) A37) and
     a relay's REQ as `{ id, filters, holders, progress }`, `progress` being
     `{ state: "Pending" | "Active" | {"Closed": message}, eose }`. `nip11()` prints `null`,
@@ -1885,16 +1898,18 @@ A11.
   - The pool card is `fava_relay_pools`' widget for `RelayMap`, the value
     `$fava.relays().relays()` holds. That `Live` now holds the `RelayMap` itself
     (`Native::RelayMap`), which prints as the same list as before, so scripts are unchanged. A
-    title bar with a badge `N OF M CONNECTED`, the relay count, how many failed and the REQs on
-    every wire; then a row per relay in the pool's order: its host, `connected`, `not connected`
-    or `failed` with the connection error, its REQ count. These are what fava-relay exposes: `connected`, `connect_error` and `subscriptions`.
-    It has no "connecting" state and no connection time, so the card shows neither.
+    title bar with a badge `N OF M CONNECTED`, the relay count, how many are connecting,
+    retrying and disconnected, and the REQs on
+    every wire; then a row per relay in the pool's order: its host, `connected`, `connecting`,
+    `retrying` with the connection error, or `disconnected`, its REQ count. These are what
+    fava-relay exposes: `connection`, `connect_error` and `subscriptions` (A101). It has no
+    connection time, so the card shows none.
   - A relay row offers `o open`, the line
     `$relay_HOST = $fava.relays().relay("URL")` (A89: `HOST` is the host with every
     character a name cannot hold turned into `_`). `FavaRelayPools::relay` returns
     the pool's relay for that URL, so the line reads the relay the row shows; no binding was added.
   - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
-    URL and the REQ count; the last connection error when the relay is not connected; the NIP-11
+    URL and the REQ count; the last connection error while the relay is retrying; the NIP-11
     document's `name`, `description`, `pubkey`, `contact`, `software`, `version`,
     `supported_nips` and `limitation` (the fields present), or that it is being fetched, or why
     there is none; and each REQ on the wire with its id, `pending`/`active`/`closed` (with the
@@ -1904,14 +1919,14 @@ A11.
   - A `Relay` is not a `Live`: it changes through `Live`s of its own. A widget can name the
     changes that wake its type (`Widget::changes`, empty by default, not asked of a value held in
     a `Live`); a line whose value is of a type whose widget names some draws it as A85 draws a
-    `Live`. A relay's `connected`, `connect_error` and `subscriptions` are one list
+    `Live`. A relay's `connection`, `connect_error` and `subscriptions` are one list
     (`relay_changes`): `wait!` on a `Relay` wakes on them, the pool's `Live` wakes on every
     relay's, and the relay card adds `nip11`. `wait!` leaves `nip11` out because asking for it
     starts a fetch. Nothing polls.
   - Neither widget ends: the pool and its relays live as long as fava. Each stays on the bar
     until taken off, and every row offers `x hide`, which collapses the card to its chip (A89).
     The summaries, printed when the program ends with the chips on the bar:
-    `$pool: 2 relays, 1 connected, 1 failed, 2 REQs (127.0.0.1:9: <error>)` and
+    `$pool: 2 relays, 1 connected, 0 connecting, 1 retrying, 0 disconnected, 2 REQs (127.0.0.1:9: <error>)` and
     `$relay_relay_example: wss://relay.example connected, 1 REQ`.
   - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
     holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
@@ -1936,7 +1951,7 @@ A11.
     eight, then a count). The collector is the REPL's own (A74), so these are what
     `$sub.events` reads.
   - Nothing polls: the card wakes on the collector's changes, `requests()`, and each request's
-    `progress`, `connected` and `connect_error`.
+    `progress`, `connection` and `connect_error`.
   - Actions: the title bar offers `c close REQs` (`$sub.close()`), `s stop` (`$sub.stop()`),
     `d drop` (`drop($sub)`, the language's) and `x hide`; a relay row offers `o open`, the line
     `$relay_HOST = $fava.relays().relay("URL")` (A86, A89), and `x hide`. One URL is one relay.
@@ -1975,8 +1990,8 @@ A11.
     | widget | chip | glyphs |
     |---|---|---|
     | subscription | `◐ ↓37` | `◐◓◑◒` (turning) waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○` no relay requests; `↓N` events collected |
-    | relay | `● damus.io ⇄2` | `●` connected, `✕` last attempt failed, `○` not connected; host; `⇄N` REQs on the wire |
-    | relay pool | `3/4 ●` | connected/relays; the dot is green when some are connected and none failed, amber when some failed, red when some failed and none connected, dim otherwise |
+    | relay | `● damus.io ⇄2` | `●` connected, `◌` connecting, `✕` retrying, `○` disconnected; host; `⇄N` REQs on the wire (A101) |
+    | relay pool | `● 3 ◌ 1 ✕ 1 ○ 2` | relays connected, connecting, retrying, disconnected; a state with none is left out (A101) |
     | publication | `⠹ 1/2` | spinner while sending with relays answered/targets; `✓ 2/2` delivered, `◑ 1/2` partly, `✕ 0/2` refused, `■ 0/2` stopped (all count accepted over targets once over, answered while stopped), `✎` awaiting a signature, `✕` signing failed |
 
     A focused chip reads `$sub ◐ ↓37`. An expanded chip's mark column is `▾`.
@@ -2363,6 +2378,27 @@ A11.
     as `$event_cache`), and installs the routers it uses. `occurrences` takes the cache:
     `occurrences($event_cache, $id)`. The terminal tests type the statement that builds `$fava` as
     their first line. `Terminal::spawn` takes the program's arguments.
+- A101. **The relay pool chip counts relays by connection state (2026-11-03; built; the user's
+  words are under "Live widgets", Requested; the state is [Relays](relays.md) A51).** The user
+  asked for the pool on the status bar as `[connected-indicator] x [connecting-indicator] y` "and
+  whatever other states"; an agent proposed the four states and the user agreed ("yes, that's
+  good"), then asked "so it means "disconnected"?" and said yes to naming the resting state
+  `Disconnected`.
+  - **Chip.** One mark and count per state, in this order and with these colours, a state with no
+    relay left out: `● 3` connected (green), `◌ 1` connecting (amber), `✕ 1` retrying (red),
+    `○ 2` disconnected (dim), as `● 3 ◌ 1 ✕ 1 ○ 2`. An empty pool reads `no relays` (agent
+    decision: an empty chip would be invisible). The relay chip uses the same marks and colours
+    for its one state. This replaces the `connected/relays` and a dot of A89.
+  - **Cards and JSON.** The pool card's rows and the relay card say `connected`, `connecting`,
+    `retrying` (with the connection error), `disconnected`; the pool card's title line counts
+    connecting, retrying and disconnected relays. A relay's JSON has `"connection"`: one of
+    `"Disconnected"`, `"Connecting"`, `"Connected"`, `"Retrying"`, in place of `"connected"`
+    (on the pool's relays and on a `RelayRequest`); `Relay::connection()` is bound in place of
+    `connected()` and reads the same string. The subscription card still says `not connected`
+    for any state but `Connected`.
+  - **Always on the bar.** The shipped `init.fava` ends with `$pool = $fava.relays().relays()`
+    under a `#` comment line, so the pool chip is on the bar from the start (A100). A person's
+    own init file is theirs.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

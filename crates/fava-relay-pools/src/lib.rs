@@ -106,13 +106,13 @@ mod tests {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
         let relay = pools.relay(url.clone());
-        let state = relay.connected();
+        let state = relay.connection();
         drop(relay);
         tokio::task::yield_now().await;
 
         let reused = pools.clone().relay(url);
-        assert!(state.ptr_eq(&reused.connected()));
-        assert!(!*state.snapshot());
+        assert!(state.ptr_eq(&reused.connection()));
+        assert_eq!(*state.snapshot(), fava_relay::Connection::Disconnected);
     }
 
     #[tokio::test]
@@ -131,7 +131,7 @@ mod tests {
 
         // A repeat lookup and a read publish nothing new.
         let again = pools.clone().relay(url.clone());
-        assert!(first.connected().ptr_eq(&again.connected()));
+        assert!(first.connection().ptr_eq(&again.connection()));
         let revision = relays.revision();
         let _ = pools.relays().snapshot();
         assert_eq!(relays.revision(), revision);
@@ -150,15 +150,15 @@ mod tests {
     async fn urls_and_registries_have_distinct_identity() {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let state = pools.relay(url.clone()).connected();
+        let state = pools.relay(url.clone()).connection();
 
         assert!(
             !state.ptr_eq(
                 &pools
                     .relay(RelayUrl::parse("wss://other.example").unwrap())
-                    .connected()
+                    .connection()
             )
         );
-        assert!(!state.ptr_eq(&registry().relay(url).connected()));
+        assert!(!state.ptr_eq(&registry().relay(url).connection()));
     }
 }

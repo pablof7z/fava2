@@ -1206,12 +1206,12 @@ rule: no splitting, a mixed filter is sent whole.
 
   let request = &subscription.requests().snapshot()[0];
   request.relay.url();                     // &RelayUrl
-  *request.relay.connected().snapshot();   // whether that connection is open
+  *request.relay.connection().snapshot();  // Disconnected, Connecting, Connected or Retrying
   request.relay.connect_error();           // why its last attempt failed
   ```
 
   There is no URL field and no new state: a REQ waiting for the relay to come online is
-  `ReqState::Pending` while `relay.connected()` is false. `Relay::url()` is new in `fava-relay`.
+  `ReqState::Pending` while `relay.connection()` is not `Connected` ([Relays](relays.md) A51). `Relay::url()` is new in `fava-relay`.
   Holding the `Relay` keeps the connection handle and no demand.
 
 - A36. **Closing relay demand while it is held (2026-10-28 agent API choice; implemented).**
