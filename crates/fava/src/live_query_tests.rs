@@ -395,6 +395,14 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
     let (from_bob, from_carol) = (note(&bob, 1).await, note(&carol, 2).await);
     publish(&fava, &from_bob);
     publish(&fava, &from_carol);
+    // Publishing reaches the cache through the event worker; the read waits for all three.
+    wait_until(|| {
+        fava.query(Filter::new().kinds([Kind::TEXT_NOTE, Kind::from(LIST)]))
+            .get()
+            .len()
+            == 3
+    })
+    .await;
     let found = fava
         .query(
             Filter::new()
