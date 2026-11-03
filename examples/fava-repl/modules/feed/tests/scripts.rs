@@ -37,6 +37,11 @@ fn composition_script_runs_against_the_ordinary_fixture() {
 }
 
 #[test]
+fn lists_script_runs_against_the_ordinary_fixture() {
+    support::against_the_fixture("ordinary", "feed", "lists.txt", &["relay={relay}"]);
+}
+
+#[test]
 fn following_script_runs_against_the_ordinary_fixture() {
     let cache = support::cache_var("feed-following");
     support::against_the_fixture(

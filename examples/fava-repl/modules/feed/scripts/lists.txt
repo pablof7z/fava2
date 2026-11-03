@@ -1,0 +1,56 @@
+# A filter field takes a list of parts: a live value (`$fava.current_pubkey()`), a fixed one and
+# a query mix in one list, and the field is their union. `.without(..)` and `.intersect(..)` take
+# the same lists. Run through the ordinary fixture profile with `--var relay={relay}`.
+
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$pablo_signer = LocalSigner::generate()
+$pablo = $pablo_signer.public_key()
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+$dave_signer = LocalSigner::generate()
+$dave = $dave_signer.public_key()
+$erin = LocalSigner::generate().public_key()
+
+# Alice follows Carol and Dave and mutes Dave; Bob follows Dave and Erin and mutes Erin.
+$alice_list = seed($alice_signer, $relay, EventBuilder::new().kind(3).tag_pubkey($carol).tag_pubkey($dave).created_at(1700000001))
+$pablo_list = seed($pablo_signer, $relay, EventBuilder::new().kind(3).tag_pubkey($carol).created_at(1700000002))
+$bob_list = seed($bob_signer, $relay, EventBuilder::new().kind(3).tag_pubkey($dave).tag_pubkey($erin).created_at(1700000003))
+$alice_mutes = seed($alice_signer, $relay, EventBuilder::new().kind(10000).tag_pubkey($dave).created_at(1700000004))
+$bob_mutes = seed($bob_signer, $relay, EventBuilder::new().kind(10000).tag_pubkey($erin).created_at(1700000005))
+
+# The logged-in key and a fixed one in one list.
+$fava.log_in($alice_signer)
+$sub1 = $fava.subscribe({ kinds: [3], authors: [$fava.current_pubkey(), $pablo] }).only_on_relays([$relay]).start()
+wait!($sub1.events == [$pablo_list, $alice_list])
+
+# Switching accounts changes the live part and keeps the fixed one.
+$fava.log_in($bob_signer)
+wait!($sub1.events == [$bob_list, $pablo_list])
+
+# The people I follow, the people I mute, and what is left.
+$follows = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).only_on_relays([$relay]).flat_map(Tags::public_keys)
+$mutes = $fava.subscribe({ kinds: 10000, authors: $fava.current_pubkey() }).only_on_relays([$relay]).flat_map(Tags::public_keys)
+$shown = $follows.without($mutes).start()
+$muted_follows = $follows.intersect($mutes).start()
+wait!($shown.live == [$dave])
+wait!($muted_follows.live == [$erin])
+
+# Back to Alice: both parts read Alice before the set moves, so it is never Alice's follows minus
+# Bob's mutes.
+$fava.log_in($alice_signer)
+wait!($shown.live == [$carol])
+wait!($muted_follows.live == [$dave])
+
+# A list mixes a fixed key and a query, in `without` as in a field.
+$rest = $follows.without([$carol, $mutes]).start()
+wait!($rest.live == [])
+$pablo_note = seed($pablo_signer, $relay, EventBuilder::new().kind(1).set_content("pablo: hi").created_at(1700000010))
+$carol_note = seed($carol_signer, $relay, EventBuilder::new().kind(1).set_content("carol: hello").created_at(1700000011))
+$dave_note = seed($dave_signer, $relay, EventBuilder::new().kind(1).set_content("dave: hey").created_at(1700000012))
+$notes = $fava.subscribe({ kinds: 1, authors: [$pablo, $follows.without($mutes)] }).only_on_relays([$relay]).start()
+wait!($notes.events == [$carol_note, $pablo_note])
