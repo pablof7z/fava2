@@ -1087,7 +1087,7 @@ it is a product question ([Product](product.md)).
 
 NIP-02 follow sets. The supported vertical is
 `follows(&fava, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists, read where
-routing sends them, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A28).
+routing sends them, ignores malformed and non-`p` rows, and can feed a `Filter`'s `authors` (A25, A28).
 
 `followed_keys` is a pure decoder on the ordinary `fava_primitives::Event` and shares its `p`-row
 decoder with `follows` (A4). `FollowList` edits a list (A5): `follow` and `unfollow` preserve the

@@ -1352,12 +1352,8 @@ A11.
     `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
     which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
   - a number to `Kind`, `Timestamp`, or an integer type that holds it;
-  - a NIP-01 filter object to `FilterSnapshot`, and an array of them to `Vec<FilterSnapshot>`, read by
-    `subscribe` and `query` as a fixed `FilterInput` (`FilterInput::live` over `Live::fixed`),
-    key by key through `FilterSnapshot`'s builder (`ids`, `authors`, `kinds`, `since`, `until`, `limit`,
-    `#<letter>`; another key is an error), each member converted to its key's type, so
-    `{"authors": [$alice]}` works. `FilterSnapshot` has no reader of its own (`fava-primitives` never
-    reads one back);
+  - a filter literal to a `Filter`, and a list of them to `Vec<Filter>`, read by `subscribe` and
+    `query` (A97, A99);
   - an array of strings to a `Tag`; an array to `Vec<T>` or `impl IntoIterator<Item = T>`, item
     by item;
   - a value of the parameter's type, or one its `impl Into<T>` accepts, passes as it is; `Arc<T>`
@@ -2321,6 +2317,18 @@ A11.
     `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
     <path> -- fava-repl --var relay={relay} --var indexer={indexer} --var fallback={fallback}
     --var cache=/tmp/routing.db < examples/fava-repl/modules/routing/scripts/routing.txt`.
+- A99. **The REPL passes only `Filter`s; it names `FilterInput` once, from `fava-observations`,
+  to show a `Filter`'s current value (decided 2026-11-03 on the user's "go" to "apps should see
+  only `Filter`"; not built; [fava-observations](observations.md) A18).** `fava` no longer
+  re-exports `FilterInput` ([fava](fava.md) A30). On top of A97: the conversion of a filter
+  literal, a list of them or a `Filter` argument returns `Vec<Filter>`, which `subscribe` and
+  `query` take as an app's argument would, and `Subscribing::new` takes the `Vec<Filter>`.
+  Showing a bare `Filter` as JSON reads its current one-instant value through
+  `fava_observations::FilterInput::from(&filter).filters()`; the REPL adds `fava-observations` to
+  its dependencies, as it depends on `fava-relay` and `fava-routing` to inspect them. A public read
+  of a `Filter`'s value would be app surface exposing `FilterSnapshot`, and is not added. The help
+  strings that mirror `subscribe` and `query` read `filters: impl Into<FilterInput>`, as the Rust
+  signatures do.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

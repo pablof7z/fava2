@@ -492,11 +492,31 @@ boilerplate... I wish it were something more like". The full message is quoted i
 
 2026-11-02, Claude Code session; exact id and UTC time unavailable; the whole question is quoted in
 [fava-observations](observations.md#a-filter-the-app-changes-later). *Adjacent*: `subscribe`,
-`with_filters` and `query` take `impl Into<FilterInput>`, which a `Filter` handle or `&filter`
-converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
-([fava-observations](observations.md) A17).
+`with_filters` and `query` take a `Filter` handle or `&filter` ([fava-observations](observations.md)
+A17, A18; A30).
+
+### Filter types apps see
+
+> why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
+
+2026-11-03 12:18, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`. An agent answered
+that apps should see only `Filter` and that `FilterInput` and `FilterInput::live` should leave
+what `fava` exposes; the user answered "go" (12:21). The whole exchange is in
+[fava-observations](observations.md#filter-types-apps-see). *Adjacent*: what `fava` re-exports.
+A30.
 
 ## Assumptions
+
+- A30. **`fava` re-exports `Filter` and `Values`, not `FilterInput` (decided 2026-11-03 on the
+  user's "go"; not built).** The signatures stay
+  `Fava::subscribe(&self, filters: impl Into<FilterInput>)`, `Fava::query(&self, filters: impl
+  Into<FilterInput>)` and `SubscribeBuilder::with_filters(self, filters: impl Into<FilterInput>)`,
+  with `FilterInput` named from `fava-observations`; only the re-export goes, and the parameter
+  now called `filter_input` is called `filters`. An app passes a `Filter`, a `&Filter`, an array
+  or a `Vec` of them and names no other filter type; `FilterInput::live` is reachable only by
+  depending on `fava-observations`. Why the type stays and why no second door is in
+  [fava-observations](observations.md) A18. `FilterSnapshot` stays unexported; `RelayRequest`,
+  which `fava` re-exports, still carries the one-instant filters a relay was sent.
 
 - A29. **Replaced by [fava-scope](scope.md) A28's `Fava::current_pubkey()`, with no handles
   left (2026-11-02, proposed; `current_pubkey()` built 2026-11-02 as fava-scope build step 8).**
@@ -546,7 +566,7 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
   builders and starts subscriptions of its own from them (feed.md A1, A15, A16).
   - `SubscribeBuilder` is `Clone`.
   - It exposes what a reader of builders needs and no more: `filter_input()` reads the filters;
-    `with_filters(filter_input)` returns the same description reading other filters, and
+    `with_filters(filters)` returns the same description reading other filters, and
     `scoped(scope)` the same description with `scope` layered over its handle's scope (as
     `Scoped::scoped` layers one, A26), callbacks and settings kept; `without_accepted_staleness()`
     clears the staleness a caller set. `groupable` is already settable. Reading the handle itself
@@ -597,7 +617,7 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
   fava-subscriptions, the observation in fava-observations; fava only calls both.
 
 - A23. **The subscribe builder (2026-11-02, the user's ".start() determines …"; implemented).**
-  `Scoped::subscribe(filter_input)` returns a `#[must_use]` `SubscribeBuilder`; nothing takes
+  `Scoped::subscribe(filters)` returns a `#[must_use]` `SubscribeBuilder`; nothing takes
   effect until `.start()`, which returns the `Subscription`. `fava` owns the builder, and
   `FavaSubscriptions::subscribe` takes one plain `SubscribeInput` ([fava-subscriptions](subscriptions.md)
   A41). It replaces `subscribe(filter, on_change)`, both `subscribe_with_options` and
@@ -712,7 +732,7 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
   ([fava-publications](publications.md) A40). A restored publication with no signer bound sits with
   `SignError::SignerUnavailable(pubkey)`. The app restores its signers, an offline remote signer
   included, and logs one in.
-- A8. `Fava::subscribe(filter_input)` and `Fava::publish(event)` are `self.default().subscribe(..)`
+- A8. `Fava::subscribe(filters)` and `Fava::publish(event)` are `self.default().subscribe(..)`
   and `self.default().publish(..)` and only forward; the logic lives on the handle (2026-11-02).
   `Fava` exposes no direct `sign`, `query` or `watch`: an app performs those through a handle made
   from an explicit scope or `fava.default()`, which returns the currently configured scope's
@@ -838,8 +858,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `Filter` and `Values`
-(proposed, [fava-observations](observations.md) A17), `RelayRequest`, and
+subscription types (`Subscription`, `SubscribeBuilder`, `Filter` and `Values`
+([fava-observations](observations.md) A17; not `FilterInput`, A30), `RelayRequest`, and
 `ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
 A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
 dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ

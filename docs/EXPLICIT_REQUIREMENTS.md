@@ -1287,6 +1287,20 @@ every event from fava-events against its filter, and cannot evaluate an unknown 
 2026-11-03, Claude Code session `e36bbda3-6238-472d-bd71-66d4fcfde555`. Unknown keys stay rejected
 for now; the capability is wanted later ([Wanted capabilities](notes/wanted-capabilities.md#reactive-queries)).
 
+### Filter types apps see
+
+On 2026-11-03 (12:18 UTC, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`), on seeing
+the filter types on `master` (the live `Filter`, the one-instant `FilterSnapshot`, and
+`FilterInput` with `FilterInput::live`, which `fava` re-exported), the user asked:
+
+> why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
+
+An agent answered that apps should see only `Filter`, that `FilterSnapshot` stays as internal
+plumbing (stores, REQs and shared REQs need a one-instant value), and that `FilterInput` and
+`FilterInput::live` should leave what `fava` exposes to apps, with `fava-feed` building its page
+lists through a lower-level door, the details to be designed and reviewed. The user answered "go"
+(12:21 UTC, same session). The words bear on fava and fava-feed too.
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required

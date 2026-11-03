@@ -76,6 +76,14 @@ changes A3 and A9, under which a changed filter ended its head and its pages. A2
 filter change. A20 keeps only the head following the filter and pages dropping what no longer
 matches.
 
+> why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
+
+2026-11-03 12:18, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`. An agent answered
+that `FilterInput` and `FilterInput::live` should leave what `fava` exposes to apps and that the
+feed should build its page lists through a lower-level door; the user answered "go" (12:21). The
+whole exchange is in [fava-observations](observations.md#filter-types-apps-see). *Adjacent*: the
+feed's heads and pages use that door. A21.
+
 ### Earlier statements that bear on the feed
 
 > ah what we can do is aggregate two queries into a single feed I guess?
@@ -317,10 +325,29 @@ boilerplate (the feed adds behavior: merging, order, paging).
   The 2026-06-19 "perspective changes should reset the window" holds as its parenthesis reads:
   what no longer applies leaves at once (1, 2). The literal reset the code does today (end the
   head, drop its pages, backfill afresh) is what the 2026-11-02 answer rejects.
+- A21. **The feed takes `FilterInput` from `fava-observations` (decided 2026-11-03 on the user's
+  "go"; not built).** `fava` no longer re-exports `FilterInput` ([fava](fava.md) A30), so the
+  feed depends on `fava-observations` directly and calls `FilterInput::live` there, as it does
+  today, for its heads (A20.1) and pages (A20.2). Its reads stay `Fava::subscribe` clones of the
+  caller's builder: the type it names is the argument of that one door, not a read path of its
+  own. When this lands, the [Boundaries](boundaries.md) owner map's `fava-feed` row gains
+  `fava-observations`, and the README stops offering callers `FilterInput::live`, which an app
+  that depends only on `fava` cannot reach.
+
+  The feed cannot do without the door. A head cannot be a `Filter` the feed updates: a `Filter`
+  field can be replaced but not cleared, so a head moving to a filter of another shape (from
+  `{authors}` to `{kinds}`, A20.4) cannot follow it. A page cannot either: it follows its relay's current request
+  (`RelayRequest::filters`), a list of one-instant filters that routing builds per relay, which
+  can hold two filters (A4) and is empty once the relay leaves. A `Filter` is one filter set field
+  by field; following that list would take a new way to bind a whole `Filter` to a `Live` of
+  one-instant filters, the same door on an app type. A page per filter does not fit either: a page
+  exists only for a request with one filter (A4), and after a change it would follow one of
+  several.
 
 ## Design
 
-`fava-feed` depends on `fava`, `fava-live` and `fava-primitives`.
+`fava-feed` depends on `fava`, `fava-live` and `fava-primitives`, and on `fava-observations` for
+`FilterInput` once A21 is built.
 
 ```rust
 pub struct Feed { /* cloneable handle */ }
