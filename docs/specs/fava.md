@@ -607,12 +607,39 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   exclusive set wins over `on_relays` whatever the order ([fava-scope](scope.md) A22). Setters for
   the reverse would be new surface nobody asked for.
 
-- A37. **The per-follow REQ cost is derived from the code, not measured.** A 1000-key list that
-  gains one key refilters the outer once and opens one route; with outbox routing only relays whose
-  author subset changed get a new REQ, each carrying all its authors; with pinned relays every
-  pinned relay gets a new REQ with all 1001 authors. Sending only what no open REQ covers is the
-  user's rule and is not built (`fava-relay`'s and `fava-subscriptions`' work). A fixture run that
-  adds one follow to a 1000-key list and counts REQ frames and authors per relay is the follow-up.
+- A37. **A 1000-key list that gains or loses one key costs one new REQ and one CLOSE per pinned
+  relay, each REQ carrying every key; with outbox routing, an added key re-sent the REQ of
+  every relay (measured 2026-11-03).** A change makes `Req::set_filters` move the demand to a new
+  subscription: the relay gets `CLOSE <old id>` and `REQ <new id>` with the whole new filter. A key
+  added or removed refilters the outer once. Sending only what no open REQ covers is the user's
+  rule and is not built (`fava-relay`'s and `fava-subscriptions`' work). Measured with a recording
+  transport that accepts every connection and answers relay-list lookups, a note subscription
+  with `authors: follows(..)` shaped as `subscribe(kind 3 by me).flat_map(keys)`, messages counted
+  from the moment the kind-3 event reaches the app until the relay traffic is quiet for a second:
+
+  | Case, event | Relays with a new note REQ | Note REQs | CLOSEs | Bytes written | To the last note REQ (debug / release) |
+  |---|---|---|---|---|---|
+  | Pinned, 3 relays: first list, 1000 keys | 3 | 3 (1000 keys each) | 0 | 201,126 | 7.5 ms / 1.2 ms |
+  | Pinned: one added | 3 | 3 (1001 keys each) | 3 | 201,381 | 9.5 ms / 1.2 ms |
+  | Pinned: one removed | 3 | 3 (1000 keys each) | 3 | 201,180 | 13.9 ms / 1.2 ms |
+  | Outbox, 20 write relays, 2 per key: first list | 20 | 22 to 37 | 2 to 17 | 0.91 to 1.30 MB | 80 ms release; 760 to 840 ms debug |
+  | Outbox: one added | 20 | 22 (2400 keys in all) | 22 | 162,285 | 9 ms / 106 to 121 ms |
+  | Outbox: one removed | 4 | 4 (100 keys each) | 4 | 27,153 | 7 ms / 86 to 114 ms |
+
+  The bytes are the encoded `REQ` and `CLOSE` frames written, about 67 KB per 1000-key REQ. The
+  outbox first-list row varies per run: the 1000 relay lists are looked up in one REQ to the
+  indexer, and relays are re-picked as lists resolve, so a relay can receive several REQs before
+  the set settles. In the pinned runs the first-list REQ carries no CLOSE because it opens the
+  first REQ of that demand. Surprises: with outbox, one added key re-sent all 20 relays' REQs
+  (about 100 keys each) although only its two write relays gained a key, while one removed key
+  re-sent 4 relays; the cause of the asymmetry is not found (it is `fava-router-outbox`'s and
+  `fava-subscriptions`' behaviour). Rerun the pinned rows with
+  `cargo test -p fava --test list_change_cost -- --nocapture` (add `--release` for the release
+  column); it asserts the REQ and CLOSE counts. The outbox rows come from the same test with
+  `fava_router_outbox::OutboxRouter` installed, an indexer relay that answers kind-10002
+  lookups and 20 write relays (key `i` writes to `w(i % 20)` and `w((i*7+3) % 20)`); that variant
+  is not kept, because it belongs in `fava-router-outbox`. It ran in the debug profile and,
+  once, in release.
 
 - A36. **A query field read through a plain snapshot (`fava::snapshot`) is the empty set.** The REPL
   shows filters through that function, so `$filter = { kinds: 1, authors: follows(..) }` displays
