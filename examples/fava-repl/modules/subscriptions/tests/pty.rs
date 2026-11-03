@@ -85,13 +85,7 @@ fn line_with(screen: &str, wanted: &str) -> String {
 /// summary.
 pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path, relay: &Path) {
     let relay = OrdinaryRelay::start(launcher, relay);
-    let mut terminal = Terminal::spawn(
-        binary,
-        &super::support::NO_INIT,
-        &[("XDG_CONFIG_HOME", &super::support::config_home())],
-        ROWS,
-        COLUMNS,
-    );
+    let mut terminal = Terminal::spawn(binary, &super::support::NO_INIT, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
     enter(&mut terminal, super::support::ASSEMBLE_FAVA);
     terminal.wait_for_last_row("fava>");

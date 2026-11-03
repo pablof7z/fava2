@@ -16,7 +16,6 @@ pub struct Run {
 pub fn run(binary: &Path, script: &str) -> Run {
     let mut child = Command::new(binary)
         .args(super::support::NO_INIT)
-        .env("XDG_CONFIG_HOME", super::support::config_home())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

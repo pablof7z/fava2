@@ -3,9 +3,8 @@
 //! `fava_transport_websocket`, `e2e_support` and `fava_routing` (`docs/specs/e2e-apps.md`, A98). A
 //! script builds `$fava` from them; the REPL builds nothing for it.
 //!
-//! Each of their types is an [`AppObject`], so no fava crate and no `Native` variant knows it. A
-//! backend, a publication store and a `Routers` are consumed by the call that takes them, as
-//! Rust moves them: a variable reused afterwards is an error.
+//! Each of their types is an [`AppObject`], so no fava crate and no `Native` variant knows it.
+//! They derive `Clone`, so they are cloned where a call takes them (A69).
 
 use std::any::Any;
 use std::num::NonZeroUsize;
@@ -45,32 +44,13 @@ macro_rules! named_object {
             }
         }
     };
-    ($object:ident, $name:literal, consumed) => {
-        impl AppObject for $object {
-            fn type_name(&self) -> &'static str {
-                $name
-            }
-
-            fn render(&self) -> serde_json::Value {
-                serde_json::json!($name)
-            }
-
-            fn is_clone(&self) -> bool {
-                false
-            }
-
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-        }
-    };
 }
 
 pub(super) struct MemoryBackend(MemoryStoreBackend);
-named_object!(MemoryBackend, "MemoryStoreBackend", consumed);
+named_object!(MemoryBackend, "MemoryStoreBackend");
 
 pub(super) struct SqliteBackend(SqliteStoreBackend);
-named_object!(SqliteBackend, "SqliteStoreBackend", consumed);
+named_object!(SqliteBackend, "SqliteStoreBackend");
 
 /// An `EventStore`, as the `Arc<dyn EventCache>` `Fava::new` takes.
 pub(super) struct EventCacheObject(pub(super) Arc<dyn EventCache>);
@@ -80,7 +60,7 @@ pub(super) struct TransportObject(pub(super) Arc<dyn Transport>);
 named_object!(TransportObject, "WebSocketTransport");
 
 pub(super) struct PublicationStoreObject(pub(super) MemoryPublicationStore);
-named_object!(PublicationStoreObject, "MemoryPublicationStore", consumed);
+named_object!(PublicationStoreObject, "MemoryPublicationStore");
 
 /// `Routers` and the type name of each router added, in order: the record
 /// [`ReplFava::install`] keeps.
@@ -89,7 +69,7 @@ pub(super) struct RoutersObject {
     names: Vec<&'static str>,
 }
 
-named_object!(RoutersObject, "Routers", consumed);
+named_object!(RoutersObject, "Routers");
 
 /// `Fava::routing()`: the install handle of one `Fava`.
 struct RoutingObject(ReplFava);

@@ -1208,7 +1208,7 @@ pub(crate) mod tests {
         for bad in [["--var", "novalue"], ["--var", "=x"], ["--var", "a b=x"]] {
             assert!(command_line(&bad).is_err(), "{bad:?}");
         }
-        // A variable may be named `fava`: the init file rebinds it anyway.
+        // Any name may be a `--var` name, `fava` included.
         assert!(command_line(&["-c", "/dev/null", "--var", "fava=x"]).is_ok());
         assert!(command_line(&["-c", "/dev/null", "--var", "a=1", "--var", "a=2"]).is_err());
         let error = command_line(&["-c", "/dev/null", "-c", "/dev/null"]).unwrap_err();
@@ -1218,12 +1218,33 @@ pub(crate) mod tests {
         assert!(error.contains("unexpected argument"), "{error}");
     }
 
-    #[test]
-    fn the_shipped_init_file_runs_without_error_up_to_its_first_relay() {
-        // It builds a Fava, installs two routers and leaves signing in to a person.
-        assert!(DEFAULT_INIT.contains("$fava = Fava::new("));
-        assert!(DEFAULT_INIT.contains("wss://relay.primal.net"));
-        assert!(DEFAULT_INIT.contains("wss://purplepag.es"));
+    #[tokio::test]
+    async fn the_shipped_init_file_builds_fava_and_installs_its_routers() {
+        let outcome = play_init::<Mounts>(
+            init(DEFAULT_INIT),
+            Bindings::default(),
+            false,
+            &[
+                "assert_eq!($fava.current_pubkey(), null)",
+                "assert_eq!($fava.router(\"AppRouter\").relays(), [\"wss://relay.primal.net\"])",
+                "assert_eq!($fava.router(\"OutboxRouter\").relays(), [\"wss://purplepag.es\"])",
+                "$fava.router(\"FallbackRouter\")",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        // The file ran without a failure; only the last line, which asks for a router it does not
+        // install, fails.
+        assert!(
+            outcome
+                .err
+                .contains("`FallbackRouter` is not an installed router"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.err.contains("init"), "{}", outcome.err);
     }
 
     fn init(text: &str) -> Option<Init> {
@@ -1351,35 +1372,6 @@ pub(crate) mod tests {
             outcome
                 .err
                 .starts_with("line 4: routers are already installed"),
-            "{}",
-            outcome.err
-        );
-        // A consumed value is moved.
-        let outcome = script(&[
-            &assemble("other"),
-            "$routers = Routers::new()",
-            "$other.routing().install($routers)",
-            "$routers",
-        ])
-        .await;
-        assert!(
-            outcome
-                .err
-                .starts_with("line 4: $routers was moved on line 3"),
-            "{}",
-            outcome.err
-        );
-        let outcome = script(&[
-            "$backend = MemoryStoreBackend::new(10)",
-            "$cache = EventStore::new($backend)",
-            "$again = EventStore::new($backend)",
-        ])
-        .await;
-        assert!(
-            outcome.err.starts_with("line 3: `$backend` is not bound")
-                || outcome
-                    .err
-                    .starts_with("line 3: $backend was moved on line 2"),
             "{}",
             outcome.err
         );

@@ -34,13 +34,7 @@ const BAR_HINT: &str = "⌥↓ status bar";
 const CARD_TITLE: &str = "Publication  kind";
 
 fn start(binary: &Path) -> Terminal {
-    let mut terminal = Terminal::spawn(
-        binary,
-        &super::support::NO_INIT,
-        &[("XDG_CONFIG_HOME", &super::support::config_home())],
-        ROWS,
-        COLUMNS,
-    );
+    let mut terminal = Terminal::spawn(binary, &super::support::NO_INIT, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
     enter(&mut terminal, super::support::ASSEMBLE_FAVA);
     terminal.wait_for_last_row("fava>");

@@ -41,10 +41,8 @@ $fava.routing().install($routers)
 
 There is no `if` and no list to push to: you choose by commenting a whole statement in or out
 (`#` comments a whole statement, not a line inside brackets, so each choice is a statement of
-its own). A backend, a publication store and a `Routers` are consumed by the call that takes them,
-as Rust moves them, and a variable used again is an error; an event cache, a transport and a router
-can serve more than one `Fava`. A `Fava` installs its routers once; `$fava.router("AppRouter")`
-reads an installed one. Two `Fava`s can coexist.
+its own). A `Fava` installs its routers once; `$fava.router("AppRouter")` reads an installed one.
+Two `Fava`s can coexist, and they can share an event cache.
 
 A failing statement prints `<file> line N: message` and skips the rest of the file. A terminal
 stays at its prompt; a script exits 1 before it reads its first line. A statement that spans
@@ -357,11 +355,11 @@ A function that is not fava's (`routing`, `fixture`) is a module built
 with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
-`call.builder(2)?`). A function reaches the session without a global:
-`call.event_cache()` is the cache the session's `Fava` was built with, and
-`call.state::<T>()` a value the session's `configure(fava, state)` kept with `state.set(value)`, one
-per type. A value of a type the module defines is an `AppObject`, whose methods are its
-`TypeBinding`; `modules/feed/mod.rs`'s `FeedObject` is the example.
+`call.builder(2)?`). The session has no state a function can reach: a function that needs the
+`Fava` or the event cache takes it as an argument, as `occurrences(cache, id)` does. A value of a
+type the module defines is an `AppObject`, whose methods are its `TypeBinding`;
+`modules/feed/mod.rs`'s `FeedObject` is the example, and `modules/assembly.rs` defines the values
+`Fava::new` is built from the same way.
 
 ## Modules
 

@@ -171,11 +171,6 @@ pub trait AppObject: Send + Sync + 'static {
     fn watch(&self) -> Vec<Changes> {
         Vec::new()
     }
-    /// Whether Rust would copy this value where a call takes it by value; false makes the
-    /// variable moved by such a call.
-    fn is_clone(&self) -> bool {
-        true
-    }
     fn as_any(&self) -> &dyn Any;
 }
 
@@ -287,12 +282,8 @@ impl Native {
     }
 
     /// Whether Rust would copy this value where a call takes it by value.
-    pub(crate) fn is_clone(&self) -> bool {
-        match self {
-            Self::Subscription(_) => false,
-            Self::App(object) => object.is_clone(),
-            _ => true,
-        }
+    pub(crate) const fn is_clone(&self) -> bool {
+        !matches!(self, Self::Subscription(_))
     }
 
     /// Cursors that wake when something this value shows changes (A71).

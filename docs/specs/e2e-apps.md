@@ -2327,10 +2327,10 @@ A11.
     `AppRouter::new(relays)`, `OutboxRouter::new(&fava)`, `FallbackRouter::new()`,
     `Routers::new().with(router)` and `$fava.routing().install($routers)`. They are
     `Native::App` values (A72), so no fava crate and no `Native` variant knows them.
-  - **Moves.** A backend, a publication store and a `Routers` are consumed by the call that
-    takes them, as Rust moves them (`AppObject::is_clone` is false for them): a variable used
-    again is `$x was moved on line N`. An event cache, a transport and a router are shared handles
-    and stay usable, so two `Fava`s can share a cache; `fixture::seed` builds a second `Fava`.
+  - **Clones.** `MemoryStoreBackend`, `SqliteStoreBackend`, `MemoryPublicationStore` and
+    `Routers` derive `Clone`, so they are cloned where a call takes them (A69); the REPL adds no
+    move rule of its own. Two `Fava`s can share an event cache; `fixture::seed` builds a second
+    `Fava`.
   - **Installed routers.** `Native::Fava` holds a `ReplFava`: the `Fava` and the record of which
     routers its install binding installed. A second `install` is a REPL error, where
     `FavaRouting::install` panics, and `$fava.router("AppRouter")` reads the record, where
@@ -2338,9 +2338,12 @@ A11.
   - **The init file** is `$XDG_CONFIG_HOME/fava-repl/init.fava`, else `~/.config/fava-repl/init.fava`;
     `-c <path>` runs that file instead (it has to exist, else the program exits 2 with
     `error: <path>: ..`); with neither, the REPL runs the `init.fava` embedded in the crate
-    (`examples/fava-repl/init.fava`: the memory cache of 1000 events, an app router for
+    (`examples/fava-repl/init.fava`: the memory cache, an app router for
     `wss://relay.primal.net` and an outbox router with the indexer `wss://purplepag.es`, the
-    SQLite cache and the sign-in as commented statements). It runs before the first input, at a
+    SQLite cache and the sign-in as commented statements). The relays and the memory cache are the
+    user's own choice for his default config, said earlier: "make my default config have
+    relay.primal.net as app relay and purplepag.es as outbox and in-memory cache" (ledger, "REPL
+    init file"); the cache's size of 1000 is the earlier default. It runs before the first input, at a
     terminal and in a script, through the same `statement` path as a typed line (`run_init` in
     `src/run.rs`, over the same `Script` statement splitting): there is no second evaluator. Each
     statement is echoed as an input line is (`Ask::Echo`, drawn by `Entry::echo` at a terminal,
@@ -2352,8 +2355,8 @@ A11.
     a terminal puts `error: ` before it), skips the rest of the file, and then a terminal stays at
     its prompt while a script exits 1 without reading its input.
   - **Flags.** `-c <init>` and `--var <name>=<text>` are the only flags; `--event-cache`,
-    `--routers` and the `--<router>-router-relay` flags are deleted. Tests pass `-c /dev/null` and
-    still set `XDG_CONFIG_HOME` to an empty temporary directory.
+    `--routers` and the `--<router>-router-relay` flags are deleted. Tests pass `-c /dev/null`, so a
+    user's init file never reaches them.
   - **Scripts and tests.** Every script under `modules/*/scripts` that uses `$fava` builds it in its
     opening statements (memory cache, or `EventStore::new(SqliteStoreBackend::open($cache))`
     as `$event_cache`), and installs the routers it uses. `occurrences` takes the cache:

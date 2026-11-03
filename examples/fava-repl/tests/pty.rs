@@ -39,13 +39,7 @@ fn import(key: &str) -> String {
 }
 
 fn start(binary: &Path) -> Terminal {
-    let mut terminal = Terminal::spawn(
-        binary,
-        &super::support::NO_INIT,
-        &[("XDG_CONFIG_HOME", &super::support::config_home())],
-        ROWS,
-        COLUMNS,
-    );
+    let mut terminal = Terminal::spawn(binary, &super::support::NO_INIT, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
     terminal
 }
@@ -58,17 +52,10 @@ fn start_with_fava(binary: &Path) -> Terminal {
     terminal
 }
 
-/// Types a line and presses Enter.
 /// A terminal that runs the init file `text` before its first prompt.
 fn start_with_init(binary: &Path, name: &str, text: &str) -> Terminal {
     let init = super::support::init_file(name, text);
-    let mut terminal = Terminal::spawn(
-        binary,
-        &["-c", init.to_str().unwrap()],
-        &[("XDG_CONFIG_HOME", &super::support::config_home())],
-        ROWS,
-        COLUMNS,
-    );
+    let mut terminal = Terminal::spawn(binary, &["-c", init.to_str().unwrap()], &[], ROWS, COLUMNS);
     terminal.wait_for_last_row("fava>");
     terminal
 }
@@ -101,6 +88,7 @@ pub fn a_failing_init_file_leaves_the_prompt(binary: &Path) {
     terminal.wait_for("`$c` is not bound");
 }
 
+/// Types a line and presses Enter.
 fn enter(terminal: &mut Terminal, text: &str) {
     terminal.send(text);
     terminal.send("\r");

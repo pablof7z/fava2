@@ -2561,6 +2561,11 @@ fava-scope).
 
   > I'm fine with killing the flags
 
+  and, earlier, on his default config:
+
+  > make my default config have relay.primal.net as app relay and purplepag.es as outbox and
+  > in-memory cache
+
   (e2e A100).
 
 ## fava-scope
