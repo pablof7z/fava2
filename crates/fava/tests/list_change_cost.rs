@@ -355,14 +355,7 @@ async fn run_steps(
             }))
             .await
             .unwrap();
-        let cost = measure(
-            &transport.log,
-            from,
-            sent_at,
-            expected,
-            &transport.indexer,
-        )
-        .await;
+        let cost = measure(&transport.log, from, sent_at, expected, &transport.indexer).await;
         show(name, &cost);
         check(name, &cost);
     }
@@ -394,21 +387,28 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
     let keys = follow_keys();
     // Per relay one REQ of N authors, then one of 1 author; nothing for the removal.
     let expected = [N * pinned.len(), pinned.len(), 0];
-    run_steps(&transport, &me, &pinned[0], &keys, expected, |name, cost| {
-        // The first list opens the first REQ of the demand; a key added is asked for alone, as
-        // one small REQ per relay; a key removed is still covered, so nothing is written.
-        let (authors, reqs): (usize, usize) = match name {
-            "first list, 1000 keys" => (N, 1),
-            "one follow added" => (1, 1),
-            _ => (0, 0),
-        };
-        for url in &pinned {
-            let got = cost.note_reqs.get(url).cloned().unwrap_or_default();
-            assert_eq!(got.len(), reqs, "{name}: {url:?}");
-            assert!(got.iter().all(|count| *count == authors), "{name}: {url:?}");
-        }
-        assert_eq!(cost.closed(), 0, "{name}");
-    })
+    run_steps(
+        &transport,
+        &me,
+        &pinned[0],
+        &keys,
+        expected,
+        |name, cost| {
+            // The first list opens the first REQ of the demand; a key added is asked for alone, as
+            // one small REQ per relay; a key removed is still covered, so nothing is written.
+            let (authors, reqs): (usize, usize) = match name {
+                "first list, 1000 keys" => (N, 1),
+                "one follow added" => (1, 1),
+                _ => (0, 0),
+            };
+            for url in &pinned {
+                let got = cost.note_reqs.get(url).cloned().unwrap_or_default();
+                assert_eq!(got.len(), reqs, "{name}: {url:?}");
+                assert!(got.iter().all(|count| *count == authors), "{name}: {url:?}");
+            }
+            assert_eq!(cost.closed(), 0, "{name}");
+        },
+    )
     .await;
 }
 
@@ -459,26 +459,33 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
         .start();
     // Every key reaches both of its write relays; the added key reaches its two; nothing for the
     // removal.
-    run_steps(&transport, &me, &home, &keys, [2 * N, 2, 0], |name, cost| {
-        match name {
-            // Every key reaches both of its write relays.
-            "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
-            // The added key's two write relays are asked, for that key alone.
-            "one follow added" => {
-                for relay in [write_relay(N), write_relay(N * 7 + 3)] {
-                    assert_eq!(cost.note_reqs.get(&relay), Some(&vec![1]), "{name}");
+    run_steps(
+        &transport,
+        &me,
+        &home,
+        &keys,
+        [2 * N, 2, 0],
+        |name, cost| {
+            match name {
+                // Every key reaches both of its write relays.
+                "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
+                // The added key's two write relays are asked, for that key alone.
+                "one follow added" => {
+                    for relay in [write_relay(N), write_relay(N * 7 + 3)] {
+                        assert_eq!(cost.note_reqs.get(&relay), Some(&vec![1]), "{name}");
+                    }
                 }
+                _ => {}
             }
-            _ => {}
-        }
-        // `OutboxRouter` keeps 1000 relay lists and this test follows 1001 keys, so (the likely
-        // cause, not isolated) one list is evicted and looked up again: the demand briefly lacks
-        // that key, which closes and then reopens a small piece on its two relays. That is one
-        // key's pieces, never a relay's whole REQ.
-        if name != "first list, 1000 keys" {
-            assert!(cost.keys() <= 4 && cost.bytes < 2_000, "{name}: {cost:?}");
-        }
-        assert!(cost.closed() <= 2, "{name}: {:?}", cost.closes);
-    })
+            // `OutboxRouter` keeps 1000 relay lists and this test follows 1001 keys, so (the likely
+            // cause, not isolated) one list is evicted and looked up again: the demand briefly lacks
+            // that key, which closes and then reopens a small piece on its two relays. That is one
+            // key's pieces, never a relay's whole REQ.
+            if name != "first list, 1000 keys" {
+                assert!(cost.keys() <= 4 && cost.bytes < 2_000, "{name}: {cost:?}");
+            }
+            assert!(cost.closed() <= 2, "{name}: {:?}", cost.closes);
+        },
+    )
     .await;
 }
