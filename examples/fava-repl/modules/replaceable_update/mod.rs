@@ -28,7 +28,7 @@ pub fn fava_follows() -> Module {
                 Ok(native!(
                     LiveQuery,
                     Query::Keys(
-                        authors.apply(|live| follows(fava, live), |query| follows(fava, query))
+                        authors.apply(|parts| follows(fava, parts))
                     )
                 ))
             },

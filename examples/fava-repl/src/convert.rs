@@ -268,73 +268,86 @@ fn filter_field(filter: &Filter, key: &str, value: &Value) -> Converted<()> {
             } else if letter == SingleLetterTag::LOWERCASE_P {
                 set_field!(filter.pubkeys, value, public_key)
             } else {
-                values(value, text)?.apply(
-                    |live| filter.custom_tags(letter, live),
-                    |query| filter.custom_tags(letter, query),
-                )
+                values(value, text)?.apply(|parts| filter.custom_tags(letter, parts))
             }
         }
     };
     Ok(())
 }
 
-/// What a `Filter` field takes (`impl Values<T>`), before the setter runs: a live set, or a query
-/// the subscription that reads the filter starts.
-pub(crate) enum Field<T> {
-    Live(Live<BTreeSet<T>>),
-    Query(LiveQuery<T>),
-}
-
-impl<T> Field<T> {
-    /// The setter's result, from the setter called with what the field holds.
-    pub(crate) fn apply<R>(
-        self,
-        live: impl FnOnce(Live<BTreeSet<T>>) -> R,
-        query: impl FnOnce(LiveQuery<T>) -> R,
-    ) -> R {
-        match self {
-            Self::Live(values) => live(values),
-            Self::Query(values) => query(values),
-        }
-    }
-}
-
-/// Runs the filter setter `$filter.$setter` with what `$value` is for the field: a value, a list
-/// of them, a `Live` of them or a query.
+/// Runs the filter setter `$filter.$setter` with what `$value` is for the field: a list of
+/// parts.
 macro_rules! set_field {
     ($filter:ident . $setter:ident, $value:expr, $item:expr) => {
-        values($value, $item)?.apply(|live| $filter.$setter(live), |query| $filter.$setter(query))
+        values($value, $item)?.apply(|parts| $filter.$setter(parts))
     };
 }
 pub(crate) use set_field;
 
-/// What a `Filter` field takes (`impl Values<T>`): a value, a list of them, a `Live` of them (a
-/// `Live<Option<T>>` such as `$fava.current_pubkey()`, or a `Live` set), or a `LiveQuery` such as
-/// `follows(..)`.
+/// The parts of a list a `Filter` field takes (`impl Values<T>`), before the setter runs: the
+/// fixed values together, the live sets, and the queries the subscription that reads the filter
+/// starts. The field's set is their union, in whatever order the list wrote them.
+pub(crate) struct Field<T> {
+    fixed: BTreeSet<T>,
+    lives: Vec<Live<BTreeSet<T>>>,
+    queries: Vec<LiveQuery<T>>,
+}
+
+impl<T: Ord + Clone + Send + Sync + 'static> Field<T> {
+    /// The setter's result, from the setter called with the parts as one `Values` list.
+    pub(crate) fn apply<R>(
+        self,
+        setter: impl FnOnce((Live<BTreeSet<T>>, Vec<Live<BTreeSet<T>>>, Vec<LiveQuery<T>>)) -> R,
+    ) -> R {
+        setter((Live::fixed(self.fixed), self.lives, self.queries))
+    }
+
+    fn part(&mut self, value: &Value, item: &impl Fn(&Value) -> Converted<T>) -> Converted<()> {
+        match value {
+            Value::Native(Native::Live(view)) => {
+                let live = view
+                    .live::<BTreeSet<T>>()
+                    .or_else(|| {
+                        view.live::<Option<T>>()
+                            .map(|live| live.map(|key| key.iter().cloned().collect()))
+                    })
+                    .ok_or_else(|| {
+                        "expected a Live of keys, kinds or ids of the field's type".to_owned()
+                    })?;
+                self.lives.push(live);
+            }
+            Value::Native(Native::LiveQuery(query)) => {
+                self.queries.push(query.get::<T>().ok_or_else(|| {
+                    "expected a query of keys, kinds or ids of the field's type".to_owned()
+                })?);
+            }
+            Value::List(items) => {
+                for value in items {
+                    self.part(value, item)?;
+                }
+            }
+            other => {
+                self.fixed.insert(item(other)?);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a `Filter` field takes (`impl Values<T>`): a list of parts, each a value, a `Live` of them
+/// (a `Live<Option<T>>` such as `$fava.current_pubkey()`, or a `Live` set), or a `LiveQuery` such
+/// as `follows(..)`, mixed as the list writes them; a single part is a list of one.
 pub(crate) fn values<T>(value: &Value, item: impl Fn(&Value) -> Converted<T>) -> Converted<Field<T>>
 where
     T: Ord + Clone + Send + Sync + 'static,
 {
-    match value {
-        Value::Native(Native::Live(view)) => view
-            .live::<BTreeSet<T>>()
-            .or_else(|| {
-                view.live::<Option<T>>()
-                    .map(|live| live.map(|key| key.iter().cloned().collect()))
-            })
-            .map(Field::Live)
-            .ok_or_else(|| "expected a Live of keys, kinds or ids of the field's type".to_owned()),
-        Value::Native(Native::LiveQuery(query)) => query
-            .get::<T>()
-            .map(Field::Query)
-            .ok_or_else(|| "expected a query of keys, kinds or ids of the field's type".to_owned()),
-        Value::List(_) => Ok(Field::Live(Live::fixed(
-            list(value, item)?.into_iter().collect(),
-        ))),
-        other => Ok(Field::Live(Live::fixed(
-            [item(other)?].into_iter().collect(),
-        ))),
-    }
+    let mut field = Field {
+        fixed: BTreeSet::new(),
+        lives: Vec::new(),
+        queries: Vec::new(),
+    };
+    field.part(value, &item)?;
+    Ok(field)
 }
 
 /// A Rust function by name, as `flat_map` takes it.

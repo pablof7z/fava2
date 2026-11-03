@@ -8,7 +8,7 @@ use fava_primitives::RelayUrl;
 use super::{SubscriptionCard, native, params, this};
 use crate::collect::Subscribing;
 use crate::convert;
-use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::{Mapping, Query};
 use crate::value::{Collected, LiveView, Value, request_json};
 
@@ -227,10 +227,7 @@ fn filter_type() -> TypeBinding {
                 |call| {
                     let kinds = call.convert(0, |value| convert::values(value, convert::kind))?;
                     let filter = this!(call, Filter);
-                    Ok(native!(
-                        Filter,
-                        kinds.apply(|live| filter.kinds(live), |query| filter.kinds(query))
-                    ))
+                    Ok(native!(Filter, kinds.apply(|parts| filter.kinds(parts))))
                 },
             ),
             Function::sync(
@@ -245,7 +242,7 @@ fn filter_type() -> TypeBinding {
                     let filter = this!(call, Filter);
                     Ok(native!(
                         Filter,
-                        authors.apply(|live| filter.authors(live), |query| filter.authors(query))
+                        authors.apply(|parts| filter.authors(parts))
                     ))
                 },
             ),
@@ -257,15 +254,71 @@ fn live_query_type() -> TypeBinding {
     TypeBinding {
         name: "LiveQuery",
         widget: None,
-        functions: vec![Function::sync(
-            "start",
-            Some(Receiver::Value),
-            params![],
-            "pub fn start(self) -> ValueSubscription<V>",
-            "Starts the query to read its set: `.live` is the set, live. Put the query itself in a filter field instead and the subscription that reads the filter starts it, under its own session and relay settings.",
-            |call| Ok(native!(ValueSubscription, this!(call, LiveQuery).start())),
-        )],
+        functions: vec![
+            Function::sync(
+                "start",
+                Some(Receiver::Value),
+                params![],
+                "pub fn start(self) -> ValueSubscription<V>",
+                "Starts the query to read its set: `.live` is the set, live. Put the query itself in a filter field instead and the subscription that reads the filter starts it, under its own session and relay settings.",
+                |call| Ok(native!(ValueSubscription, this!(call, LiveQuery).start())),
+            ),
+            Function::sync(
+                "without",
+                Some(Receiver::Value),
+                params![("other", "impl Values<V>")],
+                "pub fn without(self, other: impl Values<V>) -> LiveQuery<V>",
+                "This query's set minus what `other` gives: a query, a Live, a value, or a list mixing them (`follows($fava, $me).without(mutes($me))`). Both run under the same session and relay settings. When the logged-in account changes, the result keeps its last whole set until both parts have read the new account.",
+                |call| set_operation(&call, this!(call, LiveQuery), true),
+            ),
+            Function::sync(
+                "intersect",
+                Some(Receiver::Value),
+                params![("other", "impl Values<V>")],
+                "pub fn intersect(self, other: impl Values<V>) -> LiveQuery<V>",
+                "This query's set restricted to what `other` gives, with the parts and the behavior of `without`.",
+                |call| set_operation(&call, this!(call, LiveQuery), false),
+            ),
+        ],
     }
+}
+
+/// `query.without(other)` or `query.intersect(other)`, `other` converted to the query's value type.
+fn set_operation(call: &Call, query: &Query, without: bool) -> Result<Value, Failure> {
+    fn operate<T: Ord + Clone + Send + Sync + 'static>(
+        query: &fava::LiveQuery<T>,
+        other: convert::Field<T>,
+        without: bool,
+    ) -> fava::LiveQuery<T> {
+        let query = query.clone();
+        other.apply(|parts| {
+            if without {
+                query.without(parts)
+            } else {
+                query.intersect(parts)
+            }
+        })
+    }
+    Ok(native!(
+        LiveQuery,
+        match query {
+            Query::Keys(query) => Query::Keys(operate(
+                query,
+                call.convert(0, |value| convert::values(value, convert::public_key))?,
+                without,
+            )),
+            Query::Ids(query) => Query::Ids(operate(
+                query,
+                call.convert(0, |value| convert::values(value, convert::event_id))?,
+                without,
+            )),
+            Query::Texts(query) => Query::Texts(operate(
+                query,
+                call.convert(0, |value| convert::values(value, convert::text))?,
+                without,
+            )),
+        }
+    ))
 }
 
 fn value_subscription_type() -> TypeBinding {
