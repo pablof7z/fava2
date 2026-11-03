@@ -46,10 +46,7 @@ fn enter(terminal: &mut Terminal, text: &str) {
 /// Binds `$name` to the list of `relays` a publish sends to only.
 fn scope(terminal: &mut Terminal, name: &str, relays: &[&str]) {
     let relays: Vec<String> = relays.iter().map(|relay| format!("\"{relay}\"")).collect();
-    enter(
-        terminal,
-        &format!("${name} = [{}]", relays.join(", ")),
-    );
+    enter(terminal, &format!("${name} = [{}]", relays.join(", ")));
     terminal.settle(Duration::from_millis(300));
 }
 

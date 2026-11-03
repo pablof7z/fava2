@@ -361,10 +361,7 @@ mod tests {
 
     #[test]
     fn the_actions_are_lines_on_the_variable() {
-        assert_eq!(
-            stop_line("$p"),
-            "$fava.stop_publication($p.record.id)"
-        );
+        assert_eq!(stop_line("$p"), "$fava.stop_publication($p.record.id)");
         let relay: RelayUrl = "ws://127.0.0.1:9".parse().unwrap();
         assert_eq!(
             retry_line("$p", &relay),

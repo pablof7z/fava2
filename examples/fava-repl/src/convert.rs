@@ -7,9 +7,7 @@ use fava::{Filter, FilterInput, Values};
 use fava_event_builder::{Content, EventBuilder};
 use fava_live::Live;
 use fava_nip19::{Nip19, decode};
-use fava_primitives::{
-    Event, EventId, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
-};
+use fava_primitives::{Event, EventId, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp};
 
 use crate::module::{Call, Failure};
 use crate::value::{Native, Value};

@@ -192,7 +192,10 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
         tags("$written = $written.tag([\"p\", \"${alice.pubkey}\"])"),
         serde_json::json!([["p", alice], ["p", alice]])
     );
-    let signed = event(result_after(&run.stdout, "$shared = $bob_signer.sign($share)"));
+    let signed = event(result_after(
+        &run.stdout,
+        "$shared = $bob_signer.sign($share)",
+    ));
     assert_eq!(signed.verify(), Ok(()));
     assert_eq!(signed.tags.len(), 5);
 }
@@ -209,8 +212,9 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     let note = signed(
         "$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content(\"Who's coming to the meetup on Friday?\").tag_pubkey($carol))",
     );
-    let first =
-        signed("$reply = $bob_signer.sign(EventBuilder::reply($note).set_content(\"I'll be there\"))");
+    let first = signed(
+        "$reply = $bob_signer.sign(EventBuilder::reply($note).set_content(\"I'll be there\"))",
+    );
     let second = signed(
         "$answer = $carol_signer.sign(EventBuilder::reply($reply).set_content(\"Me too, see you both\"))",
     );
