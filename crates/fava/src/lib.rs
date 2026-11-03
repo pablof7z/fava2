@@ -1,6 +1,14 @@
 //! Thin assembly. Domain owners retain their own state and operations.
 #![doc = include_str!("../README.md")]
 
+mod filter;
+#[cfg(test)]
+mod filter_tests;
+mod live_query;
+#[cfg(test)]
+mod live_query_tests;
+mod values;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +18,7 @@ use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
-pub use fava_observations::{Filter, Items, ObservationChange, ObservationChangeCallback, Values};
+pub use fava_observations::{Items, ObservationChange, ObservationChangeCallback};
 use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
@@ -24,6 +32,10 @@ pub use fava_scope::Session;
 pub use fava_signer::{SignError, Signer, SignerError};
 pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
+pub use filter::{Filter, snapshot};
+use live_query::{Config, NestedQueries};
+pub use live_query::{LiveQuery, ValueSubscription};
+pub use values::Values;
 
 struct Inner {
     observations: FavaObservations,
@@ -296,9 +308,24 @@ impl QueryBuilder {
     }
 
     /// The known events matching any of the filters now, newest first. A live filter is read once.
+    ///
+    /// A [`LiveQuery`] field is read the same way: started once with this query's relay setting
+    /// and no relay work, read, and stopped. It needs a Tokio runtime.
     pub fn get(self) -> Vec<Arc<Event>> {
-        self.observations
-            .query(&self.filters, self.only_on_relays.as_ref())
+        let nested = NestedQueries::new(Config {
+            settings: Settings {
+                use_relays: Some(false),
+                only_on_relays: self.only_on_relays.clone(),
+                ..Settings::default()
+            },
+            skip_cache: false,
+        });
+        let filters = filter::fold(&self.filters, &nested);
+        let found = self
+            .observations
+            .query(&filters.snapshot(), self.only_on_relays.as_ref());
+        nested.stop();
+        found
     }
 }
 
@@ -572,6 +599,19 @@ impl SubscribeBuilder {
     /// subscription keeps it. The returned handle is the one the callbacks receive.
     pub fn start(self) -> Subscription {
         let scope = self.settings.resolve(&self.ops);
+        // What the queries in the filters' fields inherit: these settings and the session
+        // resolved now.
+        let nested = NestedQueries::new(Config {
+            settings: Settings {
+                session: self
+                    .settings
+                    .session
+                    .clone()
+                    .or_else(|| (*self.ops.session.snapshot()).clone()),
+                ..self.settings.clone()
+            },
+            skip_cache: self.skip_cache,
+        });
         let Self {
             ops,
             filters,
@@ -602,15 +642,16 @@ impl SubscribeBuilder {
             None => Arc::new(|_| {}),
         };
         let observation = Arc::new(ops.observations.observe(
-            filters,
+            filter::fold(&filters, &nested),
             scope.exclusive_relays().cloned(),
             !skip_cache,
             on_change,
         ));
         // A hook gets the handle by joining the observation to the demand it is called with.
         let handle = |observation: &Arc<Observation>,
+                      nested: &Arc<NestedQueries>,
                       demand: &fava_subscriptions::RelayRequests| {
-            Subscription::of(Arc::clone(observation), demand.clone())
+            Subscription::of(Arc::clone(observation), demand.clone(), Arc::clone(nested))
         };
         let hooks = Hooks {
             on_event_seen: on_event_seen.map(|callback| {
@@ -624,30 +665,46 @@ impl SubscribeBuilder {
                 ) as _
             }),
             on_eose: on_eose.map(|callback| {
-                let (runtime, observation) = (runtime.clone(), Arc::clone(&observation));
+                let (runtime, observation, nested) = (
+                    runtime.clone(),
+                    Arc::clone(&observation),
+                    Arc::clone(&nested),
+                );
                 Arc::new(
                     move |demand: &fava_subscriptions::RelayRequests, relay: &RelayUrl| {
-                        entered(&runtime, || callback(&handle(&observation, demand), relay));
+                        entered(&runtime, || {
+                            callback(&handle(&observation, &nested, demand), relay)
+                        });
                     },
                 ) as _
             }),
             on_closed: on_closed.map(|callback| {
-                let (runtime, observation) = (runtime.clone(), Arc::clone(&observation));
+                let (runtime, observation, nested) = (
+                    runtime.clone(),
+                    Arc::clone(&observation),
+                    Arc::clone(&nested),
+                );
                 Arc::new(
                     move |demand: &fava_subscriptions::RelayRequests,
                           relay: &RelayUrl,
                           message: &str| {
                         entered(&runtime, || {
-                            callback(&handle(&observation, demand), relay, message);
+                            callback(&handle(&observation, &nested, demand), relay, message);
                         });
                     },
                 ) as _
             }),
             on_skipped: on_skipped.map(|callback| {
-                let (runtime, observation) = (runtime.clone(), Arc::clone(&observation));
+                let (runtime, observation, nested) = (
+                    runtime.clone(),
+                    Arc::clone(&observation),
+                    Arc::clone(&nested),
+                );
                 Arc::new(
                     move |demand: &fava_subscriptions::RelayRequests, relay: &RelayUrl| {
-                        entered(&runtime, || callback(&handle(&observation, demand), relay));
+                        entered(&runtime, || {
+                            callback(&handle(&observation, &nested, demand), relay)
+                        });
                     },
                 ) as _
             }),
@@ -659,7 +716,7 @@ impl SubscribeBuilder {
             groupable,
             hooks,
         });
-        Subscription::of(observation, demand)
+        Subscription::of(observation, demand, nested)
     }
 }
 
@@ -672,6 +729,8 @@ fn entered<R>(runtime: &Option<tokio::runtime::Handle>, f: impl FnOnce() -> R) -
 struct SubscriptionOwner {
     observation: Arc<Observation>,
     demand: fava_subscriptions::RelayRequests,
+    /// The queries the filters' fields started, shared by every handle of the operation.
+    nested: Arc<NestedQueries>,
 }
 
 /// A live event observation and the relay demand that supplies it, from
@@ -681,11 +740,16 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    fn of(observation: Arc<Observation>, demand: fava_subscriptions::RelayRequests) -> Self {
+    fn of(
+        observation: Arc<Observation>,
+        demand: fava_subscriptions::RelayRequests,
+        nested: Arc<NestedQueries>,
+    ) -> Self {
         Self {
             owner: Arc::new(SubscriptionOwner {
                 observation,
                 demand,
+                nested,
             }),
         }
     }
@@ -705,8 +769,12 @@ impl Subscription {
     /// is not called. The observation keeps delivering matching events that reach the
     /// event cache by other means (a publish, another subscription). Idempotent. See
     /// `fava_subscriptions::RelayRequests::close`.
+    ///
+    /// The queries in the filters' fields close too, and one a rebound field starts later starts
+    /// closed.
     pub fn close(&self) {
         self.owner.demand.close();
+        self.owner.nested.close();
     }
 
     /// Ends the subscription entirely: closes the relay demand like [`Self::close`] and the
@@ -715,6 +783,7 @@ impl Subscription {
     pub fn stop(&self) {
         self.close();
         self.owner.observation.close();
+        self.owner.nested.stop();
     }
 }
 
@@ -1006,7 +1075,7 @@ mod tests {
         (subscription, received)
     }
 
-    fn quiet_fava() -> Fava {
+    pub(crate) fn quiet_fava() -> Fava {
         Fava::new(
             MemoryStore::default(),
             cache(),

@@ -1,9 +1,12 @@
 use std::collections::BTreeSet;
 
 use fava_live::Live;
+
+use crate::filter::FieldValue;
 use fava_primitives::{Coordinate, EventId, Kind, PublicKey};
 
-/// What a [`Filter`](crate::Filter) field setter takes: the field's values, plain or live.
+/// What a [`Filter`](crate::Filter) field setter takes: the field's values, plain or live, or a
+/// [`LiveQuery`](crate::LiveQuery) the subscription that reads the filter starts.
 ///
 /// A plain value becomes a [`Live`] that never changes. A `Live` is followed, so the field changes
 /// when it does. It is implemented for `Live<A>` where `&A` iterates the values (a
@@ -11,8 +14,8 @@ use fava_primitives::{Coordinate, EventId, Kind, PublicKey};
 /// value type itself, and for `Option`, array, `Vec` and `BTreeSet` of it. String fields also take
 /// `&str`, `[&str; N]` and `Vec<&str>`.
 pub trait Values<V> {
-    /// The values as a live set.
-    fn into_live(self) -> Live<BTreeSet<V>>;
+    /// The values as a filter field holds them.
+    fn into_field(self) -> FieldValue<V>;
 }
 
 impl<A, V> Values<V> for Live<A>
@@ -21,33 +24,33 @@ where
     V: Ord + Clone + Send + Sync + 'static,
     for<'a> &'a A: IntoIterator<Item = &'a V>,
 {
-    fn into_live(self) -> Live<BTreeSet<V>> {
-        self.map(|values| values.into_iter().cloned().collect())
+    fn into_field(self) -> FieldValue<V> {
+        FieldValue::Live(self.map(|values| values.into_iter().cloned().collect()))
     }
 }
 
-fn fixed<V: Ord + Send + Sync + 'static>(values: impl IntoIterator<Item = V>) -> Live<BTreeSet<V>> {
-    Live::fixed(values.into_iter().collect())
+fn fixed<V: Ord + Send + Sync + 'static>(values: impl IntoIterator<Item = V>) -> FieldValue<V> {
+    FieldValue::Live(Live::fixed(values.into_iter().collect()))
 }
 
 impl<V: Ord + Send + Sync + 'static> Values<V> for Option<V> {
-    fn into_live(self) -> Live<BTreeSet<V>> {
+    fn into_field(self) -> FieldValue<V> {
         fixed(self)
     }
 }
 impl<V: Ord + Send + Sync + 'static, const N: usize> Values<V> for [V; N] {
-    fn into_live(self) -> Live<BTreeSet<V>> {
+    fn into_field(self) -> FieldValue<V> {
         fixed(self)
     }
 }
 impl<V: Ord + Send + Sync + 'static> Values<V> for Vec<V> {
-    fn into_live(self) -> Live<BTreeSet<V>> {
+    fn into_field(self) -> FieldValue<V> {
         fixed(self)
     }
 }
 impl<V: Ord + Send + Sync + 'static> Values<V> for BTreeSet<V> {
-    fn into_live(self) -> Live<BTreeSet<V>> {
-        Live::fixed(self)
+    fn into_field(self) -> FieldValue<V> {
+        FieldValue::Live(Live::fixed(self))
     }
 }
 
@@ -56,7 +59,7 @@ impl<V: Ord + Send + Sync + 'static> Values<V> for BTreeSet<V> {
 macro_rules! single {
     ($($value:ty),*) => {$(
         impl Values<$value> for $value {
-            fn into_live(self) -> Live<BTreeSet<$value>> {
+            fn into_field(self) -> FieldValue<$value> {
                 fixed([self])
             }
         }
@@ -65,17 +68,17 @@ macro_rules! single {
 single!(PublicKey, EventId, Kind, Coordinate, String);
 
 impl Values<String> for &str {
-    fn into_live(self) -> Live<BTreeSet<String>> {
+    fn into_field(self) -> FieldValue<String> {
         fixed([self.to_owned()])
     }
 }
 impl<const N: usize> Values<String> for [&str; N] {
-    fn into_live(self) -> Live<BTreeSet<String>> {
+    fn into_field(self) -> FieldValue<String> {
         fixed(self.map(str::to_owned))
     }
 }
 impl Values<String> for Vec<&str> {
-    fn into_live(self) -> Live<BTreeSet<String>> {
+    fn into_field(self) -> FieldValue<String> {
         fixed(self.into_iter().map(str::to_owned))
     }
 }

@@ -2,8 +2,8 @@
 //! that `FavaObservations::new` installs on a real `FavaEvents`.
 
 mod burst;
-mod filter;
 mod ingestion;
+mod mapped;
 mod observations;
 mod routing;
 mod support;

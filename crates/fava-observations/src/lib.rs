@@ -11,16 +11,14 @@ use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
 
-mod filter;
 mod items;
+mod mapped;
 mod routing;
 mod selection;
-mod values;
-pub use filter::{Filter, snapshot};
 pub use items::Items;
+pub use mapped::mapped;
 use routing::Routing;
 use selection::{Generation, Selection};
-pub use values::Values;
 
 /// Everything one store step changed in an observation's selected events: an arriving event
 /// with what it replaces or deletes, a refilter, or the backfill. Never empty when delivered;
@@ -81,12 +79,12 @@ impl FavaObservations {
     /// event that arrives afterwards, repeats included.
     pub fn observe(
         &self,
-        filters: impl Into<Vec<Filter>>,
+        filters: Live<Vec<FilterSnapshot>>,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
         backfill: bool,
         on_change: ObservationChangeCallback,
     ) -> Observation {
-        let input = filter::fold(&filters.into());
+        let input = filters;
         // Nothing to watch when the input can never change.
         let mut changes = (!input.is_closed()).then(|| input.changes());
         let filters = (*input.snapshot()).clone();
@@ -134,12 +132,11 @@ impl FavaObservations {
     /// selection, so the answer can hold fewer events than a limit.
     pub fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
-        let filters: Vec<FilterSnapshot> = filters.iter().map(snapshot).collect();
         self.events
-            .query(&filters, admitted_relays)
+            .query(filters, admitted_relays)
             .into_iter()
             .map(|record| record.event)
             .collect()

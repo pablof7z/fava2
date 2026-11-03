@@ -6,7 +6,8 @@ use fava_primitives::{
     Coordinate, EventId, FilterSnapshot, Kind, PublicKey, SingleLetterTag, Timestamp,
 };
 
-use crate::Values;
+use crate::live_query::{LiveQuery, NestedQueries};
+use crate::values::Values;
 
 impl From<&Filter> for Vec<Filter> {
     fn from(filter: &Filter) -> Self {
@@ -19,9 +20,11 @@ impl From<Filter> for Vec<Filter> {
     }
 }
 
-/// The filters folded into one live list of one-instant filters, one per handle.
-pub(crate) fn fold(filters: &[Filter]) -> Live<Vec<FilterSnapshot>> {
-    let lives: Vec<Live<FilterSnapshot>> = filters.iter().map(Filter::snapshot).collect();
+/// The filters folded into one live list of one-instant filters, one per handle, as one
+/// operation reads them: each [`LiveQuery`] field is started through `nested`.
+pub(crate) fn fold(filters: &[Filter], nested: &Arc<NestedQueries>) -> Live<Vec<FilterSnapshot>> {
+    let lives: Vec<Live<FilterSnapshot>> =
+        filters.iter().map(|filter| filter.under(nested)).collect();
     let inputs: Vec<Input> = lives.iter().map(Input::from).collect();
     Live::derived(inputs, move || {
         lives
@@ -31,9 +34,18 @@ pub(crate) fn fold(filters: &[Filter]) -> Live<Vec<FilterSnapshot>> {
     })
 }
 
-/// What `filter` holds now, as a one-instant [`FilterSnapshot`]. It reads and opens nothing.
+/// What `filter` holds now, as a one-instant [`FilterSnapshot`]. It reads and opens nothing: a
+/// field that holds a [`LiveQuery`] reads as the empty set.
 pub fn snapshot(filter: &Filter) -> FilterSnapshot {
-    (*filter.snapshot().snapshot()).clone()
+    (*filter.plain().snapshot()).clone()
+}
+
+/// What a filter field holds: a live set, or a query the operation that reads the filter starts.
+/// Setters take [`Values`]; nothing outside `fava` names this type.
+#[doc(hidden)]
+pub enum FieldValue<V> {
+    Live(Live<BTreeSet<V>>),
+    Query(LiveQuery<V>),
 }
 
 /// One field of a filter and its current values. Each applies [`FilterSnapshot`]'s setter of the
@@ -55,7 +67,7 @@ enum Field {
 }
 /// Which filter field a [`Field`] writes. `events`, `pubkeys`, `hashtags`, `identifier` and
 /// `coordinates` write the tag fields `e`, `p`, `t`, `d` and `a`, as `custom_tags` does.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Key {
     Ids,
     Authors,
@@ -102,9 +114,61 @@ impl Field {
     }
 }
 
+type StartField = Arc<dyn Fn(&Arc<NestedQueries>) -> Live<Field> + Send + Sync>;
+
+/// One field set on a filter.
+#[derive(Clone)]
+struct Slot {
+    key: Key,
+    /// The field as a plain read sees it: a query reads as the empty set.
+    plain: Live<Field>,
+    /// The field as an operation reads it, starting its query through the operation's
+    /// [`NestedQueries`]. `None` when the field is just `plain`.
+    start: Option<StartField>,
+}
+impl Slot {
+    fn new<V>(
+        value: FieldValue<V>,
+        wrap: impl Fn(BTreeSet<V>) -> Field + Clone + Send + Sync + 'static,
+    ) -> Self
+    where
+        V: Ord + Clone + Send + Sync + 'static,
+    {
+        match value {
+            FieldValue::Live(live) => {
+                let plain = live.map(move |values| wrap(values.clone()));
+                Self {
+                    key: plain.snapshot().key(),
+                    plain,
+                    start: None,
+                }
+            }
+            FieldValue::Query(query) => {
+                let plain = Live::fixed(wrap(BTreeSet::new()));
+                Self {
+                    key: plain.snapshot().key(),
+                    plain,
+                    start: Some(Arc::new(move |nested| {
+                        let wrap = wrap.clone();
+                        nested
+                            .values(&query)
+                            .map(move |values| wrap(values.clone()))
+                    })),
+                }
+            }
+        }
+    }
+    fn started(&self, nested: &Arc<NestedQueries>) -> Live<Field> {
+        match &self.start {
+            Some(start) => start(nested),
+            None => self.plain.clone(),
+        }
+    }
+}
+
 struct Fields {
     /// One entry per field set. Replacing an entry rebinds that field.
-    list: Value<Vec<Live<Field>>>,
+    list: Value<Vec<Slot>>,
     /// Serializes setters.
     setting: Mutex<()>,
 }
@@ -116,7 +180,7 @@ struct Fields {
 /// built from the filter follows its changes:
 ///
 /// ```
-/// # use fava_observations::Filter;
+/// # use fava::Filter;
 /// # use fava_primitives::{Kind, PublicKey};
 /// # use fava_live::Live;
 /// # use std::collections::BTreeSet;
@@ -145,7 +209,7 @@ macro_rules! set_fields {
     ($($(#[$doc:meta])* $name:ident: $value:ty => $field:ident),* $(,)?) => {$(
         $(#[$doc])*
         pub fn $name(&self, values: impl Values<$value>) -> Self {
-            self.set(values.into_live().map(|values| Field::$field(values.clone())))
+            self.set(Slot::new(values.into_field(), Field::$field))
         }
     )*};
 }
@@ -153,7 +217,12 @@ macro_rules! set_scalars {
     ($($(#[$doc:meta])* $name:ident: $value:ty => $field:ident),* $(,)?) => {$(
         $(#[$doc])*
         pub fn $name(&self, value: impl Into<Live<$value>>) -> Self {
-            self.set(value.into().map(|value| Field::$field(*value)))
+            let plain = value.into().map(|value| Field::$field(*value));
+            self.set(Slot {
+                key: plain.snapshot().key(),
+                plain,
+                start: None,
+            })
         }
     )*};
 }
@@ -197,20 +266,17 @@ impl Filter {
 
     /// Requires a tag `letter` with one of these values.
     pub fn custom_tags(&self, letter: SingleLetterTag, values: impl Values<String>) -> Self {
-        self.set(
-            values
-                .into_live()
-                .map(move |values| Field::Tag(letter, values.clone())),
-        )
+        self.set(Slot::new(values.into_field(), move |values| {
+            Field::Tag(letter, values)
+        }))
     }
 
-    fn set(&self, field: Live<Field>) -> Self {
+    fn set(&self, slot: Slot) -> Self {
         let _setting = self.fields.setting.lock().expect("filter setters poisoned");
-        let key = field.snapshot().key();
         let mut list = (*self.fields.list.snapshot()).clone();
-        match list.iter().position(|held| held.snapshot().key() == key) {
-            Some(index) => list[index] = field,
-            None => list.push(field),
+        match list.iter().position(|held| held.key == slot.key) {
+            Some(index) => list[index] = slot,
+            None => list.push(slot),
         }
         self.fields
             .list
@@ -219,12 +285,32 @@ impl Filter {
         self.clone()
     }
 
-    /// The fields folded into a [`FilterSnapshot`] by its own setters.
-    fn snapshot(&self) -> Live<FilterSnapshot> {
-        self.fields.list.live().all().map(|fields| {
-            fields
-                .iter()
-                .fold(FilterSnapshot::new(), |filter, field| field.apply(filter))
-        })
+    /// The fields folded into a [`FilterSnapshot`] by its own setters, a query field reading as
+    /// the empty set.
+    fn plain(&self) -> Live<FilterSnapshot> {
+        self.folded(|slot| slot.plain.clone())
+    }
+
+    /// This filter as one operation reads it: a [`LiveQuery`] field is started through `nested`,
+    /// and the result follows the handle's rebinds.
+    fn under(&self, nested: &Arc<NestedQueries>) -> Live<FilterSnapshot> {
+        let nested = Arc::clone(nested);
+        self.folded(move |slot| slot.started(&nested))
+    }
+
+    fn folded(
+        &self,
+        pick: impl Fn(&Slot) -> Live<Field> + Send + Sync + 'static,
+    ) -> Live<FilterSnapshot> {
+        self.fields
+            .list
+            .live()
+            .map(move |slots| slots.iter().map(&pick).collect::<Vec<Live<Field>>>())
+            .all()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .fold(FilterSnapshot::new(), |filter, field| field.apply(filter))
+            })
     }
 }

@@ -1,9 +1,12 @@
+use crate::live_query::{Config, NestedQueries};
 use crate::*;
-use fava_primitives::{Kind, PublicKey, SingleLetterTag, Timestamp};
+use fava_live::{Live, Value};
+use fava_primitives::{FilterSnapshot, Kind, PublicKey, SingleLetterTag, Timestamp};
 use fava_test_support::TestAccount;
+use std::collections::BTreeSet;
 
 fn folded(input: impl Into<Vec<Filter>>) -> Live<Vec<FilterSnapshot>> {
-    crate::filter::fold(&input.into())
+    crate::filter::fold(&input.into(), &NestedQueries::new(Config::default()))
 }
 
 fn current(input: impl Into<Vec<Filter>>) -> Vec<FilterSnapshot> {

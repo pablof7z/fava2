@@ -23,15 +23,13 @@ admission scope. Registration and filter changes invalidate that work.
 
 `FavaObservations::new(events)` creates a registry over a `fava_events::FavaEvents` and installs,
 through `FavaEvents::on_change`, the callback that delivers its resolved changes. Create one per
-`FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays, on_change)` returns an
+`FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays, backfill, on_change)` returns an
 `Observation`.
 
-`filters` accepts a `Filter`, `&Filter`, or a vector or array of them; the number of filters is fixed at
-`observe`. A `Filter` is a handle: every field
-takes a plain value or a `Live` of it (`Values`), a setter called later changes the filter, and the observation
-refilters. A filter whose values are all plain and whose handle is dropped can never change, and `observe` spawns
-nothing for it. Each filter selects independently; their union contains
-each event ID once.
+`filters` is a `Live<Vec<FilterSnapshot>>`: one-instant filters that can change. The app's
+`fava::Filter` handle, with its live fields, lives in `fava` and folds to this; the observation
+refilters when the list changes. A list that can never change (`Live::fixed`) spawns nothing in
+`observe`. Each filter selects independently; their union contains each event ID once.
 
 With the `backfill` argument `false` nothing stored is read, at start or on a filter change: the
 observation starts empty, keeps held events that still match, and receives every matching arrival
@@ -47,12 +45,13 @@ regardless of that limit, including arrivals older than the backfill and observa
 
 ```rust
 use std::sync::Arc;
-use fava_observations::{FavaObservations, Filter};
-use fava_primitives::Kind;
+use fava_live::Live;
+use fava_observations::FavaObservations;
+use fava_primitives::{FilterSnapshot, Kind};
 # fn example(events: fava_events::FavaEvents) {
 let observations = FavaObservations::new(events);
 let observation = observations.observe(
-    Filter::new().kinds(Kind::TEXT_NOTE).limit(20),
+    Live::fixed(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20)]),
     None,
     true,
     Arc::new(|change| {
@@ -94,7 +93,7 @@ Deleting a held event does not fetch another event to refill the backfill count.
 
 ## Change filters
 
-An input that can change (a `Filter` handle or a `Filter` field bound to a `Live`) requires a Tokio runtime. Changing it
+An input that can change requires a Tokio runtime. Changing it
 updates the observation's registered filters, rematches held events and requests a new limited
 backfill. Still-matching held events survive, including events evicted from the cache while some
 holder (usually the app) still has them; the limit applies to the new backfill rather than their
@@ -102,18 +101,18 @@ combined membership. Held events the cache's limited read did not return are fet
 one more query.
 
 ```rust,no_run
-use fava_observations::{FavaObservations, Filter, ObservationChangeCallback};
-use fava_primitives::Kind;
+use fava_live::Value;
+use fava_observations::{FavaObservations, ObservationChangeCallback};
+use fava_primitives::{FilterSnapshot, Kind};
 # fn example(observations: &FavaObservations, on_change: ObservationChangeCallback) {
-let filter = Filter::new().kinds(Kind::TEXT_NOTE);
-let observation = observations.observe(&filter, None, true, on_change);
+let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+let observation = observations.observe(filters.live(), None, true, on_change);
 
-filter.kinds(Kind::METADATA);
+filters.set(vec![FilterSnapshot::new().kind(Kind::METADATA)]).unwrap();
 # }
 ```
 
 `filters()` exposes the filters currently in effect as `Live<Vec<FilterSnapshot>>`.
-`snapshot(&Filter) -> FilterSnapshot` reads what one filter holds now, once.
 After a refilter, a held replaced event is retained only by filters that explicitly name its ID
 and whose other predicates still match.
 
@@ -125,14 +124,29 @@ the result can be shorter than a limit. Results are ordered by descending `creat
 ascending event ID on ties.
 
 ```rust
-use fava_observations::{FavaObservations, Filter};
-use fava_primitives::Kind;
+use fava_observations::FavaObservations;
+use fava_primitives::{FilterSnapshot, Kind};
 # fn example(observations: &FavaObservations) {
-let filters = [Filter::new().kinds(Kind::TEXT_NOTE).limit(20)];
+let filters = [FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20)];
 for event in observations.query(&filters, None) {
     println!("{}: {}", event.id, event.content);
 }
 # }
+```
+
+## Map the selection to values
+
+`mapped(f)` returns an `on_change` callback and a `Live<BTreeSet<V>>`: the values `f` gives for the
+selected events. `f` runs once per selected event, a value stays while at least one selected event
+gives it, and the set is written only when it differs from the last one. `fava` uses it to turn a
+query's result into the values another filter's field takes.
+
+```rust
+# use fava_observations::mapped;
+# use fava_primitives::Event;
+let (on_change, authors) = mapped(|event: &Event| [event.pubkey]);
+// Pass `on_change` to `observe`; `authors` follows the selected events' authors.
+# let _ = (on_change, authors);
 ```
 
 ## Close an observation

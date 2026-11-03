@@ -145,19 +145,29 @@ async fn without_backfill_a_filter_change_reads_nothing_and_drops_what_no_longer
     let other = record(&keys, Kind::TEXT_NOTE, 2, Some("go")).await;
     let profile = record(&keys, Kind::METADATA, 3, None).await;
     source.store(profile.clone());
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let filter = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
     let view = views.observe_with(&filter, None, false);
     source.put(note.clone());
     source.put(other.clone());
     assert_eq!(ids(&view), vec![other.id(), note.id()]);
     let reads = source.reads();
     let mut changed = view.events().changes();
-    filter.hashtags("rust");
+    filter
+        .set(vec![
+            FilterSnapshot::new().kind(Kind::TEXT_NOTE).hashtag("rust"),
+        ])
+        .unwrap();
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![note.id()]);
     // Widening finds nothing in storage: the stored note tagged "go" stays unseen.
     let mut refiltered = view.filters().changes();
-    filter.hashtags(["rust", "go"]);
+    filter
+        .set(vec![
+            FilterSnapshot::new()
+                .kind(Kind::TEXT_NOTE)
+                .hashtags(["rust", "go"]),
+        ])
+        .unwrap();
     refiltered.changed().await.unwrap();
     assert_eq!(ids(&view), vec![note.id()]);
     assert_eq!(source.reads(), reads);
@@ -249,10 +259,12 @@ async fn live_filters_refilter_same_view_and_close_ends_signals() {
     let profile = record(&keys, Kind::METADATA, 2, None).await;
     source.put(note.clone());
     source.put(profile.clone());
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let filter = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
     let view = views.observe(&filter, None);
     let mut changed = view.events().changes();
-    filter.kinds(Kind::METADATA);
+    filter
+        .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
+        .unwrap();
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![profile.id()]);
     view.close();
@@ -435,7 +447,7 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     let alice = TestAccount::new("k17");
     let old = record(&alice, Kind::METADATA, 1, None).await;
     source.put(old.clone());
-    let filter = Filter::new().ids(old.id());
+    let filter = Value::new(vec![FilterSnapshot::new().id(old.id())]);
     let view = views.observe(&filter, None);
     let new = record(&alice, Kind::METADATA, 2, None).await;
     source.put(new.clone());
@@ -445,7 +457,9 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     // sends a replaced version's re-arrival as `superseded`.
     source.put(old);
     let mut changed = view.events().changes();
-    filter.ids(new.id());
+    filter
+        .set(vec![FilterSnapshot::new().id(new.id())])
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), changed.changed())
         .await
         .unwrap()
@@ -774,7 +788,7 @@ async fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
 async fn callback_can_query_open_an_observation_change_filters_and_close_itself() {
     let source = Source::new();
     let registry = source.views.0.clone();
-    let filters = Filter::new().kinds(Kind::METADATA);
+    let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
     let held = Arc::new(Mutex::new(None::<Observation>));
     let received = Arc::new(Mutex::new(Vec::new()));
     let callback: ObservationChangeCallback = {
@@ -792,13 +806,15 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
                 Arc::new(|_| {}),
             );
             other.close();
-            filters.kinds(Kind::TEXT_NOTE);
+            filters
+                .set(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)])
+                .unwrap();
             if !change.removed.is_empty() {
                 held.lock().unwrap().as_ref().unwrap().close();
             }
         })
     };
-    let observation = registry.observe(&filters, None, true, callback);
+    let observation = registry.observe(filters.live(), None, true, callback);
     *held.lock().unwrap() = Some(observation);
     let keys = TestAccount::new("k28");
     let first = record(&keys, Kind::METADATA, 1, None).await;
@@ -861,17 +877,19 @@ async fn refilter_invalidates_a_previously_completed_negative() {
 #[tokio::test]
 async fn callback_filter_changes_refilter_after_delivery_and_invalidate_completed_work() {
     let source = Source::new();
-    let filters = Filter::new().kinds(Kind::TEXT_NOTE);
+    let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
     let output = Arc::new(Mutex::new(Vec::new()));
     let callback = {
         let filters = filters.clone();
         let output = Arc::clone(&output);
         Arc::new(move |change| {
             output.lock().unwrap().push(change);
-            filters.kinds(Kind::METADATA);
+            filters
+                .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
+                .unwrap();
         })
     };
-    let view = source.views.0.observe(&filters, None, true, callback);
+    let view = source.views.0.observe(filters.live(), None, true, callback);
     let mut changed = view.filters().changes();
     let event = record(&TestAccount::new("k31"), Kind::TEXT_NOTE, 1, None).await;
     source.put(event.clone());
@@ -966,11 +984,15 @@ async fn an_observation_follows_a_filter_the_app_changes() {
     let article = record(&keys, Kind::from(30023), 2, None).await;
     source.store(note.clone());
     source.store(article.clone());
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let filter = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
     let view = views.observe(&filter, None);
     assert_eq!(ids(&view), vec![note.id()]);
     let mut changed = view.events().changes();
-    filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]);
+    filter
+        .set(vec![
+            FilterSnapshot::new().kinds([Kind::TEXT_NOTE, Kind::from(30023)]),
+        ])
+        .unwrap();
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![article.id(), note.id()]);
 }
