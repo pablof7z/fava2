@@ -340,13 +340,12 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold
      before costs a kind-10002 lookup. Per relay:
      - a relay no longer wanted has its REQ released;
      - a relay still wanted with different filters has its `Req` moved by `Req::set_filters`.
-  3. `fava-relay`'s `move_demand` then gives that demand a new REQ, with a new subscription id and
-     the whole new filter, or joins an equal REQ already open there. The old REQ gets a `CLOSE`
-     once its last holder has left (relay.rs test `first.set_filters(..)`: `REQ` with a new id,
-     then `CLOSE` of the old one).
-  4. The relay sends its stored matches for the whole new filter again, bounded by the filter's
-     `limit` and `since`. `fava-events` drops the copies it already holds without verifying them
-     again.
+  3. `fava-relay` plans that demand again ([Relays](relays.md) A53): the REQs already open on the
+     relay that cover the new filter are referenced, and only the values none covers get a new
+     REQ. A key that stays costs nothing; an added key is one small REQ; a removed key writes
+     nothing, and its REQ closes once its last holder has left.
+  4. The relay sends its stored matches for the newly written REQ only. `fava-events` drops the
+     copies it already holds without verifying them again.
 
   A `fava-feed` source takes that path too and keeps the pages already loaded ([fava-feed](feed.md)
   A20).

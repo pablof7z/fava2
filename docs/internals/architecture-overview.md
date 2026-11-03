@@ -543,10 +543,11 @@ change, that reader moves to a new or another already-matching request — acqui
 the old one — so a reader still relying on the old request is undisturbed, and that request stays
 open until nothing references it.
 
-The finished design goes further: a short debounce window combines new, not-necessarily-identical
-requests into one union before anything is sent, and an already-sent broader request silently covers
-a new narrower one instead of producing a new request. Exact-match sharing and the never-rewritten
-rule are built; union, debounce and coverage across non-identical requests are not (§9).
+A short debounce window (5 ms from the first waiting request) combines new, compatible requests into
+one union before anything is sent. A new request is compared with the wire requests already on the
+relay: it references those that cover it, wholly or in part, and only the values none covers are
+sent. Nothing uncovered sends nothing. A reader references several wire requests when no single one
+covers it; a wire request closes when its last reader lets go.
 
 ### Authentication
 
@@ -686,10 +687,6 @@ publication intent is the one thing restart is built around.
 
 - **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
   all: no challenge handling, no policy, nothing for it in the wire protocol.
-- **Debounce, union and coverage across non-identical requests on one relay (§6).** Identical
-  requests already share one wire request and its progress; combining different-but-overlapping
-  requests before sending, and letting an already-sent broader request cover a narrower one, are not
-  built.
 
 **Undecided:**
 

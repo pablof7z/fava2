@@ -1016,8 +1016,9 @@ blocks (A49).
   relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
   Closed state plus an `eose` fact. The relay rewrites that REQ after reconnect and emits matching
   `EventWithRelays` (the event and this relay) on its ordinary event channel. EOSE changes progress only: it neither
-  releases nor completes the request. Dropping the handle releases that demand. `Req::set_filters` moves
-  the same demand to the new filters and is the only caller-side filter-change door; it is a no-op for equal filters; sharing, covering and batching are deliberately not restored here.
+  releases nor completes the request. Dropping the handle releases that demand. `Req::set_filters` plans
+  the same demand again for the new filters (A8, A52, A53) and is the only caller-side filter-change door;
+  it is a no-op for equal filters. Sharing, covering and the debounce (A6 to A9) are built.
 
 - A1. `fava-relay` is one relay: its connection while it is
   needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
@@ -1165,7 +1166,11 @@ blocks (A49).
 - A32. Open: what a relay does at its subscription limit (NIP-11 `max_subscriptions`, or refusals
   as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
   whole filter as one REQ and close older ones. Neither is built. Recommendation: hold them
-  pending, since the second replaces sent REQs.
+  pending, since the second replaces sent REQs. With covering, every follow added while the app
+  runs opens one more small REQ that stays open as long as the feed does, and a new `Req` with
+  two uncovered filters opens two (A7), so about 20 follows added in a session reach a 20-REQ cap.
+  This does not block covering: a relay at its cap answers the next REQ with `CLOSED`, and the
+  relay keeps that behaviour.
 - A34. A relay's networking and its query execution are distinct modules inside `fava-relay`
   (`relay/connection.rs`, `sharing.rs`, `cover.rs`, `sends.rs`, `auth.rs`, `document.rs`), as the
   user expected: "I would expect the same to hold here" (2026-08-19 09:22).
@@ -1180,8 +1185,8 @@ blocks (A49).
   relay the pool holds. It grows when `relay` creates one and never shrinks (A38); reading it
   creates nothing. `Relay::subscriptions()` is a `Live<Arc<[RelaySubscription]>>`, one
   `RelaySubscription { id, filters, holders, progress }` per REQ on the relay, where `holders` is
-  the number of `Req`s sharing it and `progress` is the `ReqProgress` each holder reads (A11, A29).
-  It republishes whenever a REQ opens, moves, closes or changes progress, and a REQ leaves it once
+  the number of `Req`s referencing it and `progress` is the `ReqProgress` that goes into each holder's (A11, A29, A55).
+  It republishes whenever a REQ opens, closes or changes progress, and a REQ leaves it once
   its `CLOSE` is written. Both are live because connection state and demand are live. Reading
   either creates no demand and starts no fetch. NIP-11 (reading `nip11()` starts a fetch, A17)
   and pending sends are not part of these values.
@@ -1235,11 +1240,11 @@ blocks (A49).
   connection ends is reported; `EOSE` and `CLOSED` are checked again when their task runs (A13).
   A callback that blocks stalls the worker (A49).
 - A46. **Late joiners (2026-11-02, the user's "no special treatment for late joiners; they get
-  EOSE immediately"; implemented).** A groupable `Req` that joins a relay subscription whose
-  progress already reads `eose` on the current connection has its `on_eose` queued through
-  `settled` by `request` and `set_filters` (both use `move_demand`), after the lock is released.
-  The task carries the connection the demand joined on and, when it runs, checks that the
-  subscription still has `eose` on it and still holds the demand; otherwise it does nothing. The
+  EOSE immediately"; implemented).** A groupable `Req` whose relay subscriptions all already read
+  `eose` on the current connection after `request` or `set_filters` planned it (A55) has its
+  `on_eose` queued through `settled`, after the lock is released.
+  The task carries the connection each subscription was written on and, when it runs, checks that
+  each still has `eose` on it and still holds the demand; otherwise it does nothing. The
   joiner sees only the frames that arrive after it joined. A subscription the relay closed is
   never joined: an equal request opens a subscription of its own.
 - A47. **Not groupable (2026-11-02, the user's `groupable(false)`; implemented).** A `Req` with
@@ -1292,6 +1297,55 @@ blocks (A49).
   the session open" compare with `Connection::Connected`. Observing it opens no connection.
   Agent decisions: the state after an open session ends is `Connecting` when demand remains and
   `Disconnected` when none does (it is not `Retrying`, since nothing failed to connect).
+- A52. **A `Req` references several relay subscriptions (2026-11-03 agent decision; built).**
+  A `Req` holds the set of relay subscriptions that cover its filters, plus the pending ones its
+  uncovered rest went to. A subscription's refcount is the number of `Req`s that reference it
+  (A9, `RelaySubscription::holders`); the relation is stored once, on the subscription. From the
+  user's "refcount++ the a,b subscription" (2026-09-14 12:17).
+- A53. **Plan order (2026-11-03 agent decision; built).** For each filter, a single subscription
+  that covers all of it is referenced alone. Otherwise subscriptions are subtracted oldest first
+  (by number, not by text), in one pass that stops as soon as one covers what is left. The rest
+  joins a pending filter of a groupable subscription not yet written (A7), or opens a new pending
+  subscription, one per filter as A7 says. A new `Req` with two uncovered filters therefore writes
+  2 REQs where one REQ with 2 filters would do (the cap, A32). A pending subscription is widened,
+  never narrowed, inside its window. `set_filters` runs the same plan against every subscription,
+  the `Req`'s own included, references what it needs and only then lets go of the rest, so a
+  subscription it keeps is not closed. A written subscription is never narrowed: a smaller filter
+  that the subscriptions it holds still cover writes nothing, and a subscription is `CLOSE`d only
+  when its last holder lets go. The cost is bandwidth until then:
+
+  ```text
+  follows {a..z}   -> REQ fava-1 authors:[a..z]          holds {fava-1}
+  add c2           -> REQ fava-7 authors:[c2]            holds {fava-1, fava-7}
+  remove m         -> nothing (fava-1 takes [a..z]-m, fava-7 covers [c2] whole)
+  remove c2        -> CLOSE fava-7                       holds {fava-1}
+  ```
+- A54. **No routing change here (2026-11-03 agent decision).** `fava-routing` accumulates the
+  filters it picks per relay and `fava-subscriptions` opens a fresh route on every change; the
+  relay's covering makes both cost an in-memory replan and no wire bytes. A follow-up can stop
+  re-routing on every change if replan cost shows up in measurement.
+- A55. **Combined progress (2026-11-03 agent decision; built).** A `Req`'s `state` is
+  `Closed(message)` if any subscription it references is closed on this connection, else `Pending`
+  if any is not written, else `Active`; `eose` is true when all of them have their `EOSE`.
+  `on_eose` runs when `eose` turns true (also at once for a `Req` that comes to hold only
+  subscriptions that have it, A46); `on_closed` runs for each referenced subscription that closes.
+- A56. **`on_event_seen` hears every verified frame on every referenced subscription (2026-11-03
+  agent decision, following A44 and the user's rulings).** That includes events outside the
+  `Req`'s own filters that a covering REQ carries, and an event that arrives on two referenced
+  subscriptions is heard twice (A44's "repeats included"). A44 says `fava-relay` "hands each
+  frame to the demands that hold the subscription"; the hook is the user's renamed `on_frame`:
+  "call it on_event_seen() which provides the event id and the relay it was seen on"
+  ([Subscriptions](subscriptions.md) A45). Matching events to demands is what he rejected
+  ("fava-relay is fanning-out????!"), and he chose KISS for joiners ("no special treatment for
+  late joiners"). A consumer that wants only its own matches checks them itself, as `fava-feed`'s
+  pages do (it is `groupable(false)`, so nothing covers it).
+
+  ```rust,ignore
+  fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors([b, c]))
+      .on_event_seen(|event, relay| { /* hears a's notes too while an open
+                                         kinds:[1] authors:[a,b] REQ covers this one on `relay` */ })
+      .start();
+  ```
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1349,8 +1403,9 @@ connection, and one more per author whose send must authenticate as that author 
 `relay.request(filters, options)` returns a `Req` at once; `options` (`ReqOptions`, A44) carry
 the request's callbacks and whether it may share a `REQ`. The relay decides what goes on the wire:
 
-- **Sharing.** Groupable requests with equal filters share a relay subscription unless it is
-  closed (A46); a request that is not groupable has its own (A47).
+- **Sharing.** A groupable request references the relay subscriptions that cover its filters,
+  whole or in part, unless one is closed (A46, A52); a request that is not groupable has its own
+  (A47).
 - **Before sending.** New relay subscriptions wait for a few milliseconds from the first one
   (A6). While they wait, compatible filters become one (A7). A REQ made after they were written
   is not added to them.

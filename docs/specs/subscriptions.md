@@ -1084,7 +1084,9 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacen
   requests, and this crate keeps no record: it adds the relay URL and the handle and calls the
   hook. `on_event_seen` hears the verified event of each frame, repeats included (the held copy),
   and nothing for an event that is invalid, deleted or expired ([Relays](relays.md) A50, which
-  replaces "valid and invalid events" and the id). `FavaSubscriptions::new` takes the `settled` callback of the same
+  replaces "valid and invalid events" and the id). It hears every frame of every relay
+  subscription the request references, so a broader open REQ that covers this one delivers events
+  outside its filters, and an event can be heard twice from one relay ([Relays](relays.md) A56). `FavaSubscriptions::new` takes the `settled` callback of the same
   `FavaEvents::input()` the relays got.
 - A44. **Per-request conversation instead of a rolled-up fact (2026-11-02, the user's quotes
   above; implemented).** `RelayRequest::progress` is the relay's `ReqProgress { state, eose }`.
@@ -1106,8 +1108,8 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacen
   for the pair itself. Whether that writes a second REQ is fava-relay's covering ([fava-relay and
   fava-relay-pools](relays.md) A8; the user, 2026-09-09: "the second query would not execute at
   all, it would just increase the "refcount""), and the new subscription keeps that relay's live
-  updates after the first one closes. Master's fava-relay shares only equal filters (relays A37),
-  so a narrower filter writes its own REQ until covering is restored. Skipping a relay changes
+  updates after the first one closes. A narrower filter that an open REQ covers writes nothing
+  (relays A8). Skipping a relay changes
   only what is asked: the observation backfills from the event store (A20) and keeps receiving
   matching events from every source. A subscription that skips a pair whose event the store has
   lost shows nothing for it; the store is a cache ([fava-event-store](event-store.md)).
