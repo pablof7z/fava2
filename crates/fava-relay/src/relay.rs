@@ -132,8 +132,8 @@ pub enum Connection {
     Connecting,
     /// A transport session is open.
     Connected,
-    /// The last attempt failed, or an open session ended with demand left; the relay waits to try
-    /// again.
+    /// The last attempt failed; the relay waits to try again. A session that ends with demand left
+    /// goes to `Connecting`, not here.
     Retrying,
 }
 
