@@ -501,22 +501,33 @@ A17, A18; A30).
 
 2026-11-03 12:18, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`. An agent answered
 that apps should see only `Filter` and that `FilterInput` and `FilterInput::live` should leave
-what `fava` exposes; the user answered "go" (12:21). The whole exchange is in
-[fava-observations](observations.md#filter-types-apps-see). *Adjacent*: what `fava` re-exports.
-A30.
+what `fava` exposes; the user answered "go" (12:21). Later the same session he asked whether a
+page whose relay gets nothing would "just close the subscription to relay A?" (12:56), and accepted
+that a subscription's number of filters is fixed (13:06). The whole exchange is in
+[fava-observations](observations.md#filter-types-apps-see). *Adjacent*: what `fava`'s subscribe
+takes and re-exports. A30.
 
 ## Assumptions
 
-- A30. **`fava` re-exports `Filter` and `Values`, not `FilterInput` (decided 2026-11-03 on the
-  user's "go"; not built).** The signatures stay
-  `Fava::subscribe(&self, filters: impl Into<FilterInput>)`, `Fava::query(&self, filters: impl
-  Into<FilterInput>)` and `SubscribeBuilder::with_filters(self, filters: impl Into<FilterInput>)`,
-  with `FilterInput` named from `fava-observations`; only the re-export goes, and the parameter
-  now called `filter_input` is called `filters`. An app passes a `Filter`, a `&Filter`, an array
-  or a `Vec` of them and names no other filter type; `FilterInput::live` is reachable only by
-  depending on `fava-observations`. Why the type stays and why no second door is in
-  [fava-observations](observations.md) A18. `FilterSnapshot` stays unexported; `RelayRequest`,
-  which `fava` re-exports, still carries the one-instant filters a relay was sent.
+- A30. **`fava`'s reads take only `Filter`s (decided 2026-11-03 on the user's words above; not
+  built).** The signatures:
+
+  ```rust
+  impl Fava {
+      pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder;
+      pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder;
+  }
+  impl SubscribeBuilder {
+      pub fn with_filters(self, filters: impl Into<Vec<Filter>>) -> Self;
+      pub fn filters(&self) -> &[Filter];
+  }
+  ```
+
+  An app passes a `Filter`, a `&Filter`, an array or a `Vec` of them. The builder keeps the
+  handles; `filters()` replaces `filter_input()` and gives them back, as given. `FilterInput` is
+  deleted ([fava-observations](observations.md) A18), so `fava` re-exports `Filter` and `Values`
+  and no other filter type. `FilterSnapshot` stays unexported; `RelayRequest`, which `fava`
+  re-exports, still carries the one-instant filters a relay was sent.
 
 - A29. **Replaced by [fava-scope](scope.md) A28's `Fava::current_pubkey()`, with no handles
   left (2026-11-02, proposed; `current_pubkey()` built 2026-11-02 as fava-scope build step 8).**
@@ -565,7 +576,7 @@ A30.
   fava.scoped(....).subscribe(<filter>) ])"; implemented).** [fava-feed](feed.md) takes unstarted
   builders and starts subscriptions of its own from them (feed.md A1, A15, A16).
   - `SubscribeBuilder` is `Clone`.
-  - It exposes what a reader of builders needs and no more: `filter_input()` reads the filters;
+  - It exposes what a reader of builders needs and no more: `filters()` reads the filters (A30);
     `with_filters(filters)` returns the same description reading other filters, and
     `scoped(scope)` the same description with `scope` layered over its handle's scope (as
     `Scoped::scoped` layers one, A26), callbacks and settings kept; `without_accepted_staleness()`
@@ -859,7 +870,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
 subscription types (`Subscription`, `SubscribeBuilder`, `Filter` and `Values`
-([fava-observations](observations.md) A17; not `FilterInput`, A30), `RelayRequest`, and
+([fava-observations](observations.md) A17; no other filter type, A30), `RelayRequest`, and
 `ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
 A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
 dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ

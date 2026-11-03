@@ -1006,7 +1006,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   The whole call site, today and proposed:
 
   ```rust
-  // today: a fixed account, an empty-set branch the app must remember, a wrapper
+  // before 2026-11-02: a fixed account, an empty-set branch the app must remember, a wrapper
   let me = fava.default().account().expect("signed in");
   let followed = follows(&scope, Live::fixed(BTreeSet::from([me])));
   let filters = followed.map(|keys| {
