@@ -851,6 +851,7 @@ dependencies = [
  "fava-publications-store-json",
  "fava-relay",
  "fava-relay-pools",
+ "fava-router-outbox",
  "fava-routing",
  "fava-scope",
  "fava-signer",

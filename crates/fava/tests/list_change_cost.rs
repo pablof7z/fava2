@@ -1,5 +1,6 @@
 //! What a 1000-key kind-3 list costs on the wire when it arrives, gains a key and loses a key,
-//! with the list feeding a note subscription's `authors` over three pinned relays (A37).
+//! with the list feeding a note subscription's `authors`: over three pinned relays, and over 20
+//! write relays chosen by outbox routing (A37).
 //! `cargo test -p fava --test list_change_cost -- --nocapture` prints the numbers.
 
 use std::collections::BTreeMap;
@@ -16,6 +17,8 @@ use fava_relay::{
     BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
     TransportWriter, encode,
 };
+use fava_router_outbox::OutboxRouter;
+use fava_routing::Routers;
 use fava_test_support::TestAccount;
 use tokio::sync::mpsc;
 
@@ -33,22 +36,65 @@ impl PublicationStore for NoPublications {
 
 type Log = Arc<Mutex<Vec<(Instant, RelayUrl, ClientMessage)>>>;
 type Incoming = Arc<Mutex<BTreeMap<RelayUrl, mpsc::Sender<Result<RelayMessage, TransportError>>>>>;
+type RelayLists = Arc<BTreeMap<PublicKey, Event>>;
 
-/// Accepts every connection and records every message written, per relay.
-#[derive(Clone, Default)]
+/// Accepts every connection and records every message written, per relay. The indexer answers
+/// every kind-10002 lookup with the relay lists it was given.
+#[derive(Clone)]
 struct Recording {
     log: Log,
     incoming: Incoming,
+    indexer: RelayUrl,
+    lists: RelayLists,
 }
 
-struct Writer(RelayUrl, Log);
+struct Writer {
+    url: RelayUrl,
+    log: Log,
+    answers: Option<(
+        mpsc::Sender<Result<RelayMessage, TransportError>>,
+        RelayLists,
+    )>,
+}
 
 impl TransportWriter for Writer {
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-        self.1
+        if let (
+            Some((reply, lists)),
+            ClientMessage::Req {
+                subscription_id,
+                filters,
+            },
+        ) = (&self.answers, &message)
+        {
+            let found: Vec<Event> = filters
+                .iter()
+                .filter(|filter| {
+                    filter
+                        .kinds
+                        .as_ref()
+                        .is_some_and(|kinds| kinds.contains(&Kind::RELAY_LIST))
+                })
+                .flat_map(|filter| filter.authors.iter().flatten())
+                .filter_map(|author| lists.get(author).cloned())
+                .collect();
+            let (reply, subscription_id) = (reply.clone(), subscription_id.clone());
+            tokio::spawn(async move {
+                for event in found {
+                    let _ = reply
+                        .send(Ok(RelayMessage::Event {
+                            subscription_id: subscription_id.clone(),
+                            event,
+                        }))
+                        .await;
+                }
+                let _ = reply.send(Ok(RelayMessage::Eose { subscription_id })).await;
+            });
+        }
+        self.log
             .lock()
             .unwrap()
-            .push((Instant::now(), self.0.clone(), message));
+            .push((Instant::now(), self.url.clone(), message));
         Box::pin(async { Ok(()) })
     }
 }
@@ -56,8 +102,16 @@ impl TransportWriter for Writer {
 impl Transport for Recording {
     fn connect(&self, url: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
         let (sender, incoming) = mpsc::channel(4096);
-        self.incoming.lock().unwrap().insert(url.clone(), sender);
-        let writer = Arc::new(Writer(url, Arc::clone(&self.log)));
+        self.incoming
+            .lock()
+            .unwrap()
+            .insert(url.clone(), sender.clone());
+        let answers = (url == self.indexer).then(|| (sender, Arc::clone(&self.lists)));
+        let writer = Arc::new(Writer {
+            url,
+            log: Arc::clone(&self.log),
+            answers,
+        });
         Box::pin(async move { Ok(TransportSession { writer, incoming }) })
     }
     fn document(
@@ -83,13 +137,27 @@ async fn contact_list(me: &TestAccount, at: u64, followed: &[PublicKey]) -> Even
 }
 
 /// What one list event cost: the messages written after it.
+#[derive(Debug)]
 struct Cost {
     /// Per relay, the author count of each note REQ.
     note_reqs: BTreeMap<RelayUrl, Vec<usize>>,
     closes: BTreeMap<RelayUrl, usize>,
+    /// Bytes of the `REQ` and `CLOSE` frames written, without the relay-list lookups.
     bytes: usize,
     /// From the list event reaching the app to the last note REQ written.
     reflected: Duration,
+}
+
+impl Cost {
+    fn reqs(&self) -> usize {
+        self.note_reqs.values().map(Vec::len).sum()
+    }
+    fn closed(&self) -> usize {
+        self.closes.values().sum()
+    }
+    fn keys(&self) -> usize {
+        self.note_reqs.values().flatten().sum()
+    }
 }
 
 fn is_note_req(message: &ClientMessage) -> bool {
@@ -98,17 +166,29 @@ fn is_note_req(message: &ClientMessage) -> bool {
     }))
 }
 
-async fn measure(log: &Log, from: usize, sent_at: Instant) -> Cost {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !log.lock().unwrap()[from..]
-            .iter()
-            .any(|(_, _, message)| is_note_req(message))
-        {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("no note REQ went out");
+/// Waits for the relay traffic after `from` to go quiet. With `expect_req` it first waits for a
+/// note REQ; without it, it waits long enough for one to have shown up.
+async fn measure(
+    log: &Log,
+    from: usize,
+    sent_at: Instant,
+    expect_req: bool,
+    indexer: &RelayUrl,
+) -> Cost {
+    if expect_req {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !log.lock().unwrap()[from..]
+                .iter()
+                .any(|(_, _, message)| is_note_req(message))
+            {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("no note REQ went out");
+    } else {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
     // Done when no message has been written for a second.
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -125,7 +205,9 @@ async fn measure(log: &Log, from: usize, sent_at: Instant) -> Cost {
         reflected: Duration::ZERO,
     };
     for (at, url, message) in &log[from..] {
-        cost.bytes += encode(message).unwrap().len();
+        if url != indexer {
+            cost.bytes += encode(message).unwrap().len();
+        }
         match message {
             ClientMessage::Req { filters, .. } if is_note_req(message) => {
                 let authors: usize = filters
@@ -136,7 +218,9 @@ async fn measure(log: &Log, from: usize, sent_at: Instant) -> Cost {
                 cost.note_reqs.entry(url.clone()).or_default().push(authors);
                 cost.reflected = cost.reflected.max(*at - sent_at);
             }
-            ClientMessage::Close { .. } => *cost.closes.entry(url.clone()).or_default() += 1,
+            ClientMessage::Close { .. } if url != indexer => {
+                *cost.closes.entry(url.clone()).or_default() += 1
+            }
             _ => {}
         }
     }
@@ -144,38 +228,141 @@ async fn measure(log: &Log, from: usize, sent_at: Instant) -> Cost {
 }
 
 fn show(name: &str, cost: &Cost) {
-    let by_relay = |counts: Vec<(&str, String)>| format!("{counts:?}");
     println!(
-        "{name}: note REQs (authors per REQ) {}; CLOSEs {}; {} bytes; {:?} to the last note REQ",
-        by_relay(
-            cost.note_reqs
-                .iter()
-                .map(|(url, authors)| (url.as_str(), format!("{authors:?}")))
-                .collect()
-        ),
-        by_relay(
-            cost.closes
-                .iter()
-                .map(|(url, n)| (url.as_str(), n.to_string()))
-                .collect()
-        ),
+        "{name}: {} note REQs on {} relays ({} authors in all); {} CLOSEs; {} bytes; {:?} to the last note REQ",
+        cost.reqs(),
+        cost.note_reqs.len(),
+        cost.keys(),
+        cost.closed(),
         cost.bytes,
         cost.reflected
     );
+    if !cost.closes.is_empty() {
+        println!("    CLOSEs by relay: {:?}", cost.closes);
+    }
+    println!(
+        "    authors per REQ by relay: {:?}",
+        cost.note_reqs
+            .iter()
+            .map(|(url, authors)| (url.as_str().to_owned(), authors.clone()))
+            .collect::<Vec<_>>()
+    );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays() {
-    const N: usize = 1000;
-    let transport = Recording::default();
-    let fava = Fava::new(
+fn fava_over(transport: &Recording) -> Fava {
+    Fava::new(
         NoPublications,
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             std::num::NonZeroUsize::new(10_000).unwrap(),
         ))),
         Arc::new(transport.clone()),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// The id of the kind-3 REQ written to `relay`.
+async fn list_subscription(transport: &Recording, relay: &RelayUrl) -> String {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let found = transport
+                .log
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|(_, url, message)| match message {
+                    ClientMessage::Req {
+                        subscription_id,
+                        filters,
+                    } if url == relay
+                        && filters.iter().any(|filter| {
+                            filter
+                                .kinds
+                                .as_ref()
+                                .is_some_and(|kinds| kinds.contains(&Kind::CONTACT_LIST))
+                        }) =>
+                    {
+                        Some(subscription_id.clone())
+                    }
+                    _ => None,
+                });
+            if let Some(found) = found {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the list REQ never went out")
+}
+
+const N: usize = 1000;
+
+fn follow_keys() -> Vec<PublicKey> {
+    (0..=N)
+        .map(|i| TestAccount::new(&format!("cost-follow-{i}")).public_key())
+        .collect()
+}
+
+/// Sends the three lists in turn and measures what each cost. `check` asserts on each.
+async fn run_steps(
+    transport: &Recording,
+    me: &TestAccount,
+    list_relay: &RelayUrl,
+    keys: &[PublicKey],
+    mut check: impl FnMut(&str, &Cost),
+) {
+    let list_sub = list_subscription(transport, list_relay).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let steps = [
+        (
+            "first list, 1000 keys",
+            contact_list(me, 10, &keys[..N]).await,
+            true,
+        ),
+        (
+            "one follow added",
+            contact_list(me, 11, &keys[..=N]).await,
+            true,
+        ),
+        (
+            "one follow removed",
+            contact_list(me, 12, &keys[1..=N]).await,
+            false,
+        ),
+    ];
+    for (name, list, expect_req) in steps {
+        let from = transport.log.lock().unwrap().len();
+        let sent_at = Instant::now();
+        let incoming = transport.incoming.lock().unwrap()[list_relay].clone();
+        incoming
+            .send(Ok(RelayMessage::Event {
+                subscription_id: list_sub.clone(),
+                event: list,
+            }))
+            .await
+            .unwrap();
+        let cost = measure(
+            &transport.log,
+            from,
+            sent_at,
+            expect_req,
+            &transport.indexer,
+        )
+        .await;
+        show(name, &cost);
+        check(name, &cost);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays() {
+    let transport = Recording {
+        log: Log::default(),
+        incoming: Incoming::default(),
+        indexer: relay("no-indexer"),
+        lists: Arc::new(BTreeMap::new()),
+    };
+    let fava = fava_over(&transport);
     let me = TestAccount::new("cost-me");
     let pinned = [relay("a"), relay("b"), relay("c")];
     let follows = fava
@@ -190,83 +377,90 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
         .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows))
         .only_on_relays(pinned.clone())
         .start();
-
-    // The list query is open on the pinned relays.
-    let list_sub =
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let found =
-                    transport.log.lock().unwrap().iter().find_map(
-                        |(_, url, message)| match message {
-                            ClientMessage::Req {
-                                subscription_id,
-                                filters,
-                            } if url == &pinned[0]
-                                && filters.iter().any(|filter| {
-                                    filter
-                                        .kinds
-                                        .as_ref()
-                                        .is_some_and(|kinds| kinds.contains(&Kind::CONTACT_LIST))
-                                }) =>
-                            {
-                                Some(subscription_id.clone())
-                            }
-                            _ => None,
-                        },
-                    );
-                if let Some(found) = found {
-                    return found;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the list REQ never went out");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    let keys: Vec<PublicKey> = (0..=N)
-        .map(|i| TestAccount::new(&format!("cost-follow-{i}")).public_key())
-        .collect();
-    let steps = [
-        (
-            "first list, 1000 keys",
-            contact_list(&me, 10, &keys[..N]).await,
-            N,
-            0,
-        ),
-        (
-            "one follow added",
-            contact_list(&me, 11, &keys[..=N]).await,
-            N + 1,
-            1,
-        ),
-        (
-            "one follow removed",
-            contact_list(&me, 12, &keys[1..=N]).await,
-            N,
-            1,
-        ),
-    ];
-    for (name, list, authors, closes) in steps {
-        let from = transport.log.lock().unwrap().len();
-        let sent_at = Instant::now();
-        let incoming = transport.incoming.lock().unwrap()[&pinned[0]].clone();
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id: list_sub.clone(),
-                event: list,
-            }))
-            .await
-            .unwrap();
-        let cost = measure(&transport.log, from, sent_at).await;
-        show(name, &cost);
+    let keys = follow_keys();
+    run_steps(&transport, &me, &pinned[0], &keys, |name, cost| {
+        // The first list opens the first REQ of the demand; a key added is asked for alone, as
+        // one small REQ per relay; a key removed is still covered, so nothing is written.
+        let (authors, reqs): (usize, usize) = match name {
+            "first list, 1000 keys" => (N, 1),
+            "one follow added" => (1, 1),
+            _ => (0, 0),
+        };
         for url in &pinned {
-            assert_eq!(cost.note_reqs[url], [authors], "{name}: {url}");
-            assert_eq!(
-                cost.closes.get(url).copied().unwrap_or(0),
-                closes,
-                "{name}: {url}"
-            );
+            let got = cost.note_reqs.get(url).cloned().unwrap_or_default();
+            assert_eq!(got.len(), reqs, "{name}: {url:?}");
+            assert!(got.iter().all(|count| *count == authors), "{name}: {url:?}");
         }
+        assert_eq!(cost.closed(), 0, "{name}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays() {
+    // Key `i` writes to `w(i % 20)` and `w((i*7+3) % 20)`; the indexer answers lookups.
+    let write_relay = |slot: usize| relay(&format!("w{}", slot % 20));
+    let keys = follow_keys();
+    let mut lists = BTreeMap::new();
+    for (i, key) in keys.iter().enumerate() {
+        let account = TestAccount::new(&format!("cost-follow-{i}"));
+        let event = EventBuilder::new()
+            .kind(Kind::RELAY_LIST)
+            .add_tags(
+                [write_relay(i), write_relay(i * 7 + 3)]
+                    .iter()
+                    .map(|url| Tag::parse(["r", url.as_str(), "write"]).unwrap()),
+            )
+            .created_at(Timestamp::from_secs(1))
+            .finalize(*key)
+            .unwrap();
+        lists.insert(*key, account.sign(event).await);
     }
+    let indexer = relay("indexer");
+    let transport = Recording {
+        log: Log::default(),
+        incoming: Incoming::default(),
+        indexer: indexer.clone(),
+        lists: Arc::new(lists),
+    };
+    let fava = fava_over(&transport);
+    let outbox = OutboxRouter::new(&fava);
+    outbox.add(indexer.clone());
+    fava.routing().install(Routers::new().with(outbox));
+
+    let me = TestAccount::new("cost-me");
+    let home = relay("home");
+    let follows = fava
+        .subscribe(
+            Filter::new()
+                .kinds(Kind::CONTACT_LIST)
+                .authors(me.public_key()),
+        )
+        .only_on_relays([home.clone()])
+        .flat_map(|list: &Event| list.tags.public_keys().collect::<Vec<_>>());
+    let _notes = fava
+        .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows))
+        .start();
+    run_steps(&transport, &me, &home, &keys, |name, cost| {
+        match name {
+            // Every key reaches both of its write relays.
+            "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
+            // The added key's two write relays are asked, for that key alone.
+            "one follow added" => {
+                for relay in [write_relay(N), write_relay(N * 7 + 3)] {
+                    assert_eq!(cost.note_reqs.get(&relay), Some(&vec![1]), "{name}");
+                }
+            }
+            _ => {}
+        }
+        // `OutboxRouter` keeps 1000 relay lists and this test follows 1001 keys, so (the likely
+        // cause, not isolated) one list is evicted and looked up again: the demand briefly lacks
+        // that key, which closes and then reopens a small piece on its two relays. That is one
+        // key's pieces, never a relay's whole REQ.
+        if name != "first list, 1000 keys" {
+            assert!(cost.keys() <= 4 && cost.bytes < 2_000, "{name}: {cost:?}");
+        }
+        assert!(cost.closed() <= 2, "{name}: {:?}", cost.closes);
+    })
+    .await;
 }

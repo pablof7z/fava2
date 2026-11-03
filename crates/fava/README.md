@@ -180,7 +180,7 @@ let subscription = fava
             println!("removed: {id}");
         }
     })
-    .on_event_seen(|event, relay| println!("{} seen on {relay}", event.id))
+    .on_event_seen(|event, relay| println!("{} arrived on {relay}", event.id))
     .on_eose(|sub, relay| println!("{relay} sent everything it had"))
     .on_closed(|sub, relay, message| println!("{relay} closed it: {message}"))
     .on_skipped(|sub, relay| println!("{relay} was not asked"))
@@ -191,12 +191,15 @@ let subscription = fava
 Every chained call is optional. The callbacks are the conversation with the relays, one per kind of
 frame and per relay: `on_event_seen` hears every `EVENT` frame on the subscription's requests
 whose event was verified and kept or already held (the `&Arc<Event>`, repeats included; never an
-invalid, deleted or expired one); `on_eose` a relay's `EOSE`; `on_closed` a relay
+invalid, deleted or expired one). A relay `REQ` already open that covers this subscription is shared
+instead of a new one being sent, so it also reports that `REQ`'s other events, outside this
+subscription's filters, and an event can be reported twice from one relay; test the event against
+the filters when only matches matter; `on_eose` a relay's `EOSE`; `on_closed` a relay
 closing a request, with its message; `on_skipped` a relay that was wanted but not asked because a
 recent check covers it. They all run on the event worker in one order: each after the event it
 concerns was handled, and `on_eose` after that relay's answer reached `on_change`. `EOSE` and
 `CLOSED` are per connection, not final: after a reconnect they can arrive again. A subscription
-that shares a relay `REQ` with an equal one that already had its `EOSE` hears `on_eose` at once and
+that comes to rely only on relay `REQ`s that already had their `EOSE` hears `on_eose` at once and
 only the frames after; `.groupable(false)` gives it a `REQ` of its own. The callbacks run inside the
 Tokio runtime that was current at `start()`, so one can start another subscription, and one can
 call `close()` on the handle it receives. A callback that never returns stalls the worker.
