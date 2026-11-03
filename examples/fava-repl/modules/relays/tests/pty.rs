@@ -130,7 +130,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     );
     terminal.wait_for("1 OF 2 CONNECTED");
     terminal.wait_for("1 retrying");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("● 1 ✕ 1");
     let screen = terminal.screen();
     println!("--- one relay connected, one failed\n{screen}");
     let good = line_with(&screen, &format!("{}  ", relay.host()));
@@ -150,16 +150,10 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     terminal.wait_for("x remove");
     terminal.send(UP);
     terminal.wait_for("x hide");
-    for _ in 0..3 {
-        let screen = terminal.screen();
-        if screen
-            .lines()
-            .any(|line| line.contains('▸') && line.contains(relay.host()))
-        {
-            break;
-        }
+    let selected = format!("▸● {}", relay.host());
+    if !terminal.screen().contains(&selected) {
         terminal.send(UP);
-        terminal.settle(Duration::from_millis(200));
+        terminal.wait_for(&selected);
     }
     let screen = terminal.screen();
     println!("--- the owned relay's row selected\n{screen}");
@@ -177,7 +171,8 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     ));
     enter(&mut terminal, &format!("/show {variable}"));
     terminal.wait_for("EOSE ✓");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("1 on the wire");
+    terminal.wait_for("⇄1");
     let screen = terminal.screen();
     println!("--- the relay card\n{screen}");
     assert!(screen.contains("1 on the wire"), "{screen}");
@@ -210,7 +205,9 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     terminal.wait_for("next tab");
     terminal.send(TAB);
     terminal.wait_for("fava2-e2e-isolated");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("[NIP-11]");
+    terminal.wait_for("software");
+    terminal.wait_for("  NIPs");
     let screen = terminal.screen();
     println!("--- the NIP-11 tab\n{screen}");
     assert!(screen.contains("[NIP-11]"), "{screen}");
@@ -224,13 +221,15 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
         "{}",
         terminal.screen()
     );
+    // The prompt takes the next keys only after Esc was read on its own, not as Alt with the next.
     terminal.send(ESC);
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("⌥↓ status bar");
 
     // Dropping the read closes its REQ: both cards and the relay's chip follow.
     enter(&mut terminal, "drop($sub)");
     terminal.wait_for("0 on the wire");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("⇄0");
+    terminal.wait_for("0 REQs");
     let screen = terminal.screen();
     println!("--- the read dropped\n{screen}");
     assert!(
@@ -242,7 +241,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     // Neither value ends. `/hide` and the `x hide` action collapse a card to its chip, which stays
     // on the bar with no summary.
     enter(&mut terminal, &format!("/hide {variable}"));
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_until_gone("[Overview]");
     assert!(!terminal.screen().contains("NIPs"), "{}", terminal.screen());
     terminal.send(ALT_DOWN);
     terminal.wait_for("x remove");
@@ -250,7 +249,8 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     terminal.wait_for("x hide");
     terminal.send("x");
     terminal.wait_for("fava> /hide $pool");
-    terminal.settle(Duration::from_millis(300));
+    // The collapsed pool's chip is no longer selected, and the bar sits right under the prompt.
+    terminal.wait_for("fava>\n ✕ 1 ○ 1");
     let screen = terminal.screen();
     println!("--- both collapsed\n{screen}");
     assert!(!screen.contains("Relay pool"), "{screen}");
