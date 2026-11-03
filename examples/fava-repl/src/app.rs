@@ -925,18 +925,6 @@ pub(crate) mod tests {
                         |call| Ok(Value::Text(call.state::<Greeting>()?.0.to_owned())),
                     ))
                     .function(Function::sync(
-                        "relays",
-                        None,
-                        params![],
-                        "pub fn relays() -> usize",
-                        "How many relays the session's Fava holds.",
-                        |call| {
-                            Ok(Value::Number(
-                                call.fava().relays().relays().snapshot().len().into(),
-                            ))
-                        },
-                    ))
-                    .function(Function::sync(
                         "missing",
                         None,
                         params![],
@@ -976,13 +964,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_app_module_function_reaches_the_session_fava_cache_and_state() {
+    async fn an_app_module_function_reaches_the_session_cache_and_state() {
         let outcome = play_in::<Configured>(
             Bindings::default(),
             false,
             &[
                 "assert_eq!(configured::greeting(), \"hello\")",
-                "assert_eq!(configured::relays(), 0)",
                 "assert_eq!(configured::cached(), 0)",
                 "configured::missing()",
             ],
@@ -1233,6 +1220,30 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_casual_filter_literal_becomes_the_live_filter() {
+        let outcome = script(&[
+            "$signer = LocalSigner::generate()",
+            "$pk = $signer.public_key()",
+            // Unquoted keys, a scalar for a list, and any variable in a field position.
+            "$who = $fava.current_pubkey()",
+            "$filter = { kinds: 1, authors: $who, \"#t\": \"nostr\", limit: 5 }",
+            "$b = $fava.subscribe($filter)",
+            "assert_eq!($b.filters.0.kinds, [1])",
+            "assert_eq!($b.filters.0.authors, [])",
+            "$fava.log_in($signer)",
+            "assert_eq!($b.filters.0.authors, [$pk])",
+            "assert_eq!($b.filters.0.limit, 5)",
+            "assert_eq!($b.filters.0, { kinds: [1], authors: [$pk], \"#t\": [\"nostr\"], limit: 5 })",
+            "$fava.log_out()",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["$fava.subscribe({ kinds: \"x\" })"]).await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("`kinds`"), "{}", outcome.err);
     }
 
     #[tokio::test]

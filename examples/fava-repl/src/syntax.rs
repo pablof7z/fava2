@@ -617,15 +617,27 @@ fn object(input: &mut Input<'_>) -> ModalResult<Expr> {
     .parse_next(input)
 }
 
-/// `member = string ":" expr`
+/// `member = ( string / bare_key ) ":" expr`
 fn entry(input: &mut Input<'_>) -> ModalResult<(Template, Expr)> {
-    let key = alt((string, |_: &mut Input<'_>| cut("a string key"))).parse_next(input)?;
+    let key = alt((string, bare_key, |_: &mut Input<'_>| {
+        cut("a key: a name, `#` and a letter, or a string")
+    }))
+    .parse_next(input)?;
     inner(input)?;
     alt((':'.void(), |_: &mut Input<'_>| cut("`:`"))).parse_next(input)?;
     inner(input)?;
     let value = require(expr(input, true), "a value")?;
     Ok((key, value))
 }
+
+/// `bare_key = [ "#" ] name`: an object key written without quotes (`kinds`, `#e`).
+fn bare_key(input: &mut Input<'_>) -> ModalResult<Template> {
+    (opt('#'), name)
+        .take()
+        .map(|key: &str| Template(vec![Part::Text(key.to_owned())]))
+        .parse_next(input)
+}
+
 
 /// An RFC 8259 number. Inside a bracket (`nested`) a number that stops short of its digits is
 /// unfinished.
@@ -810,6 +822,16 @@ mod tests {
         assert!(parse("$env = $a").is_err());
         assert!(parse("$fava = $a").is_err());
         assert!(parse("$a == $b").is_err());
+    }
+
+    #[test]
+    fn an_object_key_may_be_bare() {
+        assert_eq!(
+            expression("{ kinds: 1, \"authors\": $a, #e: [], _x1: null }"),
+            expression("{\"kinds\": 1, \"authors\": $a, \"#e\": [], \"_x1\": null}")
+        );
+        assert!(parse("{ 1: 2 }").is_err());
+        assert!(parse("{ kinds 1 }").is_err());
     }
 
     #[test]

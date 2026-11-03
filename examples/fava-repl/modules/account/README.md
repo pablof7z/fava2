@@ -67,7 +67,7 @@ no signer publishes it as it is (`scripts/publish.txt`):
 $relay = $env.FAVA_E2E_RELAY_URL
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $id = $fava.publish($walk).only_on_relays([$relay]).start()
-$back = $fava.subscribe({"ids": [$walk.id]}).only_on_relays([$relay]).start()
+$back = $fava.subscribe({ ids: $walk.id }).only_on_relays([$relay]).start()
 wait!($back.event_count == 1)
 ```
 
@@ -109,7 +109,7 @@ of Alice's, and the project's `$announcement` published to `$relay`, and Alice l
 column shows hers; when she switches to the project session, the same read shows the project's:
 
 ```text
-$mine = $fava.subscribe(Filter::new().kinds(1).authors($fava.current_pubkey())).only_on_relays([$relay]).start()
+$mine = $fava.subscribe({ kinds: 1, authors: $fava.current_pubkey() }).only_on_relays([$relay]).start()
 wait!($mine.events == [$hers])
 $fava.log_in($project_signer)
 wait!($mine.events == [$announcement])

@@ -63,7 +63,6 @@ pub type Collection = (Subscription, Live<Arc<[Arc<Event>]>>, Arc<Conversation>)
 #[derive(Clone)]
 pub struct Subscribing {
     builder: SubscribeBuilder,
-    filters: FilterInput,
     accepted_staleness: Option<Duration>,
     groupable: bool,
     skip_cache: bool,
@@ -72,10 +71,8 @@ pub struct Subscribing {
 impl Subscribing {
     /// `fava.subscribe(filters)`.
     pub fn new(fava: &Fava, filters: impl Into<FilterInput>) -> Self {
-        let filters = filters.into();
         Self {
-            builder: fava.subscribe(filters.clone()),
-            filters,
+            builder: fava.subscribe(filters),
             accepted_staleness: None,
             groupable: true,
             skip_cache: false,
@@ -124,7 +121,7 @@ impl Subscribing {
 
     /// The filters now.
     pub fn filters(&self) -> Arc<Vec<FilterSnapshot>> {
-        self.filters.filters().snapshot()
+        self.builder.filter_input().filters().snapshot()
     }
 
     /// `skip_cache` removes the staleness and makes the subscription not groupable.

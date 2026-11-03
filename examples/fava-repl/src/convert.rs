@@ -3,12 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use fava::{FilterInput, Values};
+use fava::{Filter, FilterInput, Values};
 use fava_event_builder::{Content, EventBuilder};
 use fava_live::Live;
 use fava_nip19::{Nip19, decode};
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
+    Event, EventId, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
 };
 
 use crate::module::{Call, Failure};
@@ -231,38 +231,50 @@ pub(crate) fn private_key(text: &str) -> Converted<[u8; 32]> {
     Ok(private_key)
 }
 
-/// One NIP-01 filter object, key by key through `FilterSnapshot`'s builder (`ids`, `authors`, `kinds`,
-/// `since`, `until`, `limit`, `#<letter>`); another key is an error.
-pub(crate) fn filter(value: &Value) -> Converted<FilterSnapshot> {
+/// A filter literal (`{ kinds: 1, authors: $alice, "#t": ["nostr"] }`) as the live `Filter` it
+/// describes, field by field through `Filter`'s own setters: `ids`, `authors`, `kinds`, `since`,
+/// `until`, `limit` and `#<letter>`. A field that takes `Values` takes a value, a list or a
+/// `Live` as every `Filter` setter does; a failure names the field.
+pub(crate) fn filter(value: &Value) -> Converted<Filter> {
     let Value::Object(members) = value else {
-        return expected("a filter object", value);
+        return expected("a filter object or a Filter", value);
     };
-    let mut filter = FilterSnapshot::new();
+    let filter = Filter::new();
     for (key, value) in members {
-        filter = match key.as_str() {
-            "ids" => filter.ids(list(value, event_id)?),
-            "authors" => filter.authors(list(value, public_key)?),
-            "kinds" => filter.kinds(list(value, kind)?),
-            "since" => filter.since(timestamp(value)?),
-            "until" => filter.until(timestamp(value)?),
-            "limit" => filter.limit(
-                usize::try_from(unsigned(value)?).map_err(|_| "limit is too large".to_owned())?,
-            ),
-            other => {
-                let Some(letter) = other.strip_prefix('#') else {
-                    return Err(format!("`{other}` is not a NIP-01 filter key"));
-                };
-                let mut chars = letter.chars();
-                let (Some(letter), None) = (chars.next(), chars.next()) else {
-                    return Err(format!("`{other}` is not a NIP-01 filter key"));
-                };
-                let letter =
-                    SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
-                filter.custom_tags(letter, list(value, text)?)
-            }
-        };
+        filter_field(&filter, key, value)
+            .map_err(|message| format!("filter field `{key}`: {message}"))?;
     }
     Ok(filter)
+}
+
+fn filter_field(filter: &Filter, key: &str, value: &Value) -> Converted<()> {
+    match key {
+        "ids" => filter.ids(values(value, event_id)?),
+        "authors" => filter.authors(values(value, public_key)?),
+        "kinds" => filter.kinds(values(value, kind)?),
+        "since" => filter.since(timestamp(value)?),
+        "until" => filter.until(timestamp(value)?),
+        "limit" => filter
+            .limit(usize::try_from(unsigned(value)?).map_err(|_| "limit is too large".to_owned())?),
+        other => {
+            let mut chars = other.strip_prefix('#').unwrap_or("").chars();
+            let (Some(letter), None) = (chars.next(), chars.next()) else {
+                return Err(
+                    "not a filter field (ids, authors, kinds, since, until, limit, #<letter>)"
+                        .to_owned(),
+                );
+            };
+            let letter = SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
+            if letter == SingleLetterTag::LOWERCASE_E {
+                filter.events(values(value, event_id)?)
+            } else if letter == SingleLetterTag::LOWERCASE_P {
+                filter.pubkeys(values(value, public_key)?)
+            } else {
+                filter.custom_tags(letter, values(value, text)?)
+            }
+        }
+    };
+    Ok(())
 }
 
 /// What a `Filter` field takes (`impl Values<T>`): a value, a list of them, or a `Live` of them
@@ -295,20 +307,23 @@ pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
     }
 }
 
-/// What `subscribe` and `query` take (`impl Into<FilterInput>`): a `Filter`, or a filter object
-/// or an array of them, which never change.
+/// What `subscribe` and `query` take (`impl Into<FilterInput>`): a `Filter`, a filter literal
+/// (which becomes one), or a list of either.
 pub(crate) fn filter_input(value: &Value) -> Converted<FilterInput> {
     match value {
-        Value::Native(Native::Filter(filter)) => Ok(filter.into()),
-        other => filters(other).map(|filters| FilterInput::live(Live::fixed(filters))),
+        Value::List(items) => items
+            .iter()
+            .map(filter_item)
+            .collect::<Converted<Vec<Filter>>>()
+            .map(FilterInput::from),
+        other => filter_item(other).map(FilterInput::from),
     }
 }
 
-/// A filter object or an array of them.
-pub(crate) fn filters(value: &Value) -> Converted<Vec<FilterSnapshot>> {
+fn filter_item(value: &Value) -> Converted<Filter> {
     match value {
-        Value::List(_) => list(value, filter),
-        other => filter(other).map(|filter| vec![filter]),
+        Value::Native(Native::Filter(filter)) => Ok(filter.clone()),
+        other => filter(other),
     }
 }
 
@@ -404,6 +419,7 @@ impl Call {
 
 #[cfg(test)]
 mod tests {
+    use fava_primitives::FilterSnapshot;
     use serde_json::json;
 
     use super::*;
@@ -437,19 +453,26 @@ mod tests {
     #[test]
     fn a_filter_object_goes_key_by_key() {
         let key = PublicKey::from_byte_array([9; 32]);
-        let converted = filters(&value(json!({
-            "authors": [key.to_hex()], "kinds": [1, 7], "since": 5, "limit": 3, "#t": ["a"]
-        })))
-        .unwrap();
+        let snapshot = |value| {
+            let input = filter_input(&value).unwrap();
+            (*input.filters().snapshot()).clone()
+        };
+        let converted = snapshot(value(json!({
+            "authors": key.to_hex(), "kinds": 1, "since": 5, "limit": 3, "#t": "a", "#e": []
+        })));
         let expected = FilterSnapshot::new()
             .authors([key])
-            .kinds([Kind::from(1), Kind::from(7)])
+            .kinds([Kind::from(1)])
             .since(Timestamp::from_secs(5))
             .limit(3)
-            .custom_tags(SingleLetterTag::from_char('t').unwrap(), ["a"]);
+            .custom_tags(SingleLetterTag::from_char('t').unwrap(), ["a"])
+            .events([]);
         assert_eq!(converted, vec![expected]);
-        assert!(filters(&value(json!({ "nope": 1 }))).is_err());
-        assert_eq!(filters(&value(json!([{}, {}]))).unwrap().len(), 2);
+        let error = filter_input(&value(json!({ "nope": 1 }))).err().unwrap();
+        assert!(error.contains("`nope`"), "{error}");
+        let error = filter_input(&value(json!({ "kinds": "x" }))).err().unwrap();
+        assert!(error.contains("`kinds`"), "{error}");
+        assert_eq!(snapshot(value(json!([{}, {}]))).len(), 2);
     }
 
     #[test]

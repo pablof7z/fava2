@@ -3497,6 +3497,20 @@ fava-scope).
 
   An app function standing in for a reactive follows filter is not wanted in the REPL; it is
   deleted, e2e-apps A96.
+- A filter is written as a casual literal on the REPL (2026-11-03, Claude Code session; exact UTC
+  message time unavailable). Answering the two-forms reasoning of e2e-apps A95 (a `Filter` and a
+  strict JSON filter), the user said:
+
+  > no, I want to be able to casually write a json-like thing to write the filter on the repl; it
+  > should support "fixing" incorrect things even like $filter = { kinds:1, authors: $myFollows } I
+  > don't mind if this would be better implemented as something like $filter = json!("kinds:1,
+  > authors: $myFollows") which turns $filter into the more right thing; I mean, I would prefer
+  > not to have to use the macro `json!("` `")` wrapper but it's acceptable if that makes the repl
+  > a lot easier to implement
+
+  and then, of `$myFollows`: "don't hardcode $myFollows, that was just an example". The literal
+  is the way to write a filter; a `$variable` in a field is whatever value it holds. This
+  supersedes the two forms of A95, e2e-apps A97.
 
 ## Verification
 

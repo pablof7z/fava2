@@ -2230,6 +2230,22 @@ A11.
   named on the subscription (`only_on_relays`) replaces the fallback-router entry. The
   `/query open ..`, `/query author ..`, `/query wait ..` mapping row now reads `seed(..)` and
   the `following.txt` lines.
+- A97. **A filter is a casual object literal on the REPL (2026-11-03; the user's words are in the
+  ledger; supersedes A95's `Filter` plus strict-JSON forms).** The bare `{ ... }` literal is the
+  way to write a filter: `$filter = { kinds: 1, authors: $follows }`. The parser takes an object
+  key as a name (`kinds`), `#` and a letter (`#e`) or a quoted string, so strict JSON still
+  parses and the macro wrapper the user allowed as a fallback is not needed. A parameter that
+  takes `impl Into<FilterInput>` (`subscribe`, `query`) converts the literal, or a list of them,
+  to the live `fava::Filter` through `Filter`'s own setters: one path, and no
+  `FilterSnapshot` conversion in the REPL. Every field is accepted (`ids`, `authors`, `kinds`,
+  `since`, `until`, `limit`, `#e`, `#p` and any other `#<letter>`). A field that takes `Values`
+  takes one value as a list of one (`kinds: 1`, `authors: $alice`), and a `$variable` in a field
+  is whatever it holds, a `Live` staying live; no variable name is special. A bad field is an
+  error naming it (`filter field `kinds`: expected a number, got text "x"`). A literal assigned to
+  a variable stays an object until a `Filter` parameter reads it, so each read builds its own
+  `Filter` over the same live values. `Filter::new().kinds(1)` stays as the binding of the Rust
+  API. The scripts and READMEs write the literal. `Call::fava()` is deleted (its one caller was a
+  test function), and `Subscribing` reads its filters from `SubscribeBuilder::filter_input()`.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

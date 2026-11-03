@@ -26,10 +26,10 @@ you read them:
 ```text
 $on_a = [$env.FAVA_E2E_RELAY_URL]
 $on_b = [$env.FAVA_E2E_FALLBACK_URL]
-$sub = $fava.subscribe({"authors": [$author], "kinds": [1]}).only_on_relays($on_a).start()
+$sub = $fava.subscribe({ authors: $author, kinds: 1 }).only_on_relays($on_a).start()
 wait!($sub.heard.eose == [$env.FAVA_E2E_RELAY_URL])     # relay A sent EOSE
 wait!($sub.event_count == 1)          # backfill: one event held
-$sub_b = $fava.subscribe({"authors": [$author], "kinds": [1]}).only_on_relays($on_b).start()
+$sub_b = $fava.subscribe({ authors: $author, kinds: 1 }).only_on_relays($on_b).start()
 wait!($sub_b.heard.eose == [$env.FAVA_E2E_FALLBACK_URL]) # the event was seen only on relay A
 assert_eq!($sub_b.event_count, 0)
 ```
@@ -56,13 +56,13 @@ check up to that many seconds old asks a relay only for the authors not checked 
 `requests()` and the card's relay rows show what was sent to which relay:
 
 ```text
-$first = $fava.subscribe({"authors": [$alice], "kinds": [0]}).only_on_relays($on_a).start()
+$first = $fava.subscribe({ authors: $alice, kinds: 0 }).only_on_relays($on_a).start()
 wait!($first.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 $first.close()                        # records the check on relay A
-$covered = $fava.subscribe({"authors": [$alice], "kinds": [0]}).only_on_relays($on_a).accepted_staleness(3600).start()
+$covered = $fava.subscribe({ authors: $alice, kinds: 0 }).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($covered.requests().count, 0)      # no REQ; the card reads "no relay requests"
 wait!($covered.heard.skipped == [$env.FAVA_E2E_RELAY_URL])   # no relay owes anything; events come from the cache
-$mixed = $fava.subscribe({"authors": [$alice, $bob], "kinds": [0]}).only_on_relays($on_a).accepted_staleness(3600).start()
+$mixed = $fava.subscribe({ authors: [$alice, $bob], kinds: 0 }).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($mixed.requests().0.filters.0.authors, [$bob])   # relay A is asked for Bob alone
 ```
 
@@ -79,7 +79,7 @@ REQ's state and filters, and the events, live. A line that binds nothing drops t
 at once and says so (`dropped: assign it to keep it open`):
 
 ```text
-$sub = $fava.subscribe({"kinds": [1], "limit": 5}).only_on_relays($on_a).start()
+$sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays($on_a).start()
 ```
 
 `c`, `s` and `d` on the card run `$sub.close()`, `$sub.stop()` and `drop($sub)`, and `drop` ends

@@ -63,13 +63,14 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   line does nothing. A `winnow` parser reads each statement; nothing after parsing re-reads text.
 - **Expressions.** `Path::function(args)`, `$value.method(args)`, `$value.field`, `$value.0`,
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
-  `{"authors": [$alice]}`). There are no bare words: text is a quoted string, so a relay is
+  `{ authors: [$alice] }`). An object key is a name (`kinds`), `#` and a letter (`#e`) or a
+  quoted string. There are no other bare words: text is a quoted string, so a relay is
   `"wss://a"`.
 - **Struct literals.** `Path { field: expr, .. }` builds a struct or a struct-like enum variant as
   Rust writes it: `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. Every field is
   written (an `Option` takes `null`), in any order, and each converts by its Rust type like an
   argument. An unknown, repeated or missing field is an error naming it. A `{` right after a path
-  is a struct literal; a JSON object (`{"k": v}`, string keys) starts a value, so the two never
+  is a struct literal; an object (`{ k: v }`, `{"k": v}`) starts a value, so the two never
   read alike. A tuple variant or function is called with `( )`, and writing the other form fails
   naming the right one.
 - **Strings** decode JSON's escapes plus `\$`, may contain line breaks, and interpolate
@@ -112,8 +113,11 @@ Arguments and receivers follow the Rust signature:
 
 Text converts to a `RelayUrl`; to a `PublicKey` from hex, `npub` or `nprofile`; to an `EventId` from hex, `note` or `nevent`; to private-key bytes from hex, `nsec` or
 `ncryptsec1…`, which asks for one `Password:`. A number converts to a `Kind`, `Timestamp` or
-integer. A NIP-01 filter object converts key by key (`ids`, `authors`, `kinds`, `since`, `until`,
-`limit`, `#<letter>`). An array of strings is a `Tag`; an array converts item by item to a `Vec<T>`.
+integer. Where a `Filter` is expected (`subscribe`, `query`), an object literal converts to the
+live `Filter` field by field (`ids`, `authors`, `kinds`, `since`, `until`, `limit`, `#<letter>`):
+`$fava.subscribe({ kinds: 1, authors: $follows })`. A field that takes a list also takes one value
+(`kinds: 1` is `[1]`), and any `$variable` there keeps its value, a `Live` staying live. A bad
+field is an error naming it. `Filter::new().kinds(1)` builds the same `Filter`. An array of strings is a `Tag`; an array converts item by item to a `Vec<T>`.
 `LocalSigner` passes where an `Arc<dyn Signer>` is expected. No other conversion exists: a draft
 where an `Event` is expected fails naming `EventBuilder`. A failed conversion is the REPL's own
 error, naming the parameter and its Rust type.
@@ -187,7 +191,7 @@ the chip is focused:
 
 ```text
 $p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).with_session($k).only_on_relays(["ws://127.0.0.1:9"]).start())
-$sub = $fava.subscribe({"kinds": [1], "limit": 5}).only_on_relays(["ws://127.0.0.1:9"]).start()
+$sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["ws://127.0.0.1:9"]).start()
 $pool = $fava.relays().relays()
 ```
 
@@ -246,7 +250,7 @@ A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped
 a script, and says so (`dropped: assign it to keep it open`); bind it to keep it open:
 
 ```text
-$sub = $fava.subscribe({"kinds": [1], "limit": 5}).only_on_relays(["wss://relay.damus.io"]).start()
+$sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.damus.io"]).start()
 ```
 
 ```text
@@ -313,7 +317,7 @@ with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
 `call.builder(2)?`). A function reaches the session without a global:
-`call.fava()` is the `Fava` behind `$fava`, `call.event_cache()` the cache it was built with, and
+`call.event_cache()` is the cache the session's `Fava` was built with, and
 `call.state::<T>()` a value the session's `configure(fava, state)` kept with `state.set(value)`, one
 per type. A value of a type the module defines is an `AppObject`, whose methods are its
 `TypeBinding`; `modules/feed/mod.rs`'s `FeedObject` is the example.

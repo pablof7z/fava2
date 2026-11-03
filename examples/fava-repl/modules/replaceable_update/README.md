@@ -23,7 +23,7 @@ can read, and rows another app wrote. The screen shows it with a subscription:
 
 ```text
 $relay = $env.FAVA_E2E_RELAY_URL
-$following = $fava.subscribe({"kinds": [3], "authors": [$alice]}).on_relays([$relay]).start()
+$following = $fava.subscribe({ kinds: 3, authors: $alice }).on_relays([$relay]).start()
 wait!($following.events == [$base])
 ```
 

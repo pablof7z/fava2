@@ -22,7 +22,7 @@ assert_eq!($idle.0.subscriptions.count, 0)
 
 # A read on that relay puts one REQ on its wire: the same URL is the same relay whatever account
 # asks. Once the relay has sent EOSE, the REQ says so.
-$first = $fava.subscribe({"authors": [$writer], "kinds": [1]}).only_on_relays([$relay]).start()
+$first = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays([$relay]).start()
 wait!($first.event_count == 1)
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
@@ -35,7 +35,7 @@ assert_eq!($one.0.subscriptions.0.progress.state, "Active")
 assert_eq!($one.0.subscriptions.0.progress.eose, true)
 
 # A second read with equal filters shares that REQ: one subscription, two holders.
-$second = $fava.subscribe({"authors": [$writer], "kinds": [1]}).only_on_relays([$relay]).start()
+$second = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays([$relay]).start()
 wait!($second.event_count == 1)
 $shared = $fava.relays().relays().snapshot()
 assert_eq!($shared.0.subscriptions.count, 1)

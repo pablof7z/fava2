@@ -48,7 +48,7 @@ author meanwhile, so the read opens on the fallback alone and then grows to the 
 relay; reads only grow. `requests()` is the relay demand:
 
 ```text
-$first = $fava.subscribe({"authors": [$ordinary], "kinds": [1]}).start()
+$first = $fava.subscribe({ authors: $ordinary, kinds: 1 }).start()
 $first.requests().count
 # 1
 wait!($first.requests().count == 2)

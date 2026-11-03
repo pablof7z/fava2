@@ -33,7 +33,7 @@ $relay_list = seed($ordinary_signer, $env.FAVA_E2E_INDEXER_URL, EventBuilder::ne
 # fava-router-outbox knows no list yet and fava-router-fallback does not wait for discovery.
 # Then fava-router-outbox adds the listed relay and the fallback stays, because routes only grow.
 # The note was seen on the ordinary relay only.
-$first = $fava.subscribe({"authors": [$ordinary], "kinds": [1]}).start()
+$first = $fava.subscribe({ authors: $ordinary, kinds: 1 }).start()
 assert_eq!($first.requests().count, 1)
 assert_eq!($first.requests().0.relay, $env.FAVA_E2E_FALLBACK_URL)
 wait!($first.requests().count == 2)
@@ -45,7 +45,7 @@ assert_eq!(occurrences($ordinary_note.id), [$env.FAVA_E2E_RELAY_URL])
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
-$second = $fava.subscribe({"authors": [$empty], "kinds": [1]}).start()
+$second = $fava.subscribe({ authors: $empty, kinds: 1 }).start()
 assert_eq!($second.requests().count, 1)
 assert_eq!($second.requests().0.relay, $env.FAVA_E2E_FALLBACK_URL)
 wait!($second.event_count == 1)

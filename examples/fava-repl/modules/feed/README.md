@@ -87,7 +87,7 @@ $first_list = FollowList::new().follow($bob).created_at(1700000001).finalize($al
 $first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
 $following = follows($fava, $fava.current_pubkey())
 wait!($following == [$bob])
-$notes = Filter::new().kinds(1).authors($following)
+$notes = { kinds: 1, authors: $following }
 $feed = Feed::new([$fava.subscribe($notes).only_on_relays([$relay])])
 wait!($feed.events == [$bob_note])
 ```
@@ -96,7 +96,7 @@ Following Carol is a new contact list that keeps the rows of the one it replaces
 from the list the cache holds. Her note joins the feed:
 
 ```text
-$current = $fava.query({"kinds": [3], "authors": [$alice]}).get()
+$current = $fava.query({ kinds: 3, authors: $alice }).get()
 $with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002).finalize($alice_signer)
 $with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
 wait!($feed.event_count == 2)

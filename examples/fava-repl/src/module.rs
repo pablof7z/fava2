@@ -107,11 +107,6 @@ pub struct Call {
 }
 
 impl Call {
-    /// The session's `Fava`, the one `$fava` names.
-    pub fn fava(&self) -> &Fava {
-        &self.session.fava
-    }
-
     /// The event cache the session's `Fava` was built with.
     pub fn event_cache(&self) -> &Arc<dyn EventCache> {
         &self.session.event_cache

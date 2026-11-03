@@ -14,7 +14,7 @@ $base = $alice_signer.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos
 $base_id = $fava.publish($base).with_session($alice_signer).only_on_relays([$relay]).start()
 
 # The screen shows her current list.
-$following = $fava.subscribe({"kinds": [3], "authors": [$alice]}).on_relays([$relay]).start()
+$following = $fava.subscribe({ kinds: 3, authors: $alice }).on_relays([$relay]).start()
 wait!($following.events == [$base])
 
 # She taps Follow on Dave (and on Bob, whom she follows already): only Dave's row is added.
@@ -46,7 +46,7 @@ $mallory = LocalSigner::generate().public_key()
 $erin = LocalSigner::generate().public_key()
 $carols_list = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
 $carols_list_id = $fava.publish($carols_list).with_session($carol_signer).only_on_relays([$relay]).start()
-$carols_following = $fava.subscribe({"kinds": [3], "authors": [$carol]}).on_relays([$relay]).start()
+$carols_following = $fava.subscribe({ kinds: 3, authors: $carol }).on_relays([$relay]).start()
 wait!($carols_following.events == [$carols_list])
 $unfollow = FollowList::from($carols_following.events.0).unfollow($mallory).created_at(1700000001).finalize($carol_signer)
 assert_eq!($unfollow.tags.0.1, "still-not-a-key")

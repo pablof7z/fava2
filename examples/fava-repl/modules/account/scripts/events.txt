@@ -13,7 +13,7 @@ $announcement = $project_signer.sign(EventBuilder::new().kind(1).set_content("v1
 $hers_published = $fava.publish($hers).with_session($alice_signer).only_on_relays([$relay]).start()
 $announcement_published = $fava.publish($announcement).with_session($project_signer).only_on_relays([$relay]).start()
 
-$mine = $fava.subscribe(Filter::new().kinds(1).authors($fava.current_pubkey())).only_on_relays([$relay]).start()
+$mine = $fava.subscribe({ kinds: 1, authors: $fava.current_pubkey() }).only_on_relays([$relay]).start()
 wait!($mine.heard.eose == [$relay])
 wait!($mine.events == [$hers])
 assert_eq!($mine.events.0.pubkey, $alice.pubkey)
