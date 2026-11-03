@@ -632,7 +632,7 @@ Pasted agent text inside a message is not quoted as the user's.
 2026-09-10 19:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
 > …
-> why fava.relay_document(relay) and not just relay.nip11() or something like that? or fava_relays::nip11.get(relay) or some bullshit like that, I don't understand how fava-queries even got close to getting the nip11 stuff, like seriously, it's sounds as absurd as putting it on fava-sign or fava-store-… or whatever... why there? what magnetism did fava-queries had that even opened up getting the nip11 stuff there?
+> why fava.relay_document(relay) and not just relay.nip11() or something like that? or fava_relays::nip11.get(relay) or some bullshit like that, I don't understand how fava-queries even got close to getting the nip11 stuff, like seriously, it's sounds as absurd as putting it on fava-sign or fava-store-redb or whatever... why there? what magnetism did fava-queries had that even opened up getting the nip11 stuff there?
 
 2026-09-10 20:02, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. NIP-11 is `Relay::nip11` (A17).
 

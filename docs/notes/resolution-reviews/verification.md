@@ -36,6 +36,12 @@ His words:
 
 2026-09-06 13:20, Codex session `01a076df-cd6d-7d31-af5c-bc8691f71a45`.
 
+> it just says Review cannot start
+> POLICY_INVALID
+> policy root 'crates/fava-accounts-redb' does not exist under < repo>
+
+2026-09-06 19:16, Codex session `01a076df-cd6d-7d31-af5c-bc8691f71a45`.
+
 > I don't care, no need for the symbols to be signed yet, merge to main and clean upo
 
 2026-09-02 21:51, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. This came before the 09-06 request and is about merging without waiting on signatures. It does not withdraw the tool.
@@ -139,6 +145,10 @@ His words:
 > this is an entirely new codebase with NO consumers -- until I explicitly say so, this codebase MUST remain completely free of database schema changes, legacy support, or any type of code that allows for ANY type of compatibility with prior versions of fava.
 
 2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`.
+
+> 3. nothing that was indicated to be deleted should remain with an exception, just fucking delete whatever is there, if I said that "fava-publications-redb." shouldn't exist or whatever the fuck I said, then why are you still keeping fava-publications-redb somewhere? /wtf
+
+2026-09-23 11:21, Claude Code session `f677fbe3-70c9-4a05-9801-1e9b246d8e95`.
 
 Verdict: SETTLED. A test that feeds a malformed record is the "test to explicit ensure we are not able to read an old journal row" he rejected.
 

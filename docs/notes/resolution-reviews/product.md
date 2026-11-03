@@ -96,8 +96,11 @@ Today: the decode-time check at `crates/fava-publications/src/lib.rs:2600-2602`
 publication has no delivery path". The same condition is refused at publish
 time (`:2421`, "has no delivery path"), so no build of fava2 writes such a record.
 
-His words: 2026-08-30 17:54 ("those malformed shape tests … and, if there is any,
-the code that ensures that seeing a wrong schema fails, is completely pointless code"), and:
+His words:
+
+> ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
+
+2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. And:
 
 > … always err on the side of validating LESS than OVER-validating …
 

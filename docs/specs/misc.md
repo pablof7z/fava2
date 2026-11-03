@@ -175,7 +175,8 @@ to ask before investigating stale worktrees further.
 >
 > 2. accept and move on
 > 3. nothing that was indicated to be deleted should remain with an exception, just fucking delete
->   whatever is there …
+>   whatever is there, if I said that "fava-publications-redb." shouldn't exist or whatever the
+>   fuck I said, then why are you still keeping fava-publications-redb somewhere? /wtf
 > 4. I don't give two fucks! do it in whatever is the right order?! you are asking so much stupid
 >   logistical questions that I dont care about! I care about things getting finished, not about
 >   fucking process you piece of shit! be pragmatic!
@@ -267,7 +268,7 @@ to each other in the existing architecture".
 
 > what must stay in the report is the log of decisions made and their rationale -- again, at a high
 > level and without internal jargon -- for example if in the middle of a session you decide that it
-> no longer makes sense to use [the old store] and instead we should just write events into a file (stupid
+> no longer makes sense to use redb and instead we should just write events into a file (stupid
 > example) that decision should be logged and not discarded so I can review it later
 
 2026-08-16 22:03, Claude Code session `8a631b12-58c1-4579-a9c0-6852699940a3`.

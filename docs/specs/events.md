@@ -195,14 +195,14 @@ after a wake-only signal.
 
 > There are two separate things that need to be optimized:
 >
-> The event cache adapters ([old store], SQLite)
+> The event cache adapters (redb, SQLite)
 > The event ingester that matches incoming events with active observers
 >
 > These need to be separate things.
 >
 > fava-events is the thing (i think) that matches incoming events from relays with active observers.
 >
-> things like fava-event-cache-{[old store],sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
+> things like fava-event-cache-{redb,sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
 >
 > This needs PROPER SUPPORT at the store level, not a hack. /opsx:propose
 

@@ -293,7 +293,10 @@ His words:
 
 > ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
 
-2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`.
+2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Four minutes later he
+kept one such check for the first Fava's redb store ("Keep it (Recommended)"); that was another
+codebase's store.
+
 > so you're saying "two consumers"... one is the examples thing you just added, the other are fucking tests?
 >
 > and because of that this shitty stupid thing can't be deleted? are you serious?

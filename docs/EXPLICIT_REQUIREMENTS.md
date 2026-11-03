@@ -2050,11 +2050,14 @@ The user on gaps in this work (2026-11-02):
   durable but kept in memory; they are a handful (2026-08-19, predecessor). Attempt tracking is
   "completely yagni" (2026-08-19, predecessor).
 - Where publications are stored: idea, not settled, "just be a json file or something like that"
-  (2026-08-18, predecessor). For fava2 the user first answered "no adapter needed for publishing
-  queue storage" (2026-09-04 09:26), then called writing straight to the database "a massive
-  coupling" (2026-09-04 09:34); the later holds: publishing writes through a storage adapter.
-  Decided 2026-09-30: "publications has a redb adapter??? I don't want that, I want a fucking very
-  simple little nothing file that keeps this kind of stuff, not some lmdb shit". The later holds:
+  (2026-08-18, predecessor); "something simpler than the redb thing?" (2026-08-19, predecessor);
+  "redb doesnt NEED to go ... it's a research task" (2026-08-19, predecessor). For fava2 the user
+  first answered "no adapter needed for publishing queue storage" (2026-09-04 09:26), then called
+  writing straight to the database "a massive coupling" (2026-09-04 09:34); the later holds:
+  publishing writes through a storage adapter. On 2026-09-23 the user asked why a publications
+  crate is still kept, "if I said that ... shouldn't exist or whatever the fuck I said". Decided
+  2026-09-30: "publications has a redb adapter??? I don't want that, I want a fucking very simple
+  little nothing file that keeps this kind of stuff, not some lmdb shit". The later holds:
   publications are kept in a very simple file.
 - Naming the store: "I don't like 'publications store' ... it's more like 'unpublished queue store'"
   (2026-09-07), then "How about 'PublishQueue'?" (2026-09-07). Open.

@@ -192,7 +192,7 @@ that proposed a schema version bump with a read path for the old shape.
 2026-09-03 08:50, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`, reviewing an agent's
 API draft.
 
-> don't mention [the old store] anywhere; the rust code should be more rust pseudocode -- it's borrowing from current fava words and decisions way too closely
+> don't mention redb anywhere; the rust code should be more rust pseudocode -- it's borrowing from current fava words and decisions way too closely
 >
 > 1. more like
 >
@@ -219,7 +219,7 @@ illustrative: the cache is something an app plugs in.
 either the current version of a replaceable event or every version fava still stores, replaced
 ones included; the user declined the stored older versions.
 
-> for the mvp, let's not start the event cache with something like [the old store]; let's start it with a database adapter that's more flexible, like either a nosql or sqlite
+> for the mvp, let's not start the event cache with something like redb; let's start it with a database adapter that's more flexible, like either a nosql or sqlite
 
 2026-09-04 09:11, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
 
@@ -287,7 +287,7 @@ the event cache holds signed events only.
 2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (scope,
 publications). The name is an idea, not settled.
 
-> ok, but [old store] event acceptance performance is irrespective of api shape and all that; that's a performance botleneck that needs to be assessed independently of the architecture, isn't it?
+> ok, but redb event acceptance performance is irrespective of api shape and all that; that's a performance botleneck that needs to be assessed independently of the architecture, isn't it?
 
 2026-09-07 14:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent that
 measured 10–22 ms per event acceptance in the old store.
@@ -297,20 +297,20 @@ measured 10–22 ms per event acceptance in the old store.
 
 2026-09-11 12:06, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
-> Also, send an opus agent to design and sonnet agent to build a competing event cache store so that e ensure the event store is not coupled to the current implementation. Make an SQLite adapter for event store that competes with [the old store].
+> Also, send an opus agent to design and sonnet agent to build a competing event cache store so that e ensure the event store is not coupled to the current implementation. Make an SQLite adapter for event store that competes with Redb.
 
 2026-09-11 12:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
 > There are two separate things that need to be optimized:
 >
-> The event cache adapters ([old store], SQLite)
+> The event cache adapters (redb, SQLite)
 > The event ingester that matches incoming events with active observers
 >
 > These need to be separate things.
 >
 > fava-events is the thing (i think) that matches incoming events from relays with active observers.
 >
-> things like fava-event-cache-{[old store],sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
+> things like fava-event-cache-{redb,sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
 >
 > This needs PROPER SUPPORT at the store level, not a hack. /opsx:propose
 
@@ -336,7 +336,7 @@ is changed on 2026-09-14 11:05 below.
 
 > Keep count.
 > 2. Yes, replace whatever policy
-> 4. Up to each store. And no, don’t for [the old store] nor sqlite. It’s a cache, if it loses things it’s completely irrelevant
+> 4. Up to each store. And no, don’t for redb nor sqlite. It’s a cache, if it loses things it’s completely irrelevant
 
 2026-09-11 13:40, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The agent had asked:
 keep `count`, which had no caller (it recommended dropping it); (2) replace the "settled" expiry
@@ -532,7 +532,7 @@ methods of `fava-events`; see [fava-events](events.md).
 2026-09-14 18:47, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (relays): relays
 neither read nor write the store.
 
-> the [old] store should be deleted instead of updated -- completely remove it, same for memory store
+> the redb store should be deleted instead of updated -- completely remove it, same for memory store
 
 2026-09-14 20:01, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, while an agent was updating
 the old and memory stores to the new contract.

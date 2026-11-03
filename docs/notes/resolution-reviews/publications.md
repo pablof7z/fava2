@@ -284,6 +284,12 @@ His words:
 
 2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.*
 
+> Keep it (Recommended)
+
+2026-08-30 17:58, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.* His pick for exactly
+one thing: "Keep `validate_schema` and `redb_schema_mismatch_refuses_without_fallback`. ~15 lines. A stale dev store
+from the previous build refuses to open with a named error rather than partially deserializing into wrong state."
+
 > this is an entirely new codebase with NO consumers -- until I explicitly say so, this codebase MUST remain completely free of database schema changes, legacy support, or any type of code that allows for ANY type of compatibility with prior versions of fava.
 
 2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`.

@@ -994,7 +994,7 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 2026-07-23 23:02, Codex session `019f910d-0f10-70f0-9dc5-f11b640b01d2`.
 
 > 5. how about NMP access a session.restore() and a session.save() -- apps provide some kind of callback or interface or soemthing that NMP calls when there's a change in session payload (i.e. a new signer is added, or a signer is removed (i.e. logged out), or the active pubkey changes), and the app calls session.restore() with the payload, and the app is in charge of saving/restoring the payload in whatever storage it wants. NMPEngine(config) could also include the config.sessions which the app calls directly with the sessions payload to restore.
->    nmp-store (or whatever is the name of the database) could provide some sugar on top that persist the unencrypted payloads in the NMP database itself in case users want to use that for example.
+>    nmp-store (or whatever is the name of the database) could provide some sugar on top that persist the unencrypted payloads in the nmp.redb database itself in case users want to use that for example.
 >    What would that look like? …
 
 2026-08-12 15:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`.

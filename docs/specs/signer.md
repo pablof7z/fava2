@@ -56,7 +56,7 @@ native-app guides for NMP.
 `NMPLocalAccountCheckpoint` (item 5) and its answer on signers (item 10).
 
 > 5. how about NMP access a session.restore() and a session.save() -- apps provide some kind of callback or interface or soemthing that NMP calls when there's a change in session payload (i.e. a new signer is added, or a signer is removed (i.e. logged out), or the active pubkey changes), and the app calls session.restore() with the payload, and the app is in charge of saving/restoring the payload in whatever storage it wants. NMPEngine(config) could also include the config.sessions which the app calls directly with the sessions payload to restore.
->    nmp-store (or whatever is the name of the database) could provide some sugar on top that persist the unencrypted payloads in the NMP database itself in case users want to use that for example.
+>    nmp-store (or whatever is the name of the database) could provide some sugar on top that persist the unencrypted payloads in the nmp.redb database itself in case users want to use that for example.
 >    What would that look like? …
 
 2026-08-12 15:00, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`. Changed on 2026-09-06
@@ -311,7 +311,7 @@ that a subscription using the current account must observe fava-accounts.
 which fava-publications persisted a signing request id for a new signing owner to reattach after
 restart.
 
-> storing account/session stuff in [the old store] is retarded -- let's remove that -- how complex is the interface to save/load accounts? shouldn't fava-accounts-* just not exist and apps provide whatever save/load interface they want? should be really really simple, no?
+> storing account/session stuff in redb is retarded -- let's remove that -- how complex is the interface to save/load accounts? shouldn't fava-accounts-* just not exist and apps provide whatever save/load interface they want? should be really really simple, no?
 
 2026-09-06 14:15, Pi session `01a0770e-b399-77cf-b8bc-16f98cb29cad`, after asking what fava2's
 database-backed account crate did; an agent had explained that it stored each account's public key
