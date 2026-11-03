@@ -58,7 +58,7 @@ let fava = Fava::new(Stores {
 `Fava` passes the relay pool and fava-routing into `Publications::new`, which deletes `Publications::install_relays` and
 `install_routing` and their replace-the-previous logic (A10). Files: `crates/fava/src/lib.rs`, `crates/fava-publications/src/lib.rs`
 (constructor, the two setters, their tests at `:3400`, `:4931-5498`, `tests/owner_transitions.rs:218,319`),
-`crates/fava-publications-redb/src/lib.rs:443,521,765`, every `Fava::new` caller (READMEs of fava, fava-routing,
+every `Fava::new` caller (READMEs of fava, fava-routing,
 fava-router-{app,fallback,hints,outbox}; examples e2e-repl, publication-progress, reactive-feed,
 relay-query-routing-explorer, replaceable-update; fava tests). Size M. Risk: low-medium (mechanical, many callers;
 fava-publications' constructor contract changes). Depends on: nothing; do it together with Not-met 3 (AUTH at construction)
@@ -67,8 +67,7 @@ since both change the one constructor, and before or with A12 (the `P` parameter
 ### fava Not-met 2: crate folders grouped by purpose (A13)
 
 Today: all 22 crates sit flat under `crates/` (`git ls-tree -d --name-only master crates/`: `crates/fava-router-app`,
-`crates/fava-router-fallback`, `crates/fava-router-hints`, `crates/fava-router-outbox`, `crates/fava-event-store-sqlite`,
-`crates/fava-publications-redb`, …); workspace members list them flat (`Cargo.toml:4-25`).
+`crates/fava-router-fallback`, `crates/fava-router-hints`, `crates/fava-router-outbox`, `crates/fava-event-store-sqlite`, …); workspace members list them flat (`Cargo.toml:4-25`).
 
 His words:
 
@@ -84,7 +83,7 @@ Searched his later messages for `crates/|crate names?|folder|subdir|nested|fava-
 
 Verdict: SETTLED for the directories. The `Fava::Routers::Outbox` namespace part was not agreed (the agent proposed Rust modules instead) and cannot be done through `fava` without `fava` depending on its router crates, which his 2026-08-13 06:24 and 2026-08-29 19:06 words forbid (quoted in `docs/specs/fava.md:25-60`). Package names stay.
 
-Work: code (mechanical move). `git mv` into `crates/routers/{app,fallback,hints,outbox}` and `crates/stores/{event-store-sqlite,publications-redb}`; the agent decides whether signers, transports and protocol crates get their own folders (`crates/signers/local`, `crates/transports/websocket`, `crates/protocols/{follows,simple-groups}`); a half-grouped tree is less coherent, so group all by purpose. Update workspace `Cargo.toml`, path dependencies, every `BUILD.bazel` label (`//crates/fava-router-outbox` → `//crates/routers/outbox`), `//:all`, `.symbol-gate/policy.toml`, docs/specs links. Size M. Risk: low (build-only; Bazel labels are the likely breakage). Depends on nothing; do it when no other branch touches many crates (it conflicts with every open branch). Plain change.
+Work: code (mechanical move). `git mv` into `crates/routers/{app,fallback,hints,outbox}` and `crates/stores/event-store-sqlite`; the agent decides whether signers, transports and protocol crates get their own folders (`crates/signers/local`, `crates/transports/websocket`, `crates/protocols/{follows,simple-groups}`); a half-grouped tree is less coherent, so group all by purpose. Update workspace `Cargo.toml`, path dependencies, every `BUILD.bazel` label (`//crates/fava-router-outbox` → `//crates/routers/outbox`), `//:all`, `.symbol-gate/policy.toml`, docs/specs links. Size M. Risk: low (build-only; Bazel labels are the likely breakage). Depends on nothing; do it when no other branch touches many crates (it conflicts with every open branch). Plain change.
 
 ### fava Not-met 3 / A2 (open half) and A4: how the AUTH policy is given at construction
 
@@ -251,7 +250,7 @@ His words:
 
 Verdict: RULE-DECIDED. A type parameter every router and protocol crate must carry to take `&Fava` is the artifact code he rejected; the two stores are also treated two ways. Erase it as fava-events does.
 
-Work: simplify. fava-publications holds `Arc<dyn PublicationStore>` (drop the `Clone` bound, which `Arc` covers); `Fava`, `FavaHandle`, `Publication`, `Outbox`, `follows`, `RelayHints` lose `<P>`. Files: `fava-publications`, `fava-publications-redb`, `fava`, `fava-router-outbox`, `fava-router-hints`, `fava-follows`, `fava-simple-groups`, examples. Size M. Risk: medium (touches the publication store trait; check the trait is object-safe once `Clone` goes). Do with or right after Not-met 1 (the constructor signature changes anyway). Plain change.
+Work: simplify. fava-publications holds `Arc<dyn PublicationStore>` (drop the `Clone` bound, which `Arc` covers); `Fava`, `FavaHandle`, `Publication`, `Outbox`, `follows`, `RelayHints` lose `<P>`. Files: `fava-publications`, `fava`, `fava-router-outbox`, `fava-router-hints`, `fava-follows`, `fava-simple-groups`, examples. Size M. Risk: medium (touches the publication store trait; check the trait is object-safe once `Clone` goes). Do with or right after Not-met 1 (the constructor signature changes anyway). Plain change.
 
 ## Simplify / cohesion
 

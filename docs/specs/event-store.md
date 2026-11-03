@@ -20,7 +20,7 @@ in which local reads ignored a filter's `limit`. It applies here: store queries 
 
 > wait, are you literally just working on fixing this one thing while keeping all the bad design instead of incorporating everything we should from nostrdb? like are you not even going to replace the horrible storage of events as fucking json instead of binary??!??!
 
-2026-07-12 21:08, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`. About NMP's redb store,
+2026-07-12 21:08, Codex session `019f57fd-e2a9-74e3-a70b-f807bab3d9df`. About NMP's store,
 which kept each event as a JSON string.
 
 > implement everything we should to borrow all the good ideas and performance optimizations from nostrdb or anything else; the sky is the limit, no guardrails, seek performance and functionality, improve the database with no backwards compatibility needed -- measure things, use subagents for parallel work
@@ -155,7 +155,7 @@ below: it is up to each store, and losing recent saves does not matter.
 
 > ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
 
-2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`, about a redb store's
+2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`, about a store's
 schema checks in the first fava.
 
 > … Keep it (Recommended) …
@@ -192,7 +192,7 @@ that proposed a schema version bump with a read path for the old shape.
 2026-09-03 08:50, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`, reviewing an agent's
 API draft.
 
-> don't mention redb anywhere; the rust code should be more rust pseudocode -- it's borrowing from current fava words and decisions way too closely
+> don't mention [the old store] anywhere; the rust code should be more rust pseudocode -- it's borrowing from current fava words and decisions way too closely
 >
 > 1. more like
 >
@@ -219,7 +219,7 @@ illustrative: the cache is something an app plugs in.
 either the current version of a replaceable event or every version fava still stores, replaced
 ones included; the user declined the stored older versions.
 
-> for the mvp, let's not start the event cache with something like redb; let's start it with a database adapter that's more flexible, like either a nosql or sqlite
+> for the mvp, let's not start the event cache with something like [the old store]; let's start it with a database adapter that's more flexible, like either a nosql or sqlite
 
 2026-09-04 09:11, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`.
 
@@ -287,30 +287,30 @@ the event cache holds signed events only.
 2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (scope,
 publications). The name is an idea, not settled.
 
-> ok, but redb event acceptance performance is irrespective of api shape and all that; that's a performance botleneck that needs to be assessed independently of the architecture, isn't it?
+> ok, but [old store] event acceptance performance is irrespective of api shape and all that; that's a performance botleneck that needs to be assessed independently of the architecture, isn't it?
 
 2026-09-07 14:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent that
-measured 10–22 ms per redb-backed event acceptance.
+measured 10–22 ms per event acceptance in the old store.
 
 > … The rebuild the whole db per accepted event is obviously completely unacceptable and must be properly designed.
 > …
 
 2026-09-11 12:06, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
-> Also, send an opus agent to design and sonnet agent to build a competing event cache store so that e ensure the event store is not coupled to the current implementation. Make an SQLite adapter for event store that competes with Redb.
+> Also, send an opus agent to design and sonnet agent to build a competing event cache store so that e ensure the event store is not coupled to the current implementation. Make an SQLite adapter for event store that competes with [the old store].
 
 2026-09-11 12:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
 > There are two separate things that need to be optimized:
 >
-> The event cache adapters (redb, SQLite)
+> The event cache adapters ([old store], SQLite)
 > The event ingester that matches incoming events with active observers
 >
 > These need to be separate things.
 >
 > fava-events is the thing (i think) that matches incoming events from relays with active observers.
 >
-> things like fava-event-cache-{redb,sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
+> things like fava-event-cache-{[old store],sqlite} need to be optimized on storage, query running, indexes, etc. indexes for event cache stores should support the valid nip-01 filters such that it can search over the cache based on any filter like ids, #\<single-letter-tag>, authors, since, until, etc
 >
 > This needs PROPER SUPPORT at the store level, not a hack. /opsx:propose
 
@@ -319,7 +319,7 @@ measured 10–22 ms per redb-backed event acceptance.
 > That event store api looms pretty shitty, it needs to be rethought
 
 2026-09-11 12:26, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent
-that described the store boundary then on master: stores never saw a query, redb reached into
+that described the store boundary then on master: stores never saw a query, the old store reached into
 fava-events' internals, one event per commit.
 
 > Watch doesn’t belong in the store; it belongs in fava-events
@@ -336,13 +336,13 @@ is changed on 2026-09-14 11:05 below.
 
 > Keep count.
 > 2. Yes, replace whatever policy
-> 4. Up to each store. And no, don’t for redb nor sqlite. It’s a cache, if it loses things it’s completely irrelevant
+> 4. Up to each store. And no, don’t for [the old store] nor sqlite. It’s a cache, if it loses things it’s completely irrelevant
 
 2026-09-11 13:40, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The agent had asked:
 keep `count`, which had no caller (it recommended dropping it); (2) replace the "settled" expiry
 policy and change log with expiry applied by the store; (4) flush to disk on every commit (it
 recommended yes). The user kept `count`, agreed to replace the policies, and left durability to
-each store, with no flush on every commit for redb or SQLite.
+each store, with no flush on every commit for the old store or SQLite.
 
 Superseded on 2026-10-22: the user had counting deleted from the product (see the requirements ledger); the store keeps no `count`.
 
@@ -532,15 +532,15 @@ methods of `fava-events`; see [fava-events](events.md).
 2026-09-14 18:47, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent* (relays): relays
 neither read nor write the store.
 
-> the redb store should be deleted instead of updated -- completely remove it, same for memory store
+> the [old] store should be deleted instead of updated -- completely remove it, same for memory store
 
 2026-09-14 20:01, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, while an agent was updating
-the redb and memory stores to the new contract.
+the old and memory stores to the new contract.
 
 > I mean, sqlite only for now, once things prove to work we'll reintroduce other store engines, I just don't want to keep a bunch of implementations up to date for now
 
 2026-09-14 20:04, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. This changes the 2026-09-11
-12:08 request for a SQLite store competing with redb: SQLite is the only engine for now.
+12:08 request for a SQLite store competing with the old store: SQLite is the only engine for now.
 
 > … fava-event-store-sqlite shouldn't be called anywhere "the only engine" it's just "SQLite event cache store"
 

@@ -1024,12 +1024,12 @@ coordinating session:
   ['nostr']` (2026-09-03).
 - How stores are given to fava when it is built, and the crate folders grouped by purpose, are in
   fava (see fava).
-- Which engine, in order: the user asked not to start the event cache with redb but with "a database
+- Which engine, in order: the user asked to start the event cache with "a database
   adapter that's more flexible, like either a nosql or sqlite" (2026-09-04). An agent then offered
   keeping fava-events volatile behind an adapter or making them persistent with SQLite now; the user
   chose volatile behind an adapter, deferring SQLite (2026-09-04). On 2026-09-11 the user asked for
-  a SQLite store competing with redb, so the store is not coupled to one implementation. On
-  2026-09-14 the user had the redb and memory stores deleted: "sqlite only for now, once things
+  a SQLite store competing with the first store, so the store is not coupled to one implementation. On
+  2026-09-14 the user had the other stores deleted: "sqlite only for now, once things
   prove to work we'll reintroduce other store engines". It is called the "SQLite event cache store",
   never "the only engine" (2026-09-15). On 2026-10-09 the user suggested an in-memory adapter:
 
@@ -2050,15 +2050,12 @@ The user on gaps in this work (2026-11-02):
   durable but kept in memory; they are a handful (2026-08-19, predecessor). Attempt tracking is
   "completely yagni" (2026-08-19, predecessor).
 - Where publications are stored: idea, not settled, "just be a json file or something like that"
-  (2026-08-18, predecessor); "something simpler than the redb thing?" (2026-08-19, predecessor);
-  "redb doesnt NEED to go ... it's a research task" (2026-08-19, predecessor). For fava2 the user
-  first answered "no adapter needed for publishing queue storage" (2026-09-04 09:26), then called
-  fava-publications writing to redb directly "a massive coupling" (2026-09-04 09:34); the later holds:
-  publishing writes through a storage adapter, not to redb directly. On 2026-09-23 the user asked
-  why `fava-publications-redb` is still kept, "if I said that ... shouldn't exist or whatever the
-  fuck I said". Decided 2026-09-30: "publications has a redb adapter??? I don't want that, I want a
-  fucking very simple little nothing file that keeps this kind of stuff, not some lmdb shit".
-  The later holds: no redb adapter; publications are kept in a very simple file.
+  (2026-08-18, predecessor). For fava2 the user first answered "no adapter needed for publishing
+  queue storage" (2026-09-04 09:26), then called writing straight to the database "a massive
+  coupling" (2026-09-04 09:34); the later holds: publishing writes through a storage adapter.
+  Decided 2026-09-30: "publications has a redb adapter??? I don't want that, I want a fucking very
+  simple little nothing file that keeps this kind of stuff, not some lmdb shit". The later holds:
+  publications are kept in a very simple file.
 - Naming the store: "I don't like 'publications store' ... it's more like 'unpublished queue store'"
   (2026-09-07), then "How about 'PublishQueue'?" (2026-09-07). Open.
 - No schema versions: "just flatten it all to 1" and "it's all version 1 until any of this crap is

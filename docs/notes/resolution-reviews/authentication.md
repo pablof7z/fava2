@@ -151,7 +151,7 @@ builder the acting account and the author are the same anyway.
 Work: a publication records the acting account (scope account, else current account at admission,
 exactly as `options.account.or(accounts.current())` already resolves the author for builders at
 lib.rs:1362-1365) and persists it with the publication; the relay send takes it
-(`Relay::send(event, account)`). Type: code. Files: `fava-publications` (+ `-redb` store layout,
+(`Relay::send(event, account)`). Type: code. Files: `fava-publications` (store layout,
 no migration: no compatibility), `fava-relay`, `fava` (`FavaHandle::publish` passes
 `scope.account()`, lib.rs:335). Size M. Risk low-medium. Blocks the previous item. Plain change.
 
@@ -395,7 +395,7 @@ publications, transport, policy)` (:93-113). An app on the real WebSocket transp
 AUTH must build `WebSocketTransport` itself. fava-relay mirrors it: `Relay::new` (Decline +
 `NoSigner`) and `Relay::with_authentication` (relay.rs:307-327); outside `Fava::new`, `Relay::new`
 is used only in tests and READMEs (`git grep -n 'Relay::new(' master -- crates examples`:
-fava-publications tests, fava-publications-redb :764, fava-relay-pools tests/README, fava-relay
+fava-publications tests, fava-relay-pools tests/README, fava-relay
 tests).
 
 His words:

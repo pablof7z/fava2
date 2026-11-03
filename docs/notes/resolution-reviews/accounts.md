@@ -259,8 +259,7 @@ passthrough/signing cleanup, so it does not grow those.
 Today: `add_signer` "attach or reattach" (`crates/fava-accounts/src/lib.rs:478-496`).
 `replace_signer` does the same but refuses an unknown key (:503-521). `git grep -n
 '\.replace_signer(' master` finds only tests (`crates/fava-accounts/tests/accounts.rs`,
-test modules in `fava-follows`, `fava-publications`,
-`fava-publications-redb`), the README (`crates/fava-accounts/README.md:71`) and the `Fava`
+test modules in `fava-follows`, `fava-publications`), the README (`crates/fava-accounts/README.md:71`) and the `Fava`
 passthrough (:217). No app calls it.
 
 His words:
@@ -299,8 +298,7 @@ Risk low. Hand it to e2e-apps; nothing in accounts changes.
 ### fava-accounts A20: all-zero placeholder signature
 
 Today: fava-accounts never makes a placeholder (`git grep -n -E 'zero|placeholder' master --
-crates/fava-accounts` is empty). The zeros live in fava-publications (`crates/fava-publications/README.md:5`,
-`crates/fava-publications-redb/src/lib.rs:332`) and in the event model
+crates/fava-accounts` is empty). The zeros live in fava-publications (`crates/fava-publications/README.md:5`) and in the event model
 (`crates/fava-event-model/src/lib.rs:313`).
 
 His words:

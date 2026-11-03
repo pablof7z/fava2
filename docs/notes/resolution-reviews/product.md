@@ -1,7 +1,7 @@
 # Resolution review: product
 
 Reviewer for `docs/specs/product.md` on `master` 40187b4, plus the cross-cutting items product owns
-(A1, A2, A3, A9, A11), the questions pad's product lines, and the loose-ends pad items 18
+(A1, A2, A3, A11), the questions pad's product lines, and the loose-ends pad items 18
 (tooling), 19 (housekeeping), 22 (small leftovers) and the unsorted "stale local logs". Every
 master claim below was checked this turn with `git grep … master` or `git show master:…`.
 Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` (whole corpus, not the
@@ -40,7 +40,7 @@ dependants, plain edit.
 
 ### product A2 Does compatibility return once consumers exist?
 
-Today: no compatibility path exists (see A9 for the one remaining trace). A2 is marked "Open".
+Today: no compatibility path exists (see A9b for the one remaining trace). A2 is marked "Open".
 
 His words:
 
@@ -89,91 +89,26 @@ Verdict: SETTLED. The sentence is his agreement to the agent's explained rule, n
 Work: spec, `docs/specs/product.md`: move the sentence from Unsourced into A3 with the 21:02/21:09
 exchange as its source (the Requested section already quotes 21:09). Size S.
 
-### product A9 Tests that an older persisted layout is refused
+### product A9b A decode-time check for a layout no build writes
 
-Today: `crates/fava-publications-redb/src/lib.rs` has five tests that hand-build an old stored shape
-and assert `Publications::new` refuses it: `previous_delivery_layout_is_refused_without_modification`
-(:476, rewrites `"answers"` to the old `"deliveries"`), `reason_bearing_destination_layout_…` (:509,
-old `{"relay","reasons"}` destination), `pre_one_event_level_layout_…` (:554, reads the fixture
-`tests/fixtures/pre_one_event_level_state.hex` via `pre_one_event_level_state()` :140, which asserts
-"legacy fixture must contain byte pairs"), `layout_without_stopped_fact_…` (:626),
-`previous_relay_selection_layout_…` (:660, old `write_relays` field). The fixture is also listed
-in `crates/fava-publications-redb/BUILD.bazel:14,40`. The negative check: `routed_destination_acquisition_reopens_without_router_metadata`
-asserts `!raw.contains("\"reasons\"")` (:451). The redb store itself has no schema/version check
-(`git show` of lib.rs:1-112: `create`, `open`, `read`, `commit` only); the refusal comes from the
-strict decoder in `fava-publications` (`#[serde(deny_unknown_fields)]` at
-`crates/fava-publications/src/lib.rs:2488,2494,2513`; `decode_store_state` :2574).
-
-His words:
-
-> no, a test to explicit ensure we are not able to read an old journal row is still a way of backwards compatibility, it's asserting not supporting an old approach, which is still encoding awareness of some old approach. Positive or negative awareness are both awareness. We should simply delete "legacy" bullshit.
-
-2026-07-28 22:53, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`.
-
-> ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
-
-2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`.
-
-> Keep it (Recommended)
-
-2026-08-30 17:58, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. His pick for "What
-happens to validate_schema and its mismatch test?": the option kept one generic version-stamp
-check so "A stale dev store from the previous build refuses to open with a named error rather than
-partially deserializing into wrong state". It named no old shape.
-
-> 4. there should be no schemas.... just flatten it all to 1, this is stupid, there is no need to do schemas until things start getting built on this shit!
-
-2026-09-01 14:24, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`.
-
-> I said no more schema versions -- it's all version 1 until any of this crap is usable! very far from it
-
-2026-09-01 14:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`.
-
-> 2. why that _legacy thing? I don't want any legacy bullshit
-
-2026-09-10 09:40, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`.
-
-Plus the 2026-09-06 13:16 goal quoted under A2.
-
-The words do not pull both ways. The 17:58 answer kept a generic "a store this build did not write
-refuses to open" check; it knows no old shape. The five tests each encode one specific old shape
-(`deliveries`, `reasons`, `write_relays`, a missing `stopped`, a hex dump labeled "legacy
-fixture"); that is exactly the 07-28 "test to explicit ensure we are not able to read an old
-journal row", and the `"reasons"` absence assertion is the "negative awareness" of the same
-message. The generic check the 17:58 answer kept survives as the strict decoder, which nothing
-here removes.
-
-Verdict: SETTLED.
-
-Work: delete. In `crates/fava-publications-redb`: the five tests, `pre_one_event_level_state()`,
-`tests/fixtures/pre_one_event_level_state.hex` and its two `BUILD.bazel` entries, and the
-`"reasons"` assertion at :447-451 (keep the rest of that test). Keep `deny_unknown_fields`. Update
-`docs/specs/product.md` A9, the "No compatibility" rule, `verification.md` A16 and
-`publications.md` A18 to "settled, deleted". Size S; risk none (test-only); nothing depends on it;
-plain change, no OpenSpec.
-
-### product A9b The sixth refusal test and its decode-time check
-
-Today: `unrouted_empty_persisted_publication_is_refused_without_modification`
-(`crates/fava-publications-redb/src/lib.rs:699`) edits a current-layout record to have no
-destinations and routing off, and asserts the error "persisted publication has no delivery path",
-produced only by the decode-time check at `crates/fava-publications/src/lib.rs:2600-2602`
-(`if !publication.routing && destinations.is_empty()`). The same condition is refused at publish
+Today: the decode-time check at `crates/fava-publications/src/lib.rs:2600-2602`
+(`if !publication.routing && destinations.is_empty()`) refuses a persisted publication with "persisted
+publication has no delivery path". The same condition is refused at publish
 time (`:2421`, "has no delivery path"), so no build of fava2 writes such a record.
 
-His words: the 2026-08-30 17:54 quote above ("those malformed shape tests … and, if there is any,
+His words: 2026-08-30 17:54 ("those malformed shape tests … and, if there is any,
 the code that ensures that seeing a wrong schema fails, is completely pointless code"), and:
 
 > … always err on the side of validating LESS than OVER-validating …
 
 2026-08-26 12:52, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`.
 
-Verdict: RULE-DECIDED (his 17:54 rule names this kind of test and check; the 17:58 exception covers
+Verdict: RULE-DECIDED (his 17:54 rule names this kind of check; the 17:58 exception covers
 one generic stale-store check, which the strict decoder already is).
 
-Work: delete the test and the decode-time branch at `fava-publications/src/lib.rs:2600-2603`.
+Work: delete the decode-time branch at `fava-publications/src/lib.rs:2600-2603`.
 Size S; risk: a hand-corrupted store would load a publication that never progresses, which is the
-case he called pointless. Plain change; do it in the same commit as A9.
+case he called pointless. Plain change.
 
 ### product A11 Symbol Gate policy names roots that do not exist
 
@@ -384,7 +319,7 @@ Today:
   `design\.md|design decision [0-9]|Decision [0-9]` and 8 lines across 4 files match
   `[Tt]ask [0-9]+\.[0-9]` (for example `crates/fava-subscriptions/src/lib.rs:2273,2594,2648,2727`,
   `crates/fava-event-store-sqlite/src/lib.rs:30`, `crates/fava-events/tests/support/workload.rs`).
-- `.symbol-gate/policy.toml`: A11. The `*_refused_without_modification` tests: A9/A9b.
+- `.symbol-gate/policy.toml`: A11. The decode-time check: A9b.
 
 His words:
 
@@ -459,16 +394,15 @@ Work: none; delete from the pad.
 
 ## Summary
 
-Counts: SETTLED 5 (A1, A2, A3, A9, A11); RULE-DECIDED 6 (A9b, Q61, pad-18a, pad-19a, pad-19b,
+Counts: SETTLED 4 (A1, A2, A3, A11); RULE-DECIDED 6 (A9b, Q61, pad-18a, pad-19a, pad-19b,
 pad-22); OPEN 0; NOT-A-THING 2 (pad-18b, pad-unsorted logs).
 
 No product item needs him. Every "Open" in product.md is answered by his own words or rules.
 
 Order (smallest and independent first):
-1. Spec edits for A1, A2, A3, A9 (product.md, verification.md A16, publications.md A18), in one
+1. Spec edits for A1, A2, A3 (product.md), in one
    docs commit. S.
-2. A9 + A9b: delete the six refusal tests, the fixture, the `"reasons"` assertion and the
-   decode-time "no delivery path" branch. S.
+2. A9b: delete the decode-time "no delivery path" branch. S.
 3. pad-19b: delete `spikes/`, `experiments/`, the five `API-*.md`, `notes/`, stale `.gitignore`
    lines (after confirming the CONVERGED points are in the ledger/specs). S.
 4. Simplify 1 and 3: compatibility entrypoints and the e2e README history. S.

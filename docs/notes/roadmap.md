@@ -282,8 +282,7 @@ Also parked in fava2, quoted in the specs (see the "Requested, not met by master
 
 2026-08-18 20:29, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. Predecessor. Machinery for a failing disk is out.
 
-> The redb schema persists receipts, so
->   it needs a version bump and a read path for the old shape => I said no more schema versions -- it's all version 1 until any of this crap is usable! very far from it
+> … it needs a version bump and a read path for the old shape => I said no more schema versions -- it's all version 1 until any of this crap is usable! very far from it
 
 2026-09-01 14:49, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. fava.
 

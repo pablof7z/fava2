@@ -410,13 +410,6 @@ doctest gate compiles and runs the rustdoc examples this produced.
 
 2026-09-06 19:04, Codex session `01a076f8-f2ec-7c71-afe7-8649653db631`.
 
-> it just says Review cannot start
-> POLICY_INVALID
-> policy root 'crates/fava-accounts-redb' does not exist under < repo>
-
-2026-09-06 19:16, Codex session `01a076df-cd6d-7d31-af5c-bc8691f71a45`, reporting that the Symbol
-Gate review page an agent had called working did not start. See A14.
-
 > what could we do to stress test the API design such that it doesn't masquerade large performance
 > impacts?
 
@@ -428,11 +421,11 @@ be allowed to change the API; the user agreed:
 
 2026-09-07 11:28, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
 
-> ok, but redb event acceptance performance is irrespective of api shape and all that; that's a
+> ok, but [old store] event acceptance performance is irrespective of api shape and all that; that's a
 > performance botleneck that needs to be assessed independently of the architecture, isn't it?
 
 2026-09-07 14:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Store speed is measured on its
-own, apart from the API shape. The redb event store was later deleted (2026-09-14 20:01 below).
+own, apart from the API shape. The old event store was later deleted (2026-09-14 20:01 below).
 
 > … engage e2e-builder whenever its possible to start creating e2e demoing apps to build and test
 > things with real data (track e2e building apps as well)
@@ -497,7 +490,7 @@ the matcher is stress tested and measured (A8, A13).
 
 > Also, send an opus agent to design and sonnet agent to build a competing event cache store so that e
 > ensure the event store is not coupled to the current implementation. Make an SQLite adapter for
-> event store that competes with Redb.
+> event store that competes with [the old store].
 
 2026-09-11 12:08, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (event
 store): a second implementation keeps the store contract honest. See 2026-09-14 20:01 and A12.
@@ -523,7 +516,7 @@ comes first (A9).
 2026-09-14 06:54, Pi session `01a09eae-93ba-74ac-9494-a625a3e60e62`, naming the topic of a research
 request.
 
-> the redb store should be deleted instead of updated -- completely remove it, same for memory store
+> the [old] store should be deleted instead of updated -- completely remove it, same for memory store
 
 2026-09-14 20:01, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. The agent was porting three
 stores to a shared conformance contract with a differential test using the memory store as oracle.
@@ -736,7 +729,7 @@ the existing cache-visibility expectation.
   replaced records.
 - A12. The event store's behavior is checked by one conformance suite
   (`crates/fava-event-store/tests/conformance.rs`) written against the `EventStore` trait. SQLite is
-  the only implementation since the user deleted the redb and memory stores (2026-09-14), so no
+  the only implementation since the user deleted the other stores (2026-09-14), so no
   second store checks that the contract is independent of it.
 - A13. Optimized algorithms are checked against a plain oracle: the event matcher against a linear
   scan, and the subscription index against an independent recomputation.

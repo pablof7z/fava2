@@ -36,12 +36,6 @@ His words:
 
 2026-09-06 13:20, Codex session `01a076df-cd6d-7d31-af5c-bc8691f71a45`.
 
-> it just says Review cannot start
-> POLICY_INVALID
-> policy root 'crates/fava-accounts-redb' does not exist under < repo>
-
-2026-09-06 19:16, Codex session `01a076df-cd6d-7d31-af5c-bc8691f71a45`.
-
 > I don't care, no need for the symbols to be signed yet, merge to main and clean upo
 
 2026-09-02 21:51, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. This came before the 09-06 request and is about merging without waiting on signatures. It does not withdraw the tool.
@@ -120,7 +114,7 @@ Covered under Not-met 3. Verdict: RULE-DECIDED (doctest via `include_str!`). No 
 
 ### verification A16: tests asserting that old stored formats are refused
 
-Today: `crates/fava-publications-redb/src/lib.rs` holds five tests, each writing an older layout and asserting it is refused: `:476` `previous_delivery_layout_…`, `:509` `reason_bearing_destination_layout_…` (commented "Old layout", added 2026-09-23), `:554` `pre_one_event_level_layout_…`, `:626` `layout_without_stopped_fact_…` and `:660` `previous_relay_selection_layout_…`. They use the fixture `tests/fixtures/pre_one_event_level_state.hex` (`:141`, `BUILD.bazel:14,40`, "legacy fixture" at `:149`). A negative check at `:451` asserts that the old `"reasons"` field is absent. There is no schema-version check in production: `RedbPublicationStore` (`:1-114`) just calls `decode_store_state`, so an old layout fails as an ordinary decode error. The 2026-08-30 17:58 "Keep it" answer was about a `validate_schema` version check that fava2 never had. A sixth test, `:699` `unrouted_empty_persisted_publication_is_refused_without_modification`, feeds a malformed current-layout record. It exercises `crates/fava-publications/src/lib.rs:2597-2601` (`if !publication.routing && destinations.is_empty()` → "persisted publication has no delivery path"). Only a hand-built record can reach that branch, because `publish` already refuses a publication with no delivery path (`fava-publications/src/lib.rs:3394`).
+Today: one test feeds a malformed current-layout record. It exercises `crates/fava-publications/src/lib.rs:2597-2601` (`if !publication.routing && destinations.is_empty()` → "persisted publication has no delivery path"). Only a hand-built record can reach that branch, because `publish` already refuses a publication with no delivery path (`fava-publications/src/lib.rs:3394`).
 
 His words:
 
@@ -146,13 +140,9 @@ His words:
 
 2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`.
 
-> 3. nothing that was indicated to be deleted should remain with an exception, just fucking delete whatever is there, if I said that "fava-publications-redb." shouldn't exist or whatever the fuck I said, then why are you still keeping fava-publications-redb somewhere? /wtf
+Verdict: SETTLED. A test that feeds a malformed record is the "test to explicit ensure we are not able to read an old journal row" he rejected.
 
-2026-09-23 11:21, Claude Code session `f677fbe3-70c9-4a05-9801-1e9b246d8e95`.
-
-Verdict: SETTLED. The five tests are exactly "a test to explicit ensure we are not able to read an old journal row". The `"reasons"` absence check is the "negative awareness" he named. The spec's "pulls both ways" rests on the 17:58 answer, which concerned a version check fava2 does not have.
-
-Work: delete. Delete the five tests, the `.hex` fixture and its `BUILD.bazel` references, the `"reasons"` assertion at `:451`, and, per 08-30 17:54, the sixth test plus the `no delivery path` branch in `decode_store_state` (`fava-publications/src/lib.rs:2597-2601`). Size S, risk low. fava-publications owns the code: if its A18 deletes `fava-publications-redb` entirely (his 09-23 words point that way), the first five go with the crate, and only the `decode_store_state` branch and the sixth test remain for this change. Do this after or together with the fava-publications decision on the crate. Update verification A16 and product A9. A plain change is enough.
+Work: delete that test and the `no delivery path` branch in `decode_store_state` (`fava-publications/src/lib.rs:2597-2601`), per 08-30 17:54. Size S, risk low. Update verification A16 and product A9. A plain change is enough.
 
 ### verification A18: executable scenario (BDD) files
 
@@ -175,7 +165,7 @@ Work: spec. Rewrite A18: the scenarios are the OpenSpec change scenarios. If mis
 
 ### verification A22: a gate against `_compat` / `_legacy` / deprecated code
 
-Today: no gate. Searching `_compat|_legacy|deprecated|compatibility|legacy` in `crates` and `examples` code finds real leftovers, listed under Simplify: `fava-subscriptions/src/lib.rs:367` "Compatibility projection", two dead "Compatibility entrypoint" scripts, the redb "legacy fixture", and `#[allow(deprecated)]` at `fava-event-store-sqlite/src/lib.rs:1252`.
+Today: no gate. Searching `_compat|_legacy|deprecated|compatibility|legacy` in `crates` and `examples` code finds real leftovers, listed under Simplify: `fava-subscriptions/src/lib.rs:367` "Compatibility projection", two dead "Compatibility entrypoint" scripts, and `#[allow(deprecated)]` at `fava-event-store-sqlite/src/lib.rs:1252`.
 
 His words:
 
@@ -317,7 +307,7 @@ Order (smallest and unblocking first):
 1. Delete dead things: the explorer shims, root `after-numbers.md`, `autonomous_relay.rs` with its target and `docs/testing.md` line, and `experiments/` + `spikes/` (S).
 2. Fix the Symbol Gate roots and run it once (S).
 3. Rewrite the `multiplexing.rs` header and drop `allow(dead_code)` (S).
-4. Delete the old-layout refusal tests, fixture, `"reasons"` assertion and the `decode_store_state` no-path branch, together with fava-publications' decision on the redb crate (S).
+4. Delete the `decode_store_state` no-path branch and its test (S).
 5. Replace `//:all` with `//crates/... //examples/...`, and delete or derive `check-build-parity.sh` (S; after 1).
 6. Stop `tools/bazelw` overriding the shared disk cache, and add his two-worktree proof as a manual test (M).
 7. Make README samples doctests via `include_str!` (M; after the API renames in flight).

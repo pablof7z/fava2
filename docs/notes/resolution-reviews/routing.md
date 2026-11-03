@@ -151,7 +151,7 @@ Work: code + spec. `Request::event_references` accepts any NIP-19 reference that
 
 ### fava-routing R7 A runtime-only "why this relay" view
 
-Today: `Destination` is `{relay, filters, covers}` (`crates/fava-routing/src/lib.rs:132-140`), and `SelectedDestination` is `{relay, filters}` (`:196-199`). `git grep -n -i 'reason' master -- crates/fava-routing/src` returned exit 1, while `reason` does hit `crates/fava-publications-redb/src/lib.rs` (7 lines). A subscription has no door to its route: `git grep -n -E 'fn route\(' master -- crates/fava-subscriptions/src crates/fava/src` returned exit 1. The same pattern hits `crates/fava-publications/src/lib.rs:1218`.
+Today: `Destination` is `{relay, filters, covers}` (`crates/fava-routing/src/lib.rs:132-140`), and `SelectedDestination` is `{relay, filters}` (`:196-199`). `git grep -n -i 'reason' master -- crates/fava-routing/src` returned exit 1. A subscription has no door to its route: `git grep -n -E 'fn route\(' master -- crates/fava-subscriptions/src crates/fava/src` returned exit 1. `reason` appears in `crates/fava-publications/src/lib.rs:1218`.
 
 His words:
 

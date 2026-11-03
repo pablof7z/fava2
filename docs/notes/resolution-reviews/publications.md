@@ -138,8 +138,8 @@ one door per thing, so `Publication::stop()` is the removal; no second `remove` 
 
 Work: code, M. The store commits only publications with `!published()` and not stopped; a stopped or published one
 stays in the in-memory snapshot (and keeps sending in this session if not stopped) and is gone after restart. A
-failed one (signing error) stays durable until stopped, so the app can show it. Tests in `lib.rs` and the redb
-crate that assert a stopped/finished publication survives a reopen (`stop_retains_event_destinations_and_answers_and_survives_restart`, `lib.rs:4416`; `stopped_publication_reopens_terminal_with_its_event_and_destinations`, `fava-publications-redb/src/lib.rs:577`) flip. Depends on N2 (`published()`), and on N3 for relays that never answer. Plain change.
+failed one (signing error) stays durable until stopped, so the app can show it. Tests in `lib.rs`
+that assert a stopped/finished publication survives a reopen (`stop_retains_event_destinations_and_answers_and_survives_restart`, `lib.rs:4416`) flip. Depends on N2 (`published()`), and on N3 for relays that never answer. Plain change.
 
 ### fava-publications N5 Protocol crates name their relays; the app does not name them when publishing
 
@@ -211,7 +211,7 @@ Same item as N3. Verdict: OPEN (see N3).
 Today: `is_terminal()` `lib.rs:681`; `git grep -c "is_terminal()" master -- crates examples` counts uses in
 `examples/e2e/publication-progress/src/main.rs` (11), `publish-as-account/main.rs` (2),
 `replaceable-update/src/main.rs` (1), `examples/crates/e2e-repl/src/{args,run}.rs` (1 each), and tests in
-`fava-publications`, `fava-publications-redb`, `fava-follows`, `fava`. The Sep 24 design + critic (pad `default.md` pending 1) rejected a new `is_settled` that
+`fava-publications`, `fava-follows`, `fava`. The Sep 24 design + critic (pad `default.md` pending 1) rejected a new `is_settled` that
 would replace `is_terminal`, because a router that answers nothing yet (fava-router-outbox before its 10002 lookup,
 `fava-router-outbox/src/lib.rs:388-392`) makes an empty set look settled.
 
@@ -273,9 +273,7 @@ removes code. Plain change; do before N4 (N4 rewrites the commit path).
 
 ### fava-publications A18a Tests that an old stored layout is refused
 
-Today: `fava-publications-redb/src/lib.rs` has six `*_refused_without_modification` tests (`:476`, `:509`, `:554`,
-`:626`, `:660`, `:699`), the fixture `tests/fixtures/pre_one_event_level_state.hex` (`:140-141`), and
-`!raw.contains("\"reasons\"")` (`:451`). `decode_store_state` refuses a non-routed publication with no destinations,
+Today: `decode_store_state` refuses a non-routed publication with no destinations,
 "persisted publication has no delivery path" (`lib.rs:2599-2603`), which only a hand-edited file can contain
 (`publish` refuses it first, `:1320-1321`). Wire structs use `#[serde(deny_unknown_fields)]` (`lib.rs:2488-2513`),
 so any other layout already fails to decode.
@@ -286,66 +284,17 @@ His words:
 
 2026-08-30 17:54, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.*
 
-> Keep it (Recommended)
-
-2026-08-30 17:58, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Predecessor.* His pick for exactly
-one thing: "Keep `validate_schema` and `redb_schema_mismatch_refuses_without_fallback`. ~15 lines. A stale dev store
-from the previous build refuses to open with a named error rather than partially deserializing into wrong state."
-
 > this is an entirely new codebase with NO consumers -- until I explicitly say so, this codebase MUST remain completely free of database schema changes, legacy support, or any type of code that allows for ANY type of compatibility with prior versions of fava.
 
 2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`.
 
-Verdict: SETTLED. The two 08-30 answers do not conflict once read together: one check that a stale store refuses
-to open, with one test, stays; the per-shape tests and shape-checking code are "completely pointless". Master has no
-version stamp; `deny_unknown_fields` gives the refusal. Five fixtures of named former layouts are tests of prior
-versions, which 09-06 also rules out. (The verification owner left this open; I read the 17:58 option text, which
-scopes "Keep it" to a single check and its single test.)
+Verdict: SETTLED. Per-shape checks are "completely pointless"; `deny_unknown_fields` already gives the refusal.
 
-Work: delete, S. Keep one test: a stored value in another layout makes `Publications::new` fail and leaves the file
-unchanged (use a synthetic layout, not a former one). Delete the other five `*_refused_*` tests, the `.hex` fixture,
-the `"reasons"` assertion, and the "no delivery path" decode check with its test. Fold into A18b (the tests move
-with the store anyway). Plain change.
-
-### fava-publications A18b Does redb stay for the publication store?
-
-Today: `RedbPublicationStore` keeps one JSON value (`encode_store_state`) under one key of one redb table
-(`fava-publications-redb/src/lib.rs:19-110`). `redb` is used by no other crate (`git grep -n -E "redb *=|redb.workspace" master -- '*Cargo.toml'` → workspace `Cargo.toml:52` and `crates/fava-publications-redb/Cargo.toml:11` only).
-
-His words:
-
-> I honestly think NONE of the publish queue should be on a database, it should literally just be a json file or something like that where we keep the events that still haven't achieved "terminality" -- I don't know, it should just be simple
-
-2026-08-18 20:36, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
-
-> can't we keep the unpublished events in something simpler than the redb thing? usually its just a handful of events, not this massive database of indexed things, lmdb and all that shit
-
-2026-08-19 08:34, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
-
-> redb doesnt NEED to go -- I'm just saying that I dont know if its justified -- it's a research task.
-
-2026-08-19 08:44, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
-
-> "Publications owns redb directly—no publication storage adapter" ?
->
->
-> does that mean that they are publishing queue always writes to redb directly? that's a massive coupling
-
-2026-09-04 09:34, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. Keep a storage adapter.
-
-Verdict: RULE-DECIDED. He left the choice to research; the research is done by master itself: redb holds one JSON
-blob, i.e. a JSON file with a database around it. Rule: keep nothing "just in case" (AGENTS.md 31), simplest design
-that meets the need (a handful of unpublished events after N4). Not an architecture question: the adapter trait
-stays.
-
-Work: code + delete, S-M. Replace `crates/fava-publications-redb` with a file adapter (write temp + rename; same
-`encode/decode_store_state`); drop `redb` from the workspace. Five files use `RedbPublicationStore` (`git grep -l`).
-Naming per A18c. Do after A17 (commit signature changes) and together with A18a.
+Work: delete, S. Delete the "no delivery path" decode check with its test. Plain change.
 
 ### fava-publications A18c Name of the store
 
-Today: `pub trait PublicationStore` (`lib.rs:827`), `MemoryPublicationStore` (`:857`), `RedbPublicationStore`
-(`fava-publications-redb/src/lib.rs:19`).
+Today: `pub trait PublicationStore` (`lib.rs:827`), `MemoryPublicationStore` (`:857`).
 
 His words:
 
@@ -364,7 +313,7 @@ Verdict: SETTLED. He rejected "publications store" and named the store "unpublis
 exactly the unpublished queue.
 
 Work: code rename, S: `UnpublishedQueueStore` (trait), `MemoryUnpublishedQueue`, `FileUnpublishedQueue`; builder
-key `unpublished_queue` when `fava-assembly` lands. Do with A18b.
+key `unpublished_queue` when `fava-assembly` lands.
 
 ### fava-publications A19 Every publication kept forever
 
@@ -477,8 +426,8 @@ publishes again, his 2026-08-18 21:40 words, spec A25). Work: spec, S: move from
 ## Simplify / cohesion
 
 - `advance_signing()` / `advance_event_acceptance()` are `pub` (`lib.rs:1472`, `:1486`); outside the owner's own
-  driving (`:1923-1924`) only tests and the README call them (`fava-publications-redb/src/lib.rs:339,417,418,446,530,599,770`;
-  `lib.rs` tests; `crates/fava-publications/README.md:47`). Rule: no
+  driving (`:1923-1924`) only tests and the README call them
+  (`lib.rs` tests; `crates/fava-publications/README.md:47`). Rule: no
   API kept for tests ("Request::from shouldn't be kept because of a fucking test!", 2026-09-11 15:42, Claude Code
   session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`). Make private once the runtime item lands. S.
 - `MemoryPublicationStore::push_outcome` (`lib.rs:880`) is test-only; goes with A17.
@@ -497,8 +446,8 @@ publishes again, his 2026-08-18 21:40 words, spec A25). Work: spec, S: move from
 
 ## Summary
 
-Counts: SETTLED 9 (N1, N2, N4=A19, N5, A4, A17, A18a, A18c, A21); RULE-DECIDED 7 (A13 keep `is_terminal`,
-A18b redb → file, fresh-memory restart test, no `publications_of`, same-second tie, no-runtime, A11); OPEN 1
+Counts: SETTLED 9 (N1, N2, N4=A19, N5, A4, A17, A18a, A18c, A21); RULE-DECIDED 6 (A13 keep `is_terminal`,
+fresh-memory restart test, no `publications_of`, same-second tie, no-runtime, A11); OPEN 1
 (N3=A12 give-up); NOT-A-THING 1 (offline note after restart, code side).
 
 Order (dependencies, smallest first):
@@ -506,7 +455,7 @@ Order (dependencies, smallest first):
 2. Same-second tie (`fava-follows`, S) and N5 group `publish` composite (S): independent.
 3. No-runtime fix, then make `advance_*` private (S).
 4. A17: delete owner-failure machinery, drop `id` from refusals (M).
-5. A18a+b+c together: file adapter named `UnpublishedQueueStore`, redb crate and legacy-layout tests deleted (S-M).
+5. A18a+c together: store renamed `UnpublishedQueueStore`, legacy-layout checks deleted (S).
 6. N1: routers report finished; fava-publications closes the routed set (M).
 7. N2: `published()` with the default rule and an app-wide `done_when` (M), then the fresh-memory restart test.
 8. N4: persist only unpublished, `stop()` removes (M). Then N3 once he answers.

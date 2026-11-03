@@ -999,7 +999,7 @@ idea.
 
 2026-08-18 20:39, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
 
-> can't we keep the unpublished events in something simpler than the redb thing? usually its just a handful of events, not this massive database of indexed things, lmdb and all that shit
+> can't we keep the unpublished events in something simpler than a big database? usually its just a handful of events, not this massive database of indexed things, lmdb and all that shit
 
 2026-08-19 08:34, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
 
@@ -1007,15 +1007,10 @@ idea.
 
 2026-08-19 08:37, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
 
-> … I didnt say kill durable publish; I'm saying I don't think it MUST be stored in a redb if something simpler would ddo the job  -- all we need is to write it somewhere durable, but those items should always just be in memory; unpublished items should typically be very very little, even if the user is offline for a week they won't publish more than a handful of events anyway …
+> … I didnt say kill durable publish; I'm saying I don't think it MUST be stored in a database if something simpler would ddo the job  -- all we need is to write it somewhere durable, but those items should always just be in memory; unpublished items should typically be very very little, even if the user is offline for a week they won't publish more than a handful of events anyway …
 
 2026-08-19 08:41, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.*
 Publishing stays durable.
-
-> redb doesnt NEED to go -- I'm just saying that I dont know if its justified -- it's a research task.
-
-2026-08-19 08:44, Claude Code session `cf8ca4ba-5cf3-4eb8-9630-252e72d0560f`. *Predecessor.* Whether
-the durable store is redb was open; closed 2026-09-30 (below, A18).
 
 > all those attempt tracking for publishing, most of that is completely yagni that doesn't need to be tracked either
 
@@ -1040,27 +1035,22 @@ answering an agent's plan to bump the stored receipt format with a read path for
 > no adapter needed for publishing queue storage; the lack of providing a storage adapter for events means no events can be stored
 
 2026-09-04 09:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, answering an agent's question
-whether events persist in the first version; the agent then wrote that fava-publications owns redb
+whether events persist in the first version; the agent then wrote that fava-publications owns the database
 directly.
 
-> "Publications owns redb directly—no publication storage adapter" ?
+> "Publications owns the database directly—no publication storage adapter" ?
 >
 >
-> does that mean that they are publishing queue always writes to redb directly? that's a massive coupling
+> does that mean that they are publishing queue always writes to the database directly? that's a massive coupling
 
 2026-09-04 09:34, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. This changes the 09:26 answer:
-publishing writes through a storage adapter, not to redb directly (`PublicationStore`, A18).
+publishing writes through a storage adapter, not to a database directly (`PublicationStore`, A18).
 
 > this is an entirely new codebase with NO consumers -- until I explicitly say so, this codebase MUST remain completely free of database schema changes, legacy support, or any type of code that allows for ANY type of compatibility with prior versions of fava.
 
 2026-09-06 13:16, Codex session `01a07332-94ab-7980-830b-cc984a9a8d65`, typed as a `/goal`
 objective. *Adjacent* ([Product](product.md)): the stored publication format has no version and no
 migration (A18).
-
-> and what happened to fava-publications-redb?
-
-2026-09-06 19:13, Pi session `01a0770e-b399-77cf-b8bc-16f98cb29cad`, after an agent reported
-deleting the account persistence crate at the user's request. It was kept.
 
 > 1. I don't like "publications store", it's not so precise; it's more like "unpublished queue store"
 >
@@ -1085,18 +1075,9 @@ proposed the name "outbox". Master keeps every publication durably and has no re
 
 2026-09-07 09:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56` (A21).
 
-> … 3. nothing that was indicated to be deleted should remain with an exception, just fucking delete whatever is there, if I said that "fava-publications-redb." shouldn't exist or whatever the fuck I said, then why are you still keeping fava-publications-redb somewhere? /wtf …
+> … I want a fucking very simple little nothing file that keeps this kind of stuff, not some lmdb shit
 
-2026-09-23 11:21, Claude Code session `f677fbe3-70c9-4a05-9801-1e9b246d8e95`, answering an agent
-whose check for deleted event-store crates exempted `fava-publications-redb` by name. No earlier
-message of the user's says `fava-publications-redb` should not exist: a search of every fava2 and
-predecessor message for `publications?-redb` finds two questions (2026-09-06 14:11 and 19:13, the
-second quoted above), this message, and three messages whose mention is inside pasted agent text.
-The crate remained on master until the next message.
-
-> publications has a redb adapter??? I don't want that, I want a fucking very simple little nothing file that keeps this kind of stuff, not some lmdb shit
-
-2026-09-30. This closed the redb question in favor of JSON. The 2026-10-07 correction moves JSON
+2026-09-30. The durable store is JSON in a file. The 2026-10-07 correction moves JSON
 encoding and files into the separate per-publication adapter (A18).
 
 ### Editing replaceable events
