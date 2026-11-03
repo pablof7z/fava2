@@ -63,7 +63,7 @@ paging state to be readable (A17) and shown in the REPL ([End-to-end apps](e2e-a
 
 2026-11-02, Claude Code session; exact id and UTC time unavailable. Part of a question quoted whole
 in [fava-observations](observations.md#a-filter-the-app-changes-later). *Adjacent*: the filter is a
-handle the app changes later (fava-observations A17); the feed follows it (A20).
+handle the app changes later (fava A32); the feed follows it (A20).
 
 > I dont understand the question; you mean empty it? no, it should remove what no longer applies and add what does apply I guess
 

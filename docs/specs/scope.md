@@ -1092,7 +1092,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
     `groupable(false)` and clears `accepted_staleness`.
 
   *Proposed API, scenarios.* These assume this branch's `Filter` handle
-  ([fava-observations](observations.md) A17) and `follows` over `Values`
+  ([fava](fava.md) A32) and `follows` over `Values`
   ([Protocols](protocols.md) A28).
 
   ```rust
@@ -1193,7 +1193,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
      on today's `SubscribeBuilder`. No dependencies.
   4. **`FilterSnapshot` rename** ([fava-primitives](primitives.md) A20). Workspace-wide and
      mechanical.
-  5. **The app's `Filter` handle** ([fava-observations](observations.md) A17).
+  5. **The app's `Filter` handle** ([fava](fava.md) A32).
      - Adds `Filter`, `Values` and the single always-live `FilterInput`. `observe` spawns nothing
        for a closed input.
      - fava-feed reads `FilterInput::filters()`.

@@ -1060,7 +1060,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacen
   a request left with no filters is the zero-filter request, with no route and no REQ. A28's
   sentence on an explicitly empty `authors` field is replaced by this.
   A9–A10 describe a `LiveFilter` and `Request` of this crate that master has not had since
-  2026-10-13; [fava-observations](observations.md) A17 replaces them with the app's `Filter`
+  2026-10-13; [fava](fava.md) A32 replaces them with the app's `Filter`
   handle, which feeds this crate the same `Live<Vec<FilterSnapshot>>` it takes today.
 - A47. **A callback that blocks (the user, 2026-11-02, quoted above).** This crate adds no guard,
   timeout or queue for hooks; a hook that never returns stalls the `fava-events` worker.

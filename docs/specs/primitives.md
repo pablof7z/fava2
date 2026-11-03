@@ -116,13 +116,13 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   never an unrestricted query (ledger, fava-signer). `matches_nothing()` reports such a
   filter for fava-subscriptions (A48 there). The SQLite backend turns an empty set into a false
   condition, and the store conformance case built from empty sets expects no events.
-  Proposed with [Protocols](protocols.md) A28 and [fava-observations](observations.md) A17, which
+  Proposed with [Protocols](protocols.md) A28 and [fava](fava.md) A32 (the app's `Filter`), which
   rely on it.
 - A20. **The one-instant filter is `FilterSnapshot` (proposed 2026-11-02; the name is open, for the
   user).**
   `fava-primitives`' `Filter` is renamed `FilterSnapshot`; its fields, setters, `Serialize`,
-  matching and A19 are unchanged. The name `Filter` goes to the app's handle in
-  `fava-observations` ([fava-observations](observations.md) A17), which the user wrote as
+  matching and A19 are unchanged. The name `Filter` goes to the app's handle, built in
+  `fava-observations` and owned by `fava` since 2026-11-03 ([fava](fava.md) A32), which the user wrote as
   `Filter::new().kinds(1).authors(..)` and changes later. A snapshot is what a `Filter` reads at one
   instant, which is how every reader uses it: `fava-relay` serializes it into a REQ and compares
   equal REQs, matching here and the stores' queries read it, routing narrows it,
@@ -134,7 +134,7 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   writable side, the opposite of a snapshot; `RawFilter` and `FilterSpec`, which say nothing of how
   it differs from `Filter`. Its by-value builder stays for owner crates' fixed reads and tests (a
   `fava-feed` page bound, a store query); no app call takes a `FilterSnapshot`. Built 2026-11-02
-  (commit 638639e1): `Filter` in the specs is the app's handle (fava-observations A17), and the
+  (commit 638639e1): `Filter` in the specs is the app's handle (fava A32), and the
   one-instant type is always written `FilterSnapshot`.
 - A13. **Correctness oracle.** A small committed corpus of real events served by relays
   (`crates/fava-primitives/tests/corpus.jsonl`), each carrying its own `id`, whose ids the tests

@@ -1041,7 +1041,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // later: the feed follows, pages kept
   ```
 
-  `authors(followed)` is the filter-field marker of [fava-observations](observations.md) A17, and
+  `authors(followed)` is the filter-field marker of [fava](fava.md) A32, and
   the feed keeps what it loaded across the change ([fava-feed](feed.md) A20). No
   empty-set branch: an empty set matches nothing ([fava-primitives](primitives.md) A19), so
   `follows` loses its own `if authors.is_empty()` branch too. `Feed::new` keeps its list: a feed is

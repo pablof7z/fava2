@@ -527,10 +527,14 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
     private module, so no app can name it. A caller that converts dynamic values, such as
     the REPL, cannot build a `Values`; it matches on live set or query itself.
   - `NestedQueries` keeps a weak reference to each query's node. A query a rebound field no longer
-    holds is stopped the next time that operation starts one; without that, a dropped query's
-    address could be reused and the old query kept running.
-  - `Fava::query(..).get()` with a `LiveQuery` field starts the nested queries, so it needs a Tokio
-    runtime, as a live filter always did.
+    holds is stopped, with the key space of a combination of its own, as soon as the filter's field
+    list is read again; a lookup counts as a hit only while the node is alive, so a dropped
+    query's address, if reused, never reads the old query.
+  - `Fava::query(..).get()` with a `LiveQuery` field starts the nested queries with relay work off
+    for every one of them, even one that chains `use_relays(true)` (a private `local_only` flag on
+    `Config`, inherited by every key space below). It needs a Tokio runtime: a nested query's
+    observation spawns its refilter task. A live filter read by `get()` alone needs none; the
+    runtime need is new with `LiveQuery`.
   - `ValueSubscription::requests()` lists the subscriptions the set's own queries opened, not those
     their filters' nested fields opened.
   - Showing a filter in the REPL (`fava::snapshot`) reads a query field as the empty set (A36).
@@ -639,6 +643,85 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   `snapshot(&Filter)` is `fava::snapshot`. `Values::into_live` became `Values::into_field`, which
   returns what a field holds: a live set, or a `LiveQuery`.
 
+  **The handle's specification (moved here from [fava-observations](observations.md) A17,
+  2026-11-03; proposed 2026-11-02, built 2026-11-02 as [fava-scope](scope.md) build step 5).**
+  The user asked for a marker in the filter, not a new door: "the goal was to have some
+  kind of marker like authors: [$PEOPLE_I_FOLLOW] -- and $PEOPLE_I_FOLLOW would be a reactive value
+  that recompiles the filter on changes" (2026-06-25, quoted in [Boundaries](boundaries.md));
+  again `authors:[current-users-follows]` (2026-05-19), `fava.subscribe({ authors: [
+  fava.session().currentPubkey() ] })` (2026-09-15), and on 2026-11-02 `{ kinds:[1], authors:
+  follows }`, "why isn't the whole filter live?", "why not always a live value only?" and "later
+  do filter.kinds([1, 30023]) and feed automatically becomes correct?".
+
+  **`Filter` is a shared handle.** Each field holds a `Live` of its value. A setter takes `&self` and returns a clone of the handle, so
+  building and a later change are the same call:
+
+  ```rust
+  let me = fava.default();
+  let followed = follows(&me, me.account());            // Live<BTreeSet<PublicKey>>
+  let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
+  let feed = Feed::new([fava.subscribe(&filter)]);
+
+  filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]);   // the feed now holds both kinds
+  filter.authors(follows(&me, [alice, bob]));           // rebinds: Alice's and Bob's follows
+  filter.authors([carol]);                              // a plain value replaces the binding
+  ```
+
+  The user's `filter.kinds([1, 30023])` is written with `Kind`s: `Kind` has `From<u16>`, but the
+  setter's array impl takes `[Kind; N]`. The user's `fava.subscribe(filter)` takes `&filter`: by
+  value it moves the handle, and the later `filter.kinds(..)` does not compile.
+
+  A setter replaces its field: a plain value becomes a `Live` that never changes, a `Live` binds
+  the field to it, and either replaces what the field held, an earlier binding included. There is
+  one setter per field: `ids`, `authors`, `kinds`, `events` (`#e`), `pubkeys` (`#p`), `hashtags`
+  (`#t`), `identifier` (`#d`), `coordinates` (`#a`), `custom_tags(letter, ..)`, `since`, `until`,
+  `limit`. `events` and `custom_tags(e, ..)` write the same field. The singular setters (`kind`,
+  `author`, `id`, `event`, `pubkey`, `hashtag`, `coordinate`, `custom_tag`) are not on the
+  handle: `kinds(Kind::TEXT_NOTE)` already takes one value, so a singular would be a second way to
+  set the same field.
+
+  Set fields take one input trait, `Values<V>` (owned by `fava`), which
+  `fava-follows`' `follows` takes too ([Protocols](protocols.md) A28). A plain
+  `impl Into<Live<A>>` does not work: for a `Live<BTreeSet<PublicKey>>` argument both
+  `From<T> for T` and `fava-live`'s `From<T> for Live<T>` apply, and rustc stops with E0283
+  (reproduced by an earlier review, with `Live<Option<PublicKey>>` failing the same way; `[alice]`,
+  `vec![..]` and concrete types such as `Kind` compile). The trait is implemented for `Live<A>`
+  where `&A` iterates the field's values, and for `V`, `Option<V>`, `[V; N]`, `Vec<V>` and
+  `BTreeSet<V>` by concrete impls. A blanket impl over `IntoIterator` would overlap with the impl
+  for `Live`, a foreign type, and be refused (E0119). String fields also take `&str`;
+  `coordinates` takes owned `Coordinate`s, because a `Live` cannot hold a borrow. `since`, `until`
+  and `limit` take `impl Into<Live<T>>`, where `T` is concrete and so not ambiguous. These must
+  compile, kept as a compile test: `.authors([alice])`, `.authors(keys_vec)`,
+  `.authors(followed)`, `.authors(scope.account())` (a `Live<Option<PublicKey>>`),
+  `.kinds(chosen_kind)`, `.since(Timestamp::now())`, `.limit(50)`, `.hashtags("nostr")`, and a
+  setter call as a statement on a kept `filter`. An empty set needs no rule here: it matches
+  nothing ([fava-primitives](primitives.md) A19). No `search` setter: there is no `search` field
+  ([fava-primitives](primitives.md) A12) because the user had NIP-50 search removed on 2026-09-15
+  ("it's too early to support that").
+
+  The handle keeps its fields as a `Value<Vec<Live<Field>>>`, one entry per field set, behind a
+  lock that serializes setters. Its current filter is that list read with `fava-live`'s `all()`
+  (which follows the entries the list holds now, so replacing an entry rebinds with no new
+  mechanism) and folded into a `FilterSnapshot` ([fava-primitives](primitives.md) A20) by the
+  snapshot's own setters, so a field means what it means there and no filter logic is written
+  twice. Clones share: `filter.clone()` and `&filter` are the same filter, as with `fava-live`'s
+  `Value`. Not built, because nobody asked: a copy that changes on its own, and a setter that
+  removes a field's constraint.
+
+  **One input.** `subscribe`, `SubscribeBuilder::with_filters` and `query` (which reads the
+  current value once) take `impl Into<Vec<Filter>>`: a `Filter`, a `&Filter`, `[Filter; N]` or a
+  `Vec<Filter>` (A18). An observation folds them into one `Live<Vec<FilterSnapshot>>` that keeps
+  the view, not the handle: when the app drops every clone of a filter, its field list closes,
+  and a filter whose fields are all plain values reads as closed.
+
+  *As built.* `Values<V>` is implemented for the single value of `PublicKey`, `EventId`, `Kind`,
+  `Coordinate` and `String` by a macro (a blanket `impl<V> Values<V> for V` is the E0119 overlap
+  described above), and generically for `Option<V>`, `[V; N]`, `Vec<V>` and `BTreeSet<V>`.
+  `identifier` writes the `d` tag through `FilterSnapshot::custom_tags`, because the snapshot's
+  `identifier` takes one value and the setter takes a set. (Before A18 was built, `fava-feed`'s
+  heads and pages read live lists of `FilterSnapshot`s through `FilterInput::live`; now a head
+  rides the caller's `Filter` and a page is a fixed list of `Filter`s, fava-feed A21.)
+
 - A31. **A filter field takes a `LiveQuery`: another subscription's result, mapped to values,
   run by the subscription that holds the field (2026-11-03, the user's two messages above).**
   `SubscribeBuilder::flat_map(f)` gives a `LiveQuery<V>`: an unstarted subscription plus a mapping
@@ -646,7 +729,12 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   event gives it. `LiveQuery::combine(other, f)` gives a `LiveQuery` of two, their sets combined by
   `f` (union, difference, intersection). A `LiveQuery` goes into any filter field through `Values`;
   `LiveQuery::start()` gives a `ValueSubscription` to read the set itself, with `live()`,
-  `requests()`, `close()` and `stop()`. The user's example:
+  `requests()`, `close()` and `stop()`. Reading of the user's two messages (an agent's, moved here
+  from the ledger): a subscription's filter field takes another subscription's result, mapped to
+  values and kept live (here the `p` tags of the logged-in key's kind 3); the mechanism belongs to
+  the primitive level, and `fava-follows` is only a nicer DSL over it. The user's idea of a query
+  feeding another was open on 2026-08-12 and is settled in direction by the 2026-11-03 messages.
+  The user's example:
 
   ```rust
   let notes = fava
@@ -1034,7 +1122,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
 subscription types (`Subscription`, `SubscribeBuilder`, `Filter` and `Values`, which `fava`
-defines (A32; the handle's behaviour is in [fava-observations](observations.md) A17; no other
+defines (A32; the handle's behaviour is in A32; no other
 filter type, A30), `LiveQuery`, `ValueSubscription`, `RelayRequest`, and
 `ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
 A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
