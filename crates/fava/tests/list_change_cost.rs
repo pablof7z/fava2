@@ -166,26 +166,39 @@ fn is_note_req(message: &ClientMessage) -> bool {
     }))
 }
 
-/// Waits for the relay traffic after `from` to go quiet. With `expect_req` it first waits for a
-/// note REQ; without it, it waits long enough for one to have shown up.
+/// The author count of every note REQ written after `from`, summed.
+fn note_authors_since(log: &Log, from: usize) -> usize {
+    log.lock().unwrap()[from..]
+        .iter()
+        .filter(|(_, _, message)| is_note_req(message))
+        .filter_map(|(_, _, message)| match message {
+            ClientMessage::Req { filters, .. } => Some(filters),
+            _ => None,
+        })
+        .flat_map(|filters| filters.iter())
+        .filter_map(|filter| filter.authors.as_ref())
+        .map(|authors| authors.len())
+        .sum()
+}
+
+/// Waits for the relay traffic after `from` to go quiet. It first waits until the note REQs
+/// written since `from` ask for `expected_authors` authors in all, however long routing takes on a
+/// loaded machine; with none expected it waits long enough for one to have shown up.
 async fn measure(
     log: &Log,
     from: usize,
     sent_at: Instant,
-    expect_req: bool,
+    expected_authors: usize,
     indexer: &RelayUrl,
 ) -> Cost {
-    if expect_req {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !log.lock().unwrap()[from..]
-                .iter()
-                .any(|(_, _, message)| is_note_req(message))
-            {
+    if expected_authors > 0 {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while note_authors_since(log, from) < expected_authors {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
-        .expect("no note REQ went out");
+        .expect("the note REQs never asked for the expected authors");
     } else {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -309,6 +322,7 @@ async fn run_steps(
     me: &TestAccount,
     list_relay: &RelayUrl,
     keys: &[PublicKey],
+    expected_authors: [usize; 3],
     mut check: impl FnMut(&str, &Cost),
 ) {
     let list_sub = list_subscription(transport, list_relay).await;
@@ -317,20 +331,20 @@ async fn run_steps(
         (
             "first list, 1000 keys",
             contact_list(me, 10, &keys[..N]).await,
-            true,
+            expected_authors[0],
         ),
         (
             "one follow added",
             contact_list(me, 11, &keys[..=N]).await,
-            true,
+            expected_authors[1],
         ),
         (
             "one follow removed",
             contact_list(me, 12, &keys[1..=N]).await,
-            false,
+            expected_authors[2],
         ),
     ];
-    for (name, list, expect_req) in steps {
+    for (name, list, expected) in steps {
         let from = transport.log.lock().unwrap().len();
         let sent_at = Instant::now();
         let incoming = transport.incoming.lock().unwrap()[list_relay].clone();
@@ -345,7 +359,7 @@ async fn run_steps(
             &transport.log,
             from,
             sent_at,
-            expect_req,
+            expected,
             &transport.indexer,
         )
         .await;
@@ -378,7 +392,9 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
         .only_on_relays(pinned.clone())
         .start();
     let keys = follow_keys();
-    run_steps(&transport, &me, &pinned[0], &keys, |name, cost| {
+    // Per relay one REQ of N authors, then one of 1 author; nothing for the removal.
+    let expected = [N * pinned.len(), pinned.len(), 0];
+    run_steps(&transport, &me, &pinned[0], &keys, expected, |name, cost| {
         // The first list opens the first REQ of the demand; a key added is asked for alone, as
         // one small REQ per relay; a key removed is still covered, so nothing is written.
         let (authors, reqs): (usize, usize) = match name {
@@ -441,7 +457,9 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
     let _notes = fava
         .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows))
         .start();
-    run_steps(&transport, &me, &home, &keys, |name, cost| {
+    // Every key reaches both of its write relays; the added key reaches its two; nothing for the
+    // removal.
+    run_steps(&transport, &me, &home, &keys, [2 * N, 2, 0], |name, cost| {
         match name {
             // Every key reaches both of its write relays.
             "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
