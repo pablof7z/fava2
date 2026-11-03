@@ -34,9 +34,11 @@ pub type ClosedHook = Arc<dyn Fn(&RelayRequests, &RelayUrl, &str) + Send + Sync>
 /// closes.
 #[derive(Clone, Default)]
 pub struct Hooks {
-    /// A relay sent an `EVENT` frame on one of this subscription's requests and `fava-events`
-    /// handled its event: the verified event, repeats included (the held copy). Not called for an
-    /// event that is invalid, deleted or expired.
+    /// A relay sent an `EVENT` frame on a relay subscription one of this subscription's requests
+    /// references and `fava-events` handled its event: the verified event, repeats included (the
+    /// held copy). A broader open request that covers this one carries events outside its filters,
+    /// and an event can arrive twice from one relay on two requests it references; check the event
+    /// when only matches matter. Not called for an event that is invalid, deleted or expired.
     pub on_event_seen: Option<EventSeenHook>,
     /// A relay sent `EOSE` on one of this subscription's requests, on the current connection. A
     /// request that joins one that already had it hears this at once. Can repeat per connection.
@@ -239,7 +241,9 @@ impl Checks {
 pub struct RelayRequest {
     /// The relay connection this REQ was opened on.
     pub relay: Relay,
-    /// The filters actually sent to `relay`.
+    /// The filters this subscription asked of `relay`. What the wire carries is
+    /// `Relay::subscriptions()`: an open request that covers these may carry more, and writes
+    /// nothing new.
     pub filters: Arc<[FilterSnapshot]>,
     /// This relay's own `fava_relay::Req` progress.
     pub progress: Live<ReqProgress>,

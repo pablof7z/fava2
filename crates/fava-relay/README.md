@@ -28,16 +28,21 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   The connection opens once anything creates demand and closes once nothing holds any.
 - Pending sends are keyed by event id: two `send()` calls for the same `Event` share one tracked
   entry and one wire write, but each caller's own `SendHandle` keeps an independent `SendProgress`.
-- Retained REQs are keyed by their exact filter list: two `Req`s created with equal `Vec<FilterSnapshot>`
-  share one relay subscription and its `REQ` message; any difference — even in one field — gets its
-  own subscription id and its own message. A subscription is written once per connection and is
-  never replaced. Each `Req` keeps its own independent `Live<ReqProgress>` — sharers are not one
-  value — but a `Req` that joins an existing subscription has its value brought up to that
-  subscription's current `state`/`eose` facts immediately, and every demand's value is then kept
-  in step as those facts change.
+- A `Req` references the relay subscriptions (`REQ` messages) that serve its filters; a relay
+  subscription's `holders` are the `Req`s that reference it. New relay subscriptions wait about
+  5 ms for others (the first one sets the deadline) and, while they wait, filters that are equal or
+  differ in the values of one field become one. A new filter is compared with every relay
+  subscription already on the relay, sent or waiting: the `Req` references each one that covers
+  all or part of it (same `since` and `until`, no `limit` unless equal, every field the open
+  filter constrains a subset, at most one field partly), and only the values nothing covers are
+  written. Nothing uncovered writes nothing. A subscription is written once per connection and
+  is never merged, narrowed, widened or replaced after it was written; it is `CLOSE`d when its
+  last holder lets go. Each `Req` keeps its own independent `Live<ReqProgress>`, combined from the
+  subscriptions it references (`Closed` if any is closed, else `Pending` if any is unwritten,
+  else `Active`; `eose` when all have theirs) and kept in step as those facts change.
 - `relay.subscriptions()` lists the relay's REQs as `RelaySubscription { id, filters, holders,
-  progress }`, republished whenever one opens, moves, closes or changes progress. `holders` counts
-  the `Req`s sharing the REQ; the same `ReqProgress` reaches each of them. A REQ leaves the list
+  progress }`, republished whenever one opens, closes or changes progress. `holders` counts
+  the `Req`s referencing the REQ; the same `ReqProgress` goes into each of them. A REQ leaves the list
   once its `CLOSE` is written, or when a disconnect finds no holder left. Reading it is passive,
   like `connection()`.
 - `relay.connection()` is fully passive: reading it never has a side effect. `relay.nip11()` is not:
@@ -76,8 +81,10 @@ subscription. `req.progress()` is a `Live<ReqProgress>`: `state` is `ReqState::P
 the wire for the current connection), `Active` (written), or `Closed(message)` (the relay closed
 this subscription with a `CLOSED` message). `Closed` is per-connection, not terminal for the `Req`:
 a reconnect resets every still-retained subscription's state back to `Pending` and rewrites its
-`REQ`, `Closed` included. `req.set_filters(new)` moves the demand to a (possibly new, possibly another
-existing) subscription with those filters; it is a no-op only when called with filters that already
+`REQ`, `Closed` included. `req.set_filters(new)` plans the demand again for those filters,
+referencing what the new filters need before it lets go of what they no longer need, so a
+subscription it still uses is neither closed nor rewritten; a smaller filter that is still
+covered writes nothing. It is a no-op only when called with filters that already
 equal what this exact `Req` currently has. The same `progress()` `Live` keeps working across any number
 of `set_filters()` calls; it closes only when this `Req` itself drops. `eose` is a plain flag, not a
 state: it becomes `true` once the relay's `EOSE` arrives, after the events the relay sent before it
@@ -85,10 +92,13 @@ have been delivered or rejected (`Relay::new` takes `EventInput { record, settle
 `FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events.
 `relay.request(filters, options)` takes `ReqOptions`: three optional callbacks, one per kind of frame,
-and `groupable`. `on_event_seen(event)` runs for every `EVENT` frame on the subscription whose event
-`fava-events` verified and kept or already held, repeats included (the held `Arc<Event>`), and never
-for an invalid, deleted or expired event; `on_eose()` for its `EOSE`; `on_closed(message)` for its
-`CLOSED`. `on_eose` and `on_closed` can run again after a reconnect, which rewrites the `REQ`.
+and `groupable`. `on_event_seen(event)` runs for every `EVENT` frame on any subscription the `Req`
+references whose event `fava-events` verified and kept or already held, repeats included (the held
+`Arc<Event>`), and never for an invalid, deleted or expired event. A covering subscription carries
+events outside the `Req`'s own filters, and an event can arrive on two subscriptions the `Req`
+references, so check an event against the filters when only matches matter; `on_eose()` runs when
+all the subscriptions the `Req` references have their `EOSE`; `on_closed(message)` for the `CLOSED`
+of any of them. `on_eose` and `on_closed` can run again after a reconnect, which rewrites the `REQ`.
 Every callback runs on the event worker: `on_event_seen` as the continuation that `EventInput::record`
 carries with the event (a frame no request listens to passes none), `on_eose` and `on_closed`
 through `EventInput::settled`, after the events the relay sent before them, and
@@ -96,11 +106,12 @@ through `EventInput::settled`, after the events the relay sent before them, and
 reported when its subscription is on the connection it was read from, even if the connection ends
 before the callback runs; an `EOSE` or `CLOSED` whose subscription is no longer on that connection
 when its turn comes is dropped. The callbacks belong to the demand: they follow it through
-`set_filters` and end with the `Req`. A `Req` that joins a subscription which already has its
-`EOSE` hears `on_eose` at once (through `settled`, if the subscription still has its `EOSE` on that
-connection) and then only the frames that arrive after it joined. A closed subscription is never
-joined: an equal request opens a subscription of its own. `groupable: false` gives a `Req` a `REQ`
-of its own: it joins no subscription and none joins its, also across `set_filters`. Dropping the
+`set_filters` and end with the `Req`. A `Req` that comes to reference only subscriptions which
+already have their `EOSE` hears `on_eose` at once (through `settled`, if they still have their
+`EOSE` on that connection) and then only the frames that arrive after it referenced them. A closed
+subscription is never referenced by a new `Req`: an equal request opens a subscription of its own.
+`groupable: false` gives a `Req` a `REQ` of its own: it references no other subscription and none
+references its, also across `set_filters`. Dropping the
 last `Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
 written on the current connection; one that never made it onto the wire — for example, the relay
 is not currently connected — is simply forgotten, since there is nothing on the wire to close. A

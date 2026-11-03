@@ -1,7 +1,9 @@
 //! Nostr relay wire messages.
 #![doc = include_str!("../README.md")]
 
+mod cover;
 mod relay;
+mod requests;
 mod transport;
 mod wire;
 
