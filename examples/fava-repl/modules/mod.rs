@@ -9,6 +9,7 @@
 //! with it, and its scripts. `fixture` holds the scripts' test helpers and has no README.
 
 mod account;
+mod assembly;
 mod card;
 mod event_builder;
 mod fava;
@@ -26,6 +27,10 @@ mod subscriptions;
 use std::error::Error;
 
 pub use account::fava_signer_local;
+pub use assembly::{
+    e2e_support, fava_event_store, fava_event_store_memory, fava_event_store_sqlite, fava_routing,
+    fava_transport_websocket,
+};
 pub use event_builder::fava_event_builder;
 pub use fava::fava;
 pub use feed::fava_feed;
@@ -61,6 +66,12 @@ pub(crate) fn all() -> Vec<Module> {
         fava_router_app(),
         fava_router_outbox(),
         fava_router_fallback(),
+        fava_routing(),
+        fava_event_store(),
+        fava_event_store_memory(),
+        fava_event_store_sqlite(),
+        fava_transport_websocket(),
+        e2e_support(),
         fixture::fixture(),
     ]
 }
@@ -75,16 +86,16 @@ impl App for Repl {
     }
 
     fn configure(
-        fava: ::fava::Fava,
+        fava: crate::value::ReplFava,
         routers: &crate::settings::RouterOptions,
         state: &mut State,
-    ) -> Result<::fava::Fava, Box<dyn Error>> {
+    ) -> Result<crate::value::ReplFava, Box<dyn Error>> {
         state.set(routers.clone());
         Ok(routing::install(fava, routers))
     }
 
     fn predefined(
-        fava: &::fava::Fava,
+        fava: &crate::value::ReplFava,
         routers: &crate::settings::RouterOptions,
     ) -> Vec<(&'static str, crate::value::Value)> {
         routing::predefined(fava, routers)

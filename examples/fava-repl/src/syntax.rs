@@ -347,12 +347,9 @@ fn expression_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
     Ok(Kind::Expr { binding, expr })
 }
 
-/// `binding = "$" name "="` where `=` does not start `==`; `$fava` stays unbound.
+/// `binding = "$" name "="` where `=` does not start `==`.
 fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     let bound = delimited('$', name, (gap, '=', not('='))).parse_next(input)?;
-    if bound == "fava" {
-        return label("`$fava` cannot be bound");
-    }
     gap(input)?;
     Ok(bound.to_owned())
 }
@@ -822,12 +819,15 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_names_a_variable_and_not_fava() {
+    fn a_binding_names_any_variable_and_not_a_comparison() {
         let Kind::Expr { binding, .. } = kind("$a = $b") else {
             panic!()
         };
         assert_eq!(binding.as_deref(), Some("a"));
-        assert!(parse("$fava = $a").is_err());
+        let Kind::Expr { binding, .. } = kind("$fava = $a") else {
+            panic!()
+        };
+        assert_eq!(binding.as_deref(), Some("fava"));
         assert!(parse("$a == $b").is_err());
     }
 

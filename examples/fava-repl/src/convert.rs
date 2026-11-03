@@ -300,8 +300,19 @@ where
 /// The `Fava` a call is given.
 pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
     match value {
-        Value::Native(Native::Fava(fava)) => Ok(fava),
+        Value::Native(Native::Fava(fava)) => Ok(&fava.fava),
         other => expected("Fava", other),
+    }
+}
+
+/// A value of the app type `T`, which the REPL's own modules define; `name` is the Rust type.
+pub(crate) fn app_object<'a, T: 'static>(value: &'a Value, name: &str) -> Converted<&'a T> {
+    match value {
+        Value::Native(Native::App(object)) => object
+            .as_any()
+            .downcast_ref::<T>()
+            .map_or_else(|| expected(name, value), Ok),
+        other => expected(name, other),
     }
 }
 
@@ -371,6 +382,11 @@ impl Call {
     /// Argument `index` as a `LocalSigner`.
     pub fn local_signer(&self, index: usize) -> Result<&fava_signer_local::LocalSigner, Failure> {
         self.convert(index, local_signer)
+    }
+
+    /// Argument `index` as the app type `T`, the Rust type `name`.
+    pub fn app_arg<T: 'static>(&self, index: usize, name: &str) -> Result<&T, Failure> {
+        self.convert(index, |value| app_object(value, name))
     }
 
     /// The receiver, as the app type `T` its module defined.

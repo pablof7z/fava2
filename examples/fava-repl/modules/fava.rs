@@ -294,6 +294,8 @@ fn fava_type() -> TypeBinding {
         name: "Fava",
         widget: None,
         functions: vec![
+            super::assembly::fava_new(),
+            super::assembly::routing_method(),
             Function::sync(
                 "log_in",
                 Some(Receiver::Ref),
@@ -338,8 +340,7 @@ fn fava_type() -> TypeBinding {
                 "The installed router of type R, named as text: \"AppRouter\", \"OutboxRouter\" or \"FallbackRouter\". It is a handle: its relays() are read, and add, remove and set change them.",
                 |call| {
                     let name = call.convert(0, convert::text)?;
-                    let options = call.state::<crate::settings::RouterOptions>()?;
-                    super::routing::router(this!(call, Fava), options, &name)
+                    super::routing::router(this!(call, Fava), &name)
                 },
             ),
             Function::sync(

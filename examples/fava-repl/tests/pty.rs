@@ -200,7 +200,7 @@ pub fn a_window_resize_keeps_the_editor_working(binary: &Path) {
 
 pub fn tab_completes_and_lists_choices(binary: &Path) {
     let mut terminal = start(binary);
-    terminal.send("$x = fava_e");
+    terminal.send("$x = fava_event_b");
     terminal.send("\t");
     terminal.wait_for("fava> $x = fava_event_builder::");
     terminal.send("\x03$x = fava::\t");

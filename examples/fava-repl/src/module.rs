@@ -9,11 +9,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use fava::Fava;
 use fava_event_store::EventCache;
 
 use crate::console::Console;
-use crate::value::Value;
+use crate::value::{ReplFava, Value};
 use crate::widget::{Drawing, Widget};
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -92,7 +91,7 @@ impl State {
 /// What one run of an app's REPL holds: the `Fava` it assembled, the event cache it was given,
 /// and the app's own [`State`].
 pub(crate) struct Session {
-    pub(crate) fava: Fava,
+    pub(crate) fava: ReplFava,
     pub(crate) event_cache: Arc<dyn EventCache>,
     pub(crate) state: State,
 }

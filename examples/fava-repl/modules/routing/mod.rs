@@ -5,7 +5,6 @@
 
 use std::collections::BTreeSet;
 
-use fava::Fava;
 use fava_live::Live;
 use fava_primitives::RelayUrl;
 use fava_router_app::AppRouter;
@@ -17,15 +16,17 @@ use super::{native, params, this};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::settings::RouterOptions;
-use crate::value::{LiveView, Value};
+use crate::value::{LiveView, ReplFava, Value};
 
 /// Installs the routers the command line named, always in the order app, outbox, fallback
 /// (fallback covers what the earlier ones leave, so it runs last), each with the relays it was
 /// given. A session installs its routers once, here; no router named installs none.
-pub(super) fn install(fava: Fava, options: &RouterOptions) -> Fava {
+pub(super) fn install(fava: ReplFava, options: &RouterOptions) -> ReplFava {
     let mut routers = Routers::new();
+    let mut names = Vec::new();
     if let Some(relays) = &options.app {
         routers = routers.with(AppRouter::new(relays.iter().cloned()));
+        names.push("AppRouter");
     }
     if let Some(relays) = &options.outbox {
         let outbox = OutboxRouter::new(&fava);
@@ -33,6 +34,7 @@ pub(super) fn install(fava: Fava, options: &RouterOptions) -> Fava {
             outbox.add(relay.clone());
         }
         routers = routers.with(outbox);
+        names.push("OutboxRouter");
     }
     if let Some(relays) = &options.fallback {
         let fallback = FallbackRouter::new();
@@ -40,14 +42,16 @@ pub(super) fn install(fava: Fava, options: &RouterOptions) -> Fava {
             fallback.add(relay.clone());
         }
         routers = routers.with(fallback);
+        names.push("FallbackRouter");
     }
-    fava.routing().install(routers);
+    fava.install(routers, names)
+        .expect("a new Fava has no routers installed");
     fava
 }
 
 /// The handles of the installed routers as the session's first variables: `$app_router`,
 /// `$outbox_router` and `$fallback_router`, each only when installed.
-pub(super) fn predefined(fava: &Fava, options: &RouterOptions) -> Vec<(&'static str, Value)> {
+pub(super) fn predefined(fava: &ReplFava, options: &RouterOptions) -> Vec<(&'static str, Value)> {
     let mut variables = Vec::new();
     if options.app.is_some() {
         variables.push(("app_router", native!(AppRouter, fava.router::<AppRouter>())));
@@ -70,17 +74,17 @@ pub(super) fn predefined(fava: &Fava, options: &RouterOptions) -> Vec<(&'static 
 /// `Fava::router::<R>()` for the router types the session installed, `R` named as text:
 /// `$fava.router("AppRouter")`. A name that is not an installed router is the line's error,
 /// since `Fava::router` panics for one.
-pub(super) fn router(fava: &Fava, options: &RouterOptions, name: &str) -> Result<Value, Failure> {
+pub(super) fn router(fava: &ReplFava, name: &str) -> Result<Value, Failure> {
     match name {
-        "AppRouter" if options.app.is_some() => Ok(native!(AppRouter, fava.router::<AppRouter>())),
-        "OutboxRouter" if options.outbox.is_some() => {
+        "AppRouter" if fava.has_router(name) => Ok(native!(AppRouter, fava.router::<AppRouter>())),
+        "OutboxRouter" if fava.has_router(name) => {
             Ok(native!(OutboxRouter, fava.router::<OutboxRouter>()))
         }
-        "FallbackRouter" if options.fallback.is_some() => {
+        "FallbackRouter" if fava.has_router(name) => {
             Ok(native!(FallbackRouter, fava.router::<FallbackRouter>()))
         }
         other => Err(Failure::repl(format!(
-            "`{other}` is not an installed router (the session's settings install them: `--routers`, the config file or `setup!`): AppRouter, OutboxRouter or FallbackRouter"
+            "`{other}` is not an installed router (install them with `$fava.routing().install($routers)`): AppRouter, OutboxRouter or FallbackRouter"
         ))),
     }
 }
@@ -179,6 +183,17 @@ pub fn fava_router_outbox() -> Module {
     let mut functions = Vec::from(relay_list_methods!(OutboxRouter, "indexers"));
     functions.extend([
         Function::sync(
+            "new",
+            None,
+            params![("fava", "&Fava")],
+            "pub fn new(fava: &Fava) -> OutboxRouter",
+            "A router that sends to the write relays of the authors it routes for, learned from their relay lists on its indexers (none yet: `add` gives it some). It reads them through this Fava.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                Ok(native!(OutboxRouter, OutboxRouter::new(fava)))
+            },
+        ),
+        Function::sync(
             "author_max_write_relays",
             Some(Receiver::Ref),
             params![],
@@ -211,8 +226,14 @@ pub fn fava_router_outbox() -> Module {
 }
 
 pub fn fava_router_fallback() -> Module {
-    Module::new("fava_router_fallback").with_type(TypeBinding::new(
-        "FallbackRouter",
-        Vec::from(relay_list_methods!(FallbackRouter, "fallback relays")),
-    ))
+    let mut functions = vec![Function::sync(
+        "new",
+        None,
+        params![],
+        "pub fn new() -> FallbackRouter",
+        "A router with no relays, which covers what the routers before it leave unrouted (`add` gives it relays).",
+        |_| Ok(native!(FallbackRouter, FallbackRouter::new())),
+    )];
+    functions.extend(relay_list_methods!(FallbackRouter, "fallback relays"));
+    Module::new("fava_router_fallback").with_type(TypeBinding::new("FallbackRouter", functions))
 }

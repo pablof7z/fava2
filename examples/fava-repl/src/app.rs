@@ -20,7 +20,7 @@ use crate::settings::{
     Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings,
     default_config_path, read_config,
 };
-use crate::value::Value;
+use crate::value::{ReplFava, Value};
 use crate::{screen, syntax};
 
 /// What a session mounts and how its `Fava` is completed.
@@ -35,16 +35,16 @@ pub trait App: 'static {
     /// and the state empty. A module function reaches the `Fava` and the event cache
     /// through `Call::fava` and `Call::event_cache`, so neither needs keeping.
     fn configure(
-        fava: Fava,
+        fava: ReplFava,
         _routers: &RouterOptions,
         _state: &mut State,
-    ) -> Result<Fava, Box<dyn Error>> {
+    ) -> Result<ReplFava, Box<dyn Error>> {
         Ok(fava)
     }
 
     /// The variables bound when the session starts, besides `$fava`, for the `Fava` `configure`
     /// returned. The default binds none.
-    fn predefined(_fava: &Fava, _routers: &RouterOptions) -> Vec<(&'static str, Value)> {
+    fn predefined(_fava: &ReplFava, _routers: &RouterOptions) -> Vec<(&'static str, Value)> {
         Vec::new()
     }
 }
@@ -63,7 +63,7 @@ pub(crate) fn engine<A: App>(
         Arc::new(WebSocketTransport::new()),
     )?;
     let mut state = State::default();
-    let fava = A::configure(fava, routers, &mut state)?;
+    let fava = A::configure(ReplFava::new(fava), routers, &mut state)?;
     for (name, value) in A::predefined(&fava, routers) {
         bindings.bind(name, value);
     }
@@ -271,6 +271,15 @@ pub(crate) mod tests {
                 crate::bindings::fava_signer_local(),
                 crate::bindings::fava_event_builder(),
                 crate::bindings::fava_primitives(),
+                crate::bindings::fava_routing(),
+                crate::bindings::fava_router_app(),
+                crate::bindings::fava_router_outbox(),
+                crate::bindings::fava_router_fallback(),
+                crate::bindings::fava_event_store(),
+                crate::bindings::fava_event_store_memory(),
+                crate::bindings::fava_event_store_sqlite(),
+                crate::bindings::fava_transport_websocket(),
+                crate::bindings::e2e_support(),
                 hang(),
             ]
         }
@@ -1013,10 +1022,10 @@ pub(crate) mod tests {
         }
 
         fn configure(
-            fava: Fava,
+            fava: ReplFava,
             _routers: &RouterOptions,
             state: &mut State,
-        ) -> Result<Fava, Box<dyn Error>> {
+        ) -> Result<ReplFava, Box<dyn Error>> {
             state.set(Greeting("hello"));
             Ok(fava)
         }
@@ -1685,6 +1694,99 @@ pub(crate) mod tests {
         let error = command_line(&["-c", file.to_str().unwrap()]).unwrap_err();
         assert!(error.contains("unknown field `nonsense`"), "{error}");
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// The lines that assemble `$name`, a `Fava` over an in-memory cache.
+    fn assemble(name: &str) -> String {
+        format!(
+            "${name} = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())"
+        )
+    }
+
+    #[tokio::test]
+    async fn a_fava_is_built_from_its_constructors_and_its_routers_install_once() {
+        let outcome = script(&[
+            &assemble("other"),
+            "$app = AppRouter::new([\"wss://a.example\"])",
+            "$outbox = OutboxRouter::new($other)",
+            "$fallback = FallbackRouter::new()",
+            "$other.routing().install(Routers::new().with($app).with($outbox).with($fallback))",
+            // The handles are the installed routers.
+            "$app.add(\"wss://b.example\")",
+            "assert_eq!($other.router(\"AppRouter\").relays(), [\"wss://a.example\", \"wss://b.example\"])",
+            "assert_eq!($other.router(\"FallbackRouter\").relays(), [])",
+            // The session's own Fava has none of them.
+            "$fava.router(\"AppRouter\")",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome
+                .err
+                .starts_with("line 9: `AppRouter` is not an installed router"),
+            "{}\n{}",
+            outcome.out,
+            outcome.err
+        );
+        let outcome = script(&[
+            &assemble("other"),
+            "$routers = Routers::new()",
+            "$other.routing().install($routers)",
+            "$other.routing().install(Routers::new())",
+        ])
+        .await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 4: routers are already installed"),
+            "{}",
+            outcome.err
+        );
+        // A consumed value is moved.
+        let outcome = script(&[
+            &assemble("other"),
+            "$routers = Routers::new()",
+            "$other.routing().install($routers)",
+            "$routers",
+        ])
+        .await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 4: $routers was moved on line 3"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&[
+            "$backend = MemoryStoreBackend::new(10)",
+            "$cache = EventStore::new($backend)",
+            "$again = EventStore::new($backend)",
+        ])
+        .await;
+        assert!(
+            outcome.err.starts_with("line 3: `$backend` is not bound")
+                || outcome
+                    .err
+                    .starts_with("line 3: $backend was moved on line 2"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["MemoryStoreBackend::new(0)"]).await;
+        assert!(
+            outcome.err.contains("expected a number above 0"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn fava_is_an_ordinary_variable() {
+        let outcome = script(&[
+            &assemble("fava"),
+            "assert_eq!($fava.current_pubkey(), null)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
     }
 
     #[tokio::test]
