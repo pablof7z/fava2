@@ -515,19 +515,36 @@ takes and re-exports. A30.
 subscription whose filter field is another subscription's mapped, live result; the second puts the
 mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as `LiveQuery` ([fava](fava.md) A31).
 
+> I do want .without()
+
+> 1. yes, let's go with intersect() then
+
+> let sub1 = fava.subscribe({ kinds: [3], authors: [fava.current_pubkey(), pablo-pubkey] })
+
+> instead of starting the mutes subscription with authors either [bob, alice_followers] or [bob, <empty-list>] we could allow for the event cache to provide values of what it has, which would give us the best chance of providing the best experience without degrading when we don't have network access or when relays are slow or whatever. when we don't have bob's kind:3 in the event store it would run mutes' subscription with authors [bob] and, once we receive bob's kind:3 it would add to it the subscription to retrieve bob's follows' mute lists
+
+2026-11-04, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is
+unavailable. The first two answer an agent's proposal to delete `LiveQuery::combine`: difference
+stays as `without`, and intersection comes back as `intersect` ([fava](fava.md) A40). The third is
+his example of a field that mixes a live value and a fixed key (an example, not settled syntax).
+The fourth is what the mutes subscription does on a switch from Alice to Bob; the answer to A43.
+
 ## Assumptions
 
 - A44. **Where the build departs from the design the assumptions below came from (2026-11-03).**
   The code's truth wins.
   - One private `Config` type (settings plus `skip_cache`) is both what an operation passes down and
     what is chained on a `LiveQuery`; the design had two types of the same shape.
-  - `Filter::under` returns one filter's `Live<FilterSnapshot>`; a private `fold` joins several
-    into the `Live<Vec<FilterSnapshot>>` `observe` takes.
+  - `Filter::under` returns one filter's snapshot with whether it is whole and how many of its
+    inputs can change; a private `fold` joins several into the `Live<Vec<FilterSnapshot>>`
+    `observe` takes, and holds at a meeting point (A43).
   - `FieldValue`, the return type of `Values::into_field`, is `pub` and `#[doc(hidden)]` inside a
-    private module, so no app can name it. A caller that converts dynamic values, such as
-    the REPL, cannot build a `Values`; it matches on live set or query itself.
+    private module, with a crate-private list of parts, so no app can name it or build one. A
+    caller that converts dynamic values, such as the REPL, builds a `Values` from the tuple
+    `(Live<BTreeSet<T>>, Vec<Live<BTreeSet<T>>>, Vec<LiveQuery<T>>)`: its fixed values, its live
+    sets and its queries.
   - `NestedQueries` keeps a weak reference to each query's node. A query a rebound field no longer
-    holds is stopped, with the key space of a combination of its own, as soon as the filter's field
+    holds is stopped, with the key space of a `without` or `intersect` of its own, as soon as the filter's field
     list is read again; a lookup counts as a hit only while the node is alive, so a dropped
     query's address, if reused, never reads the old query.
   - `Fava::query(..).get()` with a `LiveQuery` field starts the nested queries with relay work off
@@ -539,32 +556,60 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
     their filters' nested fields opened.
   - Showing a filter in the REPL (`fava::snapshot`) reads a query field as the empty set (A36).
 
-- A43. **Open: may a difference of two queries briefly mix two accounts when the logged-in account
-  switches?** Not decided; built without the hold. Asked of the user as:
+- A43. **Closed 2026-11-04: where two or more inputs that can change meet, a read uses only
+  current parts (built).** The question asked of the user was "Accept the brief mix, or build the
+  hold?". His answer on the account switch is in the ledger (under `fava`): the mutes subscription
+  asks for `[bob]` while Bob's kind 3 is not in the cache, adds Bob's follows' mute lists once it
+  arrives, and takes what the cache holds when it is there, never `[bob, alice_followers]`. The
+  rule below gives exactly that, and needs no coordinator that holds every write.
 
-  > A difference of two queries can briefly mix two accounts. Is that acceptable?
+  A started query is **current** when its observation has delivered the changes for exactly the
+  filters its inputs give now (`Observation::delivered`, [fava-observations](observations.md) A20),
+  and every query under it is current. A current query's set reflects every input it reads at this
+  instant, so two current parts read together agree on every input they share: the logged-in key, a
+  filter setter call, a nested list. A **meeting point** is a read of two or more inputs that can
+  change: the fields and the filters of one operation (each query part counts as one, and so does
+  each live value that is not closed), and the parts of a `without` or `intersect`. It reads fresh
+  values only when every query part is current, and otherwise keeps its last whole value, so the
+  observation, the relay demand and the app's events stay on the old instant until the new one is
+  whole. A read of one input that can change reads it directly and moves on every refilter, because
+  nothing meets there. Currency is computed at every level either way, so a meeting point higher up
+  still knows when the parts below it are whole.
 
   ```rust
-  let visible = follows(&fava, fava.current_pubkey())
-      .combine(mutes(&fava, fava.current_pubkey()), |f, m| f - m);
+  // Notes by the people I follow that mention me. Switch from Alice to Bob:
+  Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, me)).pubkeys(fava.current_pubkey());
+  // without the rule: for a moment, notes by Alice's follows that mention Bob (in neither result)
+  // with it:          Alice's result until Bob's follows are in, then Bob's
+
+  follows(&fava, me).without(mutes(&fava, me));
+  // without the rule: for a moment, Bob's follows minus Alice's mutes (Bob's muted people shown)
+  // with it:          Alice's set until both of Bob's lists are read, then Bob's
   ```
 
-  When Alice switches to Bob, the follows query and the mutes query refilter separately. For a
-  moment `visible` can be Bob's follows minus Alice's mutes, so someone Bob muted can be asked for
-  and shown, then removed. A single chain, or a union, only lags. On 2026-09-10 the user was told
-  that reads are taken fresh at use time, which avoids this, and he agreed ("that sounds good", the
-  ledger's fava-live section). That holds for derived values, not for sets that come from
-  separate queries. Preventing it means a switch holds back every set's update until every query that
-  read `current_pubkey()` has refiltered, then releases them together (`fava-live`'s
-  `set_notify_later` exists for that hold): a coordinator across observations, in
-  `fava-observations` and `fava`, a few days of work and a new mechanism. The question to the user:
-  "Accept the brief mix, or build the hold?"
+  `fava` keeps each query's set and its currency apart (`Piece { values, current }`), and one
+  helper (`meet::gated`) serves the operation's fold and every `without` and `intersect`. A
+  subscription is current when `whole && delivered == used`, with `used` the filters its observation
+  reads. A query is current at `start`, because `observe` refilters before it returns. A cycle (A39,
+  not guarded) is never current, so it holds. An observation's `delivered` is written around the
+  delivery, so a set written inside the delivery (`mapped`, synchronously) is never read with the
+  marker of other filters; that dependency is recorded in observations A20.
+
+  What it costs: a meeting point holds while an input keeps changing. Under an input that never
+  pauses (a relay flood growing a list that two parts read), it moves when the input pauses. No
+  scheme without a coordinator avoids that, and a level with one changing input does not hold.
+
+  What it does not cover: parts in separate subscriptions (`fava-feed` opens one subscription per
+  head, and an app can zip two `ValueSubscription::live()` values itself), which a union only turns
+  into members of the old result or the new one; and data that has not arrived, which is the first
+  instant of a key with its lists missing, as at first login. Two filters of one subscription, each
+  with a query field, are one meeting point.
 
 - A42. **A query's identity is its node; an operation starts it once.** Every clone of a
   `LiveQuery` shares one node, and an operation starts a query once under one set of settings,
-  however many fields, filters and combinations hold it. A combination or a query with its own
-  settings gets a key space of its own (`NestedQueries::child`), closed and stopped with its
-  parent. Separate operations each start their own: `fava-feed` opens one head subscription per
+  however many fields, filters, lists and `without` or `intersect` parts hold it. A `without` or
+  `intersect` with its own settings gets a key space of its own (`NestedQueries::child`), closed and
+  stopped with its parent. Separate operations each start their own: `fava-feed` opens one head subscription per
   filter, so three filters sharing one follow set start three kind-3 queries per source. Equal REQs
   share one relay `REQ`; the cost is one more observation and fold each.
 
@@ -575,10 +620,35 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   `Tags::public_keys`, `Tags::event_ids`, `Tags::identifier` and `followed_keys`;
   `Tags::coordinates` and `Tags::hashtags` wait for a REPL `Coordinate` and a borrowed-text field.
 
-- A40. **Unions, differences and intersections are `LiveQuery::combine` only,** with one closure
-  (`|a, b| a | b`, `|a, b| a - b`, `|a, b| a & b`). With `Values` in `fava`,
-  `impl Values<V> for [LiveQuery<V>; N]` would compile, but it would be a second door for union.
-  Combining a query with a plain live set is not offered; nobody asked for it.
+- A40. **A field takes a list of parts, and its set is their union; `LiveQuery::without` and
+  `LiveQuery::intersect` are difference and intersection (2026-11-04, the user's words in the
+  ledger under `fava`).** A part is anything a field takes: a value, an `Option`, a `Live`, a
+  `BTreeSet`, a `LiveQuery`, or a list of parts. Parts of one type go in an array or a `Vec`
+  (`authors([alice, bob])`); parts of different types go in a tuple of up to eight
+  (`authors((fava.current_pubkey(), pablo))`). His `authors: [fava.current_pubkey(), pablo_pubkey]`
+  cannot compile in Rust, because an array's elements share one type, so Rust writes it as the
+  tuple, and the REPL takes it as he wrote it (a list of any parts). That split is Rust's, not a
+  second door: `[a, b]` and `(a, b)` are the one list. The one-element case (`authors(q)`) is a
+  list of one. An empty set is `BTreeSet::new()`; `[]` has no element type to infer.
+
+  ```rust
+  Filter::new().authors((fava.current_pubkey(), follows(&fava, fava.current_pubkey())));  // me and my follows
+  Filter::new().authors(follows(&fava, me).without(mutes(&fava, me)));
+  Filter::new().authors(follows(&fava, me).intersect([alice, bob]));
+  ```
+
+  `a.without(b)` and `a.intersect(b)` take `b` as anything a field takes. The receiver is a
+  `LiveQuery`, the only type in `fava` that has methods. Neither takes a closure, so the REPL can
+  write them (`$follows.without($mutes)`). Both parts run under the same inherited settings; a
+  `without` or `intersect` with its own settings starts its parts in a key space of its own
+  (A42), and settings chained on it apply to every part that sets none. Intersection was approved
+  inside NMP's `setOp(.union/.intersect/.diff)` ("ok, this all looks good", 2026-08-13) and the user
+  asked for it by name on 2026-11-04. `LiveQuery::combine`, which took a closure and gave the union,
+  the difference and the intersection through it, is deleted. `Values` is generic over parts:
+  `impl<T: Values<V>> Values<V> for [T; N]`, for `Vec<T>` and for tuples, and the `[V; N]`,
+  `Vec<V>`, `[&str; N]` and `Vec<&str>` impls are gone, because a value and `&str` are parts. They
+  do not overlap with the impls for `Live`, `Option`, `BTreeSet` and `LiveQuery`. Fixed parts cost
+  what a fixed set costs, because each is a closed `Live`.
 
 - A39. **A filter whose field reads its own subscription (a cycle) is not guarded.** A guard is
   safety machinery to ask the user about first.
@@ -591,11 +661,11 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   read admission with it. `groupable` and `accepted_staleness` were not in his scope and do not
   propagate. The session is the one resolved when the outer started, fixed for the operation.
 
-  Order, nearest first: the query's own settings, then those of each enclosing `combine`, then the
+  Order, nearest first: the query's own settings, then those of each enclosing `without` or `intersect`, then the
   outer operation's. A query's own settings are one setting each, wherever they were chained:
   `flat_map` copies the builder's settings into the query, and a `LiveQuery` setter replaces them,
   so the later call wins, as on the builder. In
-  `a.only_on_relays(x).combine(b, f).only_on_relays(y)` inside an outer pinned to `z`, `a` asks `x`
+  `a.only_on_relays(x).without(b).only_on_relays(y)` inside an outer pinned to `z`, `a` asks `x`
   and `b` asks `y`; `z` reaches neither.
 
   An inherited setting can be overridden only in the direction a setter exists. An inner level can
@@ -656,9 +726,9 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
 - A34. **A started set's `live()` in a field keeps the scope it was started with,** like any `Live`.
   Inheriting is only for descriptions; this cannot be prevented without removing `Values for Live`.
 
-- A33. `LiveQuery` (the user's word, 2026-08-12), `combine`, `FieldValue`, `Started`,
-  `NestedQueries`, `Node`, `Filter::under`, `ValueSubscription`, `mapped` and `flat_map` are agent
-  names.
+- A33. `LiveQuery` (the user's word, 2026-08-12), `FieldValue`, `Part`, `Piece`, `Started`,
+  `current`, `meet`, meeting point, `NestedQueries`, `Node`, `Filter::under`, `ValueSubscription`,
+  `mapped` and `flat_map` are agent names. `without` and `intersect` are the user's (2026-11-04).
 
 - A32. **The app's live `Filter` and `Values` belong to `fava`; `fava-observations` takes
   one-instant filters (2026-11-03).** A `Filter` field can now hold a query, and only `fava` can
@@ -672,7 +742,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   app, `fava-feed` and `fava-follows` already import `fava::Filter`. Its placement in
   `fava-observations` was an agent's, not the user's. The move removes coupling and adds no boundary.
   `snapshot(&Filter)` is `fava::snapshot`. `Values::into_live` became `Values::into_field`, which
-  returns what a field holds: a live set, or a `LiveQuery`.
+  returns what a field holds: a list of parts, each a live set or a `LiveQuery` (A40).
 
   **The handle's specification (moved here from [fava-observations](observations.md) A17,
   2026-11-03; proposed 2026-11-02, built 2026-11-02 as [fava-scope](scope.md) build step 5).**
@@ -747,7 +817,8 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
 
   *As built.* `Values<V>` is implemented for the single value of `PublicKey`, `EventId`, `Kind`,
   `Coordinate` and `String` by a macro (a blanket `impl<V> Values<V> for V` is the E0119 overlap
-  described above), and generically for `Option<V>`, `[V; N]`, `Vec<V>` and `BTreeSet<V>`.
+  described above), and generically for `Option<V>` and `BTreeSet<V>`, and for `[T; N]`, `Vec<T>` and
+  tuples of any `T: Values<V>` (A40).
   `identifier` writes the `d` tag through `FilterSnapshot::custom_tags`, because the snapshot's
   `identifier` takes one value and the setter takes a set. (Before A18 was built, `fava-feed`'s
   heads and pages read live lists of `FilterSnapshot`s through `FilterInput::live`; now a head
@@ -757,8 +828,8 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   run by the subscription that holds the field (2026-11-03, the user's two messages above).**
   `SubscribeBuilder::flat_map(f)` gives a `LiveQuery<V>`: an unstarted subscription plus a mapping
   from an event to values, `f` running once per selected event, a value staying while one selected
-  event gives it. `LiveQuery::combine(other, f)` gives a `LiveQuery` of two, their sets combined by
-  `f` (union, difference, intersection). A `LiveQuery` goes into any filter field through `Values`;
+  event gives it. `LiveQuery::without(other)` and `LiveQuery::intersect(other)` give a `LiveQuery` of two (A40).
+  A `LiveQuery` goes into any filter field through `Values`, alone or in a list of parts (A40);
   `LiveQuery::start()` gives a `ValueSubscription` to read the set itself, with `live()`,
   `requests()`, `close()` and `stop()`. Reading of the user's two messages (an agent's, moved here
   from the ledger): a subscription's filter field takes another subscription's result, mapped to
@@ -790,7 +861,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
   once, with its `only_on_relays`, `use_relays(false)` and no relay work, then stops them.
   Changing the logged-in account refilters the inner query, which moves the set, which refilters
   the outer and recomputes its demand; each level lags the one before it, which the user accepted
-  ("downstream can briefly lag"). Two separate queries combined are A43's open question.
+  ("downstream can briefly lag"). Where two inputs meet, the read waits for both to be current (A43).
 
 - A30. **`fava`'s reads take only `Filter`s (decided 2026-11-03 on the user's words above; built
   2026-11-03).** The signatures:
@@ -839,8 +910,9 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
     opens no REQ.
   - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values, and
     a derived view wakes whenever its input does (fava-live README). The cost stops at
-    `fava-observations`: a refilter with equal filters re-reads the cache once and leaves its
-    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing. Under the identity
+    `fava-observations`: a refilter with equal, delivered filters returns at once, with no cache
+    read and no wake ([fava-observations](observations.md) A20), so `fava-subscriptions` sends
+    nothing. Under the identity
     split of fava-scope A28 the logged-in account is its own value, and relay-only changes no
     longer wake it.
   - Each `Fava` has its own defaults, and so its own current account.
@@ -1163,7 +1235,8 @@ dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ
 ### Nested queries
 
 A filter field takes a `LiveQuery` (A31): `fava.subscribe(..).flat_map(f)` is a subscription whose
-events are mapped to values, `LiveQuery::combine` joins two, and `follows` of
+events are mapped to values, a field takes a list of them (A40), `LiveQuery::without` and
+`LiveQuery::intersect` combine two, and `follows` of
 [fava-follows](protocols.md) is `fava.subscribe(kind 3 by authors).flat_map(followed_keys)`.
 
 ```rust
@@ -1172,7 +1245,8 @@ let notes = fava
     .only_on_relays([relay])   // the follow lists are asked on `relay` too (A38)
     .start();
 
-let visible = follows(&fava, me).combine(other_list, |f, m| f - m);   // A43
+let visible = follows(&fava, me).without(mutes(&fava, me));   // A40, A43
+let me_and_friends = Filter::new().authors((fava.current_pubkey(), follows(&fava, me)));   // A40
 let following = follows(&fava, me).start();   // `following.live()` is the set, for a screen
 ```
 

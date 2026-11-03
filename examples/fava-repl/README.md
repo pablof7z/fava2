@@ -156,7 +156,11 @@ Text converts to a `RelayUrl`; to a `PublicKey` from hex, `npub` or `nprofile`; 
 integer. Where a `Filter` is expected (`subscribe`, `query`), an object literal converts to the
 live `Filter` field by field (`ids`, `authors`, `kinds`, `since`, `until`, `limit`, `#<letter>`):
 `$fava.subscribe({ kinds: 1, authors: follows($fava, $fava.current_pubkey()) })` (a field takes a `LiveQuery` such as `follows(..)` too, and the subscription runs it). A field that takes a list also takes one value
-(`kinds: 1` is `[1]`), and any `$variable` there keeps its value, a `Live` staying live. A bad
+(`kinds: 1` is `[1]`), and any `$variable` there keeps its value, a `Live` staying live. A list
+mixes values, `Live`s and queries, and the field is their union:
+`authors: [$fava.current_pubkey(), $pablo, follows($fava, $me)]`. A query also has
+`.without(..)` and `.intersect(..)`, which take the same lists:
+`follows($fava, $me).without($mutes)`. A bad
 field is an error naming it. `Filter::new().kinds(1)` builds the same `Filter`. An array of strings is a `Tag`; an array converts item by item to a `Vec<T>`.
 `LocalSigner` passes where an `Arc<dyn Signer>` is expected. No other conversion exists: a draft
 where an `Event` is expected fails naming `EventBuilder`. A failed conversion is the REPL's own

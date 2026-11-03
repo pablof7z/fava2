@@ -254,6 +254,20 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold
 
 ## Assumptions
 
+- A20. **An observation reports which filters its delivered changes are for, and skips a refilter
+  to filters it already delivered (2026-11-04, [fava](fava.md) A43).** `Observation::delivered()`
+  is a `Live<Option<Vec<FilterSnapshot>>>`: `None` while a refilter is delivering, then
+  `Some(filters)` once its change has been delivered. `filters()` moves before the change and
+  `delivered()` after it, and a refilter that changes nothing delivers nothing, so the set a
+  callback fills cannot carry its filters by itself. `None` covers a key switched away and back
+  while the first change is still being delivered; it is written after the `closed` check, so a
+  view closed mid-refilter keeps its last `Some`. An arrival takes the same delivery lock, so it
+  never runs while the marker is `None`. A set written synchronously inside the delivery
+  (`mapped`) is therefore read with the marker of the filters it reflects; moving that write off
+  the delivery would break that without any error. A refilter to filters equal to the committed
+  and the delivered ones returns at once: no cache read, no wake. Both are delivery state, this
+  crate's own.
+
 - A19. **`mapped` folds an observation to values; `observe` and `query` take one-instant filters
   (2026-11-03, [fava](fava.md) A31, A32).** `fava_observations::mapped(f)` returns an `on_change`
   callback and a `Live<BTreeSet<V>>`: the values `f` gives for the selected events, `f` running once

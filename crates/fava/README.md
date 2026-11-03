@@ -256,11 +256,21 @@ least one selected event gives it, and `f` skips whatever it cannot read.
   (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `skip_cache`), wins, and the later
   call wins as on a builder. An inherited `only_on_relays` also limits which events the nested query
   admits. The session is the one resolved when the outer started.
-- **Combining.** `a.combine(b, |x, y| x | y)` is a `LiveQuery` of two, under the same inherited
-  settings: the union, or `x - y` the difference. Settings chained on the combination apply to every
-  part that sets none. The two refilter separately when the account changes, so a difference can
-  briefly combine one account's set with the other's.
-- **Once per operation.** A `LiveQuery` held by several fields, or inside a `combine` and in
+- **Lists.** A field takes a list of parts, and its set is their union. A part is a value, an
+  `Option`, a `Live`, a `BTreeSet`, a `LiveQuery` or a list of them. Parts of one type go in an
+  array or a `Vec`, parts of different types in a tuple:
+  `.authors((fava.current_pubkey(), pablo))`, `.authors([follows(&fava, a), follows(&fava, b)])`.
+  An empty set is `BTreeSet::new()`.
+- **Difference and intersection.** `a.without(b)` and `a.intersect(b)` take `b` as a field does,
+  under the same inherited settings; settings chained on the result apply to every part that sets
+  none: `follows(&fava, me).without(mutes(&fava, me))`.
+- **One instant.** Where two or more inputs that can change meet (a filter's fields, an operation's
+  filters, the parts of a `without`), the read waits until every query under it has read the same
+  inputs. After a switch of the logged-in account, `follows(&fava, me).without(mutes(&fava, me))`
+  stays on the old account's set until both of the new account's lists are read, then moves once;
+  it never combines one account's follows with the other's mutes. A read of one changing input
+  moves on every change. Parts in separate subscriptions are not covered.
+- **Once per operation.** A `LiveQuery` held by several fields, or inside a `without` and in
   another field, is started once by the subscription that reads them.
 - **Closing.** `close()` and `stop()` on the outer reach every nested query, including one a rebound
   field starts later (it starts closed).

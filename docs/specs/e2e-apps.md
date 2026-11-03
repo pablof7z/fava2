@@ -2403,8 +2403,13 @@ A11.
   `close` and `stop` are bound. `feed/scripts/following.txt` reads `$following` through `.start()`
   (`wait!($following.live == [$bob])`). `fava::snapshot` replaces `fava_observations::snapshot` in
   showing a filter, so a query field shows as `authors: []` ([fava](fava.md) A36), and the REPL
-  drops its `fava-observations` dependency. Mappings are A103. A filter field converts through a `Field` that is a live set or a query,
-  because `Values` cannot be built from a dynamic value ([fava](fava.md) A44).
+  drops its `fava-observations` dependency. Mappings are A103. A filter field converts through a `Field` of fixed values, live sets and
+  queries, because `Values` cannot be built from a dynamic value ([fava](fava.md) A44): the list
+  `authors: [$fava.current_pubkey(), $pablo, follows($fava, $me)]` mixes all three, as the user
+  wrote it (2026-11-04, [fava](fava.md) A40), and the field is their union. `LiveQuery.without(..)`
+  and `LiveQuery.intersect(..)` take the same lists
+  (`follows($fava, $me).without($mutes)`). `feed/scripts/lists.txt` runs the user's example, the
+  account switch and both operations against the ordinary fixture.
 - A101. **The relay pool chip counts relays by connection state (2026-11-03; built; the user's
   words are under "Live widgets", Requested; the state is [Relays](relays.md) A51).** The user
   asked for the pool on the status bar as `[connected-indicator] x [connecting-indicator] y` "and
