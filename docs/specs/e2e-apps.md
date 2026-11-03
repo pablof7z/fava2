@@ -1508,9 +1508,12 @@ A11.
      (everything), both on `&self` ([fava](fava.md) A24; Requested, "Ending a held
      subscription"). This replaces the earlier reading that `close()` would be a second way to
      do what drop does.
-  4. Live filter inputs: authors that follow the current account or a follow list need
+  4. **Closed 2026-11-03 by the live `Filter`** (A95): `Filter::new().kinds(1).authors(follows($fava, ..))`
+     is a REPL line, exercised by `modules/feed/scripts/following.txt`. `account::follow` and
+     `subscriptions::query` (with its `Query` and `set_author`) are deleted; A95 and A96 say what
+     replaced each. It was: authors that follow the current account or a follow list need
      `Live::map` with a closure (`live_author_filters`), which no REPL line can write. The
-     account app's `/follow` and the explorer's `query` stay app-module functions until fava has
+     account app's `/follow` and the explorer's `query` stayed app-module functions until fava had
      the reactive filter the user asked for ("authors: the current user's follows",
      `docs/notes/wanted-capabilities.md`). Proposed 2026-11-02 ([fava](fava.md) A29,
      [Protocols](protocols.md) A28, [fava-observations](observations.md) A17): the account
@@ -1587,7 +1590,7 @@ A11.
   | `/help`, `/help P`, `/help $x` | `help!()`, `help!(P)`, `help!($x)` |
   | `/close $sub` | `drop($sub)` |
   | `/read $id --relay R` (`account`) | `$r = $fava.scoped(Scope::new().with_exclusive_relays([R])).subscribe({"ids": [$id]})`, `wait!($r.event_count == 1)` |
-  | `/follow --kind 1 --relay R` (`account`) | `$f = follow(1, R)` (`account` module, A75 item 4, A81) |
+  | `/follow --kind 1 --relay R` (`account`) | `$f = $fava.subscribe(Filter::new().kinds(1).authors($fava.current_pubkey())).only_on_relays([R]).start()` (A75 item 4, A95) |
   | `/changed $f $e` (`account`) | `wait!($f.events == [$e])` (A81; `$f.events.0.id` fails on an empty list) |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
   | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).set_content("c"))`, `$id = $s.publish($e)`, `wait!($s.publication($id).snapshot().record.is_terminal() == true)` |
@@ -1601,7 +1604,7 @@ A11.
   | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
   | `/router list`; `/router outbox add R` | `$outbox_router.relays()`, `$fallback_router.relays()`; `$outbox_router.add(R)` |
-  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `wait!` on `$q.events` (explorer module, A75 item 4) |
+  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `$fava.subscribe(Filter::new().kinds(1).authors(follows($fava, K))).only_on_relays([R]).start()`, `wait!` on its events (A75 item 4, A95, A96) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..).start()`; `wait!` on its events, then `$sub.requests()` for the relays asked |
   | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoSigner` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
@@ -1691,7 +1694,7 @@ A11.
     `{"Ok": document}` or `{"Err": reason}`.
   - An app's module is built with `Module::new`, `.function`, `.with_type`; a function converts
     its arguments with the `Call` accessors, and a value of a type the app defines is an
-    `AppObject`, which is how the explorer's `query(..)` returns its `Query`. The first cut kept
+    `AppObject`, which is how the `feed` module returns its `Feed`. The first cut kept
     the session's `Fava`, the routers and the event cache in statics, because a function received
     only its call; A80 replaces that.
   - `seed(signer, relay, draft)` takes the signing key and the draft as values and returns the
@@ -2036,8 +2039,8 @@ A11.
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
-    (`fava_follows`), `subscriptions` (the REPL's `subscriptions::query`; the old explorer's
-    `subscribe.txt` and `query.txt`; `staleness.txt` covers `.accepted_staleness(..)`, bound on the `SubscribeBuilder` that
+    (`fava_follows`), `subscriptions` (the old explorer's
+    `subscribe.txt`; `staleness.txt` covers `.accepted_staleness(..)`, bound on the `SubscribeBuilder` that
     `subscribe(filters)` returns in the `fava` module (A66, A91), and shows what was sent to which relay through `requests()` and the card, per
     the user, 2026-10-29: "just show what was sent to which relays and that's it"),
     `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
@@ -2055,10 +2058,9 @@ A11.
     Per-app `configure` code is gone. The event cache is the one thing that must exist before the
     first line, so it is a flag: `fava-repl --event-cache <path>` keeps it in a SQLite file
     (the explorer's), and without it the cache is in memory. `App::event_cache` is gone.
-  - **The REPL's own functions live with their showcase.** `query` (the explorer's) is
-    `subscriptions::query` in `modules/subscriptions/`, and `follow` (the account app's, A81) is
-    `account::follow` in `modules/account/`: each is that showcase's feature. Both stay until fava
-    has a reactive follows filter (A75 item 4).
+  - **The REPL's own functions live with their showcase.** `query` (the explorer's) and `follow`
+    (the account app's) were `subscriptions::query` and `account::follow`; both are deleted now
+    that fava has a reactive follows filter (A75 item 4, A95, A96).
   - **`fixture`.** The scripts' test helpers that are not fava's: `seed` (an event put on a relay
     through a client that shares nothing with the session) and `occurrences` (the relays the
     session's cache saw an event on). It has no README. The explorer's `sent(relay, filters)` is
@@ -2212,6 +2214,22 @@ A11.
   `$fava.subscribe(Filter::new().kinds(1).authors($fava.current_pubkey())).only_on_relays([$relay]).start()`.
   The scenario is `modules/feed/scripts/following.txt`. The JSON filter takes no live member:
   `Filter` is the one way to a live field.
+- A96. **`subscriptions::query` is deleted (2026-11-03; the user's "repl has a query()????").**
+  Its own doc said it existed "until fava has a reactive follows filter" (A75 item 4), and A95
+  made that filter a REPL line. `query(relay, direct, live_author, viewer)`, its `Query` type and
+  `set_author`, its `query.txt` script and test, the `subscriptions` module in `modules/mod.rs`,
+  and the `--routers fallback` requirement it introduced (it added its relay to the fallback
+  router so `follows` could read the kind-3 list) are gone; `modules/subscriptions/` keeps
+  `Subscription`'s card, `subscribe.txt` and `staleness.txt`. Replacements: a read whose authors
+  follow a kind-3 list is `Filter::new().kinds(1).authors(follows($fava, ..))` (the `feed`
+  showcase's `following.txt`); an authors set that changes while the subscription is open is
+  that same script (follow Carol, unfollow Bob, log out) and, for a settable `Live` filter,
+  `fava-feed`'s tests (`a_live_filter_change_stops_the_pages` and the two after it).
+  The old script's fixed ∪ settable ∪ followed union is not kept: no REPL line sets a `Live`, and
+  adding a settable value to the REPL for it would be the bespoke function again. The relay
+  named on the subscription (`only_on_relays`) replaces the fallback-router entry. The
+  `/query open ..`, `/query author ..`, `/query wait ..` mapping row now reads `seed(..)` and
+  the `following.txt` lines.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

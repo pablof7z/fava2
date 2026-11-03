@@ -3490,6 +3490,13 @@ fava-scope).
   to think that a single eose() is not justified, as it masks things that shouldn't be masked"),
   the REPL shows what each relay said instead of one verdict. This changes the 2026-10-28 approval
   of moving the hand walk of a subscription's requests into one `eose()`.
+- The user saw the REPL's `subscriptions::query(relay, direct, live_author, viewer)` (2026-11-03,
+  Claude Code session; exact UTC message time unavailable) and reacted:
+
+  > repl has a query()????
+
+  An app function standing in for a reactive follows filter is not wanted in the REPL; it is
+  deleted, e2e-apps A96.
 
 ## Verification
 

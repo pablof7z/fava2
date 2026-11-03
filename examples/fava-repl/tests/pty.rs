@@ -54,7 +54,7 @@ fn enter(terminal: &mut Terminal, text: &str) {
 fn fill_window(terminal: &mut Terminal) {
     enter(terminal, "help!()");
     // The last module help lists.
-    terminal.wait_for("  subscriptions");
+    terminal.wait_for("  fixture");
     terminal.settle(Duration::from_millis(300));
 }
 

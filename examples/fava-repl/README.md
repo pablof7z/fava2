@@ -30,7 +30,7 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
 | [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a live `Filter`). |
-| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change; a `Subscription` is drawn as a card. The REPL's `subscriptions::query`. |
+| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; a `Subscription` is drawn as a card. |
 | [`relays`](modules/relays/) | Reads the relay pool: which relays it holds, their REQs, their holders and EOSE, and a relay's NIP-11 document. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
@@ -308,7 +308,7 @@ drops, names the value the screen holds instead (`Widget::kept`).
 
 ## A module of the REPL's own
 
-A function that is not fava's (`routing`, `subscriptions`, `fixture`) is a module built
+A function that is not fava's (`routing`, `fixture`) is a module built
 with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
@@ -316,7 +316,7 @@ and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `cal
 `call.fava()` is the `Fava` behind `$fava`, `call.event_cache()` the cache it was built with, and
 `call.state::<T>()` a value the session's `configure(fava, state)` kept with `state.set(value)`, one
 per type. A value of a type the module defines is an `AppObject`, whose methods are its
-`TypeBinding`; `subscriptions::query` is the example.
+`TypeBinding`; `modules/feed/mod.rs`'s `FeedObject` is the example.
 
 ## Modules
 
@@ -345,7 +345,6 @@ is from.
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` (`new`), `OutboxRouter`, `FallbackRouter` (`relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
 | `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers `--routers` and `--<router>-router-relay` install, always in the order app, outbox, fallback; each installed one is a predefined `$app_router`, `$outbox_router` or `$fallback_router`, and `$fava.router("OutboxRouter")` gives the same handle. With no flag no router is installed |
-| `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
