@@ -90,7 +90,7 @@ A script's first statement `setup!({ .. })` chooses it instead; help!() shows it
 
   -c <config>                      read this config file instead (it has to exist)
   --var <name>=<text>              bind $<name> to the text before the first statement
-                                   (repeatable); any flag, this one too, skips the default config
+                                   (repeatable)
   --event-cache <path>             keep the event cache in this SQLite file (default: in memory)
   --routers <list>                 install these routers, comma-separated from app, outbox and
                                    fallback; each is defined as $app_router, $outbox_router or
@@ -187,8 +187,6 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
         }
         (Some(path), None) => Origin::Config(path),
         (None, Some(_)) => Origin::Flags(chosen.into_settings()?),
-        // Any flag, `--var` too, keeps the default config file out of a run.
-        (None, None) if !vars.is_empty() => Origin::Open { config: None },
         (None, None) => Origin::Open {
             config: default_config_path(),
         },
@@ -1404,15 +1402,13 @@ pub(crate) mod tests {
     #[test]
     fn the_flags_say_where_the_settings_come_from() {
         let origin = |flags: &[&str]| command_line(flags).unwrap().origin;
-        // With no flag, the default config file; any flag, even `--var`, leaves it out.
-        assert!(matches!(
-            origin(&[]),
-            Origin::Open { config: Some(path) } if path.ends_with("fava-repl/config.toml")
-        ));
-        assert!(matches!(
-            origin(&["--var", "a=b"]),
-            Origin::Open { config: None }
-        ));
+        // Without a session flag or `-c`, the default config file; `--var` changes nothing.
+        for flags in [&[][..], &["--var", "a=b"][..]] {
+            assert!(matches!(
+                origin(flags),
+                Origin::Open { config: Some(path) } if path.ends_with("fava-repl/config.toml")
+            ));
+        }
         assert!(matches!(origin(&["-c", "x.toml"]), Origin::Config(_)));
         assert!(matches!(
             origin(&["--event-cache", "/tmp/e.db"]),
@@ -1487,7 +1483,7 @@ pub(crate) mod tests {
             &[
                 "# the session comes first",
                 "",
-                "setup!({ routers: { outbox: [$indexer], fallback: [], app: { relays: [\"wss://a.example\"] } } })",
+                "setup!({ routers: { outbox: { relays: [$indexer] }, fallback: {}, app: { relays: [\"wss://a.example\"] } } })",
                 "assert_eq!($outbox_router.relays(), [\"wss://i.example\"])",
                 "assert_eq!($fallback_router.relays(), [])",
                 "assert_eq!($app_router.relays(), [\"wss://a.example\"])",
@@ -1531,13 +1527,14 @@ pub(crate) mod tests {
             later.err
         );
         for (line, expected) in [
-            ("setup!({ routers: { nope: [] } })", "unknown field `nope`"),
+            ("setup!({ routers: { nope: {} } })", "unknown field `nope`"),
+            ("setup!({ routers: { app: [] } })", "invalid type"),
             (
-                "setup!({ routers: { app: [$missing] } })",
+                "setup!({ routers: { app: { relays: [$missing] } } })",
                 "`$missing` is not bound",
             ),
             (
-                "setup!({ routers: { app: [$fava.router(\"x\")] } })",
+                "setup!({ routers: { app: { relays: [$fava.router(\"x\")] } } })",
                 "takes literals",
             ),
             (
@@ -1545,7 +1542,7 @@ pub(crate) mod tests {
                 "needs a `path`",
             ),
             (
-                "setup!({ routers: { app: [\"not a url\"] } })",
+                "setup!({ routers: { app: { relays: [\"not a url\"] } } })",
                 "routers.app: not a url",
             ),
         ] {
@@ -1631,7 +1628,7 @@ pub(crate) mod tests {
             open.clone(),
             Bindings::default(),
             false,
-            &["setup!({ routers: { app: [] } })", "$app_router"],
+            &["setup!({ routers: { app: {} } })", "$app_router"],
             &[],
             &[],
         )

@@ -31,7 +31,12 @@ const CTRL_C: &str = "\x03";
 const BAR_HINT: &str = "⌥↓ status bar";
 
 fn start(binary: &Path) -> Terminal {
-    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
     terminal.wait_for("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
     terminal.wait_for("\"npub\"");

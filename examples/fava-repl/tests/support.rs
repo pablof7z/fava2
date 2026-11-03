@@ -57,6 +57,14 @@ pub fn temporary() -> PathBuf {
     std::env::var_os("TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
+/// A config directory of its own for the run, empty: pass it as `XDG_CONFIG_HOME` to every
+/// `fava-repl` a test starts, so a user's config file never reaches a test.
+pub fn config_home() -> String {
+    let dir = temporary().join(format!("fava-repl-config-home-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the empty config directory");
+    dir.to_string_lossy().into_owned()
+}
+
 pub struct Run {
     pub status: Option<i32>,
     pub stdout: String,
@@ -65,6 +73,7 @@ pub struct Run {
 
 fn finish(mut command: Command, script: &str) -> Run {
     let mut child = command
+        .env("XDG_CONFIG_HOME", config_home())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

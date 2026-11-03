@@ -9,7 +9,7 @@ The lines are [`fava-repl`](../../README.md)'s language; what each field means i
 [`fava-publications`' README](../../../../crates/fava-publications/README.md). The script runs
 against the fixture's relays, which the launcher gives it: `$accept` accepts events, `$refuse`
 refuses them, and `$indexer` holds relay lists. The script's first statement,
-`setup!({ routers: { outbox: [], fallback: [] } })`, installs the outbox and fallback routers
+`setup!({ routers: { outbox: {}, fallback: {} } })`, installs the outbox and fallback routers
 with no relay.
 
 ```sh

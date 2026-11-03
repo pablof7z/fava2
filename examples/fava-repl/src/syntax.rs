@@ -412,7 +412,9 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
         },
         ("setup", 1) => match args.pop() {
             Some(MacroArg::Expr(settings @ Expr::Object(_))) => Ok(Macro::Setup(settings)),
-            _ => label("`setup!` takes an object: `setup!({ routers: { outbox: [$indexer] } })`"),
+            _ => label(
+                "`setup!` takes an object: `setup!({ routers: { outbox: { relays: [$indexer] } } })`",
+            ),
         },
         ("setup", _) => label("`setup!` takes one object: `setup!({ .. })`"),
         _ => label("`help!` takes at most one argument"),
@@ -930,7 +932,7 @@ mod tests {
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
         assert!(matches!(
-            kind("setup!({ routers: { outbox: [$indexer] } })"),
+            kind("setup!({ routers: { outbox: { relays: [$indexer] } } })"),
             Kind::Macro(Macro::Setup(_))
         ));
         assert!(parse("setup!()").is_err());

@@ -27,7 +27,7 @@ settings, and one of these chooses them, in this order:
    built from it (before it, the prompt is plain `fava`).
 3. **The config file**, `$XDG_CONFIG_HOME/fava-repl/config.toml` (`~/.config/fava-repl/config.toml`
    without `XDG_CONFIG_HOME`), read only if it exists. `-c <path>` reads that file instead, and it has
-   to exist. Any flag, `--var` too, keeps the default file out of the run.
+   to exist. The flags that choose the session and `setup!` keep the file out of the run.
 4. **The defaults**: an event cache in memory and no router.
 
 ```toml
@@ -48,12 +48,12 @@ An unknown key or adapter is an error. Routers run in the order app, outbox, fal
 order they are written in; each installed one is the predefined `$app_router`, `$outbox_router` or
 `$fallback_router`.
 
-A script declares its own session with the same fields, as the first statement. A router is its
-relays, or a table that holds them, and the values are literals and the `$names` that `--var`
+A script declares its own session with the same fields, as the first statement. A router is a
+table with `relays`, as in the file, and the values are literals and the `$names` that `--var`
 bound:
 
 ```
-setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { outbox: [$indexer], fallback: [] } })
+setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { outbox: { relays: [$indexer] }, fallback: {} } })
 ```
 
 `setup!` is an error anywhere but first, and with `-c` or a flag that chooses the session. A script

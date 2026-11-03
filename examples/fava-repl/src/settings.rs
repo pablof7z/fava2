@@ -13,7 +13,8 @@ use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_primitives::RelayUrl;
 use serde::Deserialize;
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, MapAccess, Visitor};
 
 use crate::engine::Bindings;
 use crate::module::Failure;
@@ -115,9 +116,8 @@ pub(crate) struct RawRouters {
     pub(crate) fallback: Option<RawRouter>,
 }
 
-/// A router that is present is installed. It is written as its relays (`["wss://r"]`), or as a
-/// table that holds them (`{ relays: ["wss://r"] }`, TOML's `[routers.app]`), whose `relays` may
-/// be left out.
+/// A router that is present is installed: TOML's `[routers.app]`, `{ relays: [..] }` in `setup!`.
+/// `relays` may be left out.
 #[derive(Debug, Default)]
 pub(crate) struct RawRouter {
     pub(crate) relays: Vec<String>,
@@ -130,32 +130,29 @@ struct RawRouterTable {
     relays: Vec<String>,
 }
 
+/// Only a table: serde reads an empty list as a struct with every field left out, which would
+/// make `[]` a second spelling of `{}`.
 impl<'de> Deserialize<'de> for RawRouter {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Reading;
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Table;
 
-        impl<'de> Visitor<'de> for Reading {
+        impl<'de> Visitor<'de> for Table {
             type Value = RawRouter;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a list of relays, or a table with `relays`")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<RawRouter, A::Error> {
-                Vec::deserialize(de::value::SeqAccessDeserializer::new(seq))
-                    .map(|relays| RawRouter { relays })
+                formatter.write_str("a table with `relays`")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawRouter, A::Error> {
-                RawRouterTable::deserialize(de::value::MapAccessDeserializer::new(map)).map(
-                    |table| RawRouter {
+                RawRouterTable::deserialize(MapAccessDeserializer::new(map)).map(|table| {
+                    RawRouter {
                         relays: table.relays,
-                    },
-                )
+                    }
+                })
             }
         }
 
-        deserializer.deserialize_any(Reading)
+        deserializer.deserialize_map(Table)
     }
 }
 
@@ -353,15 +350,15 @@ mod tests {
     }
 
     #[test]
-    fn a_router_is_its_relays_or_a_table_that_holds_them() {
+    fn a_router_is_a_table_and_a_bare_list_is_an_error() {
         let listed = Raw::from_json(serde_json::json!({
-            "routers": { "outbox": ["wss://i.example"], "fallback": [], "app": { "relays": ["wss://a.example"] } }
+            "routers": { "outbox": { "relays": ["wss://i.example"] }, "fallback": {} }
         }))
         .unwrap()
         .into_settings()
         .unwrap();
         assert_eq!(listed.routers.outbox.unwrap().len(), 1);
         assert_eq!(listed.routers.fallback, Some(Vec::new()));
-        assert_eq!(listed.routers.app.unwrap().len(), 1);
+        assert!(Raw::from_json(serde_json::json!({ "routers": { "app": [] } })).is_err());
     }
 }

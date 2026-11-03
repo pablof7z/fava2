@@ -18,7 +18,7 @@ fava-repl --routers fallback --outbox-router-relay wss://i
 `--routers` takes app, outbox and fallback, comma-separated. `--<router>-router-relay <url>`
 (repeatable) installs that router too and gives it the relay (for the outbox router, an indexer).
 The config file does the same with a `[routers.<router>]` table and `relays`, and a script with
-`setup!({ routers: { outbox: ["wss://i"], fallback: [] } })` ([settings](../../README.md#settings)).
+`setup!({ routers: { outbox: { relays: ["wss://i"] }, fallback: {} } })` ([settings](../../README.md#settings)).
 The routers always run in the order app, outbox, fallback, whatever the order they are given in,
 because the fallback covers what the earlier ones leave.
 

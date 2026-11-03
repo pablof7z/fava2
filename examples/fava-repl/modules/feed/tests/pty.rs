@@ -75,7 +75,12 @@ fn line_with(screen: &str, wanted: &str) -> String {
 /// its card lists it, a `load_older` line and the card's `l` key each add the next older note.
 pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Path, relay: &Path) {
     let relay = OrdinaryRelay::start(launcher, relay);
-    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
     terminal.wait_for("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
     enter(&mut terminal, "$pk = $k.public_key()");
@@ -152,7 +157,12 @@ pub fn a_card_lists_its_relays_and_holds_new_arrivals_back(
 ) {
     let relay = OrdinaryRelay::start(launcher, relay);
     let host = relay.url.trim_start_matches("ws://").to_owned();
-    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
     terminal.wait_for("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
     enter(&mut terminal, "$pk = $k.public_key()");

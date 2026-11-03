@@ -93,7 +93,12 @@ fn line_with(screen: &str, wanted: &str) -> String {
 /// its REQs; `x hide` on a card collapses it to its chip, which stays on the bar.
 pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, relay: &Path) {
     let relay = OrdinaryRelay::start(launcher, relay);
-    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
     terminal.wait_for("fava>");
 
     // Nothing has used a relay: the chip counts none, and the card says so.

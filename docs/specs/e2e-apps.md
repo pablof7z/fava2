@@ -1771,7 +1771,7 @@ A11.
   a `FallbackRouter` router targeting the fixture's two relays, as before. The old language is deleted.
   Changed by A85: `configure` installs the `FallbackRouter` empty, so the app starts with no
   environment, and the app's module `publication_progress` has one function, `fallback()`, as the
-  explorer's has (A74); the script gives it the fixture's two relays with `$fallback_router.add(..)` (its first statement is `setup!({ routers: { outbox: [], fallback: [] } })`, A98).
+  explorer's has (A74); the script gives it the fixture's two relays with `$fallback_router.add(..)` (its first statement is `setup!({ routers: { outbox: {}, fallback: {} } })`, A98).
   - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
     workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
     system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
@@ -2278,11 +2278,12 @@ A11.
     router with a table is installed, so `[routers.fallback]` alone installs it empty. Routers
     still run app, outbox, fallback (routing A18).
   - **The flags stay**: `--event-cache`, `--routers`, `--app-router-relay`,
-    `--outbox-router-relay` and `--fallback-router-relay`. Any flag, `--var` too, keeps the
-    default config file out of the run; the four session flags with `-c`, or with `setup!`, are an
-    error (the session is chosen once).
+    `--outbox-router-relay` and `--fallback-router-relay`. These session flags keep the config file
+    out of the run (`--var` does not); they with `-c`, or with `setup!`, are an error (the session
+    is chosen once). The tests set `XDG_CONFIG_HOME` to a temporary directory, so a user's config
+    never reaches them.
   - **`setup!({ .. })`** is a macro with the same fields (`event_cache`, and `routers` whose
-    router is its relay list or `{ relays: [..] }`), valid only as the first statement (comments
+    router is a table, `{ relays: [..] }`, as in the file; a bare list is an error), valid only as the first statement (comments
     and blank lines before it do not count; anywhere else is an error). The session is built
     after the first statement is read, so the prompt is the plain `fava` until then. Its argument
     holds literals and the `$names` `--var` bound: no `Fava` exists, and it is read by

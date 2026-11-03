@@ -541,7 +541,7 @@ impl Engine {
   wait!(a == b)                          waits for the comparison, evaluating it again on each change
                                          of a live value it read; fails at the 30 s deadline
   help!([path | $x])                     lists modules, an item's functions or a value's methods
-  setup!({ event_cache: { adapter: \"sqlite\", path: $cache }, routers: { outbox: [$indexer] } })
+  setup!({ event_cache: { adapter: \"sqlite\", path: $cache }, routers: { outbox: { relays: [$indexer] } } })
                                          the first statement of a script: the event cache and the
                                          routers of its session, from literals and `--var` names
   Every mounted module's types and functions are in scope by their bare name; a name two modules

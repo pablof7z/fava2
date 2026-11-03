@@ -85,7 +85,12 @@ fn line_with(screen: &str, wanted: &str) -> String {
 /// summary.
 pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path, relay: &Path) {
     let relay = OrdinaryRelay::start(launcher, relay);
-    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
     terminal.wait_for("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
 

@@ -4,7 +4,7 @@
 # --var cache=<file>`: $relay is the ordinary relay, $indexer holds relay lists, $fallback is the
 # fallback and $cache the SQLite file of the event cache.
 
-setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { app: [], outbox: [], fallback: [] } })
+setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { app: {}, outbox: {}, fallback: {} } })
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
 assert_eq!($outbox_router.relays(), [])

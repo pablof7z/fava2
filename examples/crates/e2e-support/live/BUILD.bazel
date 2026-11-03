@@ -10,7 +10,6 @@ exports_files(
         "check-fixture-lifetime.sh",
         "check-fixture-remnants.py",
         "resistant-process-tree.py",
-        "run-e2e.sh",
     ],
     visibility = ["//visibility:public"],
 )

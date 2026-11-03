@@ -5,7 +5,7 @@
 # $refuse refuses them and $indexer holds relay lists. The session's routers start with no relay;
 # the script gives the fallback both.
 
-setup!({ routers: { outbox: [], fallback: [] } })
+setup!({ routers: { outbox: {}, fallback: {} } })
 $fallback_router.add($accept)
 $fallback_router.add($refuse)
 assert_eq!($fallback_router.relays().count, 2)

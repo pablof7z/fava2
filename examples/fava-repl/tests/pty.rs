@@ -39,7 +39,12 @@ fn import(key: &str) -> String {
 }
 
 fn start(binary: &Path) -> Terminal {
-    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &[("XDG_CONFIG_HOME", &super::support::config_home())],
+        ROWS,
+        COLUMNS,
+    );
     terminal.wait_for("fava>");
     terminal
 }
