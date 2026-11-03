@@ -7,7 +7,7 @@ use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::{
     CoordinateState, DeletionTarget, EventChange, EventWithRelays, deletion_targets,
 };
-use fava_event_store::{EventStore, StoreBackend};
+use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_primitives::{
     Coordinate, Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, matches_filter,
 };
@@ -1102,10 +1102,11 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
 #[tokio::test]
 async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_still_cached() {
     let cache_backend = MemoryCache::default();
+    let cache = Arc::new(EventStore::new(cache_backend.clone()));
     let (connects, _) = mpsc::unbounded_channel();
     let fava = Fava::new(
         MemoryStore::default(),
-        Arc::new(EventStore::new(cache_backend.clone())),
+        cache.clone(),
         Arc::new(TestTransport { connects }),
     )
     .unwrap();
@@ -1167,5 +1168,13 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     })
     .await;
     assert!(!skipping.1.lock().unwrap().contains_key(&stored.id));
-    assert!(cache_backend.0.lock().unwrap().contains_key(&later.id));
+    // The cache holds what was delivered; its backend's physical write may still be pending.
+    assert_eq!(
+        cache
+            .query(&[FilterSnapshot::new().id(later.id)], None)
+            .into_iter()
+            .map(|record| record.id())
+            .collect::<Vec<_>>(),
+        vec![later.id]
+    );
 }
