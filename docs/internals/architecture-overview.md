@@ -468,14 +468,14 @@ sees the addition without asking again. A read or a send uses an unfinished rout
 anything in it.
 
 ```rust
-let outbox = Outbox::new(&fava);
-let fallback = Fallback::new();
+let outbox = OutboxRouter::new(&fava);
+let fallback = FallbackRouter::new();
 fava.routing().install(Routers::new().with(outbox.clone()).with(fallback.clone()));
 outbox.add(indexer_relay);      // routers start empty; open routes gain what is added
 fallback.add(fallback_relay);
 ```
 
-`Outbox` is built from two kinds of ordinary scoped subscription of its own: one with relay work off,
+`OutboxRouter` is built from two kinds of ordinary scoped subscription of its own: one with relay work off,
 watching relay lists already in the cache, and one per indexer relay, with relay work on against
 that relay alone, for authors it has not resolved. Neither may trigger routing, which keeps router → subscription →
 routing acyclic.

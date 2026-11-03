@@ -134,7 +134,7 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [attempt, sessions, AuthenticationChallenge.attempt](../../crates/fava-relay/src/relay/connection.rs#L46) | Incarnation number assigned on successful connection, not an attempted connection | `connection_number`; internal and public AUTH field |
 | [context.rs](../../crates/fava-relay/src/context.rs) | AUTH API plus NIP-11 relay document types | AUTH types to `authentication.rs`; document types beside `relay/document.rs`; existing public re-exports preserved |
 | [refresh_epoch](../../crates/fava-routing/src/lib.rs#L248) | Refresh identity | `refresh_number`; internal |
-| [Lists::routes](../../crates/fava-router-outbox/src/lib.rs#L687), [CAPACITY, changes](../../crates/fava-router-outbox/src/lib.rs#L24) | A relay-list value, list cache bound and revision | `relay_list`, `RELAY_LIST_CAPACITY`, `lists_revision`; delete stale step-number comments |
+| [Lists::routes](../../crates/routers/outbox/src/lib.rs#L687), [CAPACITY, changes](../../crates/routers/outbox/src/lib.rs#L24) | A relay-list value, list cache bound and revision | `relay_list`, `RELAY_LIST_CAPACITY`, `lists_revision`; delete stale step-number comments |
 | [relay_sources](../../crates/fava/src/lib.rs#L368) | Sources admitted under resolved scope | `admitted_sources`; internal |
 | [Any<C>, line::Command](../../examples/crates/e2e-repl/src/run.rs#L258) | REPL command union; parsed input line | `ReplCommand<C>`, `ParsedLine`; internal |
 | [Follows](../../examples/e2e/replaceable-update/src/main.rs) | Follow edits | `FollowEdits`; app-private |

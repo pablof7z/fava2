@@ -41,7 +41,7 @@ use fava_relay::{
     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
     TransportWriter,
 };
-use fava_router_app::AppRelays;
+use fava_router_app::AppRouter;
 use fava_routing::Routers;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
@@ -95,7 +95,7 @@ let fava = Fava::new(
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 // The app's relays are a router: `follows` asks wherever routing sends a read.
-fava.routing().install(Routers::new().with(AppRelays::new([relay])));
+fava.routing().install(Routers::new().with(AppRouter::new([relay])));
 
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
@@ -146,7 +146,7 @@ refilters whenever the followed set changes:
 #     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
 #     TransportWriter,
 # };
-# use fava_router_app::AppRelays;
+# use fava_router_app::AppRouter;
 # use fava_routing::Routers;
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
@@ -212,7 +212,7 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-fava.routing().install(Routers::new().with(AppRelays::new([relay])));
+fava.routing().install(Routers::new().with(AppRouter::new([relay])));
 
 let viewer = TestAccount::new("viewer");
 let (following, notes) = notes_from_followed(&fava, viewer.public_key());

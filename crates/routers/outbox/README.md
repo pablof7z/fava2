@@ -1,22 +1,22 @@
 # fava-router-outbox
 
-`Outbox` is a `fava_routing::Router` (see that crate for the `Router`/`RouterWork` contract this
+`OutboxRouter` is a `fava_routing::Router` (see that crate for the `Router`/`RouterWork` contract this
 one implements) that routes reads and publications through authors' selected NIP-65 (kind 10002)
 relay lists — the "outbox model".
 
 ## Picks
 
-For a **read**, `Outbox` looks at each filter independently — relay picks made for one filter are
+For a **read**, `OutboxRouter` looks at each filter independently — relay picks made for one filter are
 not shared with another filter in the same request, even when both name the same pubkeys:
 
 - A filter with `authors` set routes to those authors' **write** relays — "find what they
   published where they publish it".
 - A filter with `#p` tags and no `authors` routes to those pubkeys' **read** relays instead —
   "deliver to where they read, since the event names them but isn't necessarily theirs".
-  A filter with neither `authors` nor `#p` tags is not `Outbox`'s concern; it contributes no
+  A filter with neither `authors` nor `#p` tags is not `OutboxRouter`'s concern; it contributes no
   destinations for it.
 - Either way, picking within a filter is greedy and cumulative across passes: on each pass,
-  `Outbox` repeatedly adds whichever remaining candidate relay would newly serve the most
+  `OutboxRouter` repeatedly adds whichever remaining candidate relay would newly serve the most
   still-under-two-relays pubkeys, until every pubkey named has two relays or no candidate relay is
   left to add; ties (relays that would newly serve an equal number) break by relay URL,
   lexicographically smallest first. Only pubkeys still short of two relays drive further picks as
@@ -25,14 +25,14 @@ not shared with another filter in the same request, even when both name the same
   filter has a `limit`, in which case it is sent unnarrowed (a `limit` prunes by recency across the
   combined set, so splitting it by relay would double-count).
 
-For a **publication**, `Outbox` adds:
+For a **publication**, `OutboxRouter` adds:
 
 - The author's own write relays — every one by default, or the first `author_max_write_relays`
   of them, in the selected list's order, when `set_author_max_write_relays` set a limit.
 - The `p`-tagged recipients' read relays, under the same two-relays-per-pubkey rule as reads.
 - The configured indexer relays, but only when the event's kind is `0`, `3`, or in `10000..=19999`
   — the kinds the outbox model itself treats as discovery data worth indexing, not an app or
-  protocol-crate concern `Outbox` is guessing at.
+  protocol-crate concern `OutboxRouter` is guessing at.
 
 `Destination.covers` is populated for author-based reads and for a publication's author/recipient
 relays; it stays empty for `#p`-tagged reads (above) and for the indexer destinations a kind
@@ -59,7 +59,7 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     Arc::new(OfflineTransport),
 # )?;
-let outbox = fava_router_outbox::Outbox::new(&fava);
+let outbox = fava_router_outbox::OutboxRouter::new(&fava);
 outbox.set_author_max_write_relays(Some(3));
 fava.routing()
     .install(fava_routing::Routers::new().with(outbox.clone()));
@@ -69,9 +69,9 @@ outbox.add(indexer); // indexers can be added at any time after install
 
 ## Indexers
 
-`Outbox::new` takes no relays: the indexers, the relays asked for authors' relay lists, are
+`OutboxRouter::new` takes no relays: the indexers, the relays asked for authors' relay lists, are
 added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet<RelayUrl>>`).
-`Outbox` is cloneable and clones share one state, so the app keeps a clone after installing it.
+`OutboxRouter` is cloneable and clones share one state, so the app keeps a clone after installing it.
 
 - `add` wakes every open route: kind-0/3/1xxxx publications gain the new indexer, and every author
   whose lookup is still unresolved is also asked of the new indexer.
@@ -82,25 +82,25 @@ added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet
   author every remaining indexer has answered concludes "none found" (with no indexer left the
   author stays unresolved). Open routes keep the relays they already gained; later
   kind-0/3/1xxxx publications do not go to it. `set(relays)` is `add` for each new indexer and
-  `remove` for each dropped one. `fava.router::<Outbox>()` returns the installed handle.
+  `remove` for each dropped one. `fava.router::<OutboxRouter>()` returns the installed handle.
 - `set_author_max_write_relays(max)` (and `author_max_write_relays()`) changes the publication limit
   at run time. The limit is read on every pass, so a larger one reaches open publication routes and
-  a smaller one affects only routes opened later. A new `Outbox` has no limit.
+  a smaller one affects only routes opened later. A new `OutboxRouter` has no limit.
 
-`Outbox` retains, all reachable through one shared handle: the `Fava` handle it was built from (its subscriptions chain their own relay settings, see
+`OutboxRouter` retains, all reachable through one shared handle: the `Fava` handle it was built from (its subscriptions chain their own relay settings, see
 below), its LRU cache, and the tasks backing each
 pubkey's held subscription. That shared handle has more than one holder: the installed `Router`
-itself keeps it alive for as long as `Outbox` stays installed, independent of any particular route;
+itself keeps it alive for as long as `OutboxRouter` stays installed, independent of any particular route;
 each currently open route's own work for it holds it too; and so does any outstanding lookup those
 routes still reference (below). Only once every one of those holders has released it does an
 ordinary `Drop` abort whatever held per-pubkey tasks are still running.
 
 ## How it learns relay lists
 
-`Outbox` keeps one bounded cache — an `lru` crate LRU of up to 1,000 entries, each a pubkey mapped
-to its selected relay list (`State::List`, decoded from the newest kind 10002 event `Outbox` has
+`OutboxRouter` keeps one bounded cache — an `lru` crate LRU of up to 1,000 entries, each a pubkey mapped
+to its selected relay list (`State::List`, decoded from the newest kind 10002 event `OutboxRouter` has
 seen for that pubkey) or "looked up, none found" (`State::NoList`), or still `State::Pending`. This
-cache belongs to the `Outbox` instance, not to any one route. Recency is driven by routes actually reading an entry (opening a route for a pubkey, or
+cache belongs to the `OutboxRouter` instance, not to any one route. Recency is driven by routes actually reading an entry (opening a route for a pubkey, or
 resolving its list, bumps it); the `finished` check below only peeks at an entry and does not bump
 it.
 
@@ -111,7 +111,7 @@ The held subscription consumes added/updated events and removed IDs. Removing it
 marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance
 can update it.
 
-A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary
+A pubkey `OutboxRouter` has not seen before is looked up two ways at once, both through ordinary
 subscriptions (`fava.subscribe(..)`):
 
 - A **cache-only, relay-free** subscription (`.use_relays(false)`), held for as long as the pubkey's entry stays in the
@@ -131,7 +131,7 @@ directly: no new indexer request, no event-store read. A `RouterObservation::fin
 request is true only while every pubkey the request names is currently resolved, whether to a list
 or to "none found". `RouterWork::changes()`
 wakes whenever the cache's resolved/pending state changes for any pubkey it has heard about — a
-route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
+route reading `OutboxRouter`'s destinations re-runs its pass then, not on a timer.
 
 ```rust
 # use fava::Fava;
@@ -176,7 +176,7 @@ let fava = Fava::new(
 .unwrap();
 let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
 let routing = fava.routing();
-let outbox = fava_router_outbox::Outbox::new(&fava);
+let outbox = fava_router_outbox::OutboxRouter::new(&fava);
 outbox.add(indexer.clone());
 routing.install(Routers::new().with(outbox));
 
@@ -184,7 +184,7 @@ let author = TestAccount::new("author");
 let route = routing.route(RouteRequest::read([FilterSnapshot::new().author(author.public_key())]));
 assert!(!route.snapshot().finished()); // unresolved: still looking the author up
 
-// Stand in for the indexer connection Outbox opened to resolve the unknown author.
+// Stand in for the indexer connection OutboxRouter opened to resolve the unknown author.
 let (connected, session) = pending.recv().await.unwrap();
 assert_eq!(connected, indexer);
 let (writes, mut written) = mpsc::unbounded_channel();

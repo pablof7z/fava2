@@ -4,18 +4,18 @@
 # _FALLBACK_URL is the fallback.
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
-assert_eq!($fava.router("Outbox").relays(), [])
-assert_eq!($fava.router("Fallback").relays(), [])
-$fava.router("Outbox").add($env.FAVA_E2E_INDEXER_URL)
-$fava.router("Fallback").add($env.FAVA_E2E_FALLBACK_URL)
-assert_eq!($fava.router("Outbox").relays(), [$env.FAVA_E2E_INDEXER_URL])
-assert_eq!($fava.router("Fallback").relays(), [$env.FAVA_E2E_FALLBACK_URL])
+assert_eq!($fava.router("OutboxRouter").relays(), [])
+assert_eq!($fava.router("FallbackRouter").relays(), [])
+$fava.router("OutboxRouter").add($env.FAVA_E2E_INDEXER_URL)
+$fava.router("FallbackRouter").add($env.FAVA_E2E_FALLBACK_URL)
+assert_eq!($fava.router("OutboxRouter").relays(), [$env.FAVA_E2E_INDEXER_URL])
+assert_eq!($fava.router("FallbackRouter").relays(), [$env.FAVA_E2E_FALLBACK_URL])
 
-# AppRelays starts empty and changes at runtime like the others.
-assert_eq!($fava.router("AppRelays").relays(), [])
-$fava.router("AppRelays").add($env.FAVA_E2E_RELAY_URL)
-$fava.router("AppRelays").remove($env.FAVA_E2E_RELAY_URL)
-assert_eq!($fava.router("AppRelays").relays(), [])
+# AppRouter starts empty and changes at runtime like the others.
+assert_eq!($fava.router("AppRouter").relays(), [])
+$fava.router("AppRouter").add($env.FAVA_E2E_RELAY_URL)
+$fava.router("AppRouter").remove($env.FAVA_E2E_RELAY_URL)
+assert_eq!($fava.router("AppRouter").relays(), [])
 
 $ordinary_signer = LocalSigner::generate()
 $ordinary = $ordinary_signer.public_key()

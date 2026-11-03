@@ -112,7 +112,7 @@ come from `RelayHints` (A11, A26).
 > …
 
 2026-08-11 18:07, Codex session `019ff043-f015-7fc3-a279-7a78f67a3c6e`. Answering an agent's edge
-cases. Item 1: `Outbox` picks at most two read relays per recipient (A13). Item 2 puts a blacklist at the connection, not in routing; no blacklist exists.
+cases. Item 1: `OutboxRouter` picks at most two read relays per recipient (A13). Item 2 puts a blacklist at the connection, not in routing; no blacklist exists.
 
 > … 4. I wish we wouldn't leak terms line nip65 into app-facing code, can't we call it like NMPConfig(routing = outbox(indexerRelays)) or something like that? …
 
@@ -174,7 +174,7 @@ type go away; the user agreed.
 > app relays ALWAYS FUCKING READ AND FUCKING WRITE IN THEM
 > indexers: always publish kind:0, kind:3, kind:1xxxx events in them
 
-2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The third line: `Outbox`
+2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. The third line: `OutboxRouter`
 sends those kinds to the indexers (A13).
 
 > "Demand::outboxes" and "Demand::open" shouldn't exist, ""SourceAuthority::Public" shouldn't exist
@@ -497,7 +497,7 @@ of what had been settled on router reasons. The runtime view is not built (A10).
 > the algorithm will evolve, for example, not now, but in the future, we'll want to favor relays we are already connected to, or that have some kind of high score for some reason (i.e. maybe they serve us events faster, or they give us events other relays typically don't give us, or it has more generous limits, etc) -- this will be flexible. but other routers that are more deterministic (like app relay router) don't need any of this; this logic/algorithms/design are a router-specific thing. Maybe someone builds a different outbox router and they use their own that has a totally different algorithm than this one.
 
 2026-09-10 11:01, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. On a draft that capped relays
-for reads in the engine. `Outbox` applies the two-relay rule to reads and to a publication's recipients (A13).
+for reads in the engine. `OutboxRouter` applies the two-relay rule to reads and to a publication's recipients (A13).
 
 > routers should receive, as-is, whatever they need to route, the filter as is, the event as is, etc, etc.
 >
@@ -739,7 +739,25 @@ good -- implement, document, update readme(s) accordingly". He then asked:
 
 > the other routers should allow for runtime configuration too; do they?
 
-Amends A11 (`AppRelays` was "fixed for its lifetime"); answered by A31.
+Amends A11 (`AppRouter` was "fixed for its lifetime"); answered by A31.
+
+### Router crate paths and type names
+
+> I wish the crates would be on crates/routers/{app,outbox,fallback} tbh and the name to be
+> fava::routers::{Outbox,App,Fallback}Router
+
+and then:
+
+> let's park that idea, for now let's just do crates/routers/<router> and fava::<router>Router
+
+2026-11-03, via the coordinating session; exact session and UTC message time unavailable. The
+coordinating session then told him that `fava-router-outbox` depends on `fava`
+(`OutboxRouter::new(&fava)`), so `fava::OutboxRouter` would be a dependency cycle, and asked how
+to handle it. He chose option (b), no re-export from `fava` for now, with the single answer:
+
+> b
+
+Answered by A32.
 
 ### Type rename
 
@@ -755,8 +773,8 @@ is unchanged.
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
-  (`AppRelays`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`Outbox`) and
-  `fava-router-fallback` (`Fallback`). The user named the routers and asked for outbox naming; the
+  (`AppRouter`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`OutboxRouter`) and
+  `fava-router-fallback` (`FallbackRouter`). The user named the routers and asked for outbox naming; the
   crate and type names are agent choices.
 - A2. An app installs its routers once, after `Fava::new(..)`, through
   `fava.routing().install(Routers::new().with(..))`. A router that needs fava is built from that
@@ -798,21 +816,21 @@ is unchanged.
 - A10. No reason for a pick is recorded, stored or shown. The user asked, hedged, for a runtime-only
   "this relay because router X said …" view, cheap and not persisted (2026-09-10 10:31); none
   exists ([Requested, not met by master](#requested-not-met-by-master)).
-- A11. `AppRelays` puts its relays in every routed read, with all its filters, and every routed
+- A11. `AppRouter` puts its relays in every routed read, with all its filters, and every routed
   publication. It covers no one. Its relay list changes at run time (A31).
   2026-11-02, the user: "there should be no "app-wide" relay defaults; that's the job of routers,
   particularly of app router that always returns the configured relays as the router to be used"
-  ([fava-scope](scope.md) A28). This makes `AppRelays` the home of an app's configured relays. Its
+  ([fava-scope](scope.md) A28). This makes `AppRouter` the home of an app's configured relays. Its
   crate, `fava-router-app`, existed until the 2026-10-13 rewrite that removed the earlier event
   consumers (commit `c11cde96`; 41 lines) and was not restored with the outbox and fallback
-  routers. It came back on 2026-11-02 fixed at `AppRelays::new(relays)`; the user's 2026-11-03
+  routers. It came back on 2026-11-02 fixed at `AppRouter::new(relays)`; the user's 2026-11-03
   request (Requested, "Runtime app relays") amends that: the set is the starting list, and
   `add`, `remove` and `set` change it (A31). A route only grows (A7, the user's "route only grows,
   yes, that's fine", 2026-09-10), so a router cannot take a relay back from open routes.
 - A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
   publication's `e` and `a` tags, and the relays where the event cache saw the events named by
   a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:
-  always-included relays are `AppRelays`. It queries the supplied existing `EventStore` once in
+  always-included relays are `AppRouter`. It queries the supplied existing `EventStore` once in
   `open`, without a source restriction. Its work
   retains that snapshot: later arrivals or source changes do not change its destinations.
   It asks no relay and covers no one. This replaces the agent's shared live watch, id set and
@@ -820,24 +838,24 @@ is unchanged.
   the agent's merged event-level assumption: pending publications and read scope do not affect it.
   The infallible router contract retains a panic on cache lookup failure; no new error state or
   silent fallback is introduced.
-- A13. `Outbox` sends a read to its authors' write relays. A read filter with no `authors` and
+- A13. `OutboxRouter` sends a read to its authors' write relays. A read filter with no `authors` and
   `#p` values goes instead to those pubkeys' read relays, with no other tag or `#e`/`#q` routing.
   Across all of a filter's pubkeys it repeatedly takes the relay serving the most pubkeys still
   short of two relays (ties to the lowest URL), sends each relay the filter narrowed to the
   pubkeys it serves (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps
   earlier picks. For a publication the recipients' read relays go through the same picker, two
   per recipient shared across recipients, with earlier picks kept. The author's write candidates
-  are all used by default. `Outbox::set_author_max_write_relays` takes that many publication
+  are all used by default. `OutboxRouter::set_author_max_write_relays` takes that many publication
   candidates in the selected relay-list order, without ranking. For kinds
   0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
   ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
   `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
-  `Fallback` still takes it unless an earlier destination carries the filter whole) are agent
+  `FallbackRouter` still takes it unless an earlier destination carries the filter whole) are agent
   choices. No design review by the three-library procedure of 2026-09-24 has run for the `#p`
   route; it is the review's candidate.
-- A14. `Outbox`'s map is an `lru` crate cache of 1,000 pubkeys; it evicts the entry least recently
+- A14. `OutboxRouter`'s map is an `lru` crate cache of 1,000 pubkeys; it evicts the entry least recently
   read by `routes`, and an evicted pubkey is looked up again by the next route that names it.
-- A15. `Outbox` fills the map this way. For pubkeys with no entry it first reads what the event level
+- A15. `OutboxRouter` fills the map this way. For pubkeys with no entry it first reads what the event level
   already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
   pubkeys, with the indexers as the exclusive work set and no inherited on-relay admission. Later routes naming those pubkeys join that lookup;
   the last route to drop it releases its REQs. An indexer's EOSE records `NoList` for pubkeys still
@@ -849,12 +867,12 @@ is unchanged.
   without depending on multi-item atomic delivery. Capacity eviction ends the retained interest.
   This replaces the prior agent choice to drop the entry and observation on removal. A failed lookup leaves the
   pubkeys unresolved for a later route to retry.
-- A16. `Outbox`'s cache-only and fixed-indexer consumers chain `.use_relays(false)` and
+- A16. `OutboxRouter`'s cache-only and fixed-indexer consumers chain `.use_relays(false)` and
   `.only_on_relays([indexer])` on `fava.subscribe(..)` ([fava-scope](scope.md) A28, built); there
   are no app defaults to hide stored or queued relay lists. They run as the logged-in session.
 - A17. A router's own lookups are never routed: they name their relays (fava-router-outbox's indexers) or ask no
   relay. The built-in routers follow this rule; the engine does not enforce it.
-- A18. `Fallback` covers, on its relays, every pubkey no earlier destination covers: read authors
+- A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers: read authors
   (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients.
   It also takes an authorless read filter no earlier destination carries.
 - A19. Router order is the app's policy and is not checked.
@@ -869,7 +887,7 @@ is unchanged.
   refinement. Routers can already read any public fava state, so adding it later needs no new
   router contract.
 - A25. Relays are not filtered by address: local and private relay URLs route like any other.
-- A26. Only `RelayHints` sends a reply to relays where its parent was seen; `Outbox` reads only `p`
+- A26. Only `RelayHints` sends a reply to relays where its parent was seen; `OutboxRouter` reads only `p`
   tags.
 - A27. The observation's `finished` field says its destinations are everything
   the work will add. The engine combines destinations and completion from each returned
@@ -877,8 +895,8 @@ is unchanged.
   says so, and false until routers are installed; an installed empty
   router list is finished at once. This flag describes completion of discovery, not whether the
   current destinations can be used. A pass whose `finished` differs from the current state
-  republishes the state with a new revision even when no destination changed. `AppRelays`,
-  `Fallback` and `RelayHints` return `finished: true`. `Outbox` is finished when each pubkey of the
+  republishes the state with a new revision even when no destination changed. `AppRouter`,
+  `FallbackRouter` and `RelayHints` return `finished: true`. `OutboxRouter` is finished when each pubkey of the
   request has a list or a recorded `NoList`, or no lookup is still asking for it (a failed
   subscribe; with no indexers the pubkey stays pending, A29); it decides this inside `routes`, under the lock that guards the map, so the
   destinations and completion come from that one read, with no stored completion flag. An
@@ -891,49 +909,49 @@ is unchanged.
 - A29. **Routers get their relays at runtime (2026-10-28).** The user (Requested, "Runtime router
   relays"): "make it outbox.add(<relay>) so the repl could create the fava instance with the
   routers installed and empty". Decisions, the agent's:
-  - `Outbox::new(&fava)` and `Fallback::new()` start empty; `add(relay)` is the one
+  - `OutboxRouter::new(&fava)` and `FallbackRouter::new()` start empty; `add(relay)` is the one
     way to give either a relay. A constructor taking an initial set as well would be a second
     door for the same job, so `new` takes none. An app with fixed relays calls `add` after `new`.
   - Both are `Clone`; clones share one state. The app builds the router, installs a clone with
     `Routers::with`, and keeps its own handle. `Routers::with` takes the router by value, which
     is why the handle is a clone and not a borrow.
-  - `relays()` returns a `Live<BTreeSet<RelayUrl>>` on both (`Outbox`: its indexers). Each
-    router already held its relays as a `fava_live::Value` shape (`Outbox` publishes changes
+  - `relays()` returns a `Live<BTreeSet<RelayUrl>>` on both (`OutboxRouter`: its indexers). Each
+    router already held its relays as a `fava_live::Value` shape (`OutboxRouter` publishes changes
     through one), so a `Live` is the smaller coherent choice than a snapshot method.
   - `add` of a new relay wakes every open route (`RouterWork::changes`), so routes grow (A7).
-    `Fallback` reads its current relays on each pass. `Outbox` adds the indexer to kind-0/3/1xxxx
+    `FallbackRouter` reads its current relays on each pass. `OutboxRouter` adds the indexer to kind-0/3/1xxxx
     publications and asks it, as one more fixed-relay lookup, for the relay lists of the authors
     each open lookup still has pending. An author already concluded `NoList` stays so.
-  - With no indexers `Outbox` does not conclude `NoList`: an unknown author stays pending, and
+  - With no indexers `OutboxRouter` does not conclude `NoList`: an unknown author stays pending, and
     its routes unfinished (A27), until an indexer is added and has answered. The conclusion
     needs every current indexer to have finished, so adding one while a lookup is in flight
     delays it.
   - `remove` and `set` came later (A31).
 - A30. **Overlap with fava-subscriptions' recent relay checks (2026-10-29; follow-up, not part of
   that change).** Once a subscription can accept a recent relay check
-  ([fava-subscriptions](subscriptions.md) A38–A43), the part of `Outbox`'s map that records "kind
+  ([fava-subscriptions](subscriptions.md) A38–A43), the part of `OutboxRouter`'s map that records "kind
   10002 of this pubkey was looked up on the indexers" is a second memory of the same fact
   (`10002:pubkey` checked on each indexer). The follow-up folds that part in where it can:
-  `Outbox`'s lookup `subscribe` accepts a staleness, and the map keeps pubkey to relay list,
+  `OutboxRouter`'s lookup `subscribe` accepts a staleness, and the map keeps pubkey to relay list,
   which the user wants held so kind 10002 is not read again "not even from the cache"
   (2026-09-13 above).
 - A31. **Runtime relays on every built-in router; `Fava::router::<R>()` (2026-11-03; built).** The
   user's Requested "Runtime app relays". Decisions, the agent's, approved by the user for
-  `AppRelays` and extended by his question about the other routers:
-  - `AppRelays`, `Outbox` (indexers) and `Fallback` have one shape: `relays() ->
+  `AppRouter` and extended by his question about the other routers:
+  - `AppRouter`, `OutboxRouter` (indexers) and `FallbackRouter` have one shape: `relays() ->
     Live<BTreeSet<RelayUrl>>`, `add(relay)`, `remove(&relay)`, `set(relays)`. All are `Clone`
-    handles whose clones share one list. `AppRelays::new(relays)` keeps its argument as the
+    handles whose clones share one list. `AppRouter::new(relays)` keeps its argument as the
     starting list.
   - `add` and the new relays of `set` reach open routes through `RouterWork::changes`. Routes only
     grow (A7), so `remove` and the relays `set` drops affect only routes opened later. The user
     accepted that ("if retroactively affecting is complex … then it doesnt matter").
-  - `Outbox::remove` of an indexer ends the searches it was running for unresolved authors and
+  - `OutboxRouter::remove` of an indexer ends the searches it was running for unresolved authors and
     stops sending it kind-0/3/1xxxx publications routed later. An author whose every remaining
     indexer has answered concludes `NoList` at once; with no indexer left the author stays
     unresolved, as with none (A29).
-  - `Outbox::set_author_max_write_relays(Option<usize>)` and `author_max_write_relays()`: the limit
+  - `OutboxRouter::set_author_max_write_relays(Option<usize>)` and `author_max_write_relays()`: the limit
     is read on every publication pass, so a larger limit reaches open publication routes and a
-    smaller one only later routes (A7). A new `Outbox` has no limit. `OutboxConfig` (whose one
+    smaller one only later routes (A7). A new `OutboxRouter` has no limit. `OutboxConfig` (whose one
     field was only the setter's starting value, a second door for the same job) is deleted.
   - `Routers` keeps each router both as a `dyn Router` and as an `Any` of the value the app gave.
     `FavaRouting::router::<R: Router + Clone>()` and `Fava::router::<R>()` return a clone of the
@@ -941,10 +959,22 @@ is unchanged.
     routers not installed yet included: a missing router is a bug in the app's setup, as an
     out-of-range index is. There is no `Option` twin (one door). The app therefore keeps no
     handle of its own.
-  - The REPL: `$fava.router("AppRelays")`, `("Outbox")` and `("Fallback")` (the language has no
+  - The REPL: `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (the language has no
     bare type name, so the type is text). It installs all three, so a name that is one of them
     never panics; any other name is the line's error. The `routing` module's `outbox()` and
-    `fallback()` are deleted: `$fava.router("Outbox")` and `("Fallback")` are the one door.
+    `fallback()` are deleted: `$fava.router("OutboxRouter")` and `("FallbackRouter")` are the one door.
+- A32. **Router crate paths and type names (2026-11-03; built).** The crates live at
+  `crates/routers/app`, `crates/routers/outbox` and `crates/routers/fallback`; the package names
+  stay `fava-router-app`, `fava-router-outbox` and `fava-router-fallback`. The types are
+  `AppRouter` (was `AppRelays`), `OutboxRouter` (was `Outbox`) and `FallbackRouter` (was
+  `Fallback`). The user's first wish, the path `fava::routers::{Outbox,App,Fallback}Router`, is
+  parked. `fava` re-exports none of them: an app imports each from its own crate
+  (`fava_router_app::AppRouter`, `fava_router_outbox::OutboxRouter`,
+  `fava_router_fallback::FallbackRouter`), because `fava-router-outbox` depends on `fava` and
+  `fava::OutboxRouter` would be a cycle. The parked idea the user's "park" leaves open: routers
+  receive their reads through a trait so they stop depending on `fava`, which would allow
+  `fava::routers::..`. Nothing builds toward it until he picks it up. The REPL names are
+  `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (A31).
 
 ## Design
 
@@ -962,8 +992,8 @@ The app installs its routers, in the order they run, after building `Fava` (A2):
 
 ```rust
 let routing = fava.routing();
-let outbox = Outbox::new(&fava);
-let fallback = Fallback::new();
+let outbox = OutboxRouter::new(&fava);
+let fallback = FallbackRouter::new();
 routing.install(
     Routers::new()
         .with(RelayHints::new(event_cache))
@@ -1027,18 +1057,18 @@ through `Publication::route()` when it is routed.
 
 | Router | Picks | `covers` | Lookups | Wakes |
 | --- | --- | --- | --- | --- |
-| `AppRelays::new(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
+| `AppRouter::new(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
 | `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
-| `Outbox::new(fava)`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
-| `Fallback::new()`, relays by `add`, `remove`, `set` (A29, A31) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
+| `OutboxRouter::new(fava)`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `FallbackRouter::new()`, relays by `add`, `remove`, `set` (A29, A31) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
 
-`Fallback` is the last router, not a role (A19).
+`FallbackRouter` is the last router, not a role (A19).
 
-`Outbox` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
+`OutboxRouter` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
 (A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no
 cache read. Pubkeys without one are read from the event level and then asked of the indexers
 through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
-for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). For a publication `Outbox` adds every
+for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). For a publication `OutboxRouter` adds every
 write relay of the author by default, or the configured number of candidates, and for the `p`-tagged
 recipients together, the relays the read rule picks (two per recipient, shared across recipients).
 The router keeps the map current from its relay-free scoped kind-10002 subscriptions, so a selected
@@ -1047,7 +1077,7 @@ and consumes the event level's choice; generic
 event replacement is not the router's responsibility. Indexer lookups track whether each pubkey
 was found and when the search completes, without a second writer of selected lists.
 
-Example: Alice replies to Bob, with `Outbox` then `Fallback([F])`, Bob's list cached (read relay
+Example: Alice replies to Bob, with `OutboxRouter` then `FallbackRouter([F])`, Bob's list cached (read relay
 `B1`) and Alice's not.
 
 ```text
@@ -1077,4 +1107,4 @@ The user decided these; master does not do them.
   NMP). Hedged: both were said while designing NMP content rendering, the first as a question
   ("…, right?"). Master passes no references to routers;
   `naddr` and `nprofile` hints never reach routing. An `naddr` filter names its author, so
-  `Outbox` already finds it through the author's relay list.
+  `OutboxRouter` already finds it through the author's relay list.

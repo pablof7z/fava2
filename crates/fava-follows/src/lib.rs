@@ -211,7 +211,7 @@ mod tests {
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
-    use fava_router_app::AppRelays;
+    use fava_router_app::AppRouter;
     use fava_routing::Routers;
     use fava_test_support::TestAccount;
     use serde_json::Value as JsonValue;
@@ -295,7 +295,7 @@ mod tests {
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         fava.routing()
-            .install(Routers::new().with(AppRelays::new([relay])));
+            .install(Routers::new().with(AppRouter::new([relay])));
         let first_viewer = TestAccount::new("first-viewer");
         let second_viewer = TestAccount::new("second-viewer");
         let first_follow = TestAccount::new("first-follow").public_key();
@@ -430,7 +430,7 @@ mod tests {
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         fava.routing()
-            .install(Routers::new().with(AppRelays::new([relay])));
+            .install(Routers::new().with(AppRouter::new([relay])));
         let alice = TestAccount::new("alice");
         let inside = TestAccount::new("inside").public_key();
         let outside = TestAccount::new("outside").public_key();

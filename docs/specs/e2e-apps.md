@@ -901,7 +901,7 @@ whose other points the user accepted. Answered by A89.
 
 2026-10-28, via the coordinating session; exact session and UTC message time unavailable. The
 sketch comes first, the question after it. The sketch is not binding; the question is the decided
-design. Answered by [routing](routing.md) A29 and, in the REPL, `$fava.router("Outbox").add(..)` (A74; the `outbox()` function it first used is deleted).
+design. Answered by [routing](routing.md) A29 and, in the REPL, `$fava.router("OutboxRouter").add(..)` (A74; the `outbox()` function it first used is deleted).
 
 ### One REPL, with showcases
 
@@ -1457,7 +1457,7 @@ A11.
 - A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design; the
   `Scope`, `Scoped`, `apply`, `scoped` and `default` bindings below were replaced on 2026-11-02 by
   chained relay settings on `$fava.subscribe`, `$fava.publish` and `$fava.query`, with `LocalSigner`'s
-  `sign` for signing as a signer that is not logged in, and `--relay <url>` for the `AppRelays` the
+  `sign` for signing as a signer that is not logged in, and `--relay <url>` for the `AppRouter` the
   REPL installs at startup: [fava-scope](scope.md) A28, "As built (build step 10)").** These
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
@@ -1486,9 +1486,9 @@ A11.
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
     it creates and connects nothing. `$doc = $fava.relays().relay($url).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
-  - The explorer's `configure` installs `Outbox` then `Fallback`, both empty
-    ([routing](routing.md) A29), and `$fava.router("Outbox")` returns their handles:
-    `$fava.router("Outbox").add($url)` is the user's "outbox.add(<relay>)" (2026-10-28) and
+  - The explorer's `configure` installs `OutboxRouter` then `FallbackRouter`, both empty
+    ([routing](routing.md) A29), and `$fava.router("OutboxRouter")` returns their handles:
+    `$fava.router("OutboxRouter").add($url)` is the user's "outbox.add(<relay>)" (2026-10-28) and
     `.relays()` reads them.
   - Publishing is `$id = $scoped.publish($event)`, read with `$p = $scoped.publication($id)` (a
     `Live<PublicationState>`), awaited with `wait!` on what the script checks
@@ -1599,7 +1599,7 @@ A11.
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
   | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
-  | `/router list`; `/router outbox add R` | `$fava.router("Outbox").relays()`, `$fava.router("Fallback").relays()`; `$fava.router("Outbox").add(R)` |
+  | `/router list`; `/router outbox add R` | `$fava.router("OutboxRouter").relays()`, `$fava.router("FallbackRouter").relays()`; `$fava.router("OutboxRouter").add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `wait!` on `$q.events` (explorer module, A75 item 4) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..).start()`; `wait!` on its events, then `$sub.requests()` for the relays asked |
   | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoSigner` from `sign` |
@@ -1764,10 +1764,10 @@ A11.
 - A83. **Step 5 as built (2026-10-28).** `publication-progress` mounts `fava`,
   `fava_signer_local`, `fava_event_builder`, `fava_live`, `fava_publications` and
   `fava_primitives`, defines no function of its own, and keeps one Rust hook: `configure` installs
-  a `Fallback` router targeting the fixture's two relays, as before. The old language is deleted.
-  Changed by A85: `configure` installs the `Fallback` empty, so the app starts with no
+  a `FallbackRouter` router targeting the fixture's two relays, as before. The old language is deleted.
+  Changed by A85: `configure` installs the `FallbackRouter` empty, so the app starts with no
   environment, and the app's module `publication_progress` has one function, `fallback()`, as the
-  explorer's has (A74); the script gives it the fixture's two relays with `$fava.router("Fallback").add(..)`.
+  explorer's has (A74); the script gives it the fixture's two relays with `$fava.router("FallbackRouter").add(..)`.
   - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
     workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
     system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
@@ -1879,7 +1879,7 @@ A11.
     as the bound `PublicationId` and `Event` (A68's field rule), so they pass where fava takes
     them. No fava change.
   - `publication-progress` starts with no environment (A83): `cargo run -p
-    fava2-publication-progress`, then `$fava.router("Fallback").add(..)` or exclusive
+    fava2-publication-progress`, then `$fava.router("FallbackRouter").add(..)` or exclusive
     relays in a scope.
   - The pty tests (`examples/fava-repl/modules/publication_progress/tests/pty.rs` since A87) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
@@ -2049,7 +2049,7 @@ A11.
     app that no longer exists, so the error says what is wrong and where to look:
     ``no module or item is named `fava_groups`; `help!()` lists the modules`` for the first name of a path.
   - **Startup.** The session installs fava-router-outbox then fava-router-fallback, both empty, as
-    routing A29 has the REPL do; `$fava.router("Outbox")` and `("Fallback")` hand them out (`routing::outbox()` and `routing::fallback()` are deleted; they
+    routing A29 has the REPL do; `$fava.router("OutboxRouter")` and `("FallbackRouter")` hand them out (`routing::outbox()` and `routing::fallback()` are deleted; they
     were `relay_query_routing_explorer::{outbox, fallback}` and `publication_progress::fallback`).
     Per-app `configure` code is gone. The event cache is the one thing that must exist before the
     first line, so it is a flag: `fava-repl --event-cache <path>` keeps it in a SQLite file
@@ -2070,9 +2070,9 @@ A11.
     stories' lines and content so the scripts prove them; `publication_progress/scripts/progress.txt`
     gained the retry of a refused post.
   - **Script changes.** Only `use` lines (deleted 2026-10-29) (`fixture::..`, `routing::..`), and one line in
-    `publication_progress/scripts/progress.txt`: `$fava.router("Outbox").add($env.FAVA_E2E_INDEXER_URL)` before
+    `publication_progress/scripts/progress.txt`: `$fava.router("OutboxRouter").add($env.FAVA_E2E_INDEXER_URL)` before
     the routed publication. With fava-router-outbox installed and no indexer, an author it knows
-    no list for stays unresolved and the publication's routing never finishes (`Outbox::new`'s
+    no list for stays unresolved and the publication's routing never finishes (`OutboxRouter::new`'s
     documented behaviour); with the profile's indexer it finds no list and fava-router-fallback's
     two relays are the targets, as before.
   - **Tests.** `tests/support.rs` finds the binary, a showcase's scripts and the fixture under

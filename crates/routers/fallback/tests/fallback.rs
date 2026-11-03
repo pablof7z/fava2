@@ -3,7 +3,7 @@ use std::sync::Arc;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
 use fava_primitives::{FilterSnapshot, Kind, PublicKey, RelayUrl, Tag, Tags};
-use fava_router_fallback::Fallback;
+use fava_router_fallback::FallbackRouter;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
 };
@@ -13,8 +13,8 @@ fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
 
-fn fallback(name: &str) -> Fallback {
-    let fallback = Fallback::new();
+fn fallback(name: &str) -> FallbackRouter {
+    let fallback = FallbackRouter::new();
     fallback.add(relay(name));
     fallback
 }
@@ -202,7 +202,7 @@ async fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered
 #[tokio::test]
 async fn an_added_relay_joins_an_open_route() {
     let alice = TestAccount::new("alice").public_key();
-    let installed = Fallback::new();
+    let installed = FallbackRouter::new();
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(installed.clone()));
 
@@ -224,7 +224,7 @@ async fn an_added_relay_joins_an_open_route() {
 #[tokio::test]
 async fn remove_affects_only_routes_opened_later() {
     let alice = TestAccount::new("alice").public_key();
-    let installed = Fallback::new();
+    let installed = FallbackRouter::new();
     installed.set([relay("a"), relay("b")]);
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(installed.clone()));
@@ -241,7 +241,7 @@ async fn remove_affects_only_routes_opened_later() {
 #[tokio::test]
 async fn set_adds_to_open_routes_and_replaces_for_later_ones() {
     let alice = TestAccount::new("alice").public_key();
-    let installed = Fallback::new();
+    let installed = FallbackRouter::new();
     installed.add(relay("a"));
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(installed.clone()));

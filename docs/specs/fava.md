@@ -730,10 +730,10 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
   them from `fava`.
 - A12. `Fava` and `FavaHandle` are not generic. fava-publications holds its store as a trait object,
   as fava-events does.
-- A13. Router and store crates sit flat under `crates/` (`crates/fava-router-outbox`,
-  `crates/fava-event-store-sqlite`), not grouped by purpose (`crates/routers/outbox/`,
-  `crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
-  ([Requested, not met by master](#requested-not-met-by-master)).
+- A13. Router crates sit under `crates/routers/<router>` (`crates/routers/outbox`); store crates
+  stay flat under `crates/` (`crates/fava-event-store-sqlite`), not grouped by purpose
+  (`crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
+  ([Requested, not met by master](#requested-not-met-by-master)). Routers: [routing](routing.md) A32.
 - A14. Open: which public operations and assembly a relay builder needs from the composable
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
   assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
@@ -813,7 +813,7 @@ fava-events owns its processing worker and targeted cache metadata. The facade i
 dependencies and forwards the observation callback (A20).
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
-`Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app
+`OutboxRouter`, receives `&Fava` and uses the same scoped subscriptions as an app
 ([fava-routing](routing.md)); there is no assembly wrapper around that consumer path.
 
 ### Using
@@ -831,7 +831,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Publication progress: `publication(id)` reads the live state and `stop_publication(id)` cancels
   delivery ([fava-publications](publications.md), A21).
 - Context: there are no app-wide relay settings and no handle; relays an app always wants are an
-  `AppRelays` router installed on `routing()`; `router::<R>()` returns that installed router as a
+  `AppRouter` router installed on `routing()`; `router::<R>()` returns that installed router as a
   handle (routing A31), so the app keeps none. Other convenience methods remain out until the user
   asks.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations

@@ -9,8 +9,8 @@ Operations run through `Fava`; the relay settings of one operation are chained o
 arrivals and publication updates enter one event input; queries and live subscriptions select from
 its results. `query`, `subscribe` and `publish` return builders that carry the operation's relay
 settings and, for `subscribe` and `publish`, the session it runs as; the operation resolves them
-when it starts. There are no app-wide relay settings: relays an app always wants are an `AppRelays`
-router (`fava-router-app`) installed on `routing()`, and `fava.router::<AppRelays>()` hands back
+when it starts. There are no app-wide relay settings: relays an app always wants are an `AppRouter`
+router (`fava-router-app`) installed on `routing()`, and `fava.router::<AppRouter>()` hands back
 the installed router as a handle.
 
 ## Construct the SDK
@@ -55,9 +55,9 @@ when no router of type `R` is installed, like indexing past the end: a missing r
 the app's own setup.
 
 ```rust,ignore
-fava.routing().install(Routers::new().with(AppRelays::new([])).with(Fallback::new()));
-fava.router::<AppRelays>().add(url);       // reaches open subscriptions
-fava.router::<Fallback>().set([a, b]);
+fava.routing().install(Routers::new().with(AppRouter::new([])).with(FallbackRouter::new()));
+fava.router::<AppRouter>().add(url);       // reaches open subscriptions
+fava.router::<FallbackRouter>().set([a, b]);
 ```
 
 ```rust,ignore

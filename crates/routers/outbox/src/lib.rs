@@ -20,19 +20,19 @@ const RELAYS_PER_AUTHOR: usize = 2;
 
 /// Routes through authors' selected NIP-65 relay lists.
 ///
-/// Starts with no indexers; [`Outbox::add`] gives it some. Clones share one state, so the app
+/// Starts with no indexers; [`OutboxRouter::add`] gives it some. Clones share one state, so the app
 /// keeps a clone after installing the router.
 #[derive(Clone)]
-pub struct Outbox {
+pub struct OutboxRouter {
     shared: Arc<Shared>,
 }
 
-impl Outbox {
+impl OutboxRouter {
     /// Uses the ordinary subscription consumer twice: first without
     /// relay work to hold selected relay lists, then with fixed indexers for
     /// unresolved authors. Neither subscription can invoke routing.
     ///
-    /// Without indexers an unknown author stays unresolved until [`Outbox::add`] gives one.
+    /// Without indexers an unknown author stays unresolved until [`OutboxRouter::add`] gives one.
     pub fn new(fava: &Fava) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -210,7 +210,7 @@ impl Outbox {
     }
 }
 
-impl Router for Outbox {
+impl Router for OutboxRouter {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let wanted = pubkeys(request);
         Box::new(OutboxWork {
@@ -416,7 +416,7 @@ enum State {
 }
 
 /// Holds only a `Weak<Shared>`: `Shared.fava`/`on_indexers` reach back through
-/// `fava`/`fava-routing` to the engine that installed this `Outbox`, so a
+/// `fava`/`fava-routing` to the engine that installed this `OutboxRouter`, so a
 /// strong `Arc<Shared>` held here for this task's whole (unbounded) lifetime
 /// would keep that engine alive forever. `Shared`'s own `Drop` aborts this
 /// task via its tracked `AbortHandle`; the `Weak` upgrade below only guards
@@ -842,7 +842,7 @@ mod tests {
         )
         .unwrap();
         let routing = fava.routing();
-        let outbox = Outbox::new(&fava);
+        let outbox = OutboxRouter::new(&fava);
         outbox.add(relay("indexer"));
         if let Some(limit) = set_limit {
             outbox.set_author_max_write_relays(limit);
@@ -935,7 +935,7 @@ mod tests {
             Arc::new(TestTransport(connections)),
         )
         .unwrap();
-        let outbox = Outbox::new(&fava);
+        let outbox = OutboxRouter::new(&fava);
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
@@ -972,7 +972,7 @@ mod tests {
             Arc::new(TestTransport(connections)),
         )
         .unwrap();
-        let outbox = Outbox::new(&fava);
+        let outbox = OutboxRouter::new(&fava);
         outbox.add(relay("indexer"));
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox));
@@ -1111,7 +1111,7 @@ mod tests {
     #[tokio::test]
     async fn remove_and_set_change_the_indexers() {
         let (fava, _pending) = offline_fava();
-        let outbox = Outbox::new(&fava);
+        let outbox = OutboxRouter::new(&fava);
         outbox.set([relay("a"), relay("b")]);
         assert_eq!(
             outbox.relays().snapshot().as_ref(),
@@ -1132,7 +1132,7 @@ mod tests {
     #[tokio::test]
     async fn removing_the_indexer_still_unanswered_concludes_the_lookup() {
         let (fava, mut pending) = offline_fava();
-        let outbox = Outbox::new(&fava);
+        let outbox = OutboxRouter::new(&fava);
         outbox.set([relay("a"), relay("b")]);
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox.clone()));

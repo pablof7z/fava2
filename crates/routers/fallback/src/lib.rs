@@ -10,21 +10,21 @@ use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterW
 
 /// Covers request pubkeys no earlier router covers. List it last.
 ///
-/// Starts with no relays; [`Fallback::add`] gives it some. Clones share one relay set, so the
+/// Starts with no relays; [`FallbackRouter::add`] gives it some. Clones share one relay set, so the
 /// app keeps a clone after installing the router.
 #[derive(Clone)]
-pub struct Fallback {
+pub struct FallbackRouter {
     relays: Arc<Value<BTreeSet<RelayUrl>>>,
     adding: Arc<Mutex<()>>,
 }
 
-impl Default for Fallback {
+impl Default for FallbackRouter {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Fallback {
+impl FallbackRouter {
     /// A fallback with no relays.
     pub fn new() -> Self {
         Self {
@@ -71,7 +71,7 @@ impl Fallback {
     }
 }
 
-impl Router for Fallback {
+impl Router for FallbackRouter {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         Box::new(FallbackWork {
             relays: Arc::clone(&self.relays),

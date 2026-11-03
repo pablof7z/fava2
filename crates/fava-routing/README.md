@@ -99,7 +99,7 @@ assert!(state.finished());
 ```
 
 (`FixedRelay` above is this README's own stand-in, written only against the public `Router`
-contract; the built-in version is `fava-router-app`'s `AppRelays`, which takes any number of relays,
+contract; the built-in version is `fava-router-app`'s `AppRouter`, which takes any number of relays,
 changeable at run time, and puts them in every read and publication route.)
 
 `Destination { relay, filters, covers }` names one pick: `filters` are the filters to send that
@@ -243,7 +243,7 @@ directly with `FavaRouting::new()`.
 
 `FavaRouting::router::<R>()` (and `Fava::router::<R>()`) returns a clone of the installed router
 of type `R`, the first one in routing order. For a router whose clones share state, such as
-`AppRelays`, `Outbox` and `Fallback`, the clone is a handle to the installed router, so the app
+`AppRouter`, `OutboxRouter` and `FallbackRouter`, the clone is a handle to the installed router, so the app
 keeps none of its own. `R` must be `Router + Clone`. It **panics** when no router of type `R` is
 installed, routers not installed yet included, like indexing past the end: a missing router is a bug
 in the app's own setup. There is no `Option`-returning twin.

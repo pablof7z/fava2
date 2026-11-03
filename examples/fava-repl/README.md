@@ -165,7 +165,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
 same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
 and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
-and `--relay <url>` (repeatable) configures the `AppRelays` router the REPL installs at startup. The REPL has no closures, so the callbacks are the collector
+and `--relay <url>` (repeatable) configures the `AppRouter` router the REPL installs at startup. The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -342,8 +342,8 @@ is from.
 | `fava_follows` | `follows` (a live set of keys), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
-| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`relays`, `add`, `remove`, `set`; `Outbox` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRelays")` (or `"Outbox"`, `"Fallback"`) gives the installed one |
-| `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers every session installs, `AppRelays` (the `--relay` list) then an empty fava-router-outbox and fava-router-fallback; `$fava.router("Outbox")` gives a handle |
+| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` (`new`), `OutboxRouter`, `FallbackRouter` (`relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
+| `routing` | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback`: the routers every session installs, `AppRouter` (the `--relay` list) then an empty fava-router-outbox and fava-router-fallback; `$fava.router("OutboxRouter")` gives a handle |
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |
 

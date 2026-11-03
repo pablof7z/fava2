@@ -12,24 +12,24 @@ use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterW
 /// publication. Covers no one, so a later router still covers the pubkeys nothing else covers.
 ///
 /// A cheap handle: clones share one relay list, so the app keeps a clone (or asks
-/// `Fava::router::<AppRelays>()`) after installing the router. [`add`](Self::add) and
+/// `Fava::router::<AppRouter>()`) after installing the router. [`add`](Self::add) and
 /// [`set`](Self::set) reach routes already open; routes only grow, so [`remove`](Self::remove)
 /// and the relays `set` drops affect only routes opened later.
 #[derive(Clone)]
-pub struct AppRelays {
+pub struct AppRouter {
     relays: Arc<Value<BTreeSet<RelayUrl>>>,
     changing: Arc<Mutex<()>>,
 }
 
-impl std::fmt::Debug for AppRelays {
+impl std::fmt::Debug for AppRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("AppRelays")
+        f.debug_tuple("AppRouter")
             .field(&*self.relays.snapshot())
             .finish()
     }
 }
 
-impl AppRelays {
+impl AppRouter {
     /// A router with these relays as its starting list.
     pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         Self {
@@ -76,9 +76,9 @@ impl AppRelays {
     }
 }
 
-impl Router for AppRelays {
+impl Router for AppRouter {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
-        Box::new(AppRelaysWork {
+        Box::new(AppWork {
             relays: Arc::clone(&self.relays),
             filters: request
                 .as_read()
@@ -88,12 +88,12 @@ impl Router for AppRelays {
     }
 }
 
-struct AppRelaysWork {
+struct AppWork {
     relays: Arc<Value<BTreeSet<RelayUrl>>>,
     filters: Vec<FilterSnapshot>,
 }
 
-impl RouterWork for AppRelaysWork {
+impl RouterWork for AppWork {
     fn routes(&self, _: &[Destination]) -> RouterObservation {
         RouterObservation {
             destinations: self

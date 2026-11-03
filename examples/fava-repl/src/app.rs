@@ -316,7 +316,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_module_that_is_not_mounted_is_unreachable() {
-        let outcome = script(&["$x = fava_nope::Outbox::new()"]).await;
+        let outcome = script(&["$x = fava_nope::OutboxRouter::new()"]).await;
         assert!(!outcome.passed);
         assert!(
             outcome
@@ -1173,26 +1173,26 @@ pub(crate) mod tests {
             play_in::<crate::bindings::Repl>(Bindings::default(), false, lines, &[], &[])
         };
         let outcome = repl(&[
-            "$app = $fava.router(\"AppRelays\")",
+            "$app = $fava.router(\"AppRouter\")",
             "assert_eq!($app.relays(), [])",
             "$app.add(\"wss://a.example\")",
             "$app.add(\"wss://b.example\")",
             "$app.remove(\"wss://a.example\")",
-            "assert_eq!($fava.router(\"AppRelays\").relays(), [\"wss://b.example\"])",
+            "assert_eq!($fava.router(\"AppRouter\").relays(), [\"wss://b.example\"])",
             "$app.set([\"wss://c.example\", \"wss://d.example\"])",
             "assert_eq!($app.relays().count, 2)",
-            "$outbox = $fava.router(\"Outbox\")",
+            "$outbox = $fava.router(\"OutboxRouter\")",
             "$outbox.add(\"wss://i.example\")",
-            "assert_eq!($fava.router(\"Outbox\").relays(), [\"wss://i.example\"])",
+            "assert_eq!($fava.router(\"OutboxRouter\").relays(), [\"wss://i.example\"])",
             "$outbox.set([])",
             "assert_eq!($outbox.relays(), [])",
             "assert_eq!($outbox.author_max_write_relays(), null)",
             "$outbox.set_author_max_write_relays(2)",
             "assert_eq!($outbox.author_max_write_relays(), 2)",
-            "$fallback = $fava.router(\"Fallback\")",
+            "$fallback = $fava.router(\"FallbackRouter\")",
             "$fallback.set([\"wss://f.example\"])",
             "$fallback.remove(\"wss://f.example\")",
-            "assert_eq!($fava.router(\"Fallback\").relays(), [])",
+            "assert_eq!($fava.router(\"FallbackRouter\").relays(), [])",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);

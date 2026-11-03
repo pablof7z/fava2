@@ -66,7 +66,7 @@ pub(crate) fn all() -> Vec<Module> {
     ]
 }
 
-/// `fava-repl`'s session: every module mounted, and the routers installed: `AppRelays` over the
+/// `fava-repl`'s session: every module mounted, and the routers installed: `AppRouter` over the
 /// `--relay` list, then an empty outbox and fallback.
 pub(crate) struct Repl;
 

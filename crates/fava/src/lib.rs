@@ -85,7 +85,7 @@ impl Settings {
 /// All app operations enter here: [`query`](Self::query), [`subscribe`](Self::subscribe),
 /// [`sign`](Self::sign), [`publish`](Self::publish) and [`publication`](Self::publication). Each
 /// of `query`, `subscribe` and `publish` returns a builder whose relay settings are chained on it.
-/// There are no app-wide relay settings: an app's own relays are an `AppRelays` router installed
+/// There are no app-wide relay settings: an app's own relays are an `AppRouter` router installed
 /// on [`routing`](Self::routing).
 ///
 /// See the [crate-level example](crate) for the operations used together in one flow.
@@ -149,7 +149,7 @@ impl Fava {
         self.inner.routing.clone()
     }
     /// The installed router of type `R` (the first one, in routing order) as a clone of its
-    /// handle, so the app does not keep its own: `fava.router::<AppRelays>().add(url)`. Panics
+    /// handle, so the app does not keep its own: `fava.router::<AppRouter>().add(url)`. Panics
     /// if none is installed, as indexing past the end does; a missing router is a bug in the
     /// app's own setup.
     pub fn router<R: Router + Clone>(&self) -> R {

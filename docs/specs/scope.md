@@ -933,7 +933,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
     - a held subscription keeps its starting session.
   - **No app-wide relay defaults.** The user: "there should be no "app-wide" relay defaults;
     that's the job of routers, particularly of app router that always returns the configured
-    relays". `Fava::apply` goes. App-configured relays come from `AppRelays`, the app router
+    relays". `Fava::apply` goes. App-configured relays come from `AppRouter`, the app router
     [fava-routing](routing.md) A11 already designs, installed with the others.
     - *Whole-app offline* is not a fava setting, per that answer, and none is added. A lost
       network is handled where it is today: relays reconnect and rewrite their subscriptions and
@@ -1034,7 +1034,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
     `stop_publication`; `SubscribeBuilder` and `PublishBuilder` have the four setters,
     `QueryBuilder` has `only_on_relays` and `get`; `Scope`, `Scoped`, `apply`, `scoped` and
     `default` are gone. `LocalSigner` gains `sign`, the way an app signs as a signer that is not
-    logged in. `fava-repl --relay <url>` (repeatable) configures the `AppRelays` router it installs
+    logged in. `fava-repl --relay <url>` (repeatable) configures the `AppRouter` router it installs
     at startup, ahead of the empty outbox and fallback; `App::configure` receives the list. The
     e2e launcher gives relay addresses to the REPL only as environment variables read by a script,
     so the e2e scripts chain `.only_on_relays([$relay])`. `subscriptions::query(..)` adds its relay
@@ -1465,7 +1465,7 @@ let signed = fava.sign(note).await?;      // as the logged-in session
 - The terminal (`start()`, `get()`, the `sign` future) resolves the `Scope`: the chained session, or
   the one logged in then.
 - There is no `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication
-  input is an ordinary `Arc<Event>`. Relays an app always wants are an `AppRelays` router
+  input is an ordinary `Arc<Event>`. Relays an app always wants are an `AppRouter` router
   ([fava-routing](routing.md) A11), not a default.
 
 ### Reads

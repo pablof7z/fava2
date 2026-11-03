@@ -2445,6 +2445,23 @@ fava-scope).
   > the other routers should allow for runtime configuration too; do they?
 
   (routing A31).
+- Router crate paths and type names (2026-11-03, via the coordinating session; exact session and
+  UTC message time unavailable). The user said:
+
+  > I wish the crates would be on crates/routers/{app,outbox,fallback} tbh and the name to be
+  > fava::routers::{Outbox,App,Fallback}Router
+
+  and then:
+
+  > let's park that idea, for now let's just do crates/routers/<router> and fava::<router>Router
+
+  The coordinating session told him `fava::OutboxRouter` is a dependency cycle (`fava-router-outbox`
+  depends on `fava`) and asked how to handle it. He answered:
+
+  > b
+
+  meaning no re-export from `fava` for now; each router is imported from its own crate (routing
+  A32).
 
 ## fava-scope
 

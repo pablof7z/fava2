@@ -5,9 +5,9 @@
 
 $accept = $env.FAVA_E2E_ACCEPT_URL
 $refuse = $env.FAVA_E2E_REFUSE_URL
-$fava.router("Fallback").add($accept)
-$fava.router("Fallback").add($refuse)
-assert_eq!($fava.router("Fallback").relays().count, 2)
+$fava.router("FallbackRouter").add($accept)
+$fava.router("FallbackRouter").add($refuse)
+assert_eq!($fava.router("FallbackRouter").relays().count, 2)
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $fava.log_in($alice_signer)
@@ -49,7 +49,7 @@ assert_ne!($retry.record.id, $refused.record.id)
 # With no relay named, the routers choose. fava-router-outbox looks Alice's relay list up on the
 # indexer and finds none, so fava-router-fallback's two relays are the targets; the post is over
 # once both have answered.
-$fava.router("Outbox").add($env.FAVA_E2E_INDEXER_URL)
+$fava.router("OutboxRouter").add($env.FAVA_E2E_INDEXER_URL)
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
 $routed_id = $fava.publish($routed_post).start()
 $routed = $fava.publication($routed_id)

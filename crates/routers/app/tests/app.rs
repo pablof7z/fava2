@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
-use fava_router_app::AppRelays;
+use fava_router_app::AppRouter;
 use fava_routing::{FavaRouting, RouteRequest, Routers};
 use fava_test_support::TestAccount;
 
@@ -12,7 +12,7 @@ fn relay(name: &str) -> RelayUrl {
 
 fn routing(relays: impl IntoIterator<Item = RelayUrl>) -> FavaRouting {
     let routing = FavaRouting::new();
-    routing.install(Routers::new().with(AppRelays::new(relays)));
+    routing.install(Routers::new().with(AppRouter::new(relays)));
     routing
 }
 
@@ -75,7 +75,7 @@ fn relays_of(route: &fava_routing::Route) -> BTreeSet<RelayUrl> {
         .collect()
 }
 
-fn installed(app: &AppRelays) -> FavaRouting {
+fn installed(app: &AppRouter) -> FavaRouting {
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(app.clone()));
     routing
@@ -83,7 +83,7 @@ fn installed(app: &AppRelays) -> FavaRouting {
 
 #[tokio::test(flavor = "current_thread")]
 async fn add_reaches_an_open_route() {
-    let app = AppRelays::new([relay("a")]);
+    let app = AppRouter::new([relay("a")]);
     let route = installed(&app).route(RouteRequest::read([FilterSnapshot::new()]));
     let mut live = route.live();
     app.add(relay("b"));
@@ -100,7 +100,7 @@ async fn add_reaches_an_open_route() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn remove_affects_only_routes_opened_later() {
-    let app = AppRelays::new([relay("a"), relay("b")]);
+    let app = AppRouter::new([relay("a"), relay("b")]);
     let routing = installed(&app);
     let open = routing.route(RouteRequest::read([FilterSnapshot::new()]));
     app.remove(&relay("a"));
@@ -112,7 +112,7 @@ async fn remove_affects_only_routes_opened_later() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn set_adds_to_open_routes_and_replaces_for_later_ones() {
-    let app = AppRelays::new([relay("a")]);
+    let app = AppRouter::new([relay("a")]);
     let routing = installed(&app);
     let open = routing.route(RouteRequest::read([FilterSnapshot::new()]));
     let mut live = open.live();
@@ -131,7 +131,7 @@ async fn set_adds_to_open_routes_and_replaces_for_later_ones() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn clones_share_one_list() {
-    let app = AppRelays::new([]);
+    let app = AppRouter::new([]);
     let clone = app.clone();
     clone.add(relay("a"));
     assert_eq!(*app.relays().snapshot(), BTreeSet::from([relay("a")]));
@@ -139,8 +139,8 @@ async fn clones_share_one_list() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn routing_hands_back_the_installed_handle() {
-    let app = AppRelays::new([]);
+    let app = AppRouter::new([]);
     let routing = installed(&app);
-    routing.router::<AppRelays>().add(relay("a"));
+    routing.router::<AppRouter>().add(relay("a"));
     assert_eq!(*app.relays().snapshot(), BTreeSet::from([relay("a")]));
 }
