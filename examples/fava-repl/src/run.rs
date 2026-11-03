@@ -84,12 +84,14 @@ fn begin<A: App>(
     text: &str,
 ) -> Result<First, CommandError> {
     if !text.trim_start().starts_with('/') {
-        match syntax::parse(text)? {
-            Parsed::Nothing => return Ok(First::Nothing),
-            Parsed::Statement(Statement {
+        // Text that does not parse is still the first input: the session is built from its
+        // origin and the engine reports the error, so a later `setup!` is refused.
+        match syntax::parse(text) {
+            Ok(Parsed::Nothing) => return Ok(First::Nothing),
+            Ok(Parsed::Statement(Statement {
                 kind: Kind::Macro(Macro::Setup(argument)),
                 ..
-            }) => {
+            })) => {
                 if let Some(reason) = origin.refuses_setup() {
                     return Err(CommandError::new(reason));
                 }

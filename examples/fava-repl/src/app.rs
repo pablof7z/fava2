@@ -17,7 +17,8 @@ use crate::engine::{Bindings, Engine};
 use crate::module::{Module, Registry, Session, State};
 use crate::run::{drive, execute};
 use crate::settings::{
-    Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings, default_config_path,
+    Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings,
+    default_config_path, read_config,
 };
 use crate::value::Value;
 use crate::{screen, syntax};
@@ -100,7 +101,8 @@ A script's first statement `setup!({ .. })` chooses it instead; help!() shows it
   --outbox-router-relay <url>      install the outbox router with this indexer (repeatable)
   --fallback-router-relay <url>    install the fallback router with this relay (repeatable)
 
-The last four flags choose the session themselves, so they cannot go with -c or `setup!`.
+--event-cache, --routers and the three --<router>-router-relay flags choose the session
+themselves, so they cannot go with -c or `setup!`.
 Routers run in the order app, outbox, fallback, whatever the order of the flags.";
 
 /// What the command line says: where the session's settings come from, and the variables bound
@@ -119,7 +121,10 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
     let mut session_flag: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-c" if config.is_none() => {
+            "-c" => {
+                if config.is_some() {
+                    return Err("-c is given twice".to_owned());
+                }
                 config = Some(args.next().ok_or("-c needs a path")?.into());
             }
             "--var" => {
@@ -130,15 +135,18 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
                 if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
                     return Err(format!("--var {var}: `{name}` is not a variable name"));
                 }
-                if name == "fava" {
-                    return Err("--var fava: `$fava` is the session's own".to_owned());
+                if ["fava", "app_router", "outbox_router", "fallback_router"].contains(&name) {
+                    return Err(format!("--var {name}: `${name}` is the session's own"));
                 }
                 if vars.iter().any(|(bound, _)| bound == name) {
                     return Err(format!("--var {name} is given twice"));
                 }
                 vars.push((name.to_owned(), text.to_owned()));
             }
-            "--event-cache" if chosen.event_cache.is_none() => {
+            "--event-cache" => {
+                if chosen.event_cache.is_some() {
+                    return Err("--event-cache is given twice".to_owned());
+                }
                 let path = args.next().ok_or("--event-cache needs a path")?;
                 chosen.event_cache = Some(RawEventCache {
                     adapter: Some("sqlite".to_owned()),
@@ -185,7 +193,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
         (Some(_), Some(flag)) => {
             return Err(format!("-c and {flag} both choose the session: give one"));
         }
-        (Some(path), None) => Origin::Config(path),
+        (Some(path), None) => Origin::Config(read_config(&path)?),
         (None, Some(_)) => Origin::Flags(chosen.into_settings()?),
         (None, None) => Origin::Open {
             config: default_config_path(),
@@ -1409,7 +1417,6 @@ pub(crate) mod tests {
                 Origin::Open { config: Some(path) } if path.ends_with("fava-repl/config.toml")
             ));
         }
-        assert!(matches!(origin(&["-c", "x.toml"]), Origin::Config(_)));
         assert!(matches!(
             origin(&["--event-cache", "/tmp/e.db"]),
             Origin::Flags(Settings {
@@ -1436,10 +1443,17 @@ pub(crate) mod tests {
             ["--var", "=x"],
             ["--var", "a b=x"],
             ["--var", "fava=x"],
+            ["--var", "app_router=x"],
+            ["--var", "outbox_router=x"],
+            ["--var", "fallback_router=x"],
         ] {
             assert!(command_line(&bad).is_err(), "{bad:?}");
         }
         assert!(command_line(&["--var", "a=1", "--var", "a=2"]).is_err());
+        for twice in [["-c", "x"], ["--event-cache", "x"]] {
+            let error = command_line(&[twice[0], twice[1], twice[0], twice[1]]).unwrap_err();
+            assert!(error.contains("is given twice"), "{error}");
+        }
         assert!(command_line(&["--routers", "app", "--app-router-relay", "nope"]).is_err());
     }
 
@@ -1585,7 +1599,7 @@ pub(crate) mod tests {
             outcome.err
         );
         let outcome = play_origin::<crate::bindings::Repl>(
-            Origin::Config("/nowhere/config.toml".into()),
+            Origin::Config(Settings::default()),
             Bindings::default(),
             false,
             &["setup!({})"],
@@ -1653,22 +1667,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_named_config_file_has_to_exist() {
-        let outcome = play_origin::<crate::bindings::Repl>(
-            Origin::Config("/nowhere/config.toml".into()),
-            Bindings::default(),
-            false,
-            &["$fava"],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(!outcome.passed);
+    async fn a_failed_first_input_still_builds_the_session_so_setup_is_refused_after_it() {
+        let outcome = play(true, &["$x = )", "setup!({})"], &[], &[]).await;
         assert!(
-            outcome.err.contains("/nowhere/config.toml"),
+            outcome.err.contains("`setup!` is only the first statement"),
             "{}",
             outcome.err
         );
+    }
+
+    #[test]
+    fn a_named_config_file_is_read_and_checked_at_startup() {
+        let error = command_line(&["-c", "/nowhere/config.toml"]).unwrap_err();
+        assert!(error.starts_with("/nowhere/config.toml: "), "{error}");
+        let file = std::env::temp_dir().join(format!("fava-repl-bad-{}.toml", std::process::id()));
+        std::fs::write(&file, "nonsense = 1").unwrap();
+        let error = command_line(&["-c", file.to_str().unwrap()]).unwrap_err();
+        assert!(error.contains("unknown field `nonsense`"), "{error}");
+        std::fs::remove_file(file).unwrap();
     }
 
     #[tokio::test]

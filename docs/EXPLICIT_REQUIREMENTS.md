@@ -2509,8 +2509,12 @@ fava-scope).
   > relays, nor anything else should come at all from $env -- in fact $env should likely not be
   > defined; I don't know what it's even doing there
 
-  On scripts he asked "are they able to establish which routers to use and how to configure them?
-  should they?" and chose a `setup!` statement (e2e A98).
+  > do the e2e scripts we have; are they able to establish which routers to use and how to
+  > configure them? should they?
+
+  > go with setup!, update the proposal
+
+  (e2e A98).
 
 ## fava-scope
 

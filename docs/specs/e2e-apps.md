@@ -2264,8 +2264,11 @@ A11.
   > relays, nor anything else should come at all from $env -- in fact $env should likely not be
   > defined; I don't know what it's even doing there
 
-  On scripts he asked "are they able to establish which routers to use and how to configure them?
-  should they?" and chose a `setup!` statement.
+  > do the e2e scripts we have; are they able to establish which routers to use and how to
+  > configure them? should they?
+
+  > go with setup!, update the proposal
+
   - **One settings struct.** `Settings` is the event cache choice plus `RouterOptions`
     (`src/settings.rs`). The flags, the config file and `setup!` each read into the same `Raw`
     fields and go through one validator, `Raw::into_settings`: relay URLs parse, an adapter is
@@ -2273,7 +2276,9 @@ A11.
     key is an error. Library crates take no TOML dependency; the file is `fava-repl`'s.
   - **The config file** is `$XDG_CONFIG_HOME/fava-repl/config.toml`, else
     `~/.config/fava-repl/config.toml`, read only if it exists; `-c <path>` reads that file instead
-    and it has to exist. `[event_cache]` has `adapter` (`"memory"`, the default, or `"sqlite"`) and
+    and it has to exist and be valid: it is read at startup, and an error is reported as
+    `<path>: ...` before any statement. The default file is read only when the first statement is
+    not `setup!`. `[event_cache]` has `adapter` (`"memory"`, the default, or `"sqlite"`) and
     `path`; `[routers.app]`, `[routers.outbox]` and `[routers.fallback]` each have `relays`, and a
     router with a table is installed, so `[routers.fallback]` alone installs it empty. Routers
     still run app, outbox, fallback (routing A18).
@@ -2313,8 +2318,9 @@ A11.
     declare their session with `setup!` where they need a SQLite cache (`feed`, `relays`,
     `routing`, `subscriptions`) or routers (`routing`, `publication_progress`); their tests pass
     `--var name={name}` and `--var cache=<temp file>`. A hand run matches the test:
-    `run-supervised.py --profile ordinary --relay-bin <path> -- fava-repl --var indexer={indexer}
-    < routing.txt`.
+    `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
+    <path> -- fava-repl --var relay={relay} --var indexer={indexer} --var fallback={fallback}
+    --var cache=/tmp/routing.db < examples/fava-repl/modules/routing/scripts/routing.txt`.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

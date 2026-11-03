@@ -62,8 +62,9 @@ impl Settings {
 pub(crate) enum Origin {
     /// Flags that choose the session gave these settings, and the config file is ignored.
     Flags(Settings),
-    /// `-c`: this file, which has to exist.
-    Config(PathBuf),
+    /// `-c`: the settings of this file, which had to exist and be valid when the program
+    /// started.
+    Config(Settings),
     /// No flag chose the session. The config file is read if `config` names one that exists
     /// (the default location, when no flag at all was given); else the defaults hold. A first
     /// statement `setup!` chooses instead, and then the file is not read.
@@ -74,8 +75,7 @@ impl Origin {
     /// The settings of a session that starts with an ordinary statement.
     pub(crate) fn settings(&self) -> Result<Settings, String> {
         match self {
-            Self::Flags(settings) => Ok(settings.clone()),
-            Self::Config(path) => read_config(path),
+            Self::Flags(settings) | Self::Config(settings) => Ok(settings.clone()),
             Self::Open { config: Some(path) } if path.exists() => read_config(path),
             Self::Open { .. } => Ok(Settings::default()),
         }
