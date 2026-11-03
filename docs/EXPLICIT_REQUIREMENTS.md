@@ -1287,6 +1287,35 @@ every event from fava-events against its filter, and cannot evaluate an unknown 
 2026-11-03, Claude Code session `e36bbda3-6238-472d-bd71-66d4fcfde555`. Unknown keys stay rejected
 for now; the capability is wanted later ([Wanted capabilities](notes/wanted-capabilities.md#reactive-queries)).
 
+### Filter types apps see
+
+On 2026-11-03 (12:18 UTC, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`), on seeing
+the filter types on `master` (the live `Filter`, the one-instant `FilterSnapshot`, and
+`FilterInput` with `FilterInput::live`, which `fava` re-exported), the user asked:
+
+> why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
+
+An agent answered that apps should see only `Filter`, that `FilterSnapshot` stays as internal
+plumbing (stores, REQs and shared REQs need a one-instant value), and that `FilterInput` and
+`FilterInput::live` should leave what `fava` exposes to apps, with `fava-feed` building its page
+lists through a lower-level door, the details to be designed and reviewed. The user answered "go"
+(12:21 UTC, same session). The words bear on fava and fava-feed too.
+
+An agent then explained that a `fava-feed` page follows its relay's current request, a list that
+can hold no filter: Alice unfollows Bob, routing sends nothing more to relay A, and the page's list
+becomes empty. The user answered (12:56 UTC, same session), quoting that example:
+
+> "- None. Alice's feed asks relay A for older notes from Bob. She unfollows Bob, and routing no longer sends anything to relay A. Relay A's list becomes empty, and the page asks nothing." => wouldn't that mean then that fava-feed or fava-subscriptions (whichever owns this); would then just close the subscription to relay A?
+
+An agent then said that a subscription holds a fixed number of filters: `fava.subscribe([a, b])`
+cannot grow into `[a, b, c]`, while a live field such as `.hashtags(live_tags)` covers a set that
+grows. The user answered (13:06 UTC, same session):
+
+> ah yeah, that's fine -- incidentally; is there a special limit at 2 filters in a subvscription in some way or what you're saying is that it can't grow? i.e. it can have 5, it just can't grow to 6?
+
+The user accepts that the number of filters a subscription holds is fixed when it is made, each
+filter staying live.
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required

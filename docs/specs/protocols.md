@@ -1006,7 +1006,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   The whole call site, today and proposed:
 
   ```rust
-  // today: a fixed account, an empty-set branch the app must remember, a wrapper
+  // before 2026-11-02: a fixed account, an empty-set branch the app must remember, a wrapper
   let me = fava.default().account().expect("signed in");
   let followed = follows(&scope, Live::fixed(BTreeSet::from([me])));
   let filters = followed.map(|keys| {
@@ -1087,7 +1087,7 @@ it is a product question ([Product](product.md)).
 
 NIP-02 follow sets. The supported vertical is
 `follows(&fava, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists, read where
-routing sends them, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A28).
+routing sends them, ignores malformed and non-`p` rows, and can feed a `Filter`'s `authors` (A25, A28).
 
 `followed_keys` is a pure decoder on the ordinary `fava_primitives::Event` and shares its `p`-row
 decoder with `follows` (A4). `FollowList` edits a list (A5): `follow` and `unfollow` preserve the

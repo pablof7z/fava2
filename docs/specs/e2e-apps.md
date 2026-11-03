@@ -1352,12 +1352,8 @@ A11.
     `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
     which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
   - a number to `Kind`, `Timestamp`, or an integer type that holds it;
-  - a NIP-01 filter object to `FilterSnapshot`, and an array of them to `Vec<FilterSnapshot>`, read by
-    `subscribe` and `query` as a fixed `FilterInput` (`FilterInput::live` over `Live::fixed`),
-    key by key through `FilterSnapshot`'s builder (`ids`, `authors`, `kinds`, `since`, `until`, `limit`,
-    `#<letter>`; another key is an error), each member converted to its key's type, so
-    `{"authors": [$alice]}` works. `FilterSnapshot` has no reader of its own (`fava-primitives` never
-    reads one back);
+  - a filter literal to a `Filter`, and a list of them to `Vec<Filter>`, read by `subscribe` and
+    `query` (A97, A99);
   - an array of strings to a `Tag`; an array to `Vec<T>` or `impl IntoIterator<Item = T>`, item
     by item;
   - a value of the parameter's type, or one its `impl Into<T>` accepts, passes as it is; `Arc<T>`
@@ -2247,6 +2243,8 @@ A11.
   `Filter` over the same live values. `Filter::new().kinds(1)` stays as the binding of the Rust
   API. The scripts and READMEs write the literal. `Call::fava()` is deleted (its one caller was a
   test function), and `Subscribing` reads its filters from `SubscribeBuilder::filter_input()`.
+  A99 changes the parameter type (`impl Into<Vec<Filter>>`) and the reader
+  (`SubscribeBuilder::filters()`).
 - A98. **The session's settings come from flags, a config file or `setup!`; the environment lookup
   is deleted; the launcher takes flags (2026-11-03; the user's words are in the ledger; supersedes the flags-only
   startup of A87 and routing A33's "command line names", and the environment variables A4's
@@ -2321,6 +2319,15 @@ A11.
     `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
     <path> -- fava-repl --var relay={relay} --var indexer={indexer} --var fallback={fallback}
     --var cache=/tmp/routing.db < examples/fava-repl/modules/routing/scripts/routing.txt`.
+- A99. **The REPL passes only `Filter`s (decided 2026-11-03 on the user's "go" to "apps should see
+  only `Filter`"; not built; [fava-observations](observations.md) A18).** `FilterInput` is
+  deleted and `subscribe`, `query` and `with_filters` take `impl Into<Vec<Filter>>`
+  ([fava](fava.md) A30). On top of A97: the conversion of a filter literal, a list of them or a
+  `Filter` argument returns `Vec<Filter>`, and `Subscribing::new` takes it. `Subscribing` reads a
+  builder's filters from `SubscribeBuilder::filters()`. Showing a `Filter` as JSON reads its
+  current value through `fava_observations::snapshot(&filter)`; the REPL adds `fava-observations`
+  to its dependencies, as it depends on `fava-relay` and `fava-routing` to inspect them. The help
+  strings that mirror `subscribe` and `query` read `filters: impl Into<Vec<Filter>>`.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

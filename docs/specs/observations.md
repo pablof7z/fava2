@@ -221,8 +221,80 @@ setters on `&self`, a setter given a `Live` binding its field and a plain value 
 renamed; it named the cost as one task per subscription. Proposed answer: A17. *Adjacent*
 ([fava-feed](feed.md)): how a feed takes the change is fava-feed A20.
 
+### Filter types apps see
+
+> why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
+
+2026-11-03 12:18, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`. Asked on seeing
+`Filter`, `FilterSnapshot`, `FilterInput` and `FilterInput::live` on `master`. An agent answered
+that apps should see only `Filter`, `FilterSnapshot` staying as internal plumbing, and that
+`FilterInput` and `FilterInput::live` should leave what `fava` exposes to apps, `fava-feed`
+reaching its page lists through a lower-level door; the user answered "go" (12:21, same session).
+*Adjacent* ([fava](fava.md), [fava-feed](feed.md)). A18.
+
+> "- None. Alice's feed asks relay A for older notes from Bob. She unfollows Bob, and routing no longer sends anything to relay A. Relay A's list becomes empty, and the page asks nothing." => wouldn't that mean then that fava-feed or fava-subscriptions (whichever owns this); would then just close the subscription to relay A?
+
+2026-11-03 12:56, same session. Quoting an agent's example of a `fava-feed` page whose list of
+filters becomes empty, given as a reason a page needs a list whose length changes. *Adjacent*
+([fava-feed](feed.md)): the feed already stops such a page (fava-feed A9). A18.
+
+> ah yeah, that's fine -- incidentally; is there a special limit at 2 filters in a subvscription in some way or what you're saying is that it can't grow? i.e. it can have 5, it just can't grow to 6?
+
+2026-11-03 13:06, same session. An agent had said that `fava.subscribe([a, b])` cannot grow into
+`[a, b, c]`, while a live field such as `.hashtags(live_tags)` covers a set that grows; the user
+accepted it. A18.
+
 ## Assumptions
 
+- A18. **Apps name only `Filter`, and `FilterInput` is deleted (decided 2026-11-03 on the user's
+  "go", his "close the subscription to relay A" and his "that's fine" to a fixed number of
+  filters; not built).** What an app writes does not change: `fava.subscribe(&filter)`,
+  `fava.subscribe([notes, replies])`, `fava.default().query(&filter).get()`. The signatures name
+  only `Filter` ([fava](fava.md) A30):
+
+  ```rust
+  pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder;
+  pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder;
+  pub fn with_filters(self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder;
+  pub fn filters(&self) -> &[Filter];   // on SubscribeBuilder; replaces filter_input()
+  ```
+
+  - **The conversion.** This crate implements `From<Filter>` and `From<&Filter>` for
+    `Vec<Filter>`; the orphan rule allows both because `Filter` is local (checked with rustc,
+    2026-11-03). `[Filter; N]` and `Vec<Filter>` convert by std's own impls. A subscription holds
+    the number of filters it was given; each stays live. `FavaObservations::observe` takes
+    `impl Into<Vec<Filter>>` and `FavaObservations::query` takes `&[Filter]`, reading its current
+    value once; folding the handles into one `Live<Vec<FilterSnapshot>>` (today's
+    `FilterInput::of`) becomes private here, and `Observation::filters()` still gives
+    `fava-subscriptions` that value. `FilterInput`, `FilterInput::live` and
+    `FilterInput::filters()` are deleted.
+  - **Why `fava-feed` needs no list whose length changes** ([fava-feed](feed.md) A21). A head is
+    the caller's own `Filter`, so it follows every change with nothing moved. A page is a fixed
+    list of `Filter`s built from its relay's request at the moment it starts; when that request
+    changes, the feed replaces the page's observation by one over the new request, with the same
+    `until` and `limit` and no relay work. Unlike a refilter (A14), a new observation holds
+    nothing, so what it keeps of the old page is fava-feed A21's open decision. The empty request
+    needs nothing: the feed already stops a page whose relay left (fava-feed A9), as the user
+    expected. A request of two filters is real (fava-feed A21) and is a fixed list of two.
+  - **Rejected: a `Filter` field that can be removed.** Nobody asked for it, and with heads riding
+    the caller's handle and pages rebuilt, nothing needs it.
+  - **Reading a filter's current value.** The REPL shows a `Filter` and a builder's filters as
+    JSON ([End-to-end apps](e2e-apps.md) A99). With `FilterInput::filters()` gone, this crate has
+    one public read, `snapshot(&Filter) -> FilterSnapshot`, a free function `fava` does not
+    re-export: it reads, it opens nothing. Nothing else shows the REPL a filter's value
+    (`Subscription` has no filter read; `Observation::filters()` needs a `FavaObservations` the
+    REPL does not hold), and the REPL changes filters with setters, so it cannot keep a copy. A
+    read on `Filter` itself would put `FilterSnapshot` in front of every app; no app asks for it.
+  - `FilterSnapshot` stays in `fava-primitives` as the one-instant value; `fava` does not
+    re-export it. An app still reads one in `RelayRequest::filters` (from
+    `Subscription::requests()`): what was sent to a relay is one instant. That read is not a way
+    to subscribe.
+  - No app call builds a list whose length changes. The job A17 named for one, a filter per joined
+    group, is one `Filter` whose tag field follows a live set:
+    `Filter::new().kinds(kinds).custom_tags(h, joined)`, with `h` the `h` tag letter
+    (`SingleLetterTag::from_char('h')`) and `joined` a `Live<BTreeSet<String>>`. It matches the
+    same events; a `limit` then bounds the whole set, not each group.
+  - This closes A17's open question on whether `FilterInput::live` stays public: it is deleted.
 - A17. **The app's filter is a handle it can change later (proposed 2026-11-02, awaiting the
   user; built 2026-11-02 as [fava-scope](scope.md) build step 5).** The user asked for a marker in the filter, not a new door: "the goal was to have some
   kind of marker like authors: [$PEOPLE_I_FOLLOW] -- and $PEOPLE_I_FOLLOW would be a reactive value
@@ -232,7 +304,7 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   follows }`, "why isn't the whole filter live?", "why not always a live value only?" and "later
   do filter.kinds([1, 30023]) and feed automatically becomes correct?".
 
-  **`Filter` is a shared handle.** Owned here beside `FilterInput` and re-exported by `fava`. Each
+  **`Filter` is a shared handle.** Owned here and re-exported by `fava`. Each
   field holds a `Live` of its value. A setter takes `&self` and returns a clone of the handle, so
   building and a later change are the same call:
 
@@ -288,24 +360,11 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   `Value`. Not built, because nobody asked: a copy that changes on its own, and a setter that
   removes a field's constraint.
 
-  **One input.** `subscribe`, `SubscribeBuilder::with_filters` and `Scoped::query` (which reads the
-  current value once) take `impl Into<FilterInput>`. `FilterInput` holds one
-  `Live<Vec<FilterSnapshot>>`; the `Fixed` variant is deleted. It comes from `&Filter`, `Filter`,
-  `[Filter; N]` and `Vec<Filter>` (several filters as one derived value), or from
-  `FilterInput::live(Live<Vec<FilterSnapshot>>)`, whose job is a list of filters whose number
-  changes, computed from other live values: one filter per joined group, or `fava-feed`'s heads and
-  pages, which read entries of a source's list and a relay's request ([fava-feed](feed.md) A20). A
-  `Filter` cannot do that job, since it is one filter. A single filter built through
-  `FilterInput::live` with a `map` (today's `live_author_filters`) still compiles; it is the
-  verbose spelling of `Filter::new().authors(live)`, and the specs and examples use the handle.
-  Built public, with `FilterInput::live` an associated function. Open, for the user: whether `FilterInput::live` stays public. The proposal is to keep it public
-  in this crate for crates such as `fava-feed`, and not re-export it from `fava`, so an app that
-  imports only `fava` reaches it only by depending on `fava-observations`. `fava` must re-export
-  the `FilterInput` type, which `subscribe` names, and a re-exported type carries its associated
-  functions; so that proposal needs the constructor to be a free function of this crate instead
-  of `FilterInput::live`. `FilterInput::filters()` returns the view, for readers such as `fava-feed`.
-  `FilterInput` keeps the view, not the handle: when the app drops every clone of a filter, its
-  field list closes, and a filter whose fields are all plain values reads as closed.
+  **One input.** `subscribe`, `SubscribeBuilder::with_filters` and `query` (which reads the
+  current value once) take `impl Into<Vec<Filter>>`: a `Filter`, a `&Filter`, `[Filter; N]` or a
+  `Vec<Filter>` (A18). An observation folds them into one `Live<Vec<FilterSnapshot>>` that keeps
+  the view, not the handle: when the app drops every clone of a filter, its field list closes,
+  and a filter whose fields are all plain values reads as closed.
 
   **What a change costs at run time** (read from the code, not designed here). A setter takes the
   handle's lock, copies the field list and calls `Value::set`, which wakes every subscription built
@@ -339,25 +398,19 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   is `fava-relay`'s and `fava-subscriptions`' design, and it applies equally to today's live
   inputs.
 
-  **What a filter the app keeps costs.** Today `observe` spawns its refilter task only for
-  `FilterInput::Live` (lib.rs:147–157); a fixed filter spawns none. With this proposal every input
-  is live, and `observe` spawns its task for every subscription whose input can still change.
+  **What a filter the app keeps costs.** Every input is live, and `observe` spawns its refilter
+  task for every subscription whose input can still change.
   - A filter built inside the `subscribe(..)` argument and not kept, with plain values only, is
-    converted to its `FilterInput` and dropped there: its field list closes and the input reads
-    closed. `observe` spawns no task for a closed input (`Live::is_closed`), as
-    `FilterInput::Fixed` had none (the build plan's "spawns nothing for a closed input", scope.md
-    step 5; this replaces an earlier draft of this paragraph that spawned one short task).
+    folded and dropped there: its field list closes and the input reads closed. `observe` spawns
+    no task for a closed input (`Live::is_closed`).
   - A filter the app keeps, or one with a field bound to a `Live`, can change: one waiting task per
     subscription built from it. A subscription that uses relays already has one
     (fava-subscriptions lib.rs:488), so it has two. A task waits on a `Changes` cursor and costs
     nothing while nothing changes.
-  - Each `fava-feed` page follows its relay's request ([fava-feed](feed.md) A20) and so has one
-    waiting task, where today a page has none once its relay answered.
+  - A `fava-feed` page is built from plain values and has no waiting task; the feed replaces it
+    when its relay's request changes ([fava-feed](feed.md) A21).
   - `fava-subscriptions` is unaffected: it follows the observation's own `filters()` value, never
     the app's input (`fava` lib.rs, `filters: observation.filters()`).
-  - `fava-feed` matches on `FilterInput::Fixed`/`Live` (lib.rs:186, 323); those become reads of
-    `FilterInput::filters()`. `docs/internals/outlines/reading.md` teaches `FilterInput::Fixed` and
-    changes with it.
 
   fava-subscriptions A9–A10 describe a `LiveFilter` builder removed in the 2026-10-13 rewrite
   (commit `c11cde96`). It is not brought back: the handle takes its place.
@@ -366,9 +419,9 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   `Coordinate` and `String` by a macro (a blanket `impl<V> Values<V> for V` is the E0119 overlap
   described above), and generically for `Option<V>`, `[V; N]`, `Vec<V>` and `BTreeSet<V>`.
   `identifier` writes the `d` tag through `FilterSnapshot::custom_tags`, because the snapshot's
-  `identifier` takes one value and the setter takes a set. `fava-feed`'s heads and pages, and the
-  REPL's JSON filters, are fixed lists of `FilterSnapshot`s read as
-  `FilterInput::live(Live::fixed(..))`: no `From<FilterSnapshot>` exists for `FilterInput`.
+  `identifier` takes one value and the setter takes a set. Until A18 is built, `fava-feed`'s
+  heads and pages read live lists of `FilterSnapshot`s through `FilterInput::live`: a head over a
+  `Value` it moves, a page over its relay's request.
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
   backfilling. Every store step reaches the callback as one `ObservationChange`: a struct with
@@ -520,7 +573,7 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   dependency at construction and has no dependency on fava-observations. fava-observations and
   fava-subscriptions do not import each other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
-  Public `FilterInput`, `FavaObservations` and `Observation` interfaces carry standalone
+  Public `FilterInput` (deleted by A18), `FavaObservations` and `Observation` interfaces carry standalone
   Rustdoc. Examples exercise opening, resolved changes, one-change-per-step delivery, one-shot
   query, live filter changes and close through this crate's own interfaces over a real
   `FavaEvents` on an in-memory SQLite cache. Getters and constructors refer to the relevant entry-point

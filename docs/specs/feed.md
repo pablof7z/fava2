@@ -76,6 +76,25 @@ changes A3 and A9, under which a changed filter ended its head and its pages. A2
 filter change. A20 keeps only the head following the filter and pages dropping what no longer
 matches.
 
+> why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
+
+2026-11-03 12:18, Claude Code session `8979242c-16f9-46aa-adb1-f6c34aadbb7b`. An agent answered
+that `FilterInput` and `FilterInput::live` should leave what `fava` exposes to apps and that the
+feed should build its page lists through a lower-level door; the user answered "go" (12:21). The
+whole exchange is in [fava-observations](observations.md#filter-types-apps-see). *Adjacent*: the
+feed's heads and pages used that door. A21.
+
+> "- None. Alice's feed asks relay A for older notes from Bob. She unfollows Bob, and routing no longer sends anything to relay A. Relay A's list becomes empty, and the page asks nothing." => wouldn't that mean then that fava-feed or fava-subscriptions (whichever owns this); would then just close the subscription to relay A?
+
+2026-11-03 12:56, same session, quoting an agent's example of a page whose list of filters becomes
+empty. The feed owns it and already does this: A9 stops a page whose relay left. A21.
+
+> ah yeah, that's fine -- incidentally; is there a special limit at 2 filters in a subvscription in some way or what you're saying is that it can't grow? i.e. it can have 5, it just can't grow to 6?
+
+2026-11-03 13:06, same session. An agent had said that `fava.subscribe([a, b])` cannot grow into
+`[a, b, c]`, while a live field covers a set that grows. A source's number of filters is fixed;
+A3, A21.
+
 ### Earlier statements that bear on the feed
 
 > ah what we can do is aggregate two queries into a single feed I guess?
@@ -127,9 +146,9 @@ boilerplate (the feed adds behavior: merging, order, paging).
   just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
   fava.scoped(....).subscribe(<filter>) ])"). `Source` is deleted. Builders are separate because a
   scope carries the relay set and account, so filters that need different relays are different
-  builders, and filters that share a scope are one builder (a `FilterInput` holds several
-  filters, each read by a head of its own, A3). This takes the 2026-08-24 idea of a feed of
-  per-relay-set queries. The feed reads a builder's filters (`SubscribeBuilder::filter_input`)
+  builders, and filters that share a scope are one builder (a builder holds several `Filter`s,
+  each read by a head of its own, A3). This takes the 2026-08-24 idea of a feed of
+  per-relay-set queries. The feed reads a builder's filters (`SubscribeBuilder::filters`)
   and starts clones of it with one filter (`with_filters`) or pinned to one relay
   (`SubscribeBuilder::scoped`, A5); [fava](fava.md) A27 owns those methods.
 - A15. **What the feed overrides on a builder.** `groupable(false)`, because the feed needs each
@@ -173,10 +192,11 @@ boilerplate (the feed adds behavior: merging, order, paging).
   `groupable(false)` (A15) and a callback that feeds the list, so the head's request is its own and
   never joins another reader's, and a page is likewise `groupable(false)`. A head's `EOSE` is
   then always that request's, and the last frame before it is the last the relay sent for that
-  filter alone. A head is one entry of the source's `FilterInput`, not one filter value: an entry
-  that appears (a computed list grew) gets a head, one that goes ends its head, its pages and the
-  events only they selected, and a filter that changes keeps its head (A20). Equal filters stay
-  one head, as today. The feed has no other read path and keeps, besides who selects which
+  filter alone. A head is one of the source's `Filter` handles, started with that handle
+  (`with_filters(&filter)`), so it follows the handle's changes itself and keeps its head (A20). A
+  source's number of filters is fixed when it is made (A21), so heads neither appear nor go while
+  the feed lives. Two handles with equal values are two heads, each with its own REQs; their
+  events merge by id (A2). The feed has no other read path and keeps, besides who selects which
   event, only what A4 needs.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
   `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
@@ -255,9 +275,7 @@ boilerplate (the feed adds behavior: merging, order, paging).
   answer, and the cursor waits for that answer's `on_eose`.
 - A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
   feed opened. The crate requires a Tokio runtime: it spawns a task per head watching its
-  requests and one per source (it opens and ends heads
-  as positions come and go, A3). Each page's observation has the waiting task of a live input
-  ([fava-observations](observations.md) A17).
+  requests. A page's observation is built from plain values and has no waiting task (A21).
 - A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
   `fava-live`'s `zip` and `map` and its own rank input; `Feed` takes no sort closure and has no
   `sorted_by`. The README shows the pattern.
@@ -284,19 +302,20 @@ boilerplate (the feed adds behavior: merging, order, paging).
   of a changed filter end, and nothing is emptied. How a change affects paging is not designed
   further: the user said "let's not worry about how these changes affect pagination on
   fava-feed".
-  1. *The head follows the filter.* A head's subscription reads one value, its filter
-     (`FilterInput::live` over a `Value` the head owns); the source sets it when the list changes
-     and pairs heads with filters as in 4, so the change moves its observation and its REQs
+  1. *The head follows the filter.* A head's subscription reads the caller's `Filter` handle
+     itself (A3), so a change moves its observation and its REQs
      ([fava-observations](observations.md) A17): events that no longer match leave, held events
      that still match stay, the cache's new matches join, and every relay the head asks gets the
      new filter as a new REQ, whose answer and later arrivals bring the relays' new matches.
   2. *Pages drop what no longer applies.* (An observation's `limit` bounds only its read of the
      cache; a held event that still matches stays, so a page whose window gains cached events of a
-     followed author holds more than `limit`.) A page's observation reads its relay's current request
-     filters from the head's `requests()`, each bounded by the page's `until` and `limit`
-     (`FilterInput::live`). When that request changes, the page refilters as the head does,
-     without asking its relay again (its REQ closed at its EOSE, A7). A page still waiting for its
-     answer is closed (`close()`) at once: its REQ asked the old filter. An unfollowed author's
+     followed author holds more than `limit`.) A page's observation reads the filters its relay
+     was asked when the page started or, after a change, by its latest request, each bounded by
+     the page's `until` and `limit`. When the
+     head's request to that relay changes and the relay stays, the feed replaces the page's
+     observation by one over the new request's filters with the same `until` and `limit`, without
+     asking its relay again (A21). A page still waiting for its answer is closed (`close()`) at
+     once, since its REQ asked the old filter, and replaced the same way. An unfollowed author's
      events leave every page when the head's request moves: `fava-subscriptions` re-routes on the
      filter change itself (lib.rs, `subscribe`'s task), so that is one task step after the head,
      not a later periodic refresh.
@@ -307,16 +326,86 @@ boilerplate (the feed adds behavior: merging, order, paging).
      head's new request returns and above that cursor, are not fetched; a relay that had reached
      `Ended` under the old filter stays ended. Both are gaps, left as the user's words above leave
      paging.
-  4. A head whose filter still appears in the source's list keeps it; when the list changes shape,
-     the remaining heads pair with the remaining filters by position, so removing one entry of a
-     computed list does not move every other head.
 
   Cost of one change, besides fava-observations A17's: one cache read per page of each relay
-  whose request moved.
+  whose request moved, and for each such page one observation stopped and one started.
 
   The 2026-06-19 "perspective changes should reset the window" holds as its parenthesis reads:
   what no longer applies leaves at once (1, 2). The literal reset the code does today (end the
   head, drop its pages, backfill afresh) is what the 2026-11-02 answer rejects.
+- A21. **Heads ride the caller's handles; pages are fixed lists, replaced when their request
+  changes (decided 2026-11-03 on the user's "close the subscription to relay A?" and his "that's
+  fine" to a fixed number of filters; not built).** The feed needs no list whose length changes,
+  so `FilterInput::live` is deleted ([fava-observations](observations.md) A18) and every
+  subscription the feed opens takes `Filter`s through `with_filters`. Its dependencies stay
+  `fava`, `fava-live` and `fava-primitives`.
+  - *Heads.* A head is `builder.clone().with_filters(&filter)` for each handle in
+    `builder.filters()` (A3). The source-level refilter, the `Value` each head moved, the pairing
+    of heads with filters by position and the task per source are deleted: the handle carries
+    every change.
+  - *Pages.* A page starts over its relay's request at that moment, bounded (A5), as a fixed list
+    of `Filter`s the feed builds from those one-instant filters with `Filter`'s own setters (each
+    set field of a `FilterSnapshot` has a setter of the same meaning: `ids`, `authors`, `kinds`,
+    `custom_tags` per tag letter, `since`, `until`, `limit`). That conversion is private to the
+    feed. The page records the request filters it reads now (`Page::base`, set again on each
+    replacement); a route refresh sets `requests()` again whether or not anything changed, so
+    `reconcile` compares against it. When the head's request to the page's relay differs from it
+    and the relay stays, `reconcile` starts the replacement (same `until` and `limit`,
+    `.use_relays(false)`, so no REQ; `only_on_relays([relay])` still admits only that relay's
+    events; `observe` finishes its backfill before it returns) and then stops the old one, so an
+    event both select never leaves the list. The swap happens in place on the same lane under the
+    `Pages` lock, so the lane's cursor, pages and end are kept: a lane dropped and re-added would
+    be the reset the user said no to. When the relay leaves, `reconcile` already stops the page
+    (A9; `reconcile` and `Pages::retain` in lib.rs), which is the user's "just close the
+    subscription to relay A". A page never reads an empty list.
+  - *Open, for the user: what a replaced page keeps.* A refilter keeps every held event that still
+    matches ([fava-observations](observations.md) A14); a new observation reads only its newest
+    `limit` events in the window. Example: a page over relay A holds Bob's 20 notes, `limit` 20.
+    Alice follows Carol, and the cache holds 20 newer Carol notes in that window. Following the
+    request, as today, the page holds all 40. A plain replacement holds the newest 20, Carol's:
+    Bob's notes leave unless a head or another page holds them, and the cursor stays below them,
+    so no later `load_older` reads that range again. The source's own `on_change` also hears the
+    replacement's initial set again. Under a `skip_cache()` source the replacement reads nothing
+    and the page empties. Three ways:
+    1. Accept the loss.
+    2. The replacement also carries, for each new filter, an unlimited copy restricted to the ids
+       the old page held (`ids` set, same `until`): the cache returns exactly the held events that
+       still match, as a refilter does. Private to the feed, a fixed list built once; it does not
+       help a `skip_cache()` source, whose page still empties.
+    3. Keep the page following its request, which needs a list whose length changes: `FilterInput`
+       and `FilterInput::live` stay public in `fava-observations`, unexported by `fava`, and
+       `subscribe` keeps `impl Into<FilterInput>` in its signature (this branch's first commit).
+
+    The recommendation is 2: it keeps A20 for every source that reads the cache, adds no surface,
+    and lets `FilterInput` leave the signatures.
+  - *Two filters on one relay are real.* `fava-routing` adds every router's picks per relay and
+    removes none ("every pick is added and nothing already selected is removed", `refresh` in
+    `crates/fava-routing/src/lib.rs`), so a relay can hold the whole filter and a narrowed one at
+    once: the test `the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_stay`
+    (`crates/fava-routing/src/tests.rs`) has the fallback relay holding `{alice, bob}` and then
+    also `{bob}` after the outbox router picks Alice's relay. A relay in both `AppRouter` and an
+    author's outbox gets the whole filter and the narrowed one the same way; the outbox router
+    narrows only a filter with no `limit` (`narrow` in `crates/routers/outbox/src/lib.rs`), and
+    `add_filters` in `fava-subscriptions` drops only equal filters. A page exists only for a
+    one-filter request (A4, `cursor` in lib.rs); its replacement over two filters is a fixed list
+    of two.
+  - *Rejected.* Closing a changed relay's page and opening a fresh one with new paging state is
+    the reset the user answered "no" to (A20); the replacement above keeps the window.
+    Clearable `Filter` fields are new app surface that nothing needs once heads ride the handle.
+    A head as a `Filter` the feed updates could not move to a filter of another shape, since a
+    field can be replaced but not cleared, and the head needs no such update: the handle it rides
+    is the caller's.
+  - *Lost.* Equal filters in one source are no longer one head (A3). A feed whose source list
+    grew needed `FilterInput::live`, which no app has now.
+  - *Cost.* `crates/fava-feed/src/lib.rs`: `open`, `refilter`, `Head::input` and the source watch
+    go; `open_head` takes a `Filter`; `page_relay` builds the page's `Filter`s; `reconcile`
+    replaces pages; the page's `window` and `Done::gate` go (`Done` keeps its flag, which `attach`
+    needs). `tests.rs`: the harness's `impl Into<FilterInput>` and the `FilterInput::live` uses
+    become `Filter` handles, and `removing_one_entry_of_a_list_keeps_the_other_heads`, which tests
+    a shrinking list, is deleted. `README.md` stops offering `FilterInput::live`. Elsewhere:
+    `fava-observations`' `filter.rs` (the type, its `From` impls, the rustdoc example), `lib.rs`
+    and tests, and its README; `fava`'s `lib.rs`; the REPL (A99 of
+    [End-to-end apps](e2e-apps.md)); `docs/internals/outlines/reading.md`.
 
 ## Design
 
