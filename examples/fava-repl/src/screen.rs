@@ -754,13 +754,6 @@ impl Screen {
             Ask::Password { reply } => {
                 self.entry = Some(Entry::new(Kind::Password, "Password: ".to_owned(), reply));
             }
-            Ask::Echo { label, text } => {
-                self.flush_ended();
-                // The line as a person's typing leaves it: an entry that nobody answers.
-                let (reply, _) = tokio::sync::oneshot::channel();
-                let entry = Entry::new(Kind::Line, format!("{label}> "), reply);
-                self.push(entry.echo(&text));
-            }
             Ask::Print(printed) => self.print(printed),
             Ask::Show(shown) => self.show(shown),
             Ask::Forget { id } => {

@@ -2345,9 +2345,10 @@ A11.
     relay.primal.net as app relay and purplepag.es as outbox and in-memory cache" (ledger, "REPL
     init file"); the cache's size of 1000 is the earlier default. It runs before the first input, at a
     terminal and in a script, through the same `statement` path as a typed line (`run_init` in
-    `src/run.rs`, over the same `Script` statement splitting): there is no second evaluator. Each
-    statement is echoed as an input line is (`Ask::Echo`, drawn by `Entry::echo` at a terminal,
-    by `script_echo` in a script); blank lines and comments are not. There is no control flow: you
+    `src/run.rs`, over the same `Script` statement splitting): there is no second evaluator. It
+    shows nothing, no echoed statement and no result (2026-11-03; it first echoed each statement
+    as an input line). The user: "I don't want the commands to be seen nor their output". Only a
+    failure is shown (below). There is no control flow: you
     choose by commenting whole statements in and out (`#` comments a whole statement, not a line
     inside brackets, so each choice is a statement of its own; `$routers = $routers.with($a)` is one
     per router).

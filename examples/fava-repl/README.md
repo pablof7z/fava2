@@ -16,8 +16,8 @@ tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.txt  
 
 `$fava` is an ordinary variable. The REPL defines none: an init file builds it with fava2's own
 constructors, in the same language as the prompt, and the REPL runs that file before the first
-input, at a terminal and in a script alike. Each of its statements is echoed as a typed line is. A
-terminal's prompt is `fava>` until `$fava` holds a `Fava` somebody is logged in on, and then the
+input, at a terminal and in a script alike. Its statements and their results are not shown; a failure is
+(`<file> line N: ..`). A terminal's prompt is `fava>` until `$fava` holds a `Fava` somebody is logged in on, and then the
 shortened key.
 
 The file is `$XDG_CONFIG_HOME/fava-repl/init.fava` (`~/.config/fava-repl/init.fava` without

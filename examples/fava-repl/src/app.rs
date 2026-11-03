@@ -108,7 +108,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
 /// Runs the REPL on standard input and returns the exit status.
 ///
 /// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
-/// the run stops at the first failure.
+/// the run stops at the first failure. The init file runs first and shows nothing unless it fails.
 pub fn run<A: App>() -> ExitCode {
     let Launch { init, vars } = match launch(std::env::args().skip(1)) {
         Ok(launch) => launch,
@@ -1255,7 +1255,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_init_file_builds_fava_before_the_first_line_and_is_echoed_like_input() {
+    async fn an_init_file_builds_fava_before_the_first_line_and_shows_nothing() {
         let text = format!(
             "# the session\n\n{}\n$x = [\n  1\n]\n",
             "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())"
@@ -1274,12 +1274,12 @@ pub(crate) mod tests {
         .await;
         assert!(outcome.passed, "{}", outcome.err);
         assert!(
-            outcome.out.starts_with("> $fava = Fava::new(")
-                && outcome.out.contains("> $x = [\n>   1\n> ]\n"),
+            outcome
+                .out
+                .starts_with("> assert_eq!($fava.current_pubkey(), null)\nnull\n"),
             "{}",
             outcome.out
         );
-        assert!(!outcome.out.contains("# the session"), "{}", outcome.out);
         assert!(
             outcome.out.contains("> assert_eq!($x, [1])\n"),
             "{}",
@@ -1300,10 +1300,8 @@ pub(crate) mod tests {
         .await;
         assert!(!outcome.passed);
         assert_eq!(outcome.err, "init.fava line 5: `$nobody` is not bound\n");
-        assert!(outcome.out.contains("> $c = $nobody\n"), "{}", outcome.out);
-        // The rest of the file is skipped and the script is not read.
-        assert!(!outcome.out.contains("> $d"), "{}", outcome.out);
-        assert!(!outcome.out.contains("> $a\n"), "{}", outcome.out);
+        // Nothing of the file is shown, and the script is not read.
+        assert_eq!(outcome.out, "");
     }
 
     #[tokio::test]

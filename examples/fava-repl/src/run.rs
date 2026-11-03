@@ -85,8 +85,8 @@ fn print_reply(
 }
 
 /// Runs the init file's statements as if they had been typed: the same statement splitting as a
-/// script's, the same evaluation, each statement echoed as an input line is. The first failure
-/// ends the file, prints `<file> line N: ..` and returns `false`.
+/// script's, the same evaluation. Neither a statement nor its result is shown (A100). The first
+/// failure ends the file, prints `<file> line N: ..` and returns `false`.
 async fn run_init(engine: &mut Engine, init: &Init, console: &Console) -> bool {
     let mut lines = Script::new(std::io::Cursor::new(init.text.clone()), syntax::unfinished);
     let mut number = 0;
@@ -97,10 +97,9 @@ async fn run_init(engine: &mut Engine, init: &Init, console: &Console) -> bool {
         if !is_statement(&text) {
             continue;
         }
-        console.echo(&engine.prompt_text(), &text);
-        let result = statement(engine, &text, start, console).await;
-        let shaped = |message| Printed::InitError(format!("{} line {start}: {message}", init.file));
-        if !print_reply(console, result, shaped) {
+        if let Err(failure) = statement(engine, &text, start, console).await {
+            let message = format!("{} line {start}: {failure}", init.file);
+            console.print(Printed::InitError(message));
             return false;
         }
     }

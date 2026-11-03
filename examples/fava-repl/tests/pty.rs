@@ -60,14 +60,14 @@ fn start_with_init(binary: &Path, name: &str, text: &str) -> Terminal {
     terminal
 }
 
-/// The init file runs before the first prompt, each statement echoed as a typed line is, and
-/// what it builds is there to use.
+/// The init file runs before the first prompt, shows neither statements nor results, and what it
+/// builds is there to use.
 pub fn an_init_file_runs_before_the_first_prompt(binary: &Path) {
     let text = format!("# the session\n{}\n$x = 7\n", super::support::ASSEMBLE_FAVA);
     let mut terminal = start_with_init(binary, "runs", &text);
     let screen = terminal.screen();
-    assert!(screen.contains("fava> $fava = Fava::new("), "{screen}");
-    assert!(screen.contains("fava> $x = 7"), "{screen}");
+    assert!(!screen.contains("Fava::new("), "{screen}");
+    assert!(!screen.contains("$x = 7"), "{screen}");
     assert!(!screen.contains("# the session"), "{screen}");
     enter(&mut terminal, "$fava.current_pubkey()");
     terminal.wait_for("null");

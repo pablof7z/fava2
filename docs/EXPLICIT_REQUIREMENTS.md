@@ -2566,6 +2566,11 @@ fava-scope).
   > make my default config have relay.primal.net as app relay and purplepag.es as outbox and
   > in-memory cache
 
+  and, on the init file's echo (2026-11-03, via the coordinating session; exact session and UTC
+  message time unavailable):
+
+  > I don't want the commands to be seen nor their output
+
   (e2e A100).
 
 ## fava-scope

@@ -67,20 +67,11 @@ fn a_missing_argument_is_asked_for() {
 }
 
 #[test]
-fn a_script_runs_after_its_init_file_and_echoes_it() {
+fn a_script_runs_after_its_init_file_and_shows_nothing_of_it() {
     let init = support::init_file("script", &format!("{}\n$x = 7\n", support::ASSEMBLE_FAVA));
     let run = support::run_with_init(&init, "assert_eq!($x, 7)\n");
     assert_eq!(run.status, Some(0), "{}", run.stderr);
-    assert!(
-        run.stdout.starts_with("> $fava = Fava::new("),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout.contains("> $x = 7\n7\n> assert_eq!($x, 7)\n7\n"),
-        "{}",
-        run.stdout
-    );
+    assert_eq!(run.stdout, "> assert_eq!($x, 7)\n7\n");
 }
 
 #[test]

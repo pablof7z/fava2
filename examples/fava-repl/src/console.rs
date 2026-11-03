@@ -83,9 +83,6 @@ pub(crate) enum Ask {
     Password {
         reply: oneshot::Sender<Option<String>>,
     },
-    /// A statement of the init file, shown as the line would have been typed after the prompt
-    /// `label`.
-    Echo { label: String, text: String },
     /// Output.
     Print(Printed),
     /// A live value to draw with its widget, at a terminal (A85).
@@ -183,14 +180,6 @@ impl Console {
     pub(crate) fn waited(&self) -> Duration {
         let waited = self.waited.lock().unwrap();
         waited.completed + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
-    }
-
-    /// Shows a statement that nobody typed or piped in, as a line would be shown.
-    pub(crate) fn echo(&self, label: &str, text: &str) {
-        let _ = self.asks.send(Ask::Echo {
-            label: label.to_owned(),
-            text: text.to_owned(),
-        });
     }
 
     pub(crate) fn print(&self, printed: Printed) {
@@ -320,11 +309,6 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
             }
             Ask::Password { reply } => {
                 let _ = reply.send(input.password());
-            }
-            Ask::Echo { text, .. } => {
-                if let (false, Some(echo)) = (interactive, script_echo(&text)) {
-                    let _ = out.write_all(echo.as_bytes());
-                }
             }
             Ask::Print(printed) => {
                 let (stream, text) = printed.plain(interactive);
