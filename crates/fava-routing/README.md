@@ -99,8 +99,8 @@ assert!(state.finished());
 ```
 
 (`FixedRelay` above is this README's own stand-in, written only against the public `Router`
-contract; the built-in version is `fava-router-app`'s `AppRelays`, which takes any number of relays
-and puts them in every read and publication route.)
+contract; the built-in version is `fava-router-app`'s `AppRelays`, which takes any number of relays,
+changeable at run time, and puts them in every read and publication route.)
 
 `Destination { relay, filters, covers }` names one pick: `filters` are the filters to send that
 relay for a read (publications leave it empty — a publication has one event, not per-relay
@@ -241,6 +241,13 @@ connections.
 An app normally gets its one shared `FavaRouting` from `Fava::routing()` rather than constructing one
 directly with `FavaRouting::new()`.
 
+`FavaRouting::router::<R>()` (and `Fava::router::<R>()`) returns a clone of the installed router
+of type `R`, the first one in routing order. For a router whose clones share state, such as
+`AppRelays`, `Outbox` and `Fallback`, the clone is a handle to the installed router, so the app
+keeps none of its own. `R` must be `Router + Clone`. It **panics** when no router of type `R` is
+installed, routers not installed yet included, like indexing past the end: a missing router is a bug
+in the app's own setup. There is no `Option`-returning twin.
+
 `FavaRouting::install(routers)` installs the app's routers exactly once; it **panics** if called twice.
 Install it right after building `Fava`, before opening any route whose correctness depends on
 routers being present (routes opened earlier simply stay unrouted until install runs).
@@ -308,6 +315,7 @@ impl WeakRoute { // Clone
 impl FavaRouting { // Clone; all clones share one engine
     fn new() -> Self
     fn install(&self, routers: Routers) // panics if called twice
+    fn router<R: Router + Clone>(&self) -> R // first installed R; panics if none
     fn route(&self, request: RouteRequest) -> Route
 }
 ```

@@ -514,3 +514,42 @@ async fn router_signals_trigger_a_new_pass_without_manual_refresh() {
         .unwrap();
     assert_eq!(relays(&route), vec![relay("alice")]);
 }
+
+#[derive(Clone)]
+struct Other;
+impl Router for Other {
+    fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+        unreachable!("not opened in this test")
+    }
+}
+
+#[test]
+fn router_returns_the_first_installed_router_of_the_type_as_a_shared_handle() {
+    let first = Controlled::default();
+    let second = Controlled::default();
+    let engine = FavaRouting::new();
+    engine.install(
+        Routers::new()
+            .with(Other)
+            .with(first.clone())
+            .with(second.clone()),
+    );
+    let found = engine.router::<Controlled>();
+    assert!(Arc::ptr_eq(&found.0, &first.0));
+    assert!(!Arc::ptr_eq(&found.0, &second.0));
+    let _ = engine.router::<Other>();
+}
+
+#[test]
+#[should_panic(expected = "no router of type")]
+fn router_panics_when_the_type_is_not_installed() {
+    let engine = FavaRouting::new();
+    engine.install(Routers::new().with(Other));
+    engine.router::<Controlled>();
+}
+
+#[test]
+#[should_panic(expected = "no router of type")]
+fn router_panics_before_install() {
+    FavaRouting::new().router::<Other>();
+}

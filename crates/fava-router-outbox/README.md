@@ -82,7 +82,15 @@ added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet
 - Authors already concluded as "looked up, none found" stay so.
 - With no indexers, an unknown author stays unresolved (`finished` false) rather than concluding
   "none found"; the conclusion needs every current indexer to have answered.
-- There is no way to remove an indexer.
+- `remove(&relay)` stops asking that indexer: its searches for unresolved authors end, and an
+  author every remaining indexer has answered concludes "none found" (with no indexer left the
+  author stays unresolved). Open routes keep the relays they already gained; later
+  kind-0/3/1xxxx publications do not go to it. `set(relays)` is `add` for each new indexer and
+  `remove` for each dropped one. `fava.router::<Outbox>()` returns the installed handle.
+- `set_author_max_write_relays(max)` (and `author_max_write_relays()`) changes the publication limit
+  at run time. The limit is read on every pass, so a larger one reaches open publication routes and
+  a smaller one affects only routes opened later. `OutboxConfig::author_max_write_relays` is only
+  its starting value.
 
 `Outbox` retains, all reachable through one shared handle: the `Fava` handle it was built from (its subscriptions chain their own relay settings, see
 below), its LRU cache, and the tasks backing each

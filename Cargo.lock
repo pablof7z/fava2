@@ -1140,6 +1140,7 @@ name = "fava-router-app"
 version = "0.1.0"
 dependencies = [
  "fava-event-builder",
+ "fava-live",
  "fava-primitives",
  "fava-routing",
  "fava-test-support",

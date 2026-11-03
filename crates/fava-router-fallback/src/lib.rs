@@ -35,9 +35,30 @@ impl Fallback {
 
     /// Adds a relay. Routes already open gain it on their next pass.
     pub fn add(&self, relay: RelayUrl) {
+        self.change(|relays| relays.insert(relay));
+    }
+
+    /// Removes a relay. Routes already open keep it (routes only grow); routes opened later do
+    /// not get it.
+    pub fn remove(&self, relay: &RelayUrl) {
+        self.change(|relays| relays.remove(relay));
+    }
+
+    /// Replaces the relays. Routes already open gain the new ones and keep the dropped ones;
+    /// routes opened later get exactly this list.
+    pub fn set(&self, relays: impl IntoIterator<Item = RelayUrl>) {
+        let replacement: BTreeSet<_> = relays.into_iter().collect();
+        self.change(|relays| {
+            let changed = *relays != replacement;
+            *relays = replacement;
+            changed
+        });
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut BTreeSet<RelayUrl>) -> bool) {
         let _adding = self.adding.lock().expect("fallback adding poisoned");
         let mut relays = self.relays.snapshot().as_ref().clone();
-        if relays.insert(relay) {
+        if edit(&mut relays) {
             self.relays
                 .set(relays)
                 .expect("fallback relays are never closed");

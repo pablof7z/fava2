@@ -831,7 +831,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Publication progress: `publication(id)` reads the live state and `stop_publication(id)` cancels
   delivery ([fava-publications](publications.md), A21).
 - Context: there are no app-wide relay settings and no handle; relays an app always wants are an
-  `AppRelays` router installed on `routing()`. Other convenience methods remain out until the user
+  `AppRelays` router installed on `routing()`; `router::<R>()` returns that installed router as a
+  handle (routing A31), so the app keeps none. Other convenience methods remain out until the user
   asks.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).

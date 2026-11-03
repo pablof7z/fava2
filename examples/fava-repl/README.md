@@ -331,7 +331,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list or a `Live`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list or a `Live`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
@@ -342,7 +342,7 @@ is from.
 | `fava_follows` | `follows` (a live set of keys), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
-| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`add`, `relays`) |
+| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`relays`, `add`, `remove`, `set`; `Outbox` also `author_max_write_relays`, `set_author_max_write_relays`). `$fava.router("AppRelays")` (or `"Outbox"`, `"Fallback"`) gives the installed one |
 | `routing` | `outbox()`, `fallback()`: the routers every session installs empty after its `AppRelays` (the `--relay` list), fava-router-outbox first |
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |

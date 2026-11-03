@@ -2421,6 +2421,30 @@ fava-scope).
   individual events would have any routing exception (2026-09-24). An agent then recommended keeping
   routing of reads that name pubkeys only in tags parked; the user said "the filter gap on outbox is
   real and should be addressed" (2026-09-24).
+- Runtime configuration of the app relays (2026-11-03, via the coordinating session; exact session and
+  UTC message time unavailable). This changes the earlier statement that `AppRelays` is fixed
+  (2026-11-02). The user asked:
+
+  > can't we just add to AppRelays something like ... app_relays.relays() // read relays /
+  > app_relays.add_relay("wss://....") // adds a relay / app_relays.remove_relay("....") // removes
+  > one relay / app_relays.set_relays(relay_list) // replaces the relay list. I don't care about
+  > how this behaves; i.e. if it takes effect retroactively ... ideally it does affect existing
+  > subscriptions; at least add_relay() would, removing relays from existing subscriptions I don't
+  > know if it's supported. But if retroactively affecting is complex in any way, then it doesnt
+  > matter
+
+  and, about holding the router:
+
+  > but then the app needs to keep track of the app relays router? can't fava just give it the
+  > handle in some way?
+
+  An agent proposed the method names `add`, `remove`, `set` and `Fava::router::<R>()`; the user
+  approved: "looks good -- implement, document, update readme(s) accordingly" (routing A11, A31).
+  He then asked of the other routers:
+
+  > the other routers should allow for runtime configuration too; do they?
+
+  (routing A31).
 
 ## fava-scope
 

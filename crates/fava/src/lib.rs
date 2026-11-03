@@ -20,7 +20,7 @@ use fava_publications::{
 pub use fava_relay::ReqState;
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
-use fava_routing::FavaRouting;
+use fava_routing::{FavaRouting, Router};
 use fava_scope::Scope;
 pub use fava_scope::Session;
 pub use fava_signer::{SignError, Signer, SignerError};
@@ -147,6 +147,13 @@ impl Fava {
     /// The shared routing owner. Install the app's routers on it once, after construction.
     pub fn routing(&self) -> FavaRouting {
         self.inner.routing.clone()
+    }
+    /// The installed router of type `R` (the first one, in routing order) as a clone of its
+    /// handle, so the app does not keep its own: `fava.router::<AppRelays>().add(url)`. Panics
+    /// if none is installed, as indexing past the end does; a missing router is a bug in the
+    /// app's own setup.
+    pub fn router<R: Router + Clone>(&self) -> R {
+        self.inner.routing.router::<R>()
     }
     /// The shared relay registry, with lookup by URL.
     pub fn relays(&self) -> FavaRelayPools {
@@ -1092,6 +1099,29 @@ mod tests {
         let next =
             tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
         assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");
+    }
+
+    #[derive(Clone, Default)]
+    struct Marked(Arc<()>);
+    impl Router for Marked {
+        fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+            unreachable!("not opened in this test")
+        }
+    }
+
+    #[tokio::test]
+    async fn router_returns_the_installed_handle() {
+        let fava = quiet_fava();
+        let installed = Marked::default();
+        fava.routing()
+            .install(fava_routing::Routers::new().with(installed.clone()));
+        assert!(Arc::ptr_eq(&fava.router::<Marked>().0, &installed.0));
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "no router of type")]
+    async fn router_panics_when_none_is_installed() {
+        quiet_fava().router::<Marked>();
     }
 
     #[tokio::test]

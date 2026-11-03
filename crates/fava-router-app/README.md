@@ -8,10 +8,15 @@ relays included, usually first.
 - A **publication** gets each relay, with no filters.
 - It **covers no one**, so a later router such as `fava-router-fallback` still covers the authors
   and recipients nothing else covers.
-- The relay set is fixed by `AppRelays::new(relays)`. A route only grows, so a router cannot take a
-  relay back from routes already open; there is no `add`.
-- It starts no lookups, makes no connections, never wakes a route, and always reports
-  `finished: true`.
+- `AppRelays::new(relays)` gives the starting list. `AppRelays` is a cheap handle: clones share
+  one list, so the app keeps a clone after installing it, or asks `fava.router::<AppRelays>()`.
+  `relays()` reads the list (`Live<BTreeSet<RelayUrl>>`); `add(relay)`, `remove(&relay)` and
+  `set(relays)` change it.
+- `add` and the relays new in `set` reach routes already open: every route re-reads the list when
+  it changes. A route only grows, so `remove` and the relays `set` drops affect only routes opened
+  afterwards; open routes keep them.
+- It starts no lookups, makes no connections, wakes routes only when its list changes, and always
+  reports `finished: true`.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -34,6 +39,12 @@ let state = route.snapshot();
 assert_eq!(state.destinations().len(), 1);
 assert_eq!(state.destinations()[0].relay(), &app);
 assert_eq!(state.destinations()[0].filters(), &[filter]);
+
+// Handles share the list: adding through a clone reaches the open route.
+let other: RelayUrl = "wss://other.example".parse().unwrap();
+let handle = routing.router::<AppRelays>();
+handle.add(other.clone());
+assert!(handle.relays().snapshot().contains(&other));
 # }
 ```
 
@@ -42,10 +53,14 @@ An exclusive relay set bypasses routing; `on_relays` adds its relays to routed p
 ## API
 
 ```text
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone)] // clones share one relay list
 struct AppRelays;
 impl AppRelays {
-    fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self
+    fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self // the starting list
+    fn relays(&self) -> Live<BTreeSet<RelayUrl>>
+    fn add(&self, relay: RelayUrl)                 // open routes gain it
+    fn remove(&self, relay: &RelayUrl)             // only later routes lack it
+    fn set(&self, relays: impl IntoIterator<Item = RelayUrl>) // open routes gain the new ones
 }
 impl Router for AppRelays { .. }
 ```

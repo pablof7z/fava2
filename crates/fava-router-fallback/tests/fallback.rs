@@ -220,3 +220,43 @@ async fn an_added_relay_joins_an_open_route() {
         &std::collections::BTreeSet::from([relay("late")])
     );
 }
+
+#[tokio::test]
+async fn remove_affects_only_routes_opened_later() {
+    let alice = TestAccount::new("alice").public_key();
+    let installed = Fallback::new();
+    installed.set([relay("a"), relay("b")]);
+    let routing = FavaRouting::new();
+    routing.install(Routers::new().with(installed.clone()));
+
+    let open = routing.route(RouteRequest::read([filter([alice])]));
+    installed.remove(&relay("a"));
+    let later = routing.route(RouteRequest::read([filter([alice])]));
+
+    assert!(filters_on(&later, &relay("a")).is_empty());
+    assert_eq!(filters_on(&later, &relay("b")), vec![filter([alice])]);
+    assert_eq!(filters_on(&open, &relay("a")), vec![filter([alice])]);
+}
+
+#[tokio::test]
+async fn set_adds_to_open_routes_and_replaces_for_later_ones() {
+    let alice = TestAccount::new("alice").public_key();
+    let installed = Fallback::new();
+    installed.add(relay("a"));
+    let routing = FavaRouting::new();
+    routing.install(Routers::new().with(installed.clone()));
+
+    let open = routing.route(RouteRequest::read([filter([alice])]));
+    let mut changes = open.live().changes();
+    installed.set([relay("b")]);
+    changes.changed().await.unwrap();
+
+    assert_eq!(filters_on(&open, &relay("b")), vec![filter([alice])]);
+    assert_eq!(filters_on(&open, &relay("a")), vec![filter([alice])]);
+    let later = routing.route(RouteRequest::read([filter([alice])]));
+    assert!(filters_on(&later, &relay("a")).is_empty());
+    assert_eq!(
+        installed.relays().snapshot().as_ref(),
+        &std::collections::BTreeSet::from([relay("b")])
+    );
+}

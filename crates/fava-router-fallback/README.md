@@ -113,11 +113,15 @@ let fallback = Fallback::new();
 routing.install(Routers::new().with(outbox.clone()).with(fallback.clone()));
 fallback.add(relay);        // open routes gain it on their next pass
 fallback.relays()           // Live<BTreeSet<RelayUrl>>
+fallback.remove(&relay);    // later routes lack it; open routes keep it
+fallback.set([a, b]);       // replaces the list
 ```
 
 `Fallback` is cloneable and clones share one relay set, so the app keeps a clone after installing
-it. `add` wakes every open route (`RouterWork::changes`), which then includes the relay for what
-is still uncovered. There is no way to remove a relay. `Fallback` always reports `finished: true`:
+it, or asks `fava.router::<Fallback>()` for one. `add` and `set` wake every open route
+(`RouterWork::changes`), which then includes the new relays for what is still uncovered. A route
+only grows, so `remove` (and the relays `set` drops) affects only routes opened afterwards.
+`Fallback` always reports `finished: true`:
 it answers from the `earlier` it is handed and the relays it holds, starts no lookups and makes no
 connections.
 
@@ -133,6 +137,8 @@ before it, if the app wants destinations found before `Fallback` has to cover th
 impl Fallback {
     fn new() -> Self                          // no relays
     fn add(&self, relay: RelayUrl)            // open routes gain it
+    fn remove(&self, relay: &RelayUrl)        // only later routes lack it
+    fn set(&self, relays: impl IntoIterator<Item = RelayUrl>) // open routes gain the new ones
     fn relays(&self) -> Live<BTreeSet<RelayUrl>>
 }
 impl Clone for Fallback { .. }                // clones share the relay set

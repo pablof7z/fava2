@@ -7,6 +7,7 @@ license.workspace = true
 description = "Fixed app relay set as a router for fava2"
 
 [dependencies]
+fava-live.workspace = true
 fava-primitives.workspace = true
 fava-routing.workspace = true
 

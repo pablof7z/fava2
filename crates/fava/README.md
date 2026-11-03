@@ -10,7 +10,8 @@ arrivals and publication updates enter one event input; queries and live subscri
 its results. `query`, `subscribe` and `publish` return builders that carry the operation's relay
 settings and, for `subscribe` and `publish`, the session it runs as; the operation resolves them
 when it starts. There are no app-wide relay settings: relays an app always wants are an `AppRelays`
-router (`fava-router-app`) installed on `routing()`.
+router (`fava-router-app`) installed on `routing()`, and `fava.router::<AppRelays>()` hands back
+the installed router as a handle.
 
 ## Construct the SDK
 
@@ -46,6 +47,18 @@ fava.log_out();
 `routing()` and `relays()` return the shared `FavaRouting` and `FavaRelayPools` owners. Router
 installation and direct relay lookup go through those owners. Which sessions an app knows and
 offers is app state: the app holds its signers.
+
+`router::<R>()` returns a clone of the first installed router of type `R` (`R: Router + Clone`), so
+the app keeps no handle of its own after installing its routers. The built-in routers' clones share
+one relay list, so a change through the returned handle reaches the installed router. It panics
+when no router of type `R` is installed, like indexing past the end: a missing router is a bug in
+the app's own setup.
+
+```rust,ignore
+fava.routing().install(Routers::new().with(AppRelays::new([])).with(Fallback::new()));
+fava.router::<AppRelays>().add(url);       // reaches open subscriptions
+fava.router::<Fallback>().set([a, b]);
+```
 
 ```rust,ignore
 let relay = fava.relays().relay(url);

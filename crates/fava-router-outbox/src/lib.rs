@@ -47,7 +47,7 @@ impl Outbox {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
                 indexers: Value::new(BTreeSet::new()),
-                author_max_write_relays: config.author_max_write_relays,
+                author_max_write_relays: Mutex::new(config.author_max_write_relays),
                 entries: Mutex::new(LruCache::new(
                     NonZeroUsize::new(CAPACITY).expect("outbox capacity is nonzero"),
                 )),
@@ -59,16 +59,63 @@ impl Outbox {
     /// Adds an indexer, a relay asked for authors' relay lists. Open routes gain what it
     /// finds, and authors still unresolved are asked of it too.
     pub fn add(&self, relay: RelayUrl) {
+        self.change(|indexers| {
+            indexers.insert(relay);
+        });
+    }
+
+    /// Removes an indexer. It is no longer asked: its searches for unresolved authors end, and
+    /// authors every remaining indexer has answered for conclude "none found". Routes already
+    /// open keep the relays they gained from it (routes only grow); publications routed later
+    /// do not go to it.
+    pub fn remove(&self, relay: &RelayUrl) {
+        self.change(|indexers| {
+            indexers.remove(relay);
+        });
+    }
+
+    /// Replaces the indexers: `add` for each new one and `remove` for each dropped one.
+    pub fn set(&self, relays: impl IntoIterator<Item = RelayUrl>) {
+        let replacement: BTreeSet<_> = relays.into_iter().collect();
+        self.change(|indexers| *indexers = replacement);
+    }
+
+    /// The most write relays of an author a publication goes to, `None` for every one.
+    pub fn author_max_write_relays(&self) -> Option<usize> {
+        *self
+            .shared
+            .author_max_write_relays
+            .lock()
+            .expect("outbox limit poisoned")
+    }
+
+    /// Limits an author's write candidates for publications (`None`: every one, in the selected
+    /// list's order). Open publication routes gain relays a larger limit allows; routes only
+    /// grow, so a smaller limit affects only routes opened later.
+    pub fn set_author_max_write_relays(&self, max: Option<usize>) {
+        *self
+            .shared
+            .author_max_write_relays
+            .lock()
+            .expect("outbox limit poisoned") = max;
+        self.shared.changed();
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut BTreeSet<RelayUrl>)) {
         let mut asks = Vec::<(Arc<Lookup>, BTreeSet<PublicKey>)>::new();
-        {
+        let (added, removed) = {
             let entries = self.shared.entries.lock().expect("outbox entries poisoned");
-            let mut indexers = self.shared.indexers.snapshot().as_ref().clone();
-            if !indexers.insert(relay.clone()) {
+            let old = self.shared.indexers.snapshot().as_ref().clone();
+            let mut new = old.clone();
+            edit(&mut new);
+            let added: Vec<_> = new.difference(&old).cloned().collect();
+            let removed: Vec<_> = old.difference(&new).cloned().collect();
+            if added.is_empty() && removed.is_empty() {
                 return;
             }
             self.shared
                 .indexers
-                .set(indexers)
+                .set(new)
                 .expect("outbox indexers are never closed");
             for (key, entry) in entries.iter() {
                 if !matches!(entry.state, State::Pending) {
@@ -84,9 +131,16 @@ impl Outbox {
                     None => asks.push((lookup, BTreeSet::from([*key]))),
                 }
             }
-        }
+            (added, removed)
+        };
         for (lookup, keys) in asks {
-            lookup.search(relay.clone(), keys);
+            for relay in &removed {
+                lookup.forget(relay);
+            }
+            for relay in &added {
+                lookup.search(relay.clone(), keys.clone());
+            }
+            lookup.conclude_if_answered();
         }
         self.shared.changed();
     }
@@ -183,7 +237,7 @@ impl Router for Outbox {
 struct Shared {
     fava: Fava,
     indexers: Value<BTreeSet<RelayUrl>>,
-    author_max_write_relays: Option<usize>,
+    author_max_write_relays: Mutex<Option<usize>>,
     entries: Mutex<LruCache<PublicKey, Entry>>,
     changes: Value<u64>,
 }
@@ -257,7 +311,7 @@ struct Lookup {
 /// indexers that have finished.
 #[derive(Default)]
 struct Searches {
-    subscriptions: Vec<Subscription>,
+    subscriptions: Vec<(RelayUrl, Subscription)>,
     done: BTreeSet<RelayUrl>,
 }
 
@@ -276,7 +330,40 @@ impl Lookup {
             .on_closed(move |_, relay, _| answered(&on_closed, relay))
             .start();
         let mut searches = self.searches.lock().expect("outbox searches poisoned");
-        searches.subscriptions.push(subscription);
+        searches.subscriptions.push((relay, subscription));
+    }
+
+    /// Ends the search of `relay`, an indexer no longer asked.
+    fn forget(&self, relay: &RelayUrl) {
+        let ended = {
+            let mut searches = self.searches.lock().expect("outbox searches poisoned");
+            searches.done.remove(relay);
+            let (ended, kept) = std::mem::take(&mut searches.subscriptions)
+                .into_iter()
+                .partition(|(searched, _)| searched == relay);
+            searches.subscriptions = kept;
+            ended
+        };
+        drop(ended);
+    }
+
+    /// Marks the lookup's authors still pending as having no list once every current indexer
+    /// has answered; never with no indexers.
+    fn conclude_if_answered(&self) {
+        {
+            let searches = self.searches.lock().expect("outbox searches poisoned");
+            let indexers = self.shared.indexers.snapshot();
+            if indexers.is_empty()
+                || !indexers
+                    .iter()
+                    .all(|indexer| searches.done.contains(indexer))
+            {
+                return;
+            }
+        }
+        for key in &self.keys {
+            self.shared.no_list(*key);
+        }
     }
 }
 
@@ -363,20 +450,13 @@ fn answered(lookup: &Weak<Lookup>, relay: &RelayUrl) {
     let Some(lookup) = lookup.upgrade() else {
         return;
     };
-    {
-        let mut searches = lookup.searches.lock().expect("outbox searches poisoned");
-        searches.done.insert(relay.clone());
-        let indexers = lookup.shared.indexers.snapshot();
-        if !indexers
-            .iter()
-            .all(|indexer| searches.done.contains(indexer))
-        {
-            return;
-        }
-    }
-    for key in &lookup.keys {
-        lookup.shared.no_list(*key);
-    }
+    lookup
+        .searches
+        .lock()
+        .expect("outbox searches poisoned")
+        .done
+        .insert(relay.clone());
+    lookup.conclude_if_answered();
 }
 
 struct OutboxWork {
@@ -429,7 +509,12 @@ impl RouterWork for OutboxWork {
             RouteRequest::Publication(event) => {
                 let mut covers = BTreeMap::<RelayUrl, BTreeSet<PublicKey>>::new();
                 if let Some(author) = list(&mut entries, event.pubkey) {
-                    for relay in writes(&author, self.shared.author_max_write_relays) {
+                    let max = *self
+                        .shared
+                        .author_max_write_relays
+                        .lock()
+                        .expect("outbox limit poisoned");
+                    for relay in writes(&author, max) {
                         covers.entry(relay).or_default().insert(event.pubkey);
                     }
                 }
@@ -746,6 +831,15 @@ mod tests {
     }
 
     async fn route_with(config: OutboxConfig, kind: RouteKind) -> BTreeSet<RelayUrl> {
+        route_with_limit_set(config, None, kind).await
+    }
+
+    /// Like `route_with`, then sets the author write limit at runtime, before routing.
+    async fn route_with_limit_set(
+        config: OutboxConfig,
+        set_limit: Option<Option<usize>>,
+        kind: RouteKind,
+    ) -> BTreeSet<RelayUrl> {
         let (connections, mut pending) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublications,
@@ -760,6 +854,10 @@ mod tests {
         let routing = fava.routing();
         let outbox = Outbox::new(&fava, config);
         outbox.add(relay("indexer"));
+        if let Some(limit) = set_limit {
+            outbox.set_author_max_write_relays(limit);
+            assert_eq!(outbox.author_max_write_relays(), limit);
+        }
         routing.install(Routers::new().with(outbox));
 
         let author = TestAccount::new("author");
@@ -1002,6 +1100,122 @@ mod tests {
             .await,
             BTreeSet::from([relay("one"), relay("two")])
         );
+    }
+
+    #[tokio::test]
+    async fn the_maximum_can_be_set_at_runtime() {
+        assert_eq!(
+            route_with_limit_set(OutboxConfig::default(), Some(Some(2)), RouteKind::Publication)
+                .await,
+            BTreeSet::from([relay("one"), relay("two")])
+        );
+        assert_eq!(
+            route_with_limit_set(
+                OutboxConfig {
+                    author_max_write_relays: Some(1),
+                },
+                Some(None),
+                RouteKind::Publication,
+            )
+            .await,
+            BTreeSet::from([relay("one"), relay("two"), relay("three")])
+        );
+    }
+
+    fn offline_fava() -> (
+        Fava,
+        mpsc::UnboundedReceiver<(RelayUrl, oneshot::Sender<TransportSession>)>,
+    ) {
+        let (connections, pending) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublications,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            Arc::new(TestTransport(connections)),
+        )
+        .unwrap();
+        (fava, pending)
+    }
+
+    #[tokio::test]
+    async fn remove_and_set_change_the_indexers() {
+        let (fava, _pending) = offline_fava();
+        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        outbox.set([relay("a"), relay("b")]);
+        assert_eq!(
+            outbox.relays().snapshot().as_ref(),
+            &BTreeSet::from([relay("a"), relay("b")])
+        );
+        outbox.remove(&relay("a"));
+        assert_eq!(
+            outbox.relays().snapshot().as_ref(),
+            &BTreeSet::from([relay("b")])
+        );
+        outbox.set([relay("c")]);
+        assert_eq!(
+            outbox.relays().snapshot().as_ref(),
+            &BTreeSet::from([relay("c")])
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_the_indexer_still_unanswered_concludes_the_lookup() {
+        let (fava, mut pending) = offline_fava();
+        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        outbox.set([relay("a"), relay("b")]);
+        let routing = fava.routing();
+        routing.install(Routers::new().with(outbox.clone()));
+        let author = TestAccount::new("author");
+        let route = routing.route(RouteRequest::read([FilterSnapshot::new()
+            .kind(Kind::TEXT_NOTE)
+            .author(author.public_key())]));
+
+        // Both indexers are asked; only "a" answers, by closing its request.
+        let mut sessions = BTreeMap::new();
+        for _ in 0..2 {
+            let (connected, session) = pending.recv().await.expect("indexer connection");
+            sessions.insert(connected, session);
+        }
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (incoming, receiver) = mpsc::channel(2);
+        assert!(
+            sessions
+                .remove(&relay("a"))
+                .unwrap()
+                .send(TransportSession {
+                    writer: Arc::new(Writer(writes)),
+                    incoming: receiver,
+                })
+                .is_ok()
+        );
+        let ClientMessage::Req {
+            subscription_id, ..
+        } = written.recv().await.expect("relay-list REQ")
+        else {
+            panic!("expected REQ");
+        };
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id,
+                message: "restricted".to_owned(),
+            }))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!route.snapshot().finished(), "b has not answered");
+
+        outbox.remove(&relay("b"));
+        let mut state = route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state.snapshot().finished() {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("every remaining indexer answered");
     }
 
     #[tokio::test]

@@ -53,10 +53,28 @@ once, so the session cannot install another; the REPL installs one at startup ov
 <url>` list (none by default), ahead of the outbox and the fallback, and puts that router's relays
 in every read and publication.
 
+## Change the relays at run time
+
+`$fava.router("AppRelays")`, `$fava.router("Outbox")` and `$fava.router("Fallback")` give the
+installed routers (Rust: `fava.router::<AppRelays>()`; the language has no bare type name, so the
+type is text, and any other name is the line's error). Each has the same four methods, and the
+changes reach reads already open when they add a relay; a removal affects only later reads, because
+a route only grows:
+
+```text
+$app = $fava.router("AppRelays")
+$app.add("wss://a.example")
+$app.set(["wss://b.example", "wss://c.example"])
+$app.remove("wss://b.example")
+$app.relays()
+# ["wss://c.example"]
+$fava.router("Outbox").set_author_max_write_relays(2)
+```
+
 ## The Rust behind it
 
 The session installs the routers once, when its `Fava` is built, and keeps the handles for
-`outbox()` and `fallback()`:
+`outbox()` and `fallback()`; `$fava.router(..)` asks `Fava::router::<R>()` for the same handles:
 
 ```rust
 let outbox = Outbox::new(&fava, OutboxConfig::default());

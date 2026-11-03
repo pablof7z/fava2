@@ -1168,6 +1168,44 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_installed_routers_are_handles_the_session_changes_at_runtime() {
+        let repl = |lines: &'static [&'static str]| {
+            play_in::<crate::bindings::Repl>(Bindings::default(), false, lines, &[], &[])
+        };
+        let outcome = repl(&[
+            "$app = $fava.router(\"AppRelays\")",
+            "assert_eq!($app.relays(), [])",
+            "$app.add(\"wss://a.example\")",
+            "$app.add(\"wss://b.example\")",
+            "$app.remove(\"wss://a.example\")",
+            "assert_eq!($fava.router(\"AppRelays\").relays(), [\"wss://b.example\"])",
+            "$app.set([\"wss://c.example\", \"wss://d.example\"])",
+            "assert_eq!($app.relays().count, 2)",
+            "$outbox = $fava.router(\"Outbox\")",
+            "$outbox.add(\"wss://i.example\")",
+            "assert_eq!(outbox().relays(), [\"wss://i.example\"])",
+            "$outbox.set([])",
+            "assert_eq!($outbox.relays(), [])",
+            "assert_eq!($outbox.author_max_write_relays(), null)",
+            "$outbox.set_author_max_write_relays(2)",
+            "assert_eq!($outbox.author_max_write_relays(), 2)",
+            "$fallback = $fava.router(\"Fallback\")",
+            "$fallback.set([\"wss://f.example\"])",
+            "$fallback.remove(\"wss://f.example\")",
+            "assert_eq!(fallback().relays(), [])",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = repl(&["$fava.router(\"Nope\")"]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("`Nope` is not an installed router"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
     async fn a_field_read_of_an_event_gives_the_public_key_it_holds() {
         let outcome = script(&[
             "$pk = LocalSigner::generate().public_key()",

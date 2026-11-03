@@ -331,6 +331,17 @@ fn fava_type() -> TypeBinding {
                 },
             ),
             Function::sync(
+                "router",
+                Some(Receiver::Ref),
+                params![("R", "Router + Clone")],
+                "pub fn router<R: Router + Clone>(&self) -> R",
+                "The installed router of type R, named as text: \"AppRelays\", \"Outbox\" or \"Fallback\". It is a handle: its relays() are read, and add, remove and set change them.",
+                |call| {
+                    let name = call.convert(0, convert::text)?;
+                    super::routing::router(this!(call, Fava), &name)
+                },
+            ),
+            Function::sync(
                 "query",
                 Some(Receiver::Ref),
                 params![("filters", "impl Into<FilterInput>")],

@@ -1,6 +1,7 @@
 //! Ordered route composition. The app's routers pick relays; consumers retain selections.
 #![doc = include_str!("../README.md")]
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -116,7 +117,15 @@ pub trait RouterWork: Send + Sync {
 
 /// The app's routers, in the order they run.
 #[derive(Clone, Default)]
-pub struct Routers(Vec<Arc<dyn Router>>);
+pub struct Routers(Vec<Installed>);
+
+/// One router, kept as the router it runs as and as the value `FavaRouting::router` downcasts.
+#[derive(Clone)]
+struct Installed {
+    router: Arc<dyn Router>,
+    typed: Arc<dyn Any + Send + Sync>,
+}
+
 impl Routers {
     /// An empty router list.
     pub fn new() -> Self {
@@ -124,7 +133,11 @@ impl Routers {
     }
     /// Appends a router, to run after every router already added.
     pub fn with<R: Router>(mut self, router: R) -> Self {
-        self.0.push(Arc::new(router));
+        let router = Arc::new(router);
+        self.0.push(Installed {
+            router: router.clone(),
+            typed: router,
+        });
         self
     }
 }
@@ -248,7 +261,7 @@ impl Registration {
             works: routers
                 .0
                 .iter()
-                .map(|router| router.open(&self.request))
+                .map(|installed| installed.router.open(&self.request))
                 .collect(),
         });
         // Establish cursors before the first pass so a coalesced update cannot
@@ -485,6 +498,28 @@ impl FavaRouting {
         for route in routes {
             route.start(&routers);
         }
+    }
+    /// The installed router of type `R`, the first one in routing order, as a clone of the
+    /// handle the app installed: for a router whose clones share state, a handle to the live
+    /// router. Panics if no router of type `R` is installed (routers not installed yet
+    /// included): a missing router is a bug in the app's own setup, as an out-of-range index is.
+    pub fn router<R: Router + Clone>(&self) -> R {
+        let found = {
+            let state = self.owner.state.lock().expect("routing owner poisoned");
+            state.routers.as_ref().and_then(|routers| {
+                routers
+                    .0
+                    .iter()
+                    .find_map(|installed| installed.typed.downcast_ref::<R>().cloned())
+            })
+        };
+        // Panics outside the lock, so misuse does not poison the owner.
+        found.unwrap_or_else(|| {
+            panic!(
+                "no router of type {} is installed",
+                std::any::type_name::<R>()
+            )
+        })
     }
     /// Opens a route for one read or publication, running the first pass against every
     /// currently installed router's in-memory state before returning.

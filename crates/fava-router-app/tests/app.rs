@@ -65,3 +65,82 @@ async fn no_relays_pick_nothing() {
     assert!(state.destinations().is_empty());
     assert!(state.finished());
 }
+
+fn relays_of(route: &fava_routing::Route) -> BTreeSet<RelayUrl> {
+    route
+        .snapshot()
+        .destinations()
+        .iter()
+        .map(|d| d.relay().clone())
+        .collect()
+}
+
+fn installed(app: &AppRelays) -> FavaRouting {
+    let routing = FavaRouting::new();
+    routing.install(Routers::new().with(app.clone()));
+    routing
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn add_reaches_an_open_route() {
+    let app = AppRelays::new([relay("a")]);
+    let route = installed(&app).route(RouteRequest::read([FilterSnapshot::new()]));
+    let mut live = route.live();
+    app.add(relay("b"));
+    tokio::time::timeout(std::time::Duration::from_secs(1), live.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(relays_of(&route), BTreeSet::from([relay("a"), relay("b")]));
+    assert_eq!(
+        *app.relays().snapshot(),
+        BTreeSet::from([relay("a"), relay("b")])
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn remove_affects_only_routes_opened_later() {
+    let app = AppRelays::new([relay("a"), relay("b")]);
+    let routing = installed(&app);
+    let open = routing.route(RouteRequest::read([FilterSnapshot::new()]));
+    app.remove(&relay("a"));
+    let later = routing.route(RouteRequest::read([FilterSnapshot::new()]));
+    assert_eq!(relays_of(&later), BTreeSet::from([relay("b")]));
+    tokio::task::yield_now().await;
+    assert_eq!(relays_of(&open), BTreeSet::from([relay("a"), relay("b")]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn set_adds_to_open_routes_and_replaces_for_later_ones() {
+    let app = AppRelays::new([relay("a")]);
+    let routing = installed(&app);
+    let open = routing.route(RouteRequest::read([FilterSnapshot::new()]));
+    let mut live = open.live();
+    app.set([relay("b"), relay("c")]);
+    tokio::time::timeout(std::time::Duration::from_secs(1), live.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        relays_of(&open),
+        BTreeSet::from([relay("a"), relay("b"), relay("c")])
+    );
+    let later = routing.route(RouteRequest::read([FilterSnapshot::new()]));
+    assert_eq!(relays_of(&later), BTreeSet::from([relay("b"), relay("c")]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn clones_share_one_list() {
+    let app = AppRelays::new([]);
+    let clone = app.clone();
+    clone.add(relay("a"));
+    assert_eq!(*app.relays().snapshot(), BTreeSet::from([relay("a")]));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routing_hands_back_the_installed_handle() {
+    let app = AppRelays::new([]);
+    let routing = installed(&app);
+    routing.router::<AppRelays>().add(relay("a"));
+    assert_eq!(*app.relays().snapshot(), BTreeSet::from([relay("a")]));
+}
