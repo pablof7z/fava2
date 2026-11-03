@@ -1,9 +1,7 @@
 //! What configures a session: the event cache and the routers (`docs/specs/e2e-apps.md`, A98).
 //!
-//! Four things say it: the flags, the config file, the first statement `setup!({ .. })` and the
-//! defaults. All of them become one [`Settings`] through one reading, [`Raw`], which has the
-//! fields of the config file and the first statement alike, and one validator,
-//! [`Raw::into_settings`].
+//! Three things say it: the flags, the config file and the defaults. All of them become one
+//! [`Settings`] through one reading, [`Raw`], and one validator, [`Raw::into_settings`].
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -16,10 +14,7 @@ use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, MapAccess, Visitor};
 
-use crate::engine::Bindings;
-use crate::module::Failure;
 use crate::run::memory_cache;
-use crate::syntax::Expr;
 
 /// The routers a session installs, each with the relays it was given. A router that is not named
 /// is not installed.
@@ -78,17 +73,6 @@ impl Origin {
             Self::Flags(settings) | Self::Config(settings) => Ok(settings.clone()),
             Self::Open { config: Some(path) } if path.exists() => read_config(path),
             Self::Open { .. } => Ok(Settings::default()),
-        }
-    }
-
-    /// Why `setup!` may not choose the session, if the command line already did.
-    pub(crate) fn refuses_setup(&self) -> Option<&'static str> {
-        match self {
-            Self::Flags(_) => Some(
-                "`setup!` cannot follow --event-cache, --routers or --<router>-router-relay: the session is chosen once",
-            ),
-            Self::Config(_) => Some("`setup!` cannot follow `-c`: the session is chosen once"),
-            Self::Open { .. } => None,
         }
     }
 }
@@ -196,11 +180,6 @@ impl Raw {
     pub(crate) fn from_toml(text: &str) -> Result<Self, String> {
         toml::from_str(text).map_err(|error| error.to_string().trim_end().to_owned())
     }
-
-    /// Reads the value of `setup!`'s argument.
-    pub(crate) fn from_json(value: serde_json::Value) -> Result<Self, String> {
-        serde_json::from_value(value).map_err(|error| error.to_string())
-    }
 }
 
 fn relays(router: &str, raw: Option<RawRouter>) -> Result<Option<Vec<RelayUrl>>, String> {
@@ -243,39 +222,6 @@ pub(crate) fn read_config(path: &Path) -> Result<Settings, String> {
     Raw::from_toml(&text)
         .and_then(Raw::into_settings)
         .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-/// What `setup!`'s argument says: literals and the `$names` the command line bound, since no
-/// `Fava` exists yet to call anything on.
-pub(crate) fn from_setup(argument: &Expr, bindings: &Bindings) -> Result<Settings, String> {
-    literal(argument, bindings)
-        .map_err(|failure| failure.message().to_owned())
-        .and_then(Raw::from_json)
-        .and_then(Raw::into_settings)
-        .map_err(|error| format!("setup!: {error}"))
-}
-
-fn literal(expr: &Expr, bindings: &Bindings) -> Result<serde_json::Value, Failure> {
-    match expr {
-        Expr::Null => Ok(serde_json::Value::Null),
-        Expr::Bool(value) => Ok((*value).into()),
-        Expr::Number(number) => Ok(serde_json::Value::Number(number.clone())),
-        Expr::String(template) => Ok(bindings.text_of(template)?.into()),
-        Expr::Array(items) => items
-            .iter()
-            .map(|item| literal(item, bindings))
-            .collect::<Result<Vec<_>, _>>()
-            .map(serde_json::Value::Array),
-        Expr::Object(members) => members
-            .iter()
-            .map(|(key, member)| Ok((bindings.text_of(key)?, literal(member, bindings)?)))
-            .collect::<Result<serde_json::Map<_, _>, Failure>>()
-            .map(serde_json::Value::Object),
-        Expr::Var(name) => Ok(bindings.read(name)?.to_json(false)),
-        _ => Err(Failure::repl(
-            "takes literals and the `$names` that `--var` bound: no `Fava` exists yet",
-        )),
-    }
 }
 
 #[cfg(test)]
@@ -351,14 +297,10 @@ mod tests {
 
     #[test]
     fn a_router_is_a_table_and_a_bare_list_is_an_error() {
-        let listed = Raw::from_json(serde_json::json!({
-            "routers": { "outbox": { "relays": ["wss://i.example"] }, "fallback": {} }
-        }))
-        .unwrap()
-        .into_settings()
-        .unwrap();
+        let listed =
+            toml("[routers.outbox]\nrelays = [\"wss://i.example\"]\n[routers.fallback]").unwrap();
         assert_eq!(listed.routers.outbox.unwrap().len(), 1);
         assert_eq!(listed.routers.fallback, Some(Vec::new()));
-        assert!(Raw::from_json(serde_json::json!({ "routers": { "app": [] } })).is_err());
+        assert!(toml("[routers]\napp = []").is_err());
     }
 }

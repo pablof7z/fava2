@@ -3,7 +3,8 @@
 # `--var relay={relay} --var cache=<file>`: $relay is the relay the notes are on and the lists go
 # to, and $cache the SQLite file of the event cache.
 
-setup!({ event_cache: { adapter: "sqlite", path: $cache } })
+$event_cache = EventStore::new(SqliteStoreBackend::open($cache))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
 
 # The people Alice may follow each have a note on the relay.
 $bob_signer = LocalSigner::generate()

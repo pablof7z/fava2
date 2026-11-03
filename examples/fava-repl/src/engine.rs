@@ -504,9 +504,6 @@ impl Engine {
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
             Macro::Help(target) => self.help(target.as_ref(), line, reader).await,
-            Macro::Setup(_) => Err(CommandError::new(
-                "`setup!` is only the first statement of a session: the session is already built",
-            )),
         }
     }
 
@@ -541,9 +538,6 @@ impl Engine {
   wait!(a == b)                          waits for the comparison, evaluating it again on each change
                                          of a live value it read; fails at the 30 s deadline
   help!([path | $x])                     lists modules, an item's functions or a value's methods
-  setup!({ event_cache: { adapter: \"sqlite\", path: $cache }, routers: { outbox: { relays: [$indexer] } } })
-                                         the first statement of a script: the event cache and the
-                                         routers of its session, from literals and `--var` names
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
   A macro takes its arguments unevaluated and is always available; it is a statement of its own.

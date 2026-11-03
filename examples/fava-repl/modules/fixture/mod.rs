@@ -1,5 +1,5 @@
 //! `fixture`: what the scripts need that is not fava's to give. `seed` puts an event on a relay
-//! through a client that shares nothing with the session; `occurrences` reads where the session's
+//! through a client that shares nothing with the session; `occurrences` reads where an event
 //! cache saw an event. Nothing here is a showcase.
 
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
 
+use super::assembly::EventCacheObject;
 use super::params;
 use crate::module::{Failure, Function, Module};
 use crate::run::memory_cache;
@@ -48,13 +49,14 @@ pub(super) fn fixture() -> Module {
         .function(Function::sync(
             "occurrences",
             None,
-            params![("id", "EventId")],
-            "pub fn occurrences(id: EventId) -> Vec<RelayUrl>",
-            "The relays the session's event cache saw the event on, as the cache retains them.",
+            params![("cache", "&EventStore"), ("id", "EventId")],
+            "pub fn occurrences(cache: &EventStore, id: EventId) -> Vec<RelayUrl>",
+            "The relays this event cache saw the event on, as the cache retains them.",
             |call| {
-                let id = call.event_id(0)?;
+                let cache = call.app_arg::<EventCacheObject>(0, "EventStore")?;
+                let id = call.event_id(1)?;
                 Ok(Value::List(
-                    occurrences_of(call.event_cache(), id)
+                    occurrences_of(&cache.0, id)
                         .into_iter()
                         .map(Value::Text)
                         .collect(),
@@ -99,7 +101,7 @@ async fn seed(
     Ok(event)
 }
 
-/// The relays the session's cache saw an event on.
+/// The relays a cache saw an event on.
 fn occurrences_of(cache: &Arc<dyn EventCache>, id: EventId) -> Vec<String> {
     cache
         .query(&[FilterSnapshot::new().id(id)], None)

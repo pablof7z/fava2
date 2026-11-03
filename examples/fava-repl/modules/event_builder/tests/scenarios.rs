@@ -360,7 +360,10 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
     ] {
         assert!(builder.stdout.contains(text), "{text}: {}", builder.stdout);
     }
-    let value = run(binary, "help!($fava)\n");
+    let value = run(
+        binary,
+        &format!("{}\nhelp!($fava)\n", super::support::ASSEMBLE_FAVA),
+    );
     assert!(value.stdout.contains("pub fn publish("), "{}", value.stdout);
     // The slash built-ins and the old `/sign` are gone from the language.
     for gone in ["/sign x y\n", "/expect 1 == 1\n", "/help\n"] {
@@ -371,6 +374,10 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
 /// A failing line ends a script, names its number and exits nonzero; no later line runs.
 pub fn a_failing_script_reports_its_line(binary: &Path) {
     let prelude = "$a = LocalSigner::generate().public_key()\n";
+    let signing = format!(
+        "{}\n$d = EventBuilder::new().kind(1)\n$fava.sign($d)\n$fava\n",
+        super::support::ASSEMBLE_FAVA
+    );
     for (script, line, message) in [
         // fava's own errors end a script unless a binding captures them.
         (
@@ -378,11 +385,7 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
             "line 3:",
             "MissingKind",
         ),
-        (
-            "$d = EventBuilder::new().kind(1)\n$fava.sign($d)\n$fava\n",
-            "line 3:",
-            "NoSigner",
-        ),
+        (signing.as_str(), "line 4:", "NoSigner"),
         (
             "$e = EventBuilder::new().kind(1).finalize($a)\n$e.verify()\n$fava\n",
             "line 3:",

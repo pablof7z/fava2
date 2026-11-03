@@ -2,7 +2,8 @@
 # Run through the ordinary fixture profile with `--var relay={relay}` and `--var cache=<file>`:
 # $relay is the ordinary relay and $cache the SQLite file of the event cache.
 
-setup!({ event_cache: { adapter: "sqlite", path: $cache } })
+$event_cache = EventStore::new(SqliteStoreBackend::open($cache))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
 

@@ -143,8 +143,6 @@ pub(crate) enum Macro {
     Wait(Comparison),
     /// `help!()`, `help!(Path)` and `help!($x)`.
     Help(Option<HelpTarget>),
-    /// `setup!({ .. })`: the session's settings, the first statement of a session.
-    Setup(Expr),
 }
 
 /// One argument of a macro, read before the macro's name says which shape it takes.
@@ -360,7 +358,7 @@ fn macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let macro_name = terminated(name, '!').parse_next(input)?;
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "setup"
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
@@ -407,13 +405,6 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
             Some(MacroArg::Expr(expr)) => Ok(Macro::Help(Some(HelpTarget::Value(expr)))),
             _ => label("`help!` takes a path or a value: `help!(EventBuilder)`, `help!($x)`"),
         },
-        ("setup", 1) => match args.pop() {
-            Some(MacroArg::Expr(settings @ Expr::Object(_))) => Ok(Macro::Setup(settings)),
-            _ => label(
-                "`setup!` takes an object: `setup!({ routers: { outbox: { relays: [$indexer] } } })`",
-            ),
-        },
-        ("setup", _) => label("`setup!` takes one object: `setup!({ .. })`"),
         _ => label("`help!` takes at most one argument"),
     }
 }
@@ -931,12 +922,7 @@ mod tests {
             Kind::Macro(Macro::Help(Some(HelpTarget::Value(_))))
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
-        assert!(matches!(
-            kind("setup!({ routers: { outbox: { relays: [$indexer] } } })"),
-            Kind::Macro(Macro::Setup(_))
-        ));
-        assert!(parse("setup!()").is_err());
-        assert!(parse("setup!($settings)").is_err());
+        assert!(parse("setup!({})").is_err());
         let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.event_count == 1)") else {
             panic!()
         };

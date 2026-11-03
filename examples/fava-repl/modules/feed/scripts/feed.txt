@@ -2,7 +2,8 @@
 # `--var relay={relay} --var fallback={fallback} --var cache=<file>`: $relay is the ordinary relay
 # (A), $fallback another relay (B) and $cache the SQLite file of the event cache.
 
-setup!({ event_cache: { adapter: "sqlite", path: $cache } })
+$event_cache = EventStore::new(SqliteStoreBackend::open($cache))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
 $signer = LocalSigner::generate()
 $author = $signer.public_key()
 $on_a = [$relay]

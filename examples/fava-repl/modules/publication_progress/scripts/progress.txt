@@ -5,7 +5,10 @@
 # $refuse refuses them and $indexer holds relay lists. The session's routers start with no relay;
 # the script gives the fallback both.
 
-setup!({ routers: { outbox: {}, fallback: {} } })
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+$outbox_router = OutboxRouter::new($fava)
+$fallback_router = FallbackRouter::new()
+$fava.routing().install(Routers::new().with($outbox_router).with($fallback_router))
 $fallback_router.add($accept)
 $fallback_router.add($refuse)
 assert_eq!($fallback_router.relays().count, 2)

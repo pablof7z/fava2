@@ -1,6 +1,7 @@
 # Alice and Bob share one client. Alice posts a note that mentions Bob and carries a hashtag; Bob
 # posts his own. Each event is signed by the account its scope names.
 
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()

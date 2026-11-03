@@ -4,7 +4,12 @@
 # --var cache=<file>`: $relay is the ordinary relay, $indexer holds relay lists, $fallback is the
 # fallback and $cache the SQLite file of the event cache.
 
-setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { app: {}, outbox: {}, fallback: {} } })
+$event_cache = EventStore::new(SqliteStoreBackend::open($cache))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$app_router = AppRouter::new([])
+$outbox_router = OutboxRouter::new($fava)
+$fallback_router = FallbackRouter::new()
+$fava.routing().install(Routers::new().with($app_router).with($outbox_router).with($fallback_router))
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
 assert_eq!($outbox_router.relays(), [])
@@ -44,7 +49,7 @@ wait!($first.event_count == 1)
 wait!($first.heard.eose.count == 2)
 assert_eq!($first.events.0.id, $ordinary_note.id)
 assert_eq!($fava.relays().relay($relay).subscriptions().count, 1)
-assert_eq!(occurrences($ordinary_note.id), [$relay])
+assert_eq!(occurrences($event_cache, $ordinary_note.id), [$relay])
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
@@ -55,4 +60,4 @@ wait!($second.event_count == 1)
 wait!($second.heard.eose == [$fallback])
 assert_eq!($second.requests().count, 1)
 assert_eq!($second.events.0.id, $empty_note.id)
-assert_eq!(occurrences($empty_note.id), [$fallback])
+assert_eq!(occurrences($event_cache, $empty_note.id), [$fallback])

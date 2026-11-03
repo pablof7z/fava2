@@ -152,8 +152,12 @@ pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&s
     run
 }
 
+/// The statement that gives a script a `$fava` over an in-memory cache, for scripts that run
+/// with no init file.
+pub const ASSEMBLE_FAVA: &str = "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())";
+
 /// The `--var` text that gives a script an event cache file of its own for one run:
-/// `cache=<path>`, which its `setup!` names as `$cache`.
+/// `cache=<path>`, which the script opens with `SqliteStoreBackend::open($cache)`.
 pub fn cache_var(name: &str) -> String {
     let path = temporary().join(format!("fava-repl-{}-{name}.db", std::process::id()));
     format!("cache={}", path.display())

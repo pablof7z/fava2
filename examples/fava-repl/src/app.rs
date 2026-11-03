@@ -31,7 +31,7 @@ pub trait App: 'static {
 
     /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
     /// module functions read through `Call::state`. `routers` is what the session's settings
-    /// install (the flags, the config file or `setup!`). The default keeps the `Fava` unchanged
+    /// install (the flags or the config file). The default keeps the `Fava` unchanged
     /// and the state empty. A module function reaches the `Fava` and the event cache
     /// through `Call::fava` and `Call::event_cache`, so neither needs keeping.
     fn configure(
@@ -87,7 +87,6 @@ Reads fava calls from a terminal, or runs standard input as a script.
 
 The session is chosen once. With no flag, it comes from the config file
 ($XDG_CONFIG_HOME/fava-repl/config.toml, else ~/.config/fava-repl/config.toml) if there is one.
-A script's first statement `setup!({ .. })` chooses it instead; help!() shows it.
 
   -c <config>                      read this config file instead (it has to exist)
   --var <name>=<text>              bind $<name> to the text before the first statement
@@ -102,7 +101,7 @@ A script's first statement `setup!({ .. })` chooses it instead; help!() shows it
   --fallback-router-relay <url>    install the fallback router with this relay (repeatable)
 
 --event-cache, --routers and the three --<router>-router-relay flags choose the session
-themselves, so they cannot go with -c or `setup!`.
+themselves, so they cannot go with -c.
 Routers run in the order app, outbox, fallback, whatever the order of the flags.";
 
 /// What the command line says: where the session's settings come from, and the variables bound
@@ -1490,141 +1489,8 @@ pub(crate) mod tests {
         assert!(arguments(&["--relay", "wss://r.example"]).is_err());
     }
 
-    fn bound(vars: &[(&str, &str)]) -> Bindings {
-        let bindings = Bindings::default();
-        for (name, text) in vars {
-            bindings.bind(name, Value::Text((*text).to_owned()));
-        }
-        bindings
-    }
-
     #[tokio::test]
-    async fn setup_as_the_first_statement_builds_the_session_from_literals_and_var_names() {
-        let outcome = play_in::<crate::bindings::Repl>(
-            bound(&[("indexer", "wss://i.example")]),
-            false,
-            &[
-                "# the session comes first",
-                "",
-                "setup!({ routers: { outbox: { relays: [$indexer] }, fallback: {}, app: { relays: [\"wss://a.example\"] } } })",
-                "assert_eq!($outbox_router.relays(), [\"wss://i.example\"])",
-                "assert_eq!($fallback_router.relays(), [])",
-                "assert_eq!($app_router.relays(), [\"wss://a.example\"])",
-            ],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-        assert!(outcome.out.contains("> setup!("), "{}", outcome.out);
-    }
-
-    #[tokio::test]
-    async fn setup_chooses_the_event_cache() {
-        let path = std::env::temp_dir().join(format!("fava-repl-setup-{}.db", std::process::id()));
-        let outcome = play_in::<crate::bindings::Repl>(
-            bound(&[("cache", path.to_str().unwrap())]),
-            false,
-            &[
-                "setup!({ event_cache: { adapter: \"sqlite\", path: $cache } })",
-                "$fava",
-            ],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-        assert!(path.exists());
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[tokio::test]
-    async fn setup_is_only_the_first_statement_and_only_literals() {
-        let later = script(&["$fava", "setup!({})"]).await;
-        assert!(!later.passed);
-        assert!(
-            later
-                .err
-                .starts_with("line 2: `setup!` is only the first statement"),
-            "{}",
-            later.err
-        );
-        for (line, expected) in [
-            ("setup!({ routers: { nope: {} } })", "unknown field `nope`"),
-            ("setup!({ routers: { app: [] } })", "invalid type"),
-            (
-                "setup!({ routers: { app: { relays: [$missing] } } })",
-                "`$missing` is not bound",
-            ),
-            (
-                "setup!({ routers: { app: { relays: [$fava.router(\"x\")] } } })",
-                "takes literals",
-            ),
-            (
-                "setup!({ event_cache: { adapter: \"sqlite\" } })",
-                "needs a `path`",
-            ),
-            (
-                "setup!({ routers: { app: { relays: [\"not a url\"] } } })",
-                "routers.app: not a url",
-            ),
-        ] {
-            let outcome = script(&[line]).await;
-            assert!(!outcome.passed, "{line}");
-            assert!(outcome.err.contains(expected), "{line}: {}", outcome.err);
-        }
-        // A failed `setup!` builds nothing: the next statement is still a first statement.
-        let outcome = play(
-            true,
-            &["setup!({ nope: 1 })", "setup!({})", "$fava"],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(
-            outcome.err.contains("unknown field `nope`"),
-            "{}",
-            outcome.err
-        );
-        assert!(!outcome.err.contains("only the first"), "{}", outcome.err);
-    }
-
-    #[tokio::test]
-    async fn the_flags_and_the_config_file_are_not_mixed_with_setup() {
-        let flags = Origin::Flags(Settings::default());
-        let outcome = play_origin::<crate::bindings::Repl>(
-            flags,
-            Bindings::default(),
-            false,
-            &["setup!({})"],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(!outcome.passed);
-        assert!(
-            outcome.err.contains("--event-cache, --routers"),
-            "{}",
-            outcome.err
-        );
-        let outcome = play_origin::<crate::bindings::Repl>(
-            Origin::Config(Settings::default()),
-            Bindings::default(),
-            false,
-            &["setup!({})"],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(
-            outcome.err.contains("cannot follow `-c`"),
-            "{}",
-            outcome.err
-        );
-    }
-
-    #[tokio::test]
-    async fn the_config_file_is_read_for_an_ordinary_first_statement_and_not_for_setup() {
+    async fn the_config_file_is_read_for_the_first_statement() {
         let file =
             std::env::temp_dir().join(format!("fava-repl-config-{}.toml", std::process::id()));
         std::fs::write(
@@ -1645,18 +1511,7 @@ pub(crate) mod tests {
         )
         .await;
         assert!(outcome.passed, "{}", outcome.err);
-        // `setup!` chooses, so the file is not read: a broken file is not noticed.
         std::fs::write(&file, "nonsense = ").unwrap();
-        let outcome = play_origin::<crate::bindings::Repl>(
-            open.clone(),
-            Bindings::default(),
-            false,
-            &["setup!({ routers: { app: {} } })", "$app_router"],
-            &[],
-            &[],
-        )
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
         let outcome = play_origin::<crate::bindings::Repl>(
             open,
             Bindings::default(),
@@ -1673,16 +1528,6 @@ pub(crate) mod tests {
             outcome.err
         );
         std::fs::remove_file(file).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_failed_first_input_still_builds_the_session_so_setup_is_refused_after_it() {
-        let outcome = play(true, &["$x = )", "setup!({})"], &[], &[]).await;
-        assert!(
-            outcome.err.contains("`setup!` is only the first statement"),
-            "{}",
-            outcome.err
-        );
     }
 
     #[test]

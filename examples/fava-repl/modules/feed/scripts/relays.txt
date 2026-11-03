@@ -6,7 +6,8 @@
 # $reversed sends the events oldest first, $capped returns at most two events per filter. $cache
 # is the SQLite file of the event cache.
 
-setup!({ event_cache: { adapter: "sqlite", path: $cache } })
+$event_cache = EventStore::new(SqliteStoreBackend::open($cache))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
 $signer = LocalSigner::generate()
 $author = $signer.public_key()
 $filter = {"authors": [$author], "kinds": [1], "limit": 2}

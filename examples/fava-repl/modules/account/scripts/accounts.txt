@@ -1,5 +1,7 @@
 # A new user gets a key, backs it up, signs in, and adds a second account. Nothing is published.
 
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+
 # Before anyone signs in, the client signs nothing.
 $post = EventBuilder::new().kind(1).set_content("Hello Nostr, I'm new here")
 $e = $fava.sign($post)

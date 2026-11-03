@@ -2,6 +2,7 @@
 # that exact event, and a read on the relay returns it. Run through the ordinary fixture profile
 # with `--var relay={relay}`: $relay is the ordinary relay.
 
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))

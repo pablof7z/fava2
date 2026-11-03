@@ -9,8 +9,8 @@ use crate::app::{self, App};
 use crate::console::{Console, Printed};
 use crate::engine::{Bindings, Engine};
 use crate::error::CommandError;
-use crate::settings::{self, Origin, Settings};
-use crate::syntax::{self, Kind, Macro, Parsed, Statement};
+use crate::settings::{Origin, Settings};
+use crate::syntax::{self, Parsed};
 
 pub(crate) fn memory_cache() -> std::sync::Arc<dyn EventCache> {
     std::sync::Arc::new(fava_event_store::EventStore::new(
@@ -52,16 +52,6 @@ pub(crate) fn execute(work: impl Future<Output = bool>) -> ExitCode {
     }
 }
 
-/// What the first statement of a session did.
-enum First {
-    /// A blank line or a comment: the session still waits for its first statement.
-    Nothing,
-    /// `setup!` built the session; it has nothing to run.
-    Setup(Engine),
-    /// An ordinary statement built the session from its origin; the engine runs it.
-    Statement(Engine),
-}
-
 /// Builds the session of `settings`. Call it within Tokio: fava2 starts its tasks when it is
 /// built.
 fn build<A: App>(
@@ -75,35 +65,19 @@ fn build<A: App>(
     Ok(engine)
 }
 
-/// Reads the statement a session has to start with. The session does not exist until now, so
-/// that `setup!` can say what it is made of (A98).
+/// Builds the session from the first input that is not a blank line or a comment. `None` for one
+/// that is.
 fn begin<A: App>(
     origin: &Origin,
     bindings: &Bindings,
     console: &Console,
     text: &str,
-) -> Result<First, CommandError> {
-    if !text.trim_start().starts_with('/') {
-        // Text that does not parse is still the first input: the session is built from its
-        // origin and the engine reports the error, so a later `setup!` is refused.
-        match syntax::parse(text) {
-            Ok(Parsed::Nothing) => return Ok(First::Nothing),
-            Ok(Parsed::Statement(Statement {
-                kind: Kind::Macro(Macro::Setup(argument)),
-                ..
-            })) => {
-                if let Some(reason) = origin.refuses_setup() {
-                    return Err(CommandError::new(reason));
-                }
-                let settings =
-                    settings::from_setup(&argument, bindings).map_err(CommandError::new)?;
-                return build::<A>(&settings, bindings, console).map(First::Setup);
-            }
-            _ => {}
-        }
+) -> Result<Option<Engine>, CommandError> {
+    if !text.trim_start().starts_with('/') && matches!(syntax::parse(text), Ok(Parsed::Nothing)) {
+        return Ok(None);
     }
     let settings = origin.settings().map_err(CommandError::new)?;
-    build::<A>(&settings, bindings, console).map(First::Statement)
+    build::<A>(&settings, bindings, console).map(Some)
 }
 
 /// Runs one statement of a session.
@@ -141,12 +115,8 @@ pub(crate) async fn drive<A: App>(origin: Origin, bindings: Bindings, console: C
         let result = match engine.as_mut() {
             Some(engine) => statement(engine, &text, start, &console).await,
             None => match begin::<A>(&origin, &bindings, &console, &text) {
-                Ok(First::Nothing) => Ok(Reply::Silent),
-                Ok(First::Setup(built)) => {
-                    engine = Some(built);
-                    Ok(Reply::Silent)
-                }
-                Ok(First::Statement(mut built)) => {
+                Ok(None) => Ok(Reply::Silent),
+                Ok(Some(mut built)) => {
                     let result = statement(&mut built, &text, start, &console).await;
                     engine = Some(built);
                     result
