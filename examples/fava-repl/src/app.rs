@@ -9,16 +9,17 @@ use std::sync::Arc;
 
 use e2e_support::MemoryPublicationStore;
 use fava::Fava;
-use fava_event_store::{EventCache, EventStore};
-use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::RelayUrl;
 use fava_transport_websocket::WebSocketTransport;
 
 use crate::complete::LanguageCompleter;
 use crate::console::{Console, Script, serve_input};
 use crate::engine::{Bindings, Engine};
 use crate::module::{Module, Registry, Session, State};
-use crate::run::{drive_with, execute, memory_cache};
+use crate::run::{drive, execute};
+use crate::settings::{
+    EventCacheChoice, Origin, Raw, RawEventCache, RawRouter, RawRouters, RouterOptions, Settings,
+    default_config_path,
+};
 use crate::value::Value;
 use crate::{screen, syntax};
 
@@ -29,8 +30,8 @@ pub trait App: 'static {
     fn modules() -> Vec<Module>;
 
     /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
-    /// module functions read through `Call::state`. `routers` is what the command line asked to
-    /// install (`--routers`, `--<router>-router-relay`). The default keeps the `Fava` unchanged
+    /// module functions read through `Call::state`. `routers` is what the session's settings
+    /// install (the flags, the config file or `setup!`). The default keeps the `Fava` unchanged
     /// and the state empty. A module function reaches the `Fava` and the event cache
     /// through `Call::fava` and `Call::event_cache`, so neither needs keeping.
     fn configure(
@@ -48,22 +49,14 @@ pub trait App: 'static {
     }
 }
 
-/// The routers the command line installs, each with the relays it was given. A router the command
-/// line does not name is not installed.
-#[derive(Clone, Debug, Default)]
-pub struct RouterOptions {
-    pub app: Option<Vec<RelayUrl>>,
-    pub outbox: Option<Vec<RelayUrl>>,
-    pub fallback: Option<Vec<RelayUrl>>,
-}
-
 /// Assembles the session's `Fava` through its normal construction path. Call it within Tokio:
 /// fava2 starts its tasks when it is built.
 pub(crate) fn engine<A: App>(
     bindings: Bindings,
-    event_cache: Arc<dyn EventCache>,
-    routers: &RouterOptions,
+    settings: &Settings,
 ) -> Result<Engine, Box<dyn Error>> {
+    let routers = &settings.routers;
+    let event_cache = settings.open_event_cache()?;
     let fava = Fava::new(
         MemoryPublicationStore::new(),
         Arc::clone(&event_cache),
@@ -85,12 +78,20 @@ pub(crate) fn engine<A: App>(
     ))
 }
 
-const USAGE: &str = "usage: fava-repl [--event-cache <path>] [--routers <list>]
+const USAGE: &str = "usage: fava-repl [-c <config>] [--var <name>=<text>]...
+                 [--event-cache <path>] [--routers <list>]
                  [--app-router-relay <url>]... [--outbox-router-relay <url>]...
                  [--fallback-router-relay <url>]...
 
 Reads fava calls from a terminal, or runs standard input as a script.
 
+The session is chosen once. With no flag, it comes from the config file
+($XDG_CONFIG_HOME/fava-repl/config.toml, else ~/.config/fava-repl/config.toml) if there is one.
+A script's first statement `setup!({ .. })` chooses it instead; help!() shows it.
+
+  -c <config>                      read this config file instead (it has to exist)
+  --var <name>=<text>              bind $<name> to the text before the first statement
+                                   (repeatable); any flag, this one too, skips the default config
   --event-cache <path>             keep the event cache in this SQLite file (default: in memory)
   --routers <list>                 install these routers, comma-separated from app, outbox and
                                    fallback; each is defined as $app_router, $outbox_router or
@@ -100,26 +101,60 @@ Reads fava calls from a terminal, or runs standard input as a script.
   --outbox-router-relay <url>      install the outbox router with this indexer (repeatable)
   --fallback-router-relay <url>    install the fallback router with this relay (repeatable)
 
+The last four flags choose the session themselves, so they cannot go with -c or `setup!`.
 Routers run in the order app, outbox, fallback, whatever the order of the flags.";
 
-/// What the command line configures: the event cache, and the routers to install.
-fn options(
-    mut args: impl Iterator<Item = String>,
-) -> Result<(Arc<dyn EventCache>, RouterOptions), String> {
-    let mut path: Option<PathBuf> = None;
-    let mut routers = RouterOptions::default();
+/// What the command line says: where the session's settings come from, and the variables bound
+/// before the first statement.
+#[derive(Debug)]
+struct Launch {
+    origin: Origin,
+    vars: Vec<(String, String)>,
+}
+
+/// Reads the command line. An empty error is a request for the usage.
+fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
+    let mut config: Option<PathBuf> = None;
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut chosen = Raw::default();
+    let mut session_flag: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--event-cache" if path.is_none() => {
-                path = Some(args.next().ok_or("--event-cache needs a path")?.into());
+            "-c" if config.is_none() => {
+                config = Some(args.next().ok_or("-c needs a path")?.into());
+            }
+            "--var" => {
+                let var = args.next().ok_or("--var needs <name>=<text>")?;
+                let (name, text) = var
+                    .split_once('=')
+                    .ok_or(format!("--var {var}: write it as <name>=<text>"))?;
+                if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    return Err(format!("--var {var}: `{name}` is not a variable name"));
+                }
+                if name == "fava" {
+                    return Err("--var fava: `$fava` is the session's own".to_owned());
+                }
+                if vars.iter().any(|(bound, _)| bound == name) {
+                    return Err(format!("--var {name} is given twice"));
+                }
+                vars.push((name.to_owned(), text.to_owned()));
+            }
+            "--event-cache" if chosen.event_cache.is_none() => {
+                let path = args.next().ok_or("--event-cache needs a path")?;
+                chosen.event_cache = Some(RawEventCache {
+                    adapter: Some("sqlite".to_owned()),
+                    path: Some(path),
+                });
+                session_flag.get_or_insert(arg);
             }
             "--routers" => {
                 let list = args.next().ok_or("--routers needs a list")?;
+                let routers = chosen.routers.get_or_insert_with(RawRouters::default);
                 for name in list.split(',') {
                     match name {
-                        "app" => routers.app.get_or_insert_with(Vec::new),
-                        "outbox" => routers.outbox.get_or_insert_with(Vec::new),
-                        "fallback" => routers.fallback.get_or_insert_with(Vec::new),
+                        "app" => routers.app.get_or_insert_with(RawRouter::default),
+                        "outbox" => routers.outbox.get_or_insert_with(RawRouter::default),
+                        "fallback" => routers.fallback.get_or_insert_with(RawRouter::default),
                         other => {
                             return Err(format!(
                                 "--routers {list}: `{other}` is not app, outbox or fallback"
@@ -127,28 +162,38 @@ fn options(
                         }
                     };
                 }
+                session_flag.get_or_insert(arg);
             }
             "--app-router-relay" | "--outbox-router-relay" | "--fallback-router-relay" => {
                 let url = args.next().ok_or(format!("{arg} needs a url"))?;
-                let url = RelayUrl::parse(&url).map_err(|error| format!("{arg} {url}: {error}"))?;
-                let relays = match arg.as_str() {
+                let routers = chosen.routers.get_or_insert_with(RawRouters::default);
+                let router = match arg.as_str() {
                     "--app-router-relay" => &mut routers.app,
                     "--outbox-router-relay" => &mut routers.outbox,
                     _ => &mut routers.fallback,
                 };
-                relays.get_or_insert_with(Vec::new).push(url);
+                router.get_or_insert_with(RawRouter::default).relays.push(url);
+                session_flag.get_or_insert(arg);
             }
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unexpected argument `{arg}`")),
         }
     }
-    let cache = match path {
-        None => memory_cache(),
-        Some(path) => SqliteStoreBackend::open(&path)
-            .map(|backend| Arc::new(EventStore::new(backend)) as Arc<dyn EventCache>)
-            .map_err(|error| format!("{}: {error}", path.display()))?,
+    let origin = match (config, session_flag) {
+        (Some(_), Some(flag)) => {
+            return Err(format!(
+                "-c and {flag} both choose the session: give one"
+            ));
+        }
+        (Some(path), None) => Origin::Config(path),
+        (None, Some(_)) => Origin::Flags(chosen.into_settings()?),
+        // Any flag, `--var` too, keeps the default config file out of a run.
+        (None, None) if !vars.is_empty() => Origin::Open { config: None },
+        (None, None) => Origin::Open {
+            config: default_config_path(),
+        },
     };
-    Ok((cache, routers))
+    Ok(Launch { origin, vars })
 }
 
 /// Runs the REPL on standard input and returns the exit status.
@@ -156,8 +201,8 @@ fn options(
 /// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
 /// the run stops at the first failure.
 pub fn run<A: App>() -> ExitCode {
-    let (event_cache, routers) = match options(std::env::args().skip(1)) {
-        Ok(options) => options,
+    let Launch { origin, vars } = match launch(std::env::args().skip(1)) {
+        Ok(launch) => launch,
         Err(message) if message.is_empty() => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -168,6 +213,9 @@ pub fn run<A: App>() -> ExitCode {
         }
     };
     let bindings = Bindings::default();
+    for (name, text) in vars {
+        bindings.bind(&name, Value::Text(text));
+    }
     let interactive = io::stdin().is_terminal();
     execute(async {
         let (console, asks) = Console::new(interactive);
@@ -181,14 +229,7 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so it is built on the runtime.
-        let mut passed = match engine::<A>(bindings, event_cache, &routers) {
-            Ok(engine) => drive_with(engine, console).await,
-            Err(error) => {
-                console.finish().await;
-                eprintln!("error: {error}");
-                false
-            }
-        };
+        let mut passed = drive::<A>(origin, bindings, console).await;
         if let Some(screen) = screen {
             match screen.await {
                 Ok(Ok(())) => {}
@@ -298,8 +339,8 @@ pub(crate) mod tests {
         answers: &[&str],
         passwords: &[&str],
     ) -> Outcome {
-        play_routed::<A>(
-            &RouterOptions::default(),
+        play_origin::<A>(
+            Origin::Open { config: None },
             bindings,
             interactive,
             lines,
@@ -309,9 +350,25 @@ pub(crate) mod tests {
         .await
     }
 
-    /// Plays a session of app `A` that the command line asked to install `routers`.
+    /// Plays a session of app `A` that flags asked to install `routers`.
     pub(crate) async fn play_routed<A: App>(
         routers: &RouterOptions,
+        bindings: Bindings,
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+    ) -> Outcome {
+        let flags = Origin::Flags(Settings {
+            routers: routers.clone(),
+            ..Settings::default()
+        });
+        play_origin::<A>(flags, bindings, interactive, lines, answers, passwords).await
+    }
+
+    /// Plays a session of app `A` whose settings come from `origin`.
+    pub(crate) async fn play_origin<A: App>(
+        origin: Origin,
         bindings: Bindings,
         interactive: bool,
         lines: &[&str],
@@ -328,8 +385,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let engine = engine::<A>(bindings, memory_cache(), routers).unwrap();
-        let passed = drive_with(engine, console).await;
+        let passed = drive::<A>(origin, bindings, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
             passed,
@@ -411,12 +467,14 @@ pub(crate) mod tests {
         assert!(outcome.passed, "{}", outcome.err);
         let outcome = script(&["use fava::SubscribeBuilder"]).await;
         assert!(!outcome.passed);
-        let outcome = script(&["$fava", "$env.PATH"]).await;
+        let outcome = script(&["$fava"]).await;
         assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["$env.NOT_SET_E2E_X"]).await;
-        assert!(outcome.err.contains("NOT_SET_E2E_X"), "{}", outcome.err);
         let outcome = script(&["$env"]).await;
-        assert!(outcome.err.contains("$env.NAME"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("`$env` is not bound"),
+            "{}",
+            outcome.err
+        );
         let outcome = script(&["$nobody"]).await;
         assert!(
             outcome.err.contains("`$nobody` is not bound"),
@@ -1331,8 +1389,58 @@ pub(crate) mod tests {
         );
     }
 
+    fn command_line(flags: &[&str]) -> Result<Launch, String> {
+        launch(flags.iter().map(|flag| (*flag).to_owned()))
+    }
+
     fn arguments(flags: &[&str]) -> Result<RouterOptions, String> {
-        options(flags.iter().map(|flag| (*flag).to_owned())).map(|(_, routers)| routers)
+        match command_line(flags)?.origin {
+            Origin::Flags(settings) => Ok(settings.routers),
+            _ => Ok(RouterOptions::default()),
+        }
+    }
+
+    #[test]
+    fn the_flags_say_where_the_settings_come_from() {
+        let origin = |flags: &[&str]| command_line(flags).unwrap().origin;
+        // With no flag, the default config file; any flag, even `--var`, leaves it out.
+        assert!(matches!(
+            origin(&[]),
+            Origin::Open { config: Some(path) } if path.ends_with("fava-repl/config.toml")
+        ));
+        assert!(matches!(
+            origin(&["--var", "a=b"]),
+            Origin::Open { config: None }
+        ));
+        assert!(matches!(origin(&["-c", "x.toml"]), Origin::Config(_)));
+        assert!(matches!(
+            origin(&["--event-cache", "/tmp/e.db"]),
+            Origin::Flags(Settings { event_cache: EventCacheChoice::Sqlite(_), .. })
+        ));
+        // The config file and the flags that choose the session do not mix.
+        for flags in [
+            ["-c", "x.toml", "--routers", "app"],
+            ["--event-cache", "e.db", "-c", "x.toml"],
+        ] {
+            let error = command_line(&flags).unwrap_err();
+            assert!(error.contains("both choose the session"), "{error}");
+        }
+        // `--var` binds text and does not choose the session.
+        let launched = command_line(&["--var", "a=b=c", "--var", "d="]).unwrap();
+        assert_eq!(
+            launched.vars,
+            [("a".into(), "b=c".into()), ("d".into(), String::new())]
+        );
+        for bad in [
+            ["--var", "novalue"],
+            ["--var", "=x"],
+            ["--var", "a b=x"],
+            ["--var", "fava=x"],
+        ] {
+            assert!(command_line(&bad).is_err(), "{bad:?}");
+        }
+        assert!(command_line(&["--var", "a=1", "--var", "a=2"]).is_err());
+        assert!(command_line(&["--routers", "app", "--app-router-relay", "nope"]).is_err());
     }
 
     #[test]
@@ -1357,6 +1465,165 @@ pub(crate) mod tests {
         assert_eq!(relayed.outbox, None);
         assert!(arguments(&["--routers", "app,nope"]).is_err());
         assert!(arguments(&["--relay", "wss://r.example"]).is_err());
+    }
+
+    fn bound(vars: &[(&str, &str)]) -> Bindings {
+        let bindings = Bindings::default();
+        for (name, text) in vars {
+            bindings.bind(name, Value::Text((*text).to_owned()));
+        }
+        bindings
+    }
+
+    #[tokio::test]
+    async fn setup_as_the_first_statement_builds_the_session_from_literals_and_var_names() {
+        let outcome = play_in::<crate::bindings::Repl>(
+            bound(&[("indexer", "wss://i.example")]),
+            false,
+            &[
+                "# the session comes first",
+                "",
+                "setup!({ routers: { outbox: [$indexer], fallback: [], app: { relays: [\"wss://a.example\"] } } })",
+                "assert_eq!($outbox_router.relays(), [\"wss://i.example\"])",
+                "assert_eq!($fallback_router.relays(), [])",
+                "assert_eq!($app_router.relays(), [\"wss://a.example\"])",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(outcome.out.contains("> setup!("), "{}", outcome.out);
+    }
+
+    #[tokio::test]
+    async fn setup_chooses_the_event_cache() {
+        let path = std::env::temp_dir().join(format!("fava-repl-setup-{}.db", std::process::id()));
+        let outcome = play_in::<crate::bindings::Repl>(
+            bound(&[("cache", path.to_str().unwrap())]),
+            false,
+            &["setup!({ event_cache: { adapter: \"sqlite\", path: $cache } })", "$fava"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(path.exists());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn setup_is_only_the_first_statement_and_only_literals() {
+        let later = script(&["$fava", "setup!({})"]).await;
+        assert!(!later.passed);
+        assert!(
+            later.err.starts_with("line 2: `setup!` is only the first statement"),
+            "{}",
+            later.err
+        );
+        for (line, expected) in [
+            ("setup!({ routers: { nope: [] } })", "unknown field `nope`"),
+            ("setup!({ routers: { app: [$missing] } })", "`$missing` is not bound"),
+            ("setup!({ routers: { app: [$fava.router(\"x\")] } })", "takes literals"),
+            ("setup!({ event_cache: { adapter: \"sqlite\" } })", "needs a `path`"),
+            ("setup!({ routers: { app: [\"not a url\"] } })", "routers.app: not a url"),
+        ] {
+            let outcome = script(&[line]).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(outcome.err.contains(expected), "{line}: {}", outcome.err);
+        }
+        // A failed `setup!` builds nothing: the next statement is still a first statement.
+        let outcome = play(true, &["setup!({ nope: 1 })", "setup!({})", "$fava"], &[], &[]).await;
+        assert!(outcome.err.contains("unknown field `nope`"), "{}", outcome.err);
+        assert!(!outcome.err.contains("only the first"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn the_flags_and_the_config_file_are_not_mixed_with_setup() {
+        let flags = Origin::Flags(Settings::default());
+        let outcome = play_origin::<crate::bindings::Repl>(
+            flags,
+            Bindings::default(),
+            false,
+            &["setup!({})"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("--event-cache, --routers"), "{}", outcome.err);
+        let outcome = play_origin::<crate::bindings::Repl>(
+            Origin::Config("/nowhere/config.toml".into()),
+            Bindings::default(),
+            false,
+            &["setup!({})"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.err.contains("cannot follow `-c`"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn the_config_file_is_read_for_an_ordinary_first_statement_and_not_for_setup() {
+        let file = std::env::temp_dir().join(format!("fava-repl-config-{}.toml", std::process::id()));
+        std::fs::write(&file, "[routers.fallback]\nrelays = [\"wss://f.example\"]\n").unwrap();
+        let open = Origin::Open {
+            config: Some(file.clone()),
+        };
+        let outcome = play_origin::<crate::bindings::Repl>(
+            open.clone(),
+            Bindings::default(),
+            false,
+            &["assert_eq!($fallback_router.relays(), [\"wss://f.example\"])"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        // `setup!` chooses, so the file is not read: a broken file is not noticed.
+        std::fs::write(&file, "nonsense = ").unwrap();
+        let outcome = play_origin::<crate::bindings::Repl>(
+            open.clone(),
+            Bindings::default(),
+            false,
+            &["setup!({ routers: { app: [] } })", "$app_router"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = play_origin::<crate::bindings::Repl>(
+            open,
+            Bindings::default(),
+            false,
+            &["$fava"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.starts_with("line 1: ") && outcome.err.contains("fava-repl-config-"),
+            "{}",
+            outcome.err
+        );
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_named_config_file_has_to_exist() {
+        let outcome = play_origin::<crate::bindings::Repl>(
+            Origin::Config("/nowhere/config.toml".into()),
+            Bindings::default(),
+            false,
+            &["$fava"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("/nowhere/config.toml"), "{}", outcome.err);
     }
 
     #[tokio::test]

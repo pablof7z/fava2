@@ -1,24 +1,27 @@
 # What each relay is doing for a feed, and how the feed copes when a relay misbehaves. Run through
-# the `feed` fixture profile (FAVA_E2E_PROFILE=feed): FAVA_E2E_RELAY_URL and FAVA_E2E_FALLBACK_URL
-# are ordinary relays (A, B), FAVA_E2E_OFFLINE_URL refuses every connection, and three scripted
-# relays misbehave: FAVA_E2E_CLOSING_URL answers every REQ with CLOSED, FAVA_E2E_REVERSED_URL
-# sends the events oldest first, FAVA_E2E_CAPPED_URL returns at most two events per filter.
+# the `feed` fixture profile (`--profile feed`) with `--var relay={relay} --var fallback={fallback}
+# --var offline={offline} --var closing={closing} --var reversed={reversed} --var capped={capped}
+# --var cache=<file>`: $relay and $fallback are ordinary relays (A, B), $offline refuses every
+# connection, and three scripted relays misbehave: $closing answers every REQ with CLOSED,
+# $reversed sends the events oldest first, $capped returns at most two events per filter. $cache
+# is the SQLite file of the event cache.
 
+setup!({ event_cache: { adapter: "sqlite", path: $cache } })
 $signer = LocalSigner::generate()
 $author = $signer.public_key()
 $filter = {"authors": [$author], "kinds": [1], "limit": 2}
 
 # One relay offline while the feed fills from the others. A holds the notes at 10, 12 and 14; B
 # those at 11, 13 and 15.
-$a10 = seed($signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("a10").created_at(1700000010))
-$b11 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("b11").created_at(1700000011))
-$a12 = seed($signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("a12").created_at(1700000012))
-$b13 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("b13").created_at(1700000013))
-$a14 = seed($signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("a14").created_at(1700000014))
-$b15 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("b15").created_at(1700000015))
-$on_a = [$env.FAVA_E2E_RELAY_URL]
-$on_b = [$env.FAVA_E2E_FALLBACK_URL]
-$on_offline = [$env.FAVA_E2E_OFFLINE_URL]
+$a10 = seed($signer, $relay, EventBuilder::new().kind(1).set_content("a10").created_at(1700000010))
+$b11 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b11").created_at(1700000011))
+$a12 = seed($signer, $relay, EventBuilder::new().kind(1).set_content("a12").created_at(1700000012))
+$b13 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b13").created_at(1700000013))
+$a14 = seed($signer, $relay, EventBuilder::new().kind(1).set_content("a14").created_at(1700000014))
+$b15 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b15").created_at(1700000015))
+$on_a = [$relay]
+$on_b = [$fallback]
+$on_offline = [$offline]
 $feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_b), $fava.subscribe($filter).only_on_relays($on_offline)])
 wait!($feed.event_count == 4)
 wait!($feed.relays.0.status == "ready")
@@ -27,7 +30,7 @@ wait!($feed.relays.2.status == "not_connected")
 
 # A row per subscription and relay: the head answered, no page yet, and the next page starts at
 # the second of the oldest event the relay sent.
-assert_eq!($feed.relays.0.relay, $env.FAVA_E2E_RELAY_URL)
+assert_eq!($feed.relays.0.relay, $relay)
 assert_eq!($feed.relays.0.head_answered, true)
 assert_eq!($feed.relays.0.pages, 0)
 assert_eq!($feed.relays.0.cursor, 1700000012)
@@ -36,8 +39,8 @@ assert_eq!($feed.relays.2.head_answered, false)
 assert_eq!($feed.relays.2.cursor, null)
 
 # Each event knows the relays it was seen on.
-assert_eq!($feed.seen_on($a14.id), [$env.FAVA_E2E_RELAY_URL])
-assert_eq!($feed.seen_on($b13.id), [$env.FAVA_E2E_FALLBACK_URL])
+assert_eq!($feed.seen_on($a14.id), [$relay])
+assert_eq!($feed.seen_on($b13.id), [$fallback])
 
 # One page per relay. The offline relay is not asked, and the others carry on.
 $feed.load_older(1)
@@ -46,21 +49,21 @@ wait!($feed.relays.1.pages == 1)
 wait!($feed.event_count == 6)
 assert_eq!($feed.relays.2.pages, 0)
 assert_eq!($feed.relays.2.status, "not_connected")
-assert_eq!($feed.seen_on($a10.id), [$env.FAVA_E2E_RELAY_URL])
+assert_eq!($feed.seen_on($a10.id), [$relay])
 
 # A live arrival is in the list at once. The card counts it as new until it is revealed.
 assert_eq!($feed.pending, 0)
-$b16 = seed($signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("b16").created_at(1700000016))
+$b16 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b16").created_at(1700000016))
 wait!($feed.event_count == 7)
 assert_eq!($feed.events.0.id, $b16.id)
 wait!($feed.pending == 1)
 $feed.reveal()
 assert_eq!($feed.pending, 0)
-assert_eq!($feed.seen_on($b16.id), [$env.FAVA_E2E_FALLBACK_URL])
+assert_eq!($feed.seen_on($b16.id), [$fallback])
 
 # A relay that sends CLOSED: its row says so with the message, and the other relay still fills
 # the feed.
-$on_closing = [$env.FAVA_E2E_CLOSING_URL]
+$on_closing = [$closing]
 $closing_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_a), $fava.subscribe($filter).only_on_relays($on_closing)])
 wait!($closing_feed.event_count == 2)
 wait!($closing_feed.relays.1.status == "closed")
@@ -71,13 +74,13 @@ wait!($closing_feed.relays.0.status == "ready")
 # A relay that sends the events oldest first. Its last frame is its newest event, so the cursor is
 # too new: a page repeats events instead of skipping any, and the feed still reaches the oldest
 # note. The relay holds the notes at 20 to 25.
-$r20 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r20").created_at(1700000020))
-$r21 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r21").created_at(1700000021))
-$r22 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r22").created_at(1700000022))
-$r23 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r23").created_at(1700000023))
-$r24 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r24").created_at(1700000024))
-$r25 = seed($signer, $env.FAVA_E2E_REVERSED_URL, EventBuilder::new().kind(1).set_content("r25").created_at(1700000025))
-$on_reversed = [$env.FAVA_E2E_REVERSED_URL]
+$r20 = seed($signer, $reversed, EventBuilder::new().kind(1).set_content("r20").created_at(1700000020))
+$r21 = seed($signer, $reversed, EventBuilder::new().kind(1).set_content("r21").created_at(1700000021))
+$r22 = seed($signer, $reversed, EventBuilder::new().kind(1).set_content("r22").created_at(1700000022))
+$r23 = seed($signer, $reversed, EventBuilder::new().kind(1).set_content("r23").created_at(1700000023))
+$r24 = seed($signer, $reversed, EventBuilder::new().kind(1).set_content("r24").created_at(1700000024))
+$r25 = seed($signer, $reversed, EventBuilder::new().kind(1).set_content("r25").created_at(1700000025))
+$on_reversed = [$reversed]
 $reversed_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_reversed)])
 wait!($reversed_feed.event_count == 2)
 wait!($reversed_feed.relays.0.status == "ready")
@@ -111,12 +114,12 @@ assert_eq!($reversed_feed.events.5.id, $r20.id)
 # returns two at most. The feed asks the second 38 again, then one second below it. The relay
 # cannot give the third note at 38, which the feed cannot tell from a relay without it; the feed
 # moves on to 36 and then reads the relay as ended.
-$c40 = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c40").created_at(1700000040))
-$c38a = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c38a").created_at(1700000038))
-$c38b = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c38b").created_at(1700000038))
-$c38c = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c38c").created_at(1700000038))
-$c36 = seed($signer, $env.FAVA_E2E_CAPPED_URL, EventBuilder::new().kind(1).set_content("c36").created_at(1700000036))
-$on_capped = [$env.FAVA_E2E_CAPPED_URL]
+$c40 = seed($signer, $capped, EventBuilder::new().kind(1).set_content("c40").created_at(1700000040))
+$c38a = seed($signer, $capped, EventBuilder::new().kind(1).set_content("c38a").created_at(1700000038))
+$c38b = seed($signer, $capped, EventBuilder::new().kind(1).set_content("c38b").created_at(1700000038))
+$c38c = seed($signer, $capped, EventBuilder::new().kind(1).set_content("c38c").created_at(1700000038))
+$c36 = seed($signer, $capped, EventBuilder::new().kind(1).set_content("c36").created_at(1700000036))
+$on_capped = [$capped]
 $capped_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_capped)])
 wait!($capped_feed.event_count == 2)
 wait!($capped_feed.relays.0.status == "ready")
@@ -141,9 +144,9 @@ assert_eq!($capped_feed.event_count, 4)
 # oldest is in, one more page comes back empty and the row reads `ended`, with no cursor.
 $second = LocalSigner::generate()
 $second_author = $second.public_key()
-$e1 = seed($second, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("e1").created_at(1700000001))
-$e2 = seed($second, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("e2").created_at(1700000002))
-$e3 = seed($second, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("e3").created_at(1700000003))
+$e1 = seed($second, $relay, EventBuilder::new().kind(1).set_content("e1").created_at(1700000001))
+$e2 = seed($second, $relay, EventBuilder::new().kind(1).set_content("e2").created_at(1700000002))
+$e3 = seed($second, $relay, EventBuilder::new().kind(1).set_content("e3").created_at(1700000003))
 $ending_feed = Feed::new([$fava.subscribe({ authors: $second_author, kinds: 1, limit: 2 }).only_on_relays($on_a)])
 wait!($ending_feed.event_count == 2)
 wait!($ending_feed.relays.0.status == "ready")

@@ -1,5 +1,5 @@
 //! `fava_router_app`: `AppRouter`, `fava_router_outbox`: `OutboxRouter`, and `fava_router_fallback`: `FallbackRouter`,
-//! and the routers a session installs when the command line names them (`docs/specs/routing.md`,
+//! and the routers a session installs when its settings name them (`docs/specs/routing.md`,
 //! A29, A33). `$app_router`, `$outbox_router` and `$fallback_router` are the installed ones;
 //! `$fava.router("..")` is `Fava::router` (A11).
 
@@ -14,7 +14,7 @@ use fava_router_outbox::OutboxRouter;
 use fava_routing::Routers;
 
 use super::{native, params, this};
-use crate::app::RouterOptions;
+use crate::settings::RouterOptions;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{LiveView, Value};
@@ -82,7 +82,7 @@ pub(super) fn router(fava: &Fava, options: &RouterOptions, name: &str) -> Result
             Ok(native!(FallbackRouter, fava.router::<FallbackRouter>()))
         }
         other => Err(Failure::repl(format!(
-            "`{other}` is not an installed router (installed with `--routers`): AppRouter, OutboxRouter or FallbackRouter"
+            "`{other}` is not an installed router (the session's settings install them: `--routers`, the config file or `setup!`): AppRouter, OutboxRouter or FallbackRouter"
         ))),
     }
 }

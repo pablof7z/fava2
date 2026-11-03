@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -15,16 +16,28 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-TOTAL_SECONDS = float(os.environ.get("FAVA_E2E_TOTAL_TIMEOUT_SECONDS", "300"))
-CLEANUP_SECONDS = float(os.environ.get("FAVA_E2E_CLEANUP_TIMEOUT_SECONDS", "2"))
 STARTUP_SECONDS = 10.0
+PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
 
 class Launcher:
-    def __init__(self, app_command):
+    def __init__(
+        self,
+        app_command,
+        profile="ordinary",
+        relay_bin=None,
+        total_seconds=300.0,
+        cleanup_seconds=2.0,
+        fault_required_fixture=None,
+    ):
         self.here = Path(__file__).resolve().parent
         self.app_command = app_command
-        self.deadline = time.monotonic() + TOTAL_SECONDS
+        self.profile = profile
+        self.relay_bin = relay_bin
+        self.total_seconds = total_seconds
+        self.cleanup_seconds = cleanup_seconds
+        self.fault_required_fixture = fault_required_fixture
+        self.deadline = time.monotonic() + total_seconds
         self.processes = {}
         self.commands = {}
         self.groups = {}
@@ -314,14 +327,13 @@ class Launcher:
             if not response.startswith(b"HTTP/1.1 101") or b"\r\n\r\n" not in response:
                 raise RuntimeError("owned close endpoint did not complete a WebSocket handshake")
 
-    async def monitor_app(self, command, environment, required, cwd=None):
+    async def monitor_app(self, command, required, cwd=None):
         app = await self.spawn(
             "app",
             command,
-            env=environment,
             cwd=None if cwd is None else str(cwd),
         )
-        fault = os.environ.get("FAVA_E2E_FAULT_REQUIRED_FIXTURE")
+        fault = self.fault_required_fixture
         if fault:
             labels = {
                 "ordinary": "ordinary relay",
@@ -332,7 +344,7 @@ class Launcher:
             if "post-handshake close endpoint" in required:
                 labels["post-close"] = "post-handshake close endpoint"
             if fault not in labels:
-                raise RuntimeError("invalid FAVA_E2E_FAULT_REQUIRED_FIXTURE")
+                raise RuntimeError(f"invalid --fault-required-fixture: {fault}")
             self.signal_group(self.processes[labels[fault]], signal.SIGTERM)
 
         waiters = {
@@ -358,33 +370,45 @@ class Launcher:
                     f"required fixture exited before the app completed: {required_label}"
                 )
 
-    @staticmethod
-    def required_executable(name):
-        value = os.environ.get(name)
+    def relay_executable(self):
+        value = self.relay_bin
         if not value:
-            raise RuntimeError(f"{name} must name a declared fixture executable")
+            raise RuntimeError("--relay-bin must name a declared fixture executable")
         if not os.path.isfile(value) or not os.access(value, os.X_OK):
-            raise RuntimeError(f"{name} is not an executable fixture input: {value}")
+            raise RuntimeError(f"--relay-bin is not an executable fixture input: {value}")
         return value
 
+    def with_addresses(self, command, addresses):
+        """The command with each `{name}` replaced by the profile's address of that name."""
+
+        def fill(match):
+            name = match.group(1)
+            if name not in addresses:
+                raise RuntimeError(
+                    f"no `{{{name}}}` in profile {self.profile}; it has: "
+                    + ", ".join(sorted(addresses))
+                )
+            return addresses[name]
+
+        return [PLACEHOLDER.sub(fill, argument) for argument in command]
+
     async def run(self):
-        profile = os.environ.get("FAVA_E2E_PROFILE", "ordinary")
-        environment = os.environ.copy()
+        profile = self.profile
         if profile == "ordinary":
-            binary = self.required_executable("FAVA_E2E_ORDINARY_RELAY_BIN")
+            binary = self.relay_executable()
             ordinary = await self.start_relay("ordinary relay", binary)
             indexer = await self.start_relay("indexer relay", binary)
             fallback = await self.start_relay("fallback relay", binary)
             failure = await self.start_failure_endpoint()
             required = ["ordinary relay", "indexer relay", "fallback relay", "failure endpoint"]
-            environment.update(
-                FAVA_E2E_RELAY_URL=ordinary,
-                FAVA_E2E_INDEXER_URL=indexer,
-                FAVA_E2E_FALLBACK_URL=fallback,
-                FAVA_E2E_FAILURE_INDEXER_URL=failure,
-            )
+            addresses = {
+                "relay": ordinary,
+                "indexer": indexer,
+                "fallback": fallback,
+                "failure_indexer": failure,
+            }
         elif profile == "feed":
-            binary = self.required_executable("FAVA_E2E_ORDINARY_RELAY_BIN")
+            binary = self.relay_executable()
             ordinary = await self.start_relay("ordinary relay", binary)
             fallback = await self.start_relay("fallback relay", binary)
             offline = await self.start_failure_endpoint()
@@ -399,22 +423,20 @@ class Launcher:
                 "reversed relay",
                 "capped relay",
             ]
-            environment.update(
-                FAVA_E2E_RELAY_URL=ordinary,
-                FAVA_E2E_FALLBACK_URL=fallback,
-                FAVA_E2E_OFFLINE_URL=offline,
-                FAVA_E2E_CLOSING_URL=closing,
-                FAVA_E2E_REVERSED_URL=reversed_,
-                FAVA_E2E_CAPPED_URL=capped,
-            )
+            addresses = {
+                "relay": ordinary,
+                "fallback": fallback,
+                "offline": offline,
+                "closing": closing,
+                "reversed": reversed_,
+                "capped": capped,
+            }
         elif profile == "post-handshake-close":
             endpoint = await self.start_post_handshake_close_endpoint()
             required = ["post-handshake close endpoint"]
-            environment.update(
-                FAVA_E2E_FAILURE_URL=endpoint,
-            )
+            addresses = {"failure": endpoint}
         elif profile == "publication-progress":
-            binary = self.required_executable("FAVA_E2E_ORDINARY_RELAY_BIN")
+            binary = self.relay_executable()
             accept = await self.start_relay("accept relay", binary)
             refuse = await self.start_publication_relay("refuse relay", "refuse")
             silence = await self.start_publication_relay("silence relay", "silence")
@@ -429,26 +451,21 @@ class Launcher:
                 "indexer relay",
                 "later relay",
             ]
-            environment.update(
-                FAVA_E2E_ACCEPT_URL=accept,
-                FAVA_E2E_REFUSE_URL=refuse,
-                FAVA_E2E_SILENCE_URL=silence,
-                FAVA_E2E_SILENCE_RECEIPT_SOCKET=self.silence_receipt_socket,
-                FAVA_E2E_FAILURE_URL=failure,
-                FAVA_E2E_INDEXER_URL=indexer,
-                FAVA_E2E_LATER_URL=later,
-            )
+            addresses = {
+                "accept": accept,
+                "refuse": refuse,
+                "silence": silence,
+                "silence_receipt_socket": self.silence_receipt_socket,
+                "failure": failure,
+                "indexer": indexer,
+                "later": later,
+            }
         else:
-            raise RuntimeError(f"unknown FAVA_E2E_PROFILE: {profile}")
-        override = os.environ.get("FAVA_E2E_TEST_APP_COMMAND_JSON")
-        command = json.loads(override) if override else self.app_command
-        if not isinstance(command, list) or not command or not all(
-            isinstance(argument, str) for argument in command
-        ):
-            raise RuntimeError("the E2E app command must be a non-empty JSON string array")
+            raise RuntimeError(f"unknown --profile: {profile}")
+        if not self.app_command:
+            raise RuntimeError("the app command is missing; give it after `--`")
         await self.monitor_app(
-            command,
-            environment,
+            self.with_addresses(self.app_command, addresses),
             required,
             self.work if profile == "publication-progress" else None,
         )
@@ -517,7 +534,7 @@ class Launcher:
         }
         pending = set(endings.values())
         if pending:
-            _, pending = await asyncio.wait(pending, timeout=CLEANUP_SECONDS)
+            _, pending = await asyncio.wait(pending, timeout=self.cleanup_seconds)
         for group in groups.values():
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(group, signal.SIGKILL)
@@ -579,8 +596,18 @@ class Launcher:
             print(f"retained owned-fixture identity record: {self.record_path}", file=sys.stderr)
         return lifecycle_terminated
 
-async def supervised(app_command):
-    launcher = Launcher(app_command)
+async def supervised(args):
+    command = args.app
+    if command[:1] == ["--"]:
+        command = command[1:]
+    launcher = Launcher(
+        command,
+        profile=args.profile,
+        relay_bin=args.relay_bin,
+        total_seconds=args.total_timeout,
+        cleanup_seconds=args.cleanup_timeout,
+        fault_required_fixture=args.fault_required_fixture,
+    )
     stop = asyncio.Event()
     received_signal = {"value": None}
     loop = asyncio.get_running_loop()
@@ -602,7 +629,7 @@ async def supervised(app_command):
         )
         if not done:
             print(
-                f"complete fixture and app deadline exceeded {TOTAL_SECONDS:g} seconds",
+                f"complete fixture and app deadline exceeded {launcher.total_seconds:g} seconds",
                 file=sys.stderr,
             )
             status = 124
@@ -623,21 +650,45 @@ async def supervised(app_command):
     return status
 
 
-def parse_app_command():
+def parse_arguments():
     parser = argparse.ArgumentParser(
-        description="Run one E2E app against the shared disposable loopback fixtures."
+        description="Run one E2E app against the shared disposable loopback fixtures. "
+        "Each {name} in the app's arguments is replaced by the address of the profile's "
+        "fixture of that name."
+    )
+    parser.add_argument(
+        "--profile",
+        default="ordinary",
+        help="the fixture set to start (default: ordinary)",
+    )
+    parser.add_argument(
+        "--relay-bin",
+        help="the ordinary relay executable, which the profiles that start ordinary relays need",
+    )
+    parser.add_argument(
+        "--total-timeout",
+        type=float,
+        default=300.0,
+        help="seconds the fixtures and the app may run in all (default: 300)",
+    )
+    parser.add_argument(
+        "--cleanup-timeout",
+        type=float,
+        default=2.0,
+        help="seconds an owned process group has to end before it is killed (default: 2)",
+    )
+    parser.add_argument(
+        "--fault-required-fixture",
+        help="terminate this fixture once the app starts: ordinary, indexer, fallback, "
+        "failure or post-close",
     )
     parser.add_argument(
         "app",
         nargs=argparse.REMAINDER,
         help="app executable and arguments, separated from launcher arguments by --",
     )
-    args = parser.parse_args()
-    command = args.app
-    if command[:1] == ["--"]:
-        command = command[1:]
-    return command
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(supervised(parse_app_command())))
+    raise SystemExit(asyncio.run(supervised(parse_arguments())))

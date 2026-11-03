@@ -27,8 +27,8 @@ fn ordinary_relay() -> PathBuf {
         return runfile(runfile_path);
     }
     PathBuf::from(
-        std::env::var_os("FAVA_E2E_ORDINARY_RELAY_BIN")
-            .expect("Cargo requires the prepared FAVA_E2E_ORDINARY_RELAY_BIN input"),
+        std::env::var_os("FAVA_TEST_RELAY_BIN")
+            .expect("Cargo requires the prepared FAVA_TEST_RELAY_BIN input"),
     )
 }
 
@@ -49,8 +49,8 @@ fn supervised_ordinary_fixture_lifetime_checks_pass() {
     assert_success(
         Command::new("python3")
             .arg(supervisor)
+            .arg(ordinary_relay())
             .env("TMPDIR", &temporary)
-            .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay())
             .status()
             .expect("run the shared supervisor-lifetime check"),
         "supervisor lifetime check",
@@ -60,8 +60,8 @@ fn supervised_ordinary_fixture_lifetime_checks_pass() {
     assert_success(
         Command::new("bash")
             .arg(fixture)
+            .arg(ordinary_relay())
             .env("TMPDIR", temporary)
-            .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay())
             .status()
             .expect("run the shared fixture-lifetime check"),
         "fixture lifetime check",

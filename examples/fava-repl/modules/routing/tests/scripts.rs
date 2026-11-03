@@ -3,11 +3,16 @@ mod support;
 
 #[test]
 fn routing_script_runs_against_the_ordinary_fixture() {
-    let cache = support::event_cache("routing");
+    let cache = support::cache_var("routing");
     support::against_the_fixture(
         "ordinary",
         "routing",
         "routing.txt",
-        &["--event-cache", &cache, "--routers", "app,outbox,fallback"],
+        &[
+            "relay={relay}",
+            "indexer={indexer}",
+            "fallback={fallback}",
+            &cache,
+        ],
     );
 }

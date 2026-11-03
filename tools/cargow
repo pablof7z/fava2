@@ -13,10 +13,10 @@ export TMPDIR="$run_tmp"
 # and export its absolute path unless the caller already named one.
 case "${1:-}" in
   test|run|nextest)
-    if [ -z "${FAVA_E2E_ORDINARY_RELAY_BIN:-}" ]; then
+    if [ -z "${FAVA_TEST_RELAY_BIN:-}" ]; then
       "$workspace/tools/bazelw" build --repository_disable_download //:nostr-rs-relay >&2
       relay=$("$workspace/tools/bazelw" cquery --repository_disable_download --output=files //:nostr-rs-relay)
-      export FAVA_E2E_ORDINARY_RELAY_BIN="$workspace/$relay"
+      export FAVA_TEST_RELAY_BIN="$workspace/$relay"
     fi
     ;;
 esac

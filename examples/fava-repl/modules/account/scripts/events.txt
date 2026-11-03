@@ -1,7 +1,7 @@
 # Alice's "my posts" column: one read whose author is the selected account, which follows her
-# switch to her project account.
+# switch to her project account. Run through the ordinary fixture profile with `--var relay={relay}`:
+# $relay is the ordinary relay.
 
-$relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $project_signer = LocalSigner::generate()

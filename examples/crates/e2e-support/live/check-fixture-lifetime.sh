@@ -11,10 +11,10 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 set +e
-FAVA_E2E_FAULT_REQUIRED_FIXTURE=indexer FAVA_E2E_TEST_APP_COMMAND_JSON="$(
-  python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' \
-    "$(command -v python3)" "$here/resistant-process-tree.py" parent 0 "$pids"
-)" timeout --kill-after=3s 45s "$here/run-supervised.py" >"$log" 2>&1
+timeout --kill-after=3s 45s "$here/run-supervised.py" \
+  --relay-bin "${1:?ordinary relay executable required}" \
+  --fault-required-fixture indexer \
+  -- "$(command -v python3)" "$here/resistant-process-tree.py" parent 0 "$pids" >"$log" 2>&1
 status=$?
 set -e
 if ((status == 0 || status == 124 || status == 137)); then

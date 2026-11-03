@@ -9,7 +9,13 @@ use crate::module::{Function, Registry};
 use crate::value::Value;
 
 /// The macros, which a statement may start with.
-const MACROS: [&str; 4] = ["assert_eq!(", "assert_ne!(", "assert!(", "help!("];
+const MACROS: [&str; 5] = [
+    "assert_eq!(",
+    "assert_ne!(",
+    "assert!(",
+    "help!(",
+    "setup!(",
+];
 
 /// Completes the word before the cursor.
 pub(crate) struct LanguageCompleter {
@@ -60,10 +66,9 @@ impl LanguageCompleter {
     fn variable_words(&self, word: &str) -> Vec<(String, bool)> {
         let reference = &word[1..];
         let Some((parent, partial)) = reference.rsplit_once('.') else {
-            let mut names = self.bindings.names();
-            names.push("env".to_owned());
-            names.sort();
-            return names
+            return self
+                .bindings
+                .names()
                 .into_iter()
                 .filter(|name| name.starts_with(reference))
                 .map(|name| (format!("${name}"), false))

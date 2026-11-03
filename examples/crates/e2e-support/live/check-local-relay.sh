@@ -40,9 +40,9 @@ for command in cargo jq nak python3 timeout; do
   }
 done
 
-relay_binary="${FAVA_E2E_ORDINARY_RELAY_BIN:-}"
+relay_binary="${1:-}"
 if [[ -z "$relay_binary" || ! -x "$relay_binary" ]]; then
-  echo "FAVA_E2E_ORDINARY_RELAY_BIN must name a declared executable fixture input" >&2
+  echo "usage: check-local-relay.sh <ordinary-relay-executable>" >&2
   exit 2
 fi
 coproc OWNED_RELAY {

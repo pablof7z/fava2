@@ -65,8 +65,8 @@ pub(crate) fn all() -> Vec<Module> {
     ]
 }
 
-/// `fava-repl`'s session: every module mounted, and the routers installed that the command line
-/// names (`--routers`, `--<router>-router-relay`), each defined as `$<router>_router`.
+/// `fava-repl`'s session: every module mounted, and the routers installed that its settings name
+/// (the flags, the config file or `setup!`), each defined as `$<router>_router`.
 pub(crate) struct Repl;
 
 impl App for Repl {
@@ -76,7 +76,7 @@ impl App for Repl {
 
     fn configure(
         fava: ::fava::Fava,
-        routers: &crate::app::RouterOptions,
+        routers: &crate::settings::RouterOptions,
         state: &mut State,
     ) -> Result<::fava::Fava, Box<dyn Error>> {
         state.set(routers.clone());
@@ -85,7 +85,7 @@ impl App for Repl {
 
     fn predefined(
         fava: &::fava::Fava,
-        routers: &crate::app::RouterOptions,
+        routers: &crate::settings::RouterOptions,
     ) -> Vec<(&'static str, crate::value::Value)> {
         routing::predefined(fava, routers)
     }

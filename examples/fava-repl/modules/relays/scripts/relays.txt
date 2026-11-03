@@ -1,7 +1,8 @@
 # The relay pool's state: which relays it holds, and the REQs a relay has on the wire.
-# Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary relay.
+# Run through the ordinary fixture profile with `--var relay={relay}` and `--var cache=<file>`:
+# $relay is the ordinary relay and $cache the SQLite file of the event cache.
 
-$relay = $env.FAVA_E2E_RELAY_URL
+setup!({ event_cache: { adapter: "sqlite", path: $cache } })
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
 

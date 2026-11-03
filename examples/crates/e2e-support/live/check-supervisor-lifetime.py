@@ -119,8 +119,7 @@ async def unclosed_descriptor_timeout():
     spec = importlib.util.spec_from_file_location("bounded_launcher_under_test", HERE / "run-supervised.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.CLEANUP_SECONDS = 0.1
-    launcher = module.Launcher([])
+    launcher = module.Launcher([], cleanup_seconds=0.1)
     reader, writer = os.pipe()
     launcher.group_readers["held-descriptor"] = reader
     started = time.monotonic()
@@ -206,18 +205,15 @@ async def distinct_failure_protocols():
 
 
 def undeclared_fixture_is_rejected():
-    environment = os.environ.copy()
-    environment.pop("FAVA_E2E_ORDINARY_RELAY_BIN", None)
     result = subprocess.run(
         [sys.executable, str(LAUNCHER), "--", sys.executable, "-c", "pass"],
-        env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         timeout=3,
         check=False,
     )
-    if result.returncode != 1 or "FAVA_E2E_ORDINARY_RELAY_BIN must name" not in result.stdout:
+    if result.returncode != 1 or "--relay-bin must name" not in result.stdout:
         raise RuntimeError(f"undeclared fixture was not rejected\n{result.stdout}")
     print("undeclared fixture input: rejected")
 
@@ -225,16 +221,21 @@ def undeclared_fixture_is_rejected():
 def terminal_cancellation(work, relay_binary):
     control_port = 0
     pids = work / "app.pids"
-    environment = os.environ.copy()
-    environment.update(
-        FAVA_E2E_CLEANUP_TIMEOUT_SECONDS="0.5",
-        FAVA_E2E_TEST_APP_COMMAND_JSON=json.dumps(
-            [sys.executable, str(RESISTANT), "parent", str(control_port), str(pids)]
-        ),
-    )
     process = subprocess.Popen(
-        [sys.executable, str(LAUNCHER)],
-        env=environment,
+        [
+            sys.executable,
+            str(LAUNCHER),
+            "--relay-bin",
+            relay_binary,
+            "--cleanup-timeout",
+            "0.5",
+            "--",
+            sys.executable,
+            str(RESISTANT),
+            "parent",
+            str(control_port),
+            str(pids),
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -275,7 +276,7 @@ def terminal_cancellation(work, relay_binary):
     print("terminal group cleanup: passed")
 
 
-def main():
+def main(relay_binary):
     with tempfile.TemporaryDirectory(prefix="fava2-supervisor-check.") as directory:
         work = Path(directory)
         undeclared_fixture_is_rejected()
@@ -283,11 +284,10 @@ def main():
         asyncio.run(unclosed_descriptor_timeout())
         asyncio.run(exited_leader_cleanup())
         asyncio.run(distinct_failure_protocols())
-        relay_binary = os.environ.get("FAVA_E2E_ORDINARY_RELAY_BIN")
-        if not relay_binary:
-            raise RuntimeError("FAVA_E2E_ORDINARY_RELAY_BIN is required for terminal cleanup")
         terminal_cancellation(work, relay_binary)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: check-supervisor-lifetime.py <ordinary-relay-executable>")
+    main(sys.argv[1])

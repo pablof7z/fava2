@@ -40,13 +40,15 @@ pub fn fixture_file(name: &str) -> PathBuf {
     repository_file(&format!("examples/crates/e2e-support/live/{name}"))
 }
 
-/// The ordinary relay executable: Bazel's runfile, else `FAVA_E2E_ORDINARY_RELAY_BIN`.
+/// The ordinary relay executable: Bazel's runfile, else `FAVA_TEST_RELAY_BIN`, which
+/// `tools/cargow` sets.
 pub fn ordinary_relay() -> PathBuf {
     match option_env!("FAVA_E2E_ORDINARY_RELAY_RUNFILE") {
         Some(runfile) if std::env::var_os("TEST_SRCDIR").is_some() => repository_file(runfile),
-        _ => PathBuf::from(std::env::var_os("FAVA_E2E_ORDINARY_RELAY_BIN").expect(
-            "FAVA_E2E_ORDINARY_RELAY_BIN must name the declared ordinary relay executable",
-        )),
+        _ => PathBuf::from(
+            std::env::var_os("FAVA_TEST_RELAY_BIN")
+                .expect("FAVA_TEST_RELAY_BIN must name the declared ordinary relay executable"),
+        ),
     }
 }
 
@@ -118,28 +120,32 @@ pub fn checked_in(showcase: &str, name: &str) -> Run {
     run
 }
 
-/// Runs a showcase's script under the shared launcher's fixture `profile`, passing `args` to the
-/// binary, and checks it.
-pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, args: &[&str]) -> Run {
+/// Runs a showcase's script under the shared launcher's fixture `profile`, binding each of `vars`
+/// (`name=text`) with `--var`, and checks it. The launcher fills the `{name}` placeholders of a
+/// var with the address of the profile's fixture of that name, so the run is
+/// `run-supervised.py --profile P --relay-bin R -- fava-repl --var relay={relay}`.
+pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&str]) -> Run {
     let script = script(showcase, name);
     let mut command = Command::new("python3");
     command
         .arg(fixture_file("run-supervised.py"))
+        .args(["--profile", profile])
+        .arg("--relay-bin")
+        .arg(ordinary_relay())
         .arg("--")
-        .arg(binary())
-        .args(args)
-        .env("FAVA_E2E_PROFILE", profile)
-        .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay())
-        .env("TMPDIR", temporary());
+        .arg(binary());
+    for var in vars {
+        command.args(["--var", var]);
+    }
+    command.env("TMPDIR", temporary());
     let run = finish(command, &script);
     assert_script(&run, name, &script);
     run
 }
 
-/// An event cache file of its own for one run: `--event-cache <path>`.
-pub fn event_cache(name: &str) -> String {
-    temporary()
-        .join(format!("fava-repl-{}-{name}.db", std::process::id()))
-        .to_string_lossy()
-        .into_owned()
+/// The `--var` text that gives a script an event cache file of its own for one run:
+/// `cache=<path>`, which its `setup!` names as `$cache`.
+pub fn cache_var(name: &str) -> String {
+    let path = temporary().join(format!("fava-repl-{}-{name}.db", std::process::id()));
+    format!("cache={}", path.display())
 }

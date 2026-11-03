@@ -15,7 +15,7 @@ use crate::console::Console;
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
 use crate::run::Reply;
-use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part};
+use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Template};
 use crate::value::{LiveView, Native, Value};
 use crate::widget::{Drawing, Shown};
 
@@ -53,6 +53,39 @@ impl Bindings {
 
     pub(crate) fn names(&self) -> Vec<String> {
         self.locked().keys().cloned().collect()
+    }
+
+    pub(crate) fn read(&self, name: &str) -> Result<Value, Failure> {
+        match self.get(name) {
+            None => Err(Failure::repl(format!("`${name}` is not bound"))),
+            Some(Slot::Moved(line)) => {
+                Err(Failure::repl(format!("${name} was moved on line {line}")))
+            }
+            Some(Slot::Value(value)) => Ok(value),
+        }
+    }
+
+    /// `$name.field.N` as interpolation resolves it.
+    fn read_path(&self, name: &str, fields: &[String]) -> Result<Value, Failure> {
+        let mut value = self.read(name)?;
+        for field in fields {
+            value = value.field(field).map_err(Failure::repl)?;
+        }
+        Ok(value)
+    }
+
+    /// A string's text, its interpolations resolved.
+    pub(crate) fn text_of(&self, template: &Template) -> Result<String, Failure> {
+        let mut text = String::new();
+        for part in &template.0 {
+            match part {
+                Part::Text(part) => text.push_str(part),
+                Part::Reference(path) => {
+                    text.push_str(&self.read_path(&path.name, &path.fields)?.interpolated());
+                }
+            }
+        }
+        Ok(text)
     }
 }
 
@@ -109,50 +142,6 @@ impl Engine {
         }
     }
 
-    fn read(&self, name: &str) -> Result<Value, Failure> {
-        match self.bindings.get(name) {
-            None => Err(Failure::repl(format!("`${name}` is not bound"))),
-            Some(Slot::Moved(line)) => {
-                Err(Failure::repl(format!("${name} was moved on line {line}")))
-            }
-            Some(Slot::Value(value)) => Ok(value),
-        }
-    }
-
-    fn environment(name: &str) -> Result<Value, Failure> {
-        std::env::var(name)
-            .map(Value::Text)
-            .map_err(|_| Failure::repl(format!("environment variable `{name}` is not set")))
-    }
-
-    /// `$name.field.N` as interpolation and field reads resolve it.
-    fn read_path(&self, name: &str, fields: &[String]) -> Result<Value, Failure> {
-        if name == "env" {
-            return match fields {
-                [variable] => Self::environment(variable),
-                _ => Err(Failure::repl("`$env` is read as `$env.NAME`")),
-            };
-        }
-        let mut value = self.read(name)?;
-        for field in fields {
-            value = value.field(field).map_err(Failure::repl)?;
-        }
-        Ok(value)
-    }
-
-    fn text_of(&self, template: &crate::syntax::Template) -> Result<String, Failure> {
-        let mut text = String::new();
-        for part in &template.0 {
-            match part {
-                Part::Text(part) => text.push_str(part),
-                Part::Reference(path) => {
-                    text.push_str(&self.read_path(&path.name, &path.fields)?.interpolated());
-                }
-            }
-        }
-        Ok(text)
-    }
-
     /// Marks the variable an argument read as moved when Rust would move it.
     fn consume(&self, evaluated: &Evaluated, line: usize) {
         if let (Some(var), Value::Native(native)) = (&evaluated.var, &evaluated.value)
@@ -179,7 +168,7 @@ impl Engine {
                 Expr::Null => Ok(Evaluated::of(Value::Null)),
                 Expr::Bool(value) => Ok(Evaluated::of(Value::Bool(*value))),
                 Expr::Number(number) => Ok(Evaluated::of(Value::Number(number.clone()))),
-                Expr::String(template) => Ok(Evaluated::of(Value::Text(self.text_of(template)?))),
+                Expr::String(template) => Ok(Evaluated::of(Value::Text(self.bindings.text_of(template)?))),
                 Expr::Array(items) => {
                     let mut values = Vec::new();
                     for item in items {
@@ -190,22 +179,16 @@ impl Engine {
                 Expr::Object(members) => {
                     let mut object = BTreeMap::new();
                     for (key, member) in members {
-                        let key = self.text_of(key)?;
+                        let key = self.bindings.text_of(key)?;
                         object.insert(key, self.eval(member, env, false).await?.value);
                     }
                     Ok(Evaluated::of(Value::Object(object)))
                 }
-                Expr::Var(name) if name == "env" => {
-                    Err(Failure::repl("`$env` is read as `$env.NAME`"))
-                }
                 Expr::Var(name) => Ok(Evaluated {
-                    value: self.read(name)?,
+                    value: self.bindings.read(name)?,
                     var: Some(name.clone()),
                 }),
                 Expr::Field { receiver, name } => {
-                    if matches!(&**receiver, Expr::Var(var) if var == "env") {
-                        return Ok(Evaluated::of(Self::environment(name)?));
-                    }
                     let receiver = self.eval(receiver, env, spine).await?;
                     Ok(Evaluated::of(
                         receiver.value.field(name).map_err(Failure::repl)?,
@@ -323,7 +306,7 @@ impl Engine {
                 "drop takes one variable, such as `drop($sub)`",
             ));
         };
-        self.read(name)?;
+        self.bindings.read(name)?;
         self.bindings.moved(name, env.line);
         Ok(Evaluated::of(Value::Null))
     }
@@ -519,6 +502,9 @@ impl Engine {
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
             Macro::Help(target) => self.help(target.as_ref(), line, reader).await,
+            Macro::Setup(_) => Err(CommandError::new(
+                "`setup!` is only the first statement of a session: the session is already built",
+            )),
         }
     }
 
@@ -553,6 +539,9 @@ impl Engine {
   wait!(a == b)                          waits for the comparison, evaluating it again on each change
                                          of a live value it read; fails at the 30 s deadline
   help!([path | $x])                     lists modules, an item's functions or a value's methods
+  setup!({ event_cache: { adapter: \"sqlite\", path: $cache }, routers: { outbox: [$indexer] } })
+                                         the first statement of a script: the event cache and the
+                                         routers of its session, from literals and `--var` names
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
   A macro takes its arguments unevaluated and is always available; it is a statement of its own.
@@ -822,7 +811,7 @@ Modules:",
                 "`{instruction}` takes one variable, such as `{instruction} $p`"
             ))
         })?;
-        self.read(name)
+        self.bindings.read(name)
             .map_err(|failure| CommandError::new(failure.message()))?;
         let Some(id) = self.widgets.get(name) else {
             return Err(CommandError::new(format!(

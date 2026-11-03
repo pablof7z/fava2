@@ -1,8 +1,9 @@
 # A signed-in user's "Following" feed: kind 1 notes from the people they follow. Following someone
-# adds their notes, unfollowing removes them. Run through the ordinary fixture profile:
-# FAVA_E2E_RELAY_URL is the relay the notes are on and the lists go to.
+# adds their notes, unfollowing removes them. Run through the ordinary fixture profile with
+# `--var relay={relay} --var cache=<file>`: $relay is the relay the notes are on and the lists go
+# to, and $cache the SQLite file of the event cache.
 
-$relay = $env.FAVA_E2E_RELAY_URL
+setup!({ event_cache: { adapter: "sqlite", path: $cache } })
 
 # The people Alice may follow each have a note on the relay.
 $bob_signer = LocalSigner::generate()

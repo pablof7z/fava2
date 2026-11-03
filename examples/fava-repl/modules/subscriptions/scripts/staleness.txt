@@ -1,18 +1,20 @@
-# Recent relay checks. Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary
-# relay (A).
+# Recent relay checks. Run through the ordinary fixture profile with `--var relay={relay}
+# --var cache=<file>`: $relay is the ordinary relay (A) and $cache the SQLite file of the event
+# cache.
 
+setup!({ event_cache: { adapter: "sqlite", path: $cache } })
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob = LocalSigner::generate().public_key()
-$on_a = [$env.FAVA_E2E_RELAY_URL]
+$on_a = [$relay]
 
 # Alice's profile is on relay A, put there by a client that shares no cache with this session.
-$profile = seed($alice_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(0).set_content("alice").created_at(1700000001))
+$profile = seed($alice_signer, $relay, EventBuilder::new().kind(0).set_content("alice").created_at(1700000001))
 
 # A plain subscription asks relay A. A relay's check is recorded when its REQ, having received
 # EOSE, is released, so close() it.
 $first = $fava.subscribe({ authors: $alice, kinds: 0 }).only_on_relays($on_a).start()
-wait!($first.heard.eose == [$env.FAVA_E2E_RELAY_URL])
+wait!($first.heard.eose == [$relay])
 assert_eq!($first.heard.skipped, [])
 assert_eq!($first.requests().count, 1)
 wait!($first.event_count == 1)
@@ -22,7 +24,7 @@ $first.close()
 # empty, relay A is listed in `heard.skipped` because no relay owes anything, and the profile
 # comes from the cache.
 $covered = $fava.subscribe({ authors: $alice, kinds: 0 }).only_on_relays($on_a).accepted_staleness(3600).start()
-wait!($covered.heard.skipped == [$env.FAVA_E2E_RELAY_URL])
+wait!($covered.heard.skipped == [$relay])
 assert_eq!($covered.heard.eose, [])
 assert_eq!($covered.requests().count, 0)
 wait!($covered.event_count == 1)
@@ -32,7 +34,7 @@ assert_eq!($covered.events.0.id, $profile.id)
 $mixed = $fava.subscribe({ authors: [$alice, $bob], kinds: 0 }).only_on_relays($on_a).accepted_staleness(3600).start()
 assert_eq!($mixed.requests().count, 1)
 assert_eq!($mixed.requests().0.filters.0.authors, [$bob])
-wait!($mixed.heard.eose == [$env.FAVA_E2E_RELAY_URL])
+wait!($mixed.heard.eose == [$relay])
 
 # Without `accepted_staleness` the check is ignored and relay A is asked for both.
 $always = $fava.subscribe({ authors: [$alice, $bob], kinds: 0 }).only_on_relays($on_a).start()

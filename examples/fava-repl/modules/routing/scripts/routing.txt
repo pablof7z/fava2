@@ -1,20 +1,23 @@
 # A read with no relay named goes to the relays the routers choose: fava-router-outbox, whose
-# relay lists come from the indexer, then fava-router-fallback. Run through the default fixture
-# profile: FAVA_E2E_RELAY_URL is the ordinary relay, _INDEXER_URL holds relay lists,
-# _FALLBACK_URL is the fallback.
+# relay lists come from the indexer, then fava-router-fallback. Run through the ordinary fixture
+# profile with `--var relay={relay} --var indexer={indexer} --var fallback={fallback}
+# --var cache=<file>`: $relay is the ordinary relay, $indexer holds relay lists, $fallback is the
+# fallback and $cache the SQLite file of the event cache.
+
+setup!({ event_cache: { adapter: "sqlite", path: $cache }, routers: { app: [], outbox: [], fallback: [] } })
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
 assert_eq!($outbox_router.relays(), [])
 assert_eq!($fallback_router.relays(), [])
-$outbox_router.add($env.FAVA_E2E_INDEXER_URL)
-$fallback_router.add($env.FAVA_E2E_FALLBACK_URL)
-assert_eq!($outbox_router.relays(), [$env.FAVA_E2E_INDEXER_URL])
-assert_eq!($fava.router("FallbackRouter").relays(), [$env.FAVA_E2E_FALLBACK_URL])
+$outbox_router.add($indexer)
+$fallback_router.add($fallback)
+assert_eq!($outbox_router.relays(), [$indexer])
+assert_eq!($fava.router("FallbackRouter").relays(), [$fallback])
 
 # AppRouter starts empty and changes at runtime like the others.
 assert_eq!($app_router.relays(), [])
-$app_router.add($env.FAVA_E2E_RELAY_URL)
-$app_router.remove($env.FAVA_E2E_RELAY_URL)
+$app_router.add($relay)
+$app_router.remove($relay)
 assert_eq!($app_router.relays(), [])
 
 $ordinary_signer = LocalSigner::generate()
@@ -25,9 +28,9 @@ $empty = $empty_signer.public_key()
 # Seed through another client, so the session's cache knows neither the notes nor the relay list
 # and only what the routed reads fetch reaches it: a note on the ordinary relay, that author's
 # relay list on the indexer, and another author's note on the fallback with no list anywhere.
-$ordinary_note = seed($ordinary_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("routing ordinary").created_at(1700000001))
-$empty_note = seed($empty_signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("routing empty discovery").created_at(1700000002))
-$relay_list = seed($ordinary_signer, $env.FAVA_E2E_INDEXER_URL, EventBuilder::new().kind(10002).created_at(1700000003).tag(["r", $env.FAVA_E2E_RELAY_URL, "write"]))
+$ordinary_note = seed($ordinary_signer, $relay, EventBuilder::new().kind(1).set_content("routing ordinary").created_at(1700000001))
+$empty_note = seed($empty_signer, $fallback, EventBuilder::new().kind(1).set_content("routing empty discovery").created_at(1700000002))
+$relay_list = seed($ordinary_signer, $indexer, EventBuilder::new().kind(10002).created_at(1700000003).tag(["r", $relay, "write"]))
 
 # With an accepted relay list on the indexer: the read opens asking the fallback alone, since
 # fava-router-outbox knows no list yet and fava-router-fallback does not wait for discovery.
@@ -35,21 +38,21 @@ $relay_list = seed($ordinary_signer, $env.FAVA_E2E_INDEXER_URL, EventBuilder::ne
 # The note was seen on the ordinary relay only.
 $first = $fava.subscribe({ authors: $ordinary, kinds: 1 }).start()
 assert_eq!($first.requests().count, 1)
-assert_eq!($first.requests().0.relay, $env.FAVA_E2E_FALLBACK_URL)
+assert_eq!($first.requests().0.relay, $fallback)
 wait!($first.requests().count == 2)
 wait!($first.event_count == 1)
 wait!($first.heard.eose.count == 2)
 assert_eq!($first.events.0.id, $ordinary_note.id)
-assert_eq!($fava.relays().relay($env.FAVA_E2E_RELAY_URL).subscriptions().count, 1)
-assert_eq!(occurrences($ordinary_note.id), [$env.FAVA_E2E_RELAY_URL])
+assert_eq!($fava.relays().relay($relay).subscriptions().count, 1)
+assert_eq!(occurrences($ordinary_note.id), [$relay])
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
 $second = $fava.subscribe({ authors: $empty, kinds: 1 }).start()
 assert_eq!($second.requests().count, 1)
-assert_eq!($second.requests().0.relay, $env.FAVA_E2E_FALLBACK_URL)
+assert_eq!($second.requests().0.relay, $fallback)
 wait!($second.event_count == 1)
-wait!($second.heard.eose == [$env.FAVA_E2E_FALLBACK_URL])
+wait!($second.heard.eose == [$fallback])
 assert_eq!($second.requests().count, 1)
 assert_eq!($second.events.0.id, $empty_note.id)
-assert_eq!(occurrences($empty_note.id), [$env.FAVA_E2E_FALLBACK_URL])
+assert_eq!(occurrences($empty_note.id), [$fallback])

@@ -143,6 +143,8 @@ pub(crate) enum Macro {
     Wait(Comparison),
     /// `help!()`, `help!(Path)` and `help!($x)`.
     Help(Option<HelpTarget>),
+    /// `setup!({ .. })`: the session's settings, the first statement of a session.
+    Setup(Expr),
 }
 
 /// One argument of a macro, read before the macro's name says which shape it takes.
@@ -345,11 +347,11 @@ fn expression_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
     Ok(Kind::Expr { binding, expr })
 }
 
-/// `binding = "$" name "="` where `=` does not start `==`; `$env` and `$fava` stay unbound.
+/// `binding = "$" name "="` where `=` does not start `==`; `$fava` stays unbound.
 fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     let bound = delimited('$', name, (gap, '=', not('='))).parse_next(input)?;
-    if bound == "env" || bound == "fava" {
-        return label("`$env` and `$fava` cannot be bound");
+    if bound == "fava" {
+        return label("`$fava` cannot be bound");
     }
     gap(input)?;
     Ok(bound.to_owned())
@@ -361,7 +363,7 @@ fn macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let macro_name = terminated(name, '!').parse_next(input)?;
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help"
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "setup"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
@@ -408,6 +410,11 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
             Some(MacroArg::Expr(expr)) => Ok(Macro::Help(Some(HelpTarget::Value(expr)))),
             _ => label("`help!` takes a path or a value: `help!(EventBuilder)`, `help!($x)`"),
         },
+        ("setup", 1) => match args.pop() {
+            Some(MacroArg::Expr(settings @ Expr::Object(_))) => Ok(Macro::Setup(settings)),
+            _ => label("`setup!` takes an object: `setup!({ routers: { outbox: [$indexer] } })`"),
+        },
+        ("setup", _) => label("`setup!` takes one object: `setup!({ .. })`"),
         _ => label("`help!` takes at most one argument"),
     }
 }
@@ -814,13 +821,13 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_names_a_variable_and_not_env_or_fava() {
+    fn a_binding_names_a_variable_and_not_fava() {
         let Kind::Expr { binding, .. } = kind("$a = $b") else {
             panic!()
         };
         assert_eq!(binding.as_deref(), Some("a"));
-        assert!(parse("$env = $a").is_err());
         assert!(parse("$fava = $a").is_err());
+        assert!(parse("$env = $a").is_ok());
         assert!(parse("$a == $b").is_err());
     }
 
@@ -924,6 +931,12 @@ mod tests {
             Kind::Macro(Macro::Help(Some(HelpTarget::Value(_))))
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
+        assert!(matches!(
+            kind("setup!({ routers: { outbox: [$indexer] } })"),
+            Kind::Macro(Macro::Setup(_))
+        ));
+        assert!(parse("setup!()").is_err());
+        assert!(parse("setup!($settings)").is_err());
         let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.event_count == 1)") else {
             panic!()
         };

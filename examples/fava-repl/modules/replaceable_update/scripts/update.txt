@@ -1,8 +1,7 @@
 # A "Following" screen: Alice follows Dave from the list the client shows, and Carol's unfollow,
 # built before her phone replaced her list, does not overwrite the newer list. Run through the
-# ordinary fixture profile: FAVA_E2E_RELAY_URL is the relay. Each list is one author's kind-3 event.
-
-$relay = $env.FAVA_E2E_RELAY_URL
+# ordinary fixture profile with `--var relay={relay}`: $relay is the relay. Each list is one
+# author's kind-3 event.
 
 # Alice's list as another client left it: relays in the content, a petname, a row no client can
 # read, and rows another app wrote.

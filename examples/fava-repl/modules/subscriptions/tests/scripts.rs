@@ -3,22 +3,22 @@ mod support;
 
 #[test]
 fn subscribe_script_runs_against_the_ordinary_fixture() {
-    let cache = support::event_cache("subscribe");
+    let cache = support::cache_var("subscribe");
     support::against_the_fixture(
         "ordinary",
         "subscriptions",
         "subscribe.txt",
-        &["--event-cache", &cache],
+        &["relay={relay}", "fallback={fallback}", &cache],
     );
 }
 
 #[test]
 fn staleness_script_runs_against_the_ordinary_fixture() {
-    let cache = support::event_cache("staleness");
+    let cache = support::cache_var("staleness");
     support::against_the_fixture(
         "ordinary",
         "subscriptions",
         "staleness.txt",
-        &["--event-cache", &cache],
+        &["relay={relay}", &cache],
     );
 }
