@@ -1051,7 +1051,49 @@ blocks (A49).
 
 2026-11-02, same session. Gaps in this work are decided by the agent and recorded as assumptions.
 
+### Raw traffic callbacks on an existing connection
+
+> do we have the api to attach an "on_traffic" to a relay after the fact? like once the relay is already connected?
+
+> so we pay a small penalty for something that would seldom be used; not qcceptable
+
+> I dont want either relay, transport or websocket-transport crates to "buffer" the traffic; they should literally just call a callback with "this was sent/received to/from relay x" -- why are you overcomplicating things?
+
+> can't fava-relay just give me an acessor to get the underlying transport instead of fava-relay mediating things?
+
+> when there's no on_traffic installed then this will have no impact, right?
+
+2026-11-04, Codex session `01a1a6bd-386e-72e0-8bba-2ddb32827aaa`; exact UTC message
+times unavailable. The agent distinguished the shared connection factory from its opened
+connections and proposed exposing the connection. After the agent stated that unmonitored
+message handling must do no monitoring work, the user authorized implementation: "go ahead
+meaning implement".
+
+> of fundamnetal importance is that what I see on the repl is of the eact ordering as it's happening on the wire, and that nothing comes out of order, or is missing -- what would be the best way of doing this?
+
+2026-11-04, same session; exact UTC message time unavailable. The transport supplies raw
+observations; the REPL owns their ordered retention and display ([e2e-apps](e2e-apps.md) A105).
+
 ## Assumptions
+
+- A62. **Raw traffic is a connection callback (2026-11-04, approved agent design).**
+  `Relay::transport()` exposes the active `Arc<dyn TransportConnection>`, or `None` when
+  disconnected. This handle owns write/close duties and
+  runtime `on_traffic(Some(callback))` / `on_traffic(None)` installation. `Transport` remains
+  the shared factory. The connection calls the borrowed callback synchronously for raw
+  `Sending`, local `Sent` or `SendFailed`, and `Received` observations, together with its borrowed
+  relay URL. Received text is
+  reported before decoding, including malformed and unknown messages. `Sending` is an attempt,
+  not proof of relay receipt; `Sent` means local write completion. No traffic history, queues,
+  copies or sequence counters are retained by `fava-relay` or `fava-transport-websocket`.
+  The monitored connection serializes callbacks in local observation order. This is Nostr text
+  message capture, not physical packet order or a claim to observe library-generated WebSocket
+  control frames. Registration is connection-scoped; an old handle cannot monitor a replacement
+  connection after reconnect. Installation/removal uses the existing connection-control wakeup,
+  switching the same socket between plain and monitored execution. Ordinary message handling
+  has no monitoring check, callback, copying, formatting, counter or queue operation. Pending
+  writes keep their progress during switching. The asynchronous installation returns after both
+  directions are active; removal returns after both directions stop calling the callback.
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
   `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventInput)` and

@@ -42,7 +42,57 @@ wait!($fava.relays().relays().0.subscriptions.count == 0)
 `$fava.relays().relay($relay).nip11()` is the relay's NIP-11 document: `null` until
 fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/query.txt` reads it).
 
-## Watch it
+## Watch raw traffic and a growing filter
+
+Run `tools/demo-relay-traffic` from the repository root. It starts an isolated ordinary local
+relay and opens this REPL with two target events, A and B, and stored notes tagging each one.
+The setup attaches a callback to the connected socket and starts one retained request for
+`{ kinds:1, #e:[$a.id] }`. Raw traffic prints immediately above the prompt.
+
+Add B at the prompt:
+
+```text
+$req.set_filters($growth)
+```
+
+`$growth` is `[{ kinds:1, #e:[$a.id, $b.id] }]`. Watch a REQ backfill B's stored note, its EOSE,
+a fresh REQ for A and B with `limit:1`,
+its EOSE, and CLOSEs for both earlier REQs. The union has a new ID; neither earlier REQ is
+rewritten. This changes the same public `Req` with `set_filters` and demonstrates grouping on
+an ordinary array field.
+
+Each printed row has a capture number, relay URL and a mark: `→` is a write attempt, `←` is
+incoming text, `✓` is local write completion, and `✕` is write failure. Incoming text is captured
+before decoding. The number records this connection's callback order; it is not a measurement
+of physical packet order or proof of relay receipt. A slow terminal can lag, while the REPL
+retains every entry in the same order. `$traffic.entries` reads the complete history, including
+the exact raw message strings.
+
+Stop the callback while keeping the socket and subscriptions open:
+
+```text
+$traffic.stop()
+$traffic.entries
+```
+
+Callback installation is explicit and connection-scoped:
+
+```text
+$r = $fava.relays().relay($relay)
+$connection = $r.transport()
+$traffic = $connection.on_traffic()
+```
+
+`transport()` gives `null` when disconnected. `on_traffic()` supplies the REPL's collector where
+Rust supplies a callback. One callback is installed on a connection; another installation
+replaces it. Call `$traffic.stop()` explicitly to remove the current callback. Dropping a history
+variable alone does not uninstall it; the connection retains the callback until removal,
+replacement or disconnect. A reconnect creates a different connection to attach to.
+
+The automated scenario is `scripts/traffic.fava` followed by `scripts/traffic.txt`; it checks the
+retained raw messages and verifies every callback was printed once in capture order.
+
+## Relay cards
 
 At a terminal each bound value is a chip on the status bar (the pool as `● 1 ✕ 1`, a relay as
 `● relay.damus.io ⇄1`), `/show` or Enter expands it to a live card, and `o` on a pool row opens

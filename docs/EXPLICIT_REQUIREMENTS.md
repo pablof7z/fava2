@@ -1078,6 +1078,37 @@ coordinating session:
 
 > IF A CALLBACK BLOCKS FOREVER THE DEV SHOULD FUCKING FIX THE CALLBACK
 
+### Raw traffic monitoring
+
+On 2026-11-04, Codex session `01a1a6bd-386e-72e0-8bba-2ddb32827aaa` (exact UTC
+message times unavailable), the user asked for runtime traffic monitoring:
+
+> of fundamnetal importance is that what I see on the repl is of the eact ordering as it's happening on the wire, and that nothing comes out of order, or is missing -- what would be the best way of doing this?
+
+> do we have the api to attach an "on_traffic" to a relay after the fact? like once the relay is already connected?
+
+He rejected monitoring work when no monitor is installed:
+
+> so we pay a small penalty for something that would seldom be used; not qcceptable
+
+He specified a callback boundary, with no traffic buffering in the library:
+
+> I dont want either relay, transport or websocket-transport crates to "buffer" the traffic; they should literally just call a callback with "this was sent/received to/from relay x" -- why are you overcomplicating things?
+
+He asked for direct access instead of callback mediation by `fava-relay`:
+
+> can't fava-relay just give me an acessor to get the underlying transport instead of fava-relay mediating things?
+
+After the agent distinguished the shared connection factory from each opened connection and
+proposed exposing the connection, the user asked:
+
+> when there's no on_traffic installed then this will have no impact, right?
+
+The agent stated that the normal per-message path must do no monitoring work. The user
+authorized implementation:
+
+> go ahead meaning implement
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an
@@ -3748,6 +3779,14 @@ fava-scope).
   `Disconnected` rather than `Idle`. What holds now: `Relay::connection()` is `Disconnected`,
   `Connecting`, `Connected` or `Retrying`; the pool chip counts relays in each; the shipped
   `init.fava` binds the pool so the chip is always on the bar.
+
+On 2026-11-04, Codex session `01a1a6bd-386e-72e0-8bba-2ddb32827aaa` (exact UTC
+message time unavailable), the user asked for a small real-time REPL scenario:
+
+> for the last stuff I was working on, where we do this replacements and whatnot; I would like to have a very simple scenario I can run on the repl that shows this in real time and shows me the all the traffic from/to we are sending to the relays; can we do that?
+
+The ordering and callback-only requirements are quoted under Raw traffic monitoring in
+fava-relay and fava-relay-pools above.
 
 ## Verification
 

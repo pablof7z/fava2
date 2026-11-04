@@ -8,6 +8,8 @@ use fava_relay_pools::RelayMap;
 use serde_json::json;
 
 mod relay_cards;
+mod requests;
+mod traffic;
 
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
@@ -68,9 +70,44 @@ fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
 }
 
 pub fn fava_relay() -> Module {
-    Module::new("fava_relay").with_type(TypeBinding::new(
+    Module::new("fava_relay")
+        .with_type(requests::options_binding())
+        .with_type(requests::request_binding())
+    .with_type(traffic::connection_binding())
+    .with_type(traffic::monitor_binding())
+    .with_type(TypeBinding::new(
         "Relay",
         vec![
+                Function::sync(
+                    "request",
+                    Some(Receiver::Ref),
+                    params![("filters", "Vec<FilterSnapshot>"), ("hooks", "ReqOptions")],
+                    "pub fn request(&self, filters: Vec<FilterSnapshot>, hooks: ReqOptions) -> Req",
+                    "Retains a request on this relay; its filters can be changed with set_filters. Dropping the last holder closes its wire subscriptions.",
+                    |call| {
+                        let filters = call.convert(0, crate::convert::filter_list)?;
+                        let hooks = call.app_arg::<requests::Options>(1, "ReqOptions")?.0.clone();
+                        Ok(requests::request_value(this!(call, Relay).request(
+                            filters.iter().map(fava::snapshot).collect(), hooks,
+                        )))
+                    },
+                ),
+            Function::sync(
+                "transport",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn transport(&self) -> Option<Arc<dyn TransportConnection>>",
+                "This relay's active connection, or null when disconnected. Opens no connection.",
+                |call| {
+                    let relay = this!(call, Relay);
+                    Ok(relay.transport().map_or(Value::Null, |connection| {
+                        Value::Native(Native::App(Arc::new(traffic::ConnectionObject {
+                            connection,
+                            relay: relay.url().clone(),
+                        })))
+                    }))
+                },
+            ),
             Function::sync(
                 "connection",
                 Some(Receiver::Ref),

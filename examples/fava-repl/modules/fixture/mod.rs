@@ -127,8 +127,8 @@ mod tests {
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
     use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-        TransportWriter,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+        TransportSession,
     };
     use tokio::sync::mpsc;
 
@@ -142,7 +142,7 @@ mod tests {
             Box::pin(async move {
                 let (incoming, received) = mpsc::channel(1);
                 Ok(TransportSession {
-                    writer: Arc::new(AcceptingWriter { incoming, accepted }),
+                    connection: Arc::new(AcceptingWriter { incoming, accepted }),
                     incoming: received,
                 })
             })
@@ -161,7 +161,9 @@ mod tests {
         accepted: Arc<AtomicUsize>,
     }
 
-    impl TransportWriter for AcceptingWriter {
+    impl TransportConnection for AcceptingWriter {
+        fn close(&self) {}
+
         fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             let incoming = self.incoming.clone();
             let accepted = Arc::clone(&self.accepted);

@@ -9,7 +9,7 @@ everything above the wire and this crate carries it.
 ## What it does
 
 - `connect(relay)` opens one WebSocket to `relay` and gives back a `fava_relay::TransportSession`
-  whose `writer` encodes each `ClientMessage` with `fava_relay::encode` and sends it as a text
+  whose `connection` encodes each `ClientMessage` with `fava_relay::encode` and sends it as a text
   frame, and whose `incoming` is fed one `Result<RelayMessage, TransportError>` for each inbound
   text frame `fava_relay::decode` turns into a `RelayMessage`. An `encode` failure (as unlikely as it is for a well-formed message) is itself treated as a write
   failure: `write()` resolves `Err` with it, the same as an actual socket send error.
@@ -22,7 +22,7 @@ everything above the wire and this crate carries it.
 - `WebSocketTransport` is a cheap `Clone`/`Default` wrapper around one `reqwest::Client`; cloning it
   shares that client's connection pool. Nothing it holds is tied to any one relay or connection.
 - Each `connect()` call owns its session independently. Either side can end it: dropping every
-  clone of the returned `TransportSession::writer`, or the peer itself closing or erroring the
+  clone of the returned `TransportSession::connection`, or the peer itself closing or erroring the
   socket (observed on the read side, surfaced as an `Err` item on `incoming`). Either way the
   *other* side stops too — ordinary connectivity signaling between the two, each ending the other
   through one shared flag. Nothing joins the two background tasks that do the actual socket I/O.
@@ -33,7 +33,19 @@ everything above the wire and this crate carries it.
   resolves `Err` with that status in the message; a successful body that fails to parse as JSON
   also resolves `Err`.
 
-## Scope
+## Observe raw Nostr text
+
+The returned session's `connection.on_traffic(Some(callback)).await` enables a synchronous,
+borrowed callback on the existing socket. It reports incoming raw text before decoding and
+outgoing write attempts with their local completion or failure. Callbacks from both directions
+are serialized in local observation order. The consumer owns any copying, history and display.
+
+`connection.on_traffic(None).await` removes the callback. When unmonitored, normal message
+handling performs no monitoring checks, copying, formatting or recording. Installation and
+removal use the connection's control path and preserve an in-progress write. Capture is scoped
+to this socket; a replacement connection needs its own callback.
+
+## Transport contract
 
 See `fava-relay`'s README, "Implementing `Transport`", for the contract this crate fulfills.
 
@@ -95,7 +107,7 @@ async fn main() {
         .await
         .unwrap();
     session
-        .writer
+        .connection
         .write(ClientMessage::Close {
             subscription_id: "records".into(),
         })
@@ -109,7 +121,7 @@ async fn main() {
     );
 
     // The peer's close frame surfaces on `incoming` as the session's actual
-    // termination — not us dropping our own `writer` — and stops the write
+    // termination — not us dropping our own `connection` — and stops the write
     // side too.
     assert!(session.incoming.recv().await.unwrap().is_err());
 

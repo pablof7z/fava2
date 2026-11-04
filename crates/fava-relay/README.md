@@ -167,6 +167,22 @@ or the transport's error text.
 - Relay scoring, blocklists, address filtering, NIP-50 `search`, and NIP-77 negentropy are out of
   scope.
 
+## Observe an existing connection
+
+`relay.transport()` returns its active `Arc<dyn TransportConnection>`, or `None` when it is
+disconnected. Install a synchronous callback with `connection.on_traffic(Some(callback)).await`;
+remove it with `connection.on_traffic(None).await`. Installation returns once both directions
+are monitored, and removal returns once both have stopped invoking the callback. The handle
+identifies this connection; a reconnect creates another handle.
+
+`Traffic::Sending(&str)` supplies the exact outgoing text before its write attempt.
+`Traffic::Sent` or `Traffic::SendFailed(&TransportError)` supplies its local outcome.
+`Traffic::Received(&str)` supplies incoming text before decoding, including unrecognized text.
+Each callback receives the borrowed relay URL and `Traffic` observation. Callbacks are serialized
+in local observation order. Keep or display observations in the callback
+when needed; the connection retains no traffic history. A successful local write does not prove
+relay receipt, and these observations describe Nostr text messages rather than physical packets.
+
 ## Implementing `Transport`
 
 A `Transport` is `std::marker::Send + Sync + 'static` with two methods:
@@ -176,9 +192,9 @@ fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, Transpo
 fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>>;
 ```
 
-`connect` resolves to one `TransportSession { writer, incoming }`:
+`connect` resolves to one `TransportSession { connection, incoming }`:
 
-- `writer: Arc<dyn TransportWriter>` — `write(&self, message: ClientMessage) -> BoxFuture<Result<(),
+- `connection: Arc<dyn TransportConnection>` — `write(&self, message: ClientMessage) -> BoxFuture<Result<(),
   TransportError>>`. The relay calls this to write every `EVENT`/`REQ`/`CLOSE` message for this
   session; a call that resolves `Err` tells the relay this session is unusable and it moves on to
   reconnecting.
@@ -246,11 +262,13 @@ trait Transport: std::marker::Send + Sync + 'static {
     fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>>;
 }
 struct TransportSession {
-    writer: Arc<dyn TransportWriter>,
+    connection: Arc<dyn TransportConnection>,
     incoming: tokio::sync::mpsc::Receiver<Result<RelayMessage, TransportError>>,
 }
-trait TransportWriter: std::marker::Send + Sync + 'static {
+trait TransportConnection: std::marker::Send + Sync + 'static {
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>>;
+    fn close(&self);
+    fn on_traffic(&self, callback: Option<TrafficCallback>) -> BoxFuture<Result<(), TransportError>>;
 }
 struct TransportError(String);            // new(impl Into<String>), Display, Error
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + std::marker::Send + 'static>>;
@@ -289,7 +307,7 @@ use std::sync::Arc;
 use fava_event_model::EventWithRelays;
 use fava_relay::{
     BoxFuture, Connection, RelayMessage, ClientMessage, Relay, SendOutcome, Transport, TransportError,
-    TransportSession, TransportWriter,
+    TransportSession, TransportConnection,
 };
 use fava_test_support::TestAccount;
 use fava_primitives::RelayUrl;
@@ -305,11 +323,12 @@ struct TestTransport {
 
 struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
 
-impl TransportWriter for RecordingWriter {
+impl TransportConnection for RecordingWriter {
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         let sent = self.0.send(message);
         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
     }
+    fn close(&self) {}
 }
 
 impl Transport for TestTransport {
@@ -357,7 +376,7 @@ async fn main() {
     assert!(
         accept
             .send(TransportSession {
-                writer: Arc::new(RecordingWriter(writes)),
+                connection: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
             })
             .is_ok()
@@ -404,16 +423,17 @@ use std::sync::Arc;
 use fava_relay::{ClientMessage, Relay, ReqState};
 use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
-# use fava_relay::{BoxFuture, RelayMessage, Transport, TransportError, TransportSession, TransportWriter};
+# use fava_relay::{BoxFuture, RelayMessage, Transport, TransportError, TransportSession, TransportConnection};
 # use serde_json::Value as JsonValue;
 # #[derive(Clone)]
 # struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
 # struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportWriter for RecordingWriter {
+# impl TransportConnection for RecordingWriter {
 #     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
 #         let sent = self.0.send(message);
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
+#     fn close(&self) {}
 # }
 # impl Transport for TestTransport {
 #     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
@@ -450,7 +470,7 @@ async fn main() {
     assert!(
         accept
             .send(TransportSession {
-                writer: Arc::new(RecordingWriter(writes)),
+                connection: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
             })
             .is_ok()
@@ -551,16 +571,17 @@ use fava_relay::{Relay, SendOutcome};
 use fava_test_support::TestAccount;
 use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
-# use fava_relay::{BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession, TransportWriter};
+# use fava_relay::{BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession, TransportConnection};
 # use serde_json::Value as JsonValue;
 # #[derive(Clone)]
 # struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
 # struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportWriter for RecordingWriter {
+# impl TransportConnection for RecordingWriter {
 #     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
 #         let sent = self.0.send(message);
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
+#     fn close(&self) {}
 # }
 # impl Transport for TestTransport {
 #     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
@@ -600,7 +621,7 @@ async fn main() {
     assert!(
         first
             .send(TransportSession {
-                writer: Arc::new(RecordingWriter(writes)),
+                connection: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
             })
             .is_ok()
@@ -618,7 +639,7 @@ async fn main() {
     assert!(
         second
             .send(TransportSession {
-                writer: Arc::new(RecordingWriter(writes)),
+                connection: Arc::new(RecordingWriter(writes)),
                 incoming: incoming_rx,
             })
             .is_ok()

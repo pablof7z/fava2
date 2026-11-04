@@ -140,7 +140,7 @@ route reading `OutboxRouter`'s destinations re-runs its pass then, not on a time
 # use fava_publications_store_json::JsonPublicationStore;
 # use fava_relay::{
 #     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
-#     TransportWriter,
+#     TransportConnection,
 # };
 # use fava_routing::{RouteRequest, Routers};
 # use fava_event_builder::{Draft, EventBuilder};
@@ -161,11 +161,12 @@ route reading `OutboxRouter`'s destinations re-runs its pass then, not on a time
 #     }
 # }
 # struct Writer(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportWriter for Writer {
+# impl TransportConnection for Writer {
 #     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
 #         let sent = self.0.send(message).is_ok();
 #         Box::pin(async move { sent.then_some(()).ok_or_else(|| TransportError::new("dropped")) })
 #     }
+#     fn close(&self) {}
 # }
 # #[tokio::main]
 # async fn main() {
@@ -193,7 +194,7 @@ let (writes, mut written) = mpsc::unbounded_channel();
 let (incoming, receiver) = mpsc::channel(2);
 assert!(
     session
-        .send(TransportSession { writer: Arc::new(Writer(writes)), incoming: receiver })
+        .send(TransportSession { connection: Arc::new(Writer(writes)), incoming: receiver })
         .is_ok()
 );
 let ClientMessage::Req { subscription_id, .. } = written.recv().await.unwrap() else {

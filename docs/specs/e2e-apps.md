@@ -979,7 +979,35 @@ answers an agent asking whether string interpolation is wanted and with what syn
 answers which characters continue a line, the user having named `{`, `[` and `"`. Both are in
 A11.
 
+### A real-time relay traffic scenario
+
+> for the last stuff I was working on, where we do this replacements and whatnot; I would like to have a very simple scenario I can run on the repl that shows this in real time and shows me the all the traffic from/to we are sending to the relays; can we do that?
+
+> of fundamnetal importance is that what I see on the repl is of the eact ordering as it's happening on the wire, and that nothing comes out of order, or is missing -- what would be the best way of doing this?
+
+> I dont want either relay, transport or websocket-transport crates to "buffer" the traffic; they should literally just call a callback with "this was sent/received to/from relay x" -- why are you overcomplicating things?
+
+2026-11-04, Codex session `01a1a6bd-386e-72e0-8bba-2ddb32827aaa`; exact UTC message
+times unavailable. The library callback and unmonitored cost constraints are quoted in
+[fava-relay and fava-relay-pools](relays.md), Raw traffic callbacks on an existing connection.
+
 ## Assumptions
+
+- A105. **The REPL records raw connection callbacks (2026-11-04, approved agent design).**
+  The relay showcase binds the active connection accessor and its `on_traffic` operation.
+  As with `SubscribeBuilder::start`, the REPL supplies its own collector where Rust takes a
+  callback. The collector retains complete raw observations in callback order, numbers and
+  prints them through the console, and exposes the retained entries to assertions. It never
+  reconstructs traffic from relay subscription snapshots, sorts timestamps, filters message
+  types, deduplicates messages or drops entries when drawing falls behind. Capture starts after
+  installation on the existing connection; detachment is awaited before claiming capture has
+  stopped. Only the REPL owns this history. The relay showcase's local demonstration grows one
+  retained `Req`'s `#e` filter through the public `Req::set_filters`, showing incremental backfill followed by a fresh
+  union REQ with `limit:1`, its EOSE and both older CLOSEs ([relays](relays.md) A57–A60).
+  It uses the ordinary local relay and thin bindings of `Relay::request`, `ReqOptions::default`,
+  `Req::progress` and `Req::set_filters`. The request is moved like the Rust `Req`; app objects
+  declare whether their underlying Rust value is cloneable. This proves the relay primitive
+  directly, independently of domain-derived query changes.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/fava-repl/modules/nip19/README.md`](../../examples/fava-repl/modules/nip19/README.md) (A87). The app mounts shared

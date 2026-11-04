@@ -1,0 +1,24 @@
+# A local relay URL is supplied by tools/demo-relay-traffic or --var relay=ws://...
+$event_cache = EventStore::new(MemoryStoreBackend::new(1000))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+
+# Seed two targets and notes tagging them, through separate connections and caches.
+$writer = LocalSigner::generate()
+$a = seed($writer, $relay, EventBuilder::new().kind(1).set_content("target A").created_at(1700000001))
+$b = seed($writer, $relay, EventBuilder::new().kind(1).set_content("target B").created_at(1700000002))
+$a_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($a).set_content("A: stored before subscribing").created_at(1700000010))
+$b_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($b).set_content("B: backfill me when added").created_at(1700000011))
+
+# Establish the connection before attaching any monitor.
+$r = $fava.relays().relay($relay)
+$bootstrap = $r.request([{ kinds: 0 }], ReqOptions::default())
+wait!($bootstrap.progress().eose == true)
+
+# Attach to the socket that is already connected. Every later raw observation prints live.
+$connection = $r.transport()
+$traffic = $connection.on_traffic()
+$req = $r.request([{ kinds: 1, #e: [$a.id] }], ReqOptions::default())
+wait!($req.progress().eose == true)
+
+# At the prompt, pass this to $req.set_filters to add B to this same retained request.
+$growth = [{ kinds: 1, #e: [$a.id, $b.id] }]

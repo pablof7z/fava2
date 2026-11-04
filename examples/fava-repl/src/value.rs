@@ -161,6 +161,10 @@ impl LiveView {
 pub trait AppObject: Send + Sync + 'static {
     /// The Rust type's name, as help and errors name it.
     fn type_name(&self) -> &'static str;
+    /// Whether the bound Rust value is cloned when a line takes it by value.
+    fn is_clone(&self) -> bool {
+        true
+    }
     /// The value as one JSON value.
     fn render(&self) -> serde_json::Value;
     /// `.name`: the Rust value of a public field, if the type has one by that name; else
@@ -292,8 +296,12 @@ impl Native {
     }
 
     /// Whether Rust would copy this value where a call takes it by value.
-    pub(crate) const fn is_clone(&self) -> bool {
-        !matches!(self, Self::Subscription(_) | Self::ValueSubscription(_))
+    pub(crate) fn is_clone(&self) -> bool {
+        match self {
+            Self::Subscription(_) | Self::ValueSubscription(_) => false,
+            Self::App(object) => object.is_clone(),
+            _ => true,
+        }
     }
 
     /// Cursors that wake when something this value shows changes (A71).

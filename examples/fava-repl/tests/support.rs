@@ -138,6 +138,11 @@ pub fn checked_in(showcase: &str, name: &str) -> Run {
 /// `run-supervised.py --profile P --relay-bin R -- fava-repl --var relay={relay}`.
 pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&str]) -> Run {
     let script = script(showcase, name);
+    against_the_fixture_text(profile, name, &script, vars)
+}
+
+/// Runs the supplied REPL text against the same ordinary fixture as the checked-in showcases.
+pub fn against_the_fixture_text(profile: &str, name: &str, script: &str, vars: &[&str]) -> Run {
     let mut command = Command::new("python3");
     command
         .arg(fixture_file("run-supervised.py"))
@@ -151,8 +156,8 @@ pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&s
         command.args(["--var", var]);
     }
     command.env("TMPDIR", temporary());
-    let run = finish(command, &script);
-    assert_script(&run, name, &script);
+    let run = finish(command, script);
+    assert_script(&run, name, script);
     run
 }
 

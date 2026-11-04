@@ -1,0 +1,16 @@
+# Run after traffic.fava. Add B to this same retained request's #e filter.
+$req.set_filters($growth)
+wait!($req.progress().eose == true)
+wait!($r.subscriptions().count == 2)
+
+# Stop only the callback, keeping the existing socket and both subscriptions open.
+$traffic.stop()
+assert_eq!($r.connection(), "Connected")
+assert_eq!($r.subscriptions().count, 2)
+$traffic.entries
+
+# Req follows Rust move semantics: the old variable must not retain a hidden holder.
+$moved_req = $req
+assert_eq!($moved_req.progress().eose, true)
+drop($moved_req)
+wait!($r.subscriptions().count == 1)

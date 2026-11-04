@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$workspace"
+tools/bazelw build --repository_disable_download //:nostr-rs-relay //examples/fava-repl:fava-repl
+relay_file=$(tools/bazelw cquery --repository_disable_download --output=files //:nostr-rs-relay)
+repl_file=$(tools/bazelw cquery --repository_disable_download --output=files //examples/fava-repl:fava-repl)
+
+exec python3 examples/crates/e2e-support/live/run-supervised.py \
+  --profile ordinary --relay-bin "$workspace/$relay_file" -- \
+  "$workspace/$repl_file" \
+  -c examples/fava-repl/modules/relays/scripts/traffic.fava --var 'relay={relay}'

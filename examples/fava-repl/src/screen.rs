@@ -828,6 +828,12 @@ impl Screen {
 
     fn print(&mut self, printed: Printed) {
         let lines = match printed {
+            traffic @ Printed::Traffic { .. } => traffic
+                .plain(true)
+                .1
+                .split('\n')
+                .map(|line| Line::from(line.to_owned()))
+                .collect(),
             Printed::Json { shown, note } => {
                 let mut lines = render::lines(&shown);
                 lines.extend(note.map(Line::from));
