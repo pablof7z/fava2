@@ -40,8 +40,7 @@ $muted_follows = $follows.intersect($mutes).start()
 wait!($shown.live == [$dave])
 wait!($muted_follows.live == [$erin])
 
-# Back to Alice: both parts read Alice before the set moves, so it is never Alice's follows minus
-# Bob's mutes.
+# Back to Alice: the sets end as Alice's. The intermediate states are checked in the fava tests.
 $fava.log_in($alice_signer)
 wait!($shown.live == [$carol])
 wait!($muted_follows.live == [$dave])

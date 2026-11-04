@@ -2886,26 +2886,40 @@ fava-scope).
 - On 2026-11-02 the user wished for a live current account that follows a switch of the logged-in
   account ("scope.current_account is a live query such that if I change the currently logged-in
   account it would use that account"); the full words are under Protocols.
-- Set operations on a field and the account switch (2026-11-04, Claude Code session
-  `8e21731b-60c2-40e5-b578-f0480060d412`; message time unavailable). An agent proposed that a
-  filter field take a list of parts whose set is their union, that `LiveQuery::combine` go away,
-  and that a hold keep two paths from one input from showing different instants. The user answered
-  on difference:
+- Set operations on a field and the account switch (Claude Code session
+  `8e21731b-60c2-40e5-b578-f0480060d412`; times UTC). An agent proposed that a filter field take a
+  list of parts whose set is their union, that `LiveQuery::combine` go away, and that a hold keep
+  two paths from one input from showing different instants. The user answered on difference
+  (2026-11-03 22:24:54Z):
 
   > I do want .without()
 
-  on `combine` going away and intersection staying only if asked for:
+  He answered "1. yes, let's go with intersect() then" (2026-11-03 22:41:32Z) to the agent's
+  question "Remove `combine`, keep it, or replace it with `.without()` plus `.intersect()`?", so he
+  asked for `intersect`:
 
   > 1. yes, let's go with intersect() then
 
-  and gave an example (an example, not settled syntax) of a list that mixes a live value and a
-  fixed key:
+  He gave an example (an example, not settled syntax) of a list that mixes a live value and a
+  pubkey written out (2026-11-03 22:20:39Z):
 
   > let sub1 = fava.subscribe({ kinds: [3], authors: [fava.current_pubkey(), pablo-pubkey] })
 
-  On what the mutes subscription should do when the logged-in account switches from Alice to Bob:
+  On what the mutes subscription should do when the logged-in account switches from Alice to Bob
+  (2026-11-03 22:41:32Z; the passage starts at his second bullet, after "we might have bob's
+  kind:3 already in the event cache, so this time might be milliseconds to get, at least, the
+  cached version."):
 
-  > instead of starting the mutes subscription with authors either [bob, alice_followers] or [bob, <empty-list>] we could allow for the event cache to provide values of what it has, which would give us the best chance of providing the best experience without degrading when we don't have network access or when relays are slow or whatever. when we don't have bob's kind:3 in the event store it would run mutes' subscription with authors [bob] and, once we receive bob's kind:3 it would add to it the subscription to retrieve bob's follows' mute lists
+  > calculating the mutes' authors filter would know "current_pubkey() changed right now", which would trigger a recompute of the filter, but it could know that myFollows is a reactive subscription and that it's in state "recompiling" too (I'm making up that "recompiling" name, don't feel forced to use it) so instead of starting the mutes subscription with authors either [bob, alice_followers] or [bob, <empty-list>] we could allow for the event cache to provide values of what it has, which would give us the best chance of providing the best experience without degrading when we don't have network access or when relays are slow or whatever.
+  >
+  > when we don't have bob's kind:3 in the event store it would run mutes' subscription with authors [bob] and, once we receive bob's kind:3 it would add to it the subscription to retrieve bob's follows' mute lists
+
+  Asked whether a mixed list in Rust is written as a tuple or with a `values!` macro, he answered
+  (2026-11-04 00:15:36Z):
+
+  > mixed lists: whatever
+
+  The tuple stands.
 
 ## fava-feed
 

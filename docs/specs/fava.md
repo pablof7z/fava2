@@ -521,13 +521,22 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. Built as
 
 > let sub1 = fava.subscribe({ kinds: [3], authors: [fava.current_pubkey(), pablo-pubkey] })
 
-> instead of starting the mutes subscription with authors either [bob, alice_followers] or [bob, <empty-list>] we could allow for the event cache to provide values of what it has, which would give us the best chance of providing the best experience without degrading when we don't have network access or when relays are slow or whatever. when we don't have bob's kind:3 in the event store it would run mutes' subscription with authors [bob] and, once we receive bob's kind:3 it would add to it the subscription to retrieve bob's follows' mute lists
+> calculating the mutes' authors filter would know "current_pubkey() changed right now", which would trigger a recompute of the filter, but it could know that myFollows is a reactive subscription and that it's in state "recompiling" too (I'm making up that "recompiling" name, don't feel forced to use it) so instead of starting the mutes subscription with authors either [bob, alice_followers] or [bob, <empty-list>] we could allow for the event cache to provide values of what it has, which would give us the best chance of providing the best experience without degrading when we don't have network access or when relays are slow or whatever.
+>
+> when we don't have bob's kind:3 in the event store it would run mutes' subscription with authors [bob] and, once we receive bob's kind:3 it would add to it the subscription to retrieve bob's follows' mute lists
 
-2026-11-04, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is
-unavailable. The first two answer an agent's proposal to delete `LiveQuery::combine`: difference
-stays as `without`, and intersection comes back as `intersect` ([fava](fava.md) A40). The third is
-his example of a field that mixes a live value and a fixed key (an example, not settled syntax).
-The fourth is what the mutes subscription does on a switch from Alice to Bob; the answer to A43.
+> mixed lists: whatever
+
+Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`, times UTC. "I do want .without()" is
+2026-11-03 22:24:54Z, an answer to an agent's proposal to delete `LiveQuery::combine`.
+"1. yes, let's go with intersect() then" is 22:41:32Z, the answer to "Remove `combine`, keep it, or
+replace it with `.without()` plus `.intersect()`?": he asked for `intersect` ([fava](fava.md) A40).
+The `let sub1` line is 22:20:39Z, his example of a field that mixes a live value and a pubkey
+written out (an example, not settled syntax). The mutes passage is the second bullet and the last
+paragraph of the 22:41:32Z message, whole: what the mutes subscription does on a switch from
+Alice to Bob; the answer to A43. "mixed lists: whatever" is 2026-11-04
+00:15:36Z, his answer to whether a mixed list in Rust is a tuple or a `values!` macro: the tuple
+stands (A40).
 
 ## Assumptions
 
@@ -544,8 +553,8 @@ The fourth is what the mutes subscription does on a switch from Alice to Bob; th
     `(Live<BTreeSet<T>>, Vec<Live<BTreeSet<T>>>, Vec<LiveQuery<T>>)`: its fixed values, its live
     sets and its queries.
   - `NestedQueries` keeps a weak reference to each query's node. A query a rebound field no longer
-    holds is stopped, with the key space of a `without` or `intersect` of its own, as soon as the filter's field
-    list is read again; a lookup counts as a hit only while the node is alive, so a dropped
+    holds is stopped, with the key space of a `without` or `intersect` of its own, as soon as the
+    filter's field list is read again; a lookup counts as a hit only while the node is alive, so a dropped
     query's address, if reused, never reads the old query.
   - `Fava::query(..).get()` with a `LiveQuery` field starts the nested queries with relay work off
     for every one of them, even one that chains `use_relays(true)` (a private `local_only` flag on
@@ -609,8 +618,8 @@ The fourth is what the mutes subscription does on a switch from Alice to Bob; th
   `LiveQuery` shares one node, and an operation starts a query once under one set of settings,
   however many fields, filters, lists and `without` or `intersect` parts hold it. A `without` or
   `intersect` with its own settings gets a key space of its own (`NestedQueries::child`), closed and
-  stopped with its parent. Separate operations each start their own: `fava-feed` opens one head subscription per
-  filter, so three filters sharing one follow set start three kind-3 queries per source. Equal REQs
+  stopped with its parent. Separate operations each start their own: `fava-feed` opens one head
+  subscription per filter, so three filters sharing one follow set start three kind-3 queries per source. Equal REQs
   share one relay `REQ`; the cost is one more observation and fold each.
 
 - A41. **REPL mappings are Rust functions named, not closures (built; [e2e-apps](e2e-apps.md)
@@ -627,8 +636,10 @@ The fourth is what the mutes subscription does on a switch from Alice to Bob; th
   (`authors([alice, bob])`); parts of different types go in a tuple of up to eight
   (`authors((fava.current_pubkey(), pablo))`). His `authors: [fava.current_pubkey(), pablo_pubkey]`
   cannot compile in Rust, because an array's elements share one type, so Rust writes it as the
-  tuple, and the REPL takes it as he wrote it (a list of any parts). That split is Rust's, not a
-  second door: `[a, b]` and `(a, b)` are the one list. The one-element case (`authors(q)`) is a
+  tuple, and the REPL takes it as he wrote it (a list of any parts). The agent asked whether Rust
+  writes the mixed list as a tuple or with a `values!` macro; he answered "mixed lists: whatever"
+  (2026-11-04), so the tuple stands. That split is Rust's, not a second door: `[a, b]` and `(a, b)`
+  are the one list. The one-element case (`authors(q)`) is a
   list of one. An empty set is `BTreeSet::new()`; `[]` has no element type to infer.
 
   ```rust
@@ -661,8 +672,8 @@ The fourth is what the mutes subscription does on a switch from Alice to Bob; th
   read admission with it. `groupable` and `accepted_staleness` were not in his scope and do not
   propagate. The session is the one resolved when the outer started, fixed for the operation.
 
-  Order, nearest first: the query's own settings, then those of each enclosing `without` or `intersect`, then the
-  outer operation's. A query's own settings are one setting each, wherever they were chained:
+  Order, nearest first: the query's own settings, then those of each enclosing `without` or
+  `intersect`, then the outer operation's. A query's own settings are one setting each, wherever they were chained:
   `flat_map` copies the builder's settings into the query, and a `LiveQuery` setter replaces them,
   so the later call wins, as on the builder. In
   `a.only_on_relays(x).without(b).only_on_relays(y)` inside an outer pinned to `z`, `a` asks `x`
@@ -828,7 +839,8 @@ The fourth is what the mutes subscription does on a switch from Alice to Bob; th
   run by the subscription that holds the field (2026-11-03, the user's two messages above).**
   `SubscribeBuilder::flat_map(f)` gives a `LiveQuery<V>`: an unstarted subscription plus a mapping
   from an event to values, `f` running once per selected event, a value staying while one selected
-  event gives it. `LiveQuery::without(other)` and `LiveQuery::intersect(other)` give a `LiveQuery` of two (A40).
+  event gives it. `LiveQuery::without(other)` and `LiveQuery::intersect(other)` give a `LiveQuery`
+  of two (A40).
   A `LiveQuery` goes into any filter field through `Values`, alone or in a list of parts (A40);
   `LiveQuery::start()` gives a `ValueSubscription` to read the set itself, with `live()`,
   `requests()`, `close()` and `stop()`. Reading of the user's two messages (an agent's, moved here

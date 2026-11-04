@@ -2403,10 +2403,11 @@ A11.
   `close` and `stop` are bound. `feed/scripts/following.txt` reads `$following` through `.start()`
   (`wait!($following.live == [$bob])`). `fava::snapshot` replaces `fava_observations::snapshot` in
   showing a filter, so a query field shows as `authors: []` ([fava](fava.md) A36), and the REPL
-  drops its `fava-observations` dependency. Mappings are A103. A filter field converts through a `Field` of fixed values, live sets and
-  queries, because `Values` cannot be built from a dynamic value ([fava](fava.md) A44): the list
-  `authors: [$fava.current_pubkey(), $pablo, follows($fava, $me)]` mixes all three, as the user
-  wrote it (2026-11-04, [fava](fava.md) A40), and the field is their union. `LiveQuery.without(..)`
+  drops its `fava-observations` dependency. Mappings are A103. A filter field converts through a
+  `Field` of fixed values, live sets and queries, because `Values` cannot be built from a dynamic
+  value ([fava](fava.md) A44): the list `authors: [$fava.current_pubkey(), $pablo, $follows]`
+  mixes all three, in the form of the user's example `[fava.current_pubkey(), pablo-pubkey]`
+  (2026-11-03, [fava](fava.md) A40), and the field is their union. `LiveQuery.without(..)`
   and `LiveQuery.intersect(..)` take the same lists
   (`follows($fava, $me).without($mutes)`). `feed/scripts/lists.txt` runs the user's example, the
   account switch and both operations against the ordinary fixture.
