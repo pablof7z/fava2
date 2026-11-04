@@ -13,7 +13,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::module::{Failure, Function, Receiver, TypeBinding};
 use crate::value::{AppObject, Native, Value};
@@ -300,11 +300,13 @@ impl AppObject for Monitor {
 
     fn field(&self, name: &str) -> Option<Value> {
         (name == "entries").then(|| {
-            Value::from_json(json!(*self
-                .transcript
-                .entries
-                .lock()
-                .expect("REPL traffic poisoned")))
+            Value::from_json(json!(
+                *self
+                    .transcript
+                    .entries
+                    .lock()
+                    .expect("REPL traffic poisoned")
+            ))
         })
     }
 

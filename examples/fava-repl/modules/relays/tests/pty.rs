@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use e2e_terminal::Terminal;
 
@@ -97,6 +97,21 @@ fn traffic_card(screen: &str) -> String {
         .join("\n")
 }
 
+fn wait_for_traffic(terminal: &mut Terminal, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !traffic_card(&terminal.screen())
+        .replace('\n', "")
+        .contains(text)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the traffic card never showed {text:?}:\n{}",
+            terminal.screen()
+        );
+        terminal.settle(Duration::from_millis(10));
+    }
+}
+
 pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     binary: &Path,
     launcher: &Path,
@@ -115,9 +130,11 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     terminal.wait_for("Traffic log · 4 observations");
     terminal.wait_for("[\"EOSE\",\"fava-2\"]");
     terminal.wait_for("fava>");
-    assert!(traffic_card(&terminal.screen())
-        .replace('\n', "")
-        .contains("A: stored before subscribing"));
+    assert!(
+        traffic_card(&terminal.screen())
+            .replace('\n', "")
+            .contains("A: stored before subscribing")
+    );
     println!(
         "--- ordinary traffic widget after the actual init script\n{}",
         terminal.screen()
@@ -152,14 +169,12 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
         "x".repeat(7_500),
         "x".repeat(7_500)
     );
-    enter(
-        &mut terminal,
-        &format!(
-            "$long_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($a).set_content(\"{body}\").created_at(1700000012))"
-        ),
-    );
+    terminal.send(&format!(
+        "\x1b[200~$long_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($a).set_content(\"{body}\").created_at(1700000012))\x1b[201~"
+    ));
+    terminal.send("\r");
     terminal.wait_for("Traffic log · 17 observations");
-    terminal.wait_for("LONG-END");
+    wait_for_traffic(&mut terminal, "LONG-END");
     assert!(!traffic_card(&terminal.screen()).contains("LONG-BEGIN"));
 
     terminal.send(ALT_DOWN);
@@ -167,17 +182,19 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     terminal.send(RIGHT);
     terminal.wait_for("$traffic");
     terminal.send("\x1b[5~"); // PageUp, handled by the selected widget.
-    terminal.wait_until_gone("LONG-END");
+    wait_for_traffic(&mut terminal, "LONG-MIDDLE");
     assert!(traffic_card(&terminal.screen()).contains("LONG-MIDDLE"));
+    assert!(!traffic_card(&terminal.screen()).contains("LONG-END"));
     println!(
         "--- a page inside the oversized raw event\n{}",
         terminal.screen()
     );
     terminal.send("\x1b[H"); // Home.
-    terminal.wait_for("0001 →");
+    wait_for_traffic(&mut terminal, "0001 →");
     assert!(traffic_card(&terminal.screen()).contains("0001 →"));
+    wait_for_traffic(&mut terminal, "LONG-BEGIN");
     terminal.send("\x1b[F"); // End resumes following the latest.
-    terminal.wait_for("LONG-END");
+    wait_for_traffic(&mut terminal, "LONG-END");
     assert!(traffic_card(&terminal.screen()).contains("LONG-END"));
     terminal.send(ESC);
     terminal.wait_for("⌥↓ status bar");
@@ -186,7 +203,14 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     enter(&mut terminal, "$traffic.stop()");
     terminal.wait_for("null");
     enter(&mut terminal, "assert_eq!($traffic.entries.count, 17)");
-    terminal.wait_for_last_row("fava>");
+    terminal.wait_for("\n17\nfava>");
+    enter(&mut terminal, "/show $traffic");
+    terminal.wait_for("Traffic log · 17 observations");
+    wait_for_traffic(&mut terminal, "LONG-END");
+    println!(
+        "--- stopped capture retains its complete navigable widget\n{}",
+        terminal.screen()
+    );
     assert!(
         !terminal.screen().contains("error:"),
         "{}",
