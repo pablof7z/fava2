@@ -129,38 +129,86 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
         ROWS,
         COLUMNS,
     );
-    terminal.wait_for("Traffic log · 4 observations");
-    terminal.wait_for("[\"EOSE\",\"fava-2\"]");
-    terminal.wait_for("fava>");
+    terminal.wait_for("Traffic log · 5 observations");
+    wait_for_traffic(&mut terminal, "[\"EOSE\",\"fava-2\"]");
+    wait_for_traffic(&mut terminal, "Alice: already on the relay");
+    wait_for_traffic(&mut terminal, "Bob: an independent subscription");
+    let initial = traffic_text(&terminal.screen());
+    assert!(initial.contains("Alice: already on the relay"), "{initial}");
     assert!(
-        traffic_card(&terminal.screen())
-            .replace('\n', "")
-            .contains("A: stored before subscribing")
+        initial.contains("Bob: an independent subscription"),
+        "{initial}"
     );
+    assert_eq!(initial.matches("[\"REQ\",").count(), 1, "{initial}");
     println!(
         "--- ordinary traffic widget after the actual init script\n{}",
         terminal.screen()
     );
 
-    // Hiding uses the existing widget lifecycle; traffic must not print into the console.
+    // Two logical subscriptions share one written REQ. The script already checks each one's
+    // own event list; these assertions check the shared wire demand and retained observations.
     enter(&mut terminal, "/hide $traffic");
     terminal.wait_until_gone("Traffic log ·");
+    enter(&mut terminal, "assert_eq!($r.subscriptions().count, 2)");
+    enter(&mut terminal, "assert_eq!($r.subscriptions().1.holders, 2)");
     enter(
         &mut terminal,
-        "$req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])",
+        "assert_eq!($r.subscriptions().1.filters.0.authors.count, 2)",
     );
-    terminal.wait_for("⇅16");
+    enter(&mut terminal, "assert_eq!($traffic.entries.count, 5)");
+
+    // Changing the same live Filter updates $main. Keep $peer alive: its shared base REQ must
+    // stay unchanged, with Carol backfilled separately and no fold yet.
+    enter(&mut terminal, "$filter.authors([$alice, $carol])");
+    terminal.wait_for("⇅9");
     assert!(
-        !terminal.screen().contains("B: backfill me when added"),
+        !terminal.screen().contains("Carol: backfill me when added"),
         "hidden traffic must not leak into console output"
     );
+    enter(&mut terminal, "wait!($main.event_count == 2)");
+    enter(
+        &mut terminal,
+        "assert_eq!($main.events, [$carol_note, $alice_note])",
+    );
+    enter(&mut terminal, "assert_eq!($peer.events, [$bob_note])");
+    enter(&mut terminal, "assert_eq!($r.subscriptions().count, 3)");
+    enter(&mut terminal, "assert_eq!($r.subscriptions().1.holders, 2)");
+    enter(&mut terminal, "assert_eq!($r.subscriptions().2.holders, 1)");
+    enter(
+        &mut terminal,
+        "assert_eq!($r.subscriptions().2.filters.0.authors, [$carol])",
+    );
+    enter(&mut terminal, "assert_eq!($traffic.entries.count, 9)");
     enter(&mut terminal, "/show $traffic");
-    terminal.wait_for("Traffic log · 16 observations");
-    terminal.wait_for("[\"CLOSE\",\"fava-3\"]");
+    terminal.wait_for("Traffic log · 9 observations");
+    wait_for_traffic(&mut terminal, "[\"EOSE\",\"fava-3\"]");
+    let shared = traffic_text(&terminal.screen());
+    assert!(shared.contains("Carol: backfill me when added"), "{shared}");
+    assert_eq!(shared.matches("[\"REQ\",").count(), 2, "{shared}");
+    assert!(!shared.contains("\"limit\""), "{shared}");
+    assert!(!shared.contains("[\"CLOSE\","), "{shared}");
+    println!(
+        "--- reactive addition while the original REQ still has two holders\n{}",
+        terminal.screen()
+    );
+
+    // Only releasing the peer makes the growing subscription the sole holder. Its fold uses
+    // the current Alice/Carol filter, excluding Bob despite his presence in the old shared REQ.
+    enter(&mut terminal, "drop($peer)");
+    enter(&mut terminal, "wait!($r.subscriptions().count == 2)");
+    enter(
+        &mut terminal,
+        "assert_eq!($r.subscriptions().1.filters.0.authors, $main.requests().0.filters.0.authors)",
+    );
+    terminal.wait_for("Traffic log · 17 observations");
+    wait_for_traffic(&mut terminal, "[\"CLOSE\",\"fava-2\"]");
+    wait_for_traffic(&mut terminal, "[\"CLOSE\",\"fava-3\"]");
     let screen = terminal.screen();
-    let card = traffic_card(&screen).replace('\n', "");
-    assert!(card.contains("B: backfill me when added"), "{screen}");
+    let card = traffic_text(&screen);
     assert!(card.contains("\"limit\":1"), "{screen}");
+    let union_eose = card.find("[\"EOSE\",\"fava-4\"]").unwrap();
+    assert!(union_eose < card.find("[\"CLOSE\",\"fava-2\"]").unwrap());
+    assert!(union_eose < card.find("[\"CLOSE\",\"fava-3\"]").unwrap());
     assert!(card.contains("[\"CLOSE\",\"fava-2\"]"), "{screen}");
     assert!(card.contains("[\"CLOSE\",\"fava-3\"]"), "{screen}");
     println!("--- retained folding conversation, shown through the same widget\n{screen}");
@@ -172,17 +220,19 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
         "x".repeat(7_500)
     );
     terminal.send(&format!(
-        "\x1b[200~$long_note = cmd!(\"nak event --sec ${{writer.private_key}} -k 1 -e ${{a.id}} -c '{body}' --ts 1700000012 ${{relay}}\")\x1b[201~"
+        "\x1b[200~$long_note = cmd!(\"nak event --sec ${{alice_signer.private_key}} -k 1 -c '{body}' --ts 1700000013 ${{relay}}\")\x1b[201~"
     ));
     terminal.send("\r");
-    terminal.wait_for("Traffic log · 17 observations");
+    terminal.wait_for("Traffic log · 18 observations");
     wait_for_traffic(&mut terminal, "LONG-END");
     assert!(!traffic_text(&terminal.screen()).contains("LONG-BEGIN"));
 
     terminal.send(ALT_DOWN);
     terminal.wait_for("x remove");
     terminal.send(RIGHT);
-    terminal.wait_for("$traffic");
+    terminal.wait_for("$r ");
+    terminal.send(RIGHT);
+    terminal.wait_for("$traffic ⇅");
     terminal.send("\x1b[5~"); // PageUp, handled by the selected widget.
     wait_for_traffic(&mut terminal, "LONG-MIDDLE");
     assert!(traffic_text(&terminal.screen()).contains("LONG-MIDDLE"));
@@ -204,10 +254,14 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     terminal.wait_until_gone("Traffic log ·");
     enter(&mut terminal, "$traffic.stop()");
     terminal.wait_for("null");
-    enter(&mut terminal, "assert_eq!($traffic.entries.count, 17)");
-    terminal.wait_for("\n17\nfava>");
+    enter(&mut terminal, "assert_eq!($traffic.entries.count, 18)");
+    enter(&mut terminal, "assert_eq!($main.event_count, 3)");
+    enter(&mut terminal, "\"reactive traffic verified\"");
+    terminal.wait_for("\n\"reactive traffic verified\"\nfava>");
+    let ordinary = format!("{}\n{}", terminal.scrollback(), terminal.screen());
+    assert!(!ordinary.contains("error:"), "{ordinary}");
     enter(&mut terminal, "/show $traffic");
-    terminal.wait_for("Traffic log · 17 observations");
+    terminal.wait_for("Traffic log · 18 observations");
     wait_for_traffic(&mut terminal, "LONG-END");
     println!(
         "--- stopped capture retains its complete navigable widget\n{}",

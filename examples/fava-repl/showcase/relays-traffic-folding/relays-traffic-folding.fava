@@ -1,31 +1,55 @@
 # Interactive traffic widget: use this file as the terminal's -c init, or enter its statements.
 # Supply $relay as an existing relay URL, e.g. --var relay=ws://127.0.0.1:7777.
 
-# 1. Create a client and stored notes about two targets, A and B.
+# 1. Store one note by Alice, Bob and Carol outside this client's cache.
+# Two seconds makes the pending REQ window visible; the default is 0.005 seconds.
 $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
-$writer = LocalSigner::generate()
-$a = cmd!("nak event --sec ${writer.private_key} -k 1 -c 'target A' --ts 1700000001 ${relay}")
-$b = cmd!("nak event --sec ${writer.private_key} -k 1 -c 'target B' --ts 1700000002 ${relay}")
-$a_note = cmd!("nak event --sec ${writer.private_key} -k 1 -e ${a.id} -c 'A: stored before subscribing' --ts 1700000010 ${relay}")
-$b_note = cmd!("nak event --sec ${writer.private_key} -k 1 -e ${b.id} -c 'B: backfill me when added' --ts 1700000011 ${relay}")
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(2), [])
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+$alice_note = cmd!("nak event --sec ${alice_signer.private_key} -k 1 -c 'Alice: already on the relay' --ts 1700000010 ${relay}")
+$bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'Bob: an independent subscription' --ts 1700000011 ${relay}")
+$carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'Carol: backfill me when added' --ts 1700000012 ${relay}")
 
 # 2. Connect first, then attach raw traffic capture to that same socket.
 # The warm-up kind:0 REQ is outside the captured scenario.
+$bootstrap = $fava.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
+wait!($bootstrap.heard.eose == [$relay])
 $r = $fava.relays().relay($relay)
-$bootstrap = $r.request([{ kinds: 0 }], ReqOptions::default())
-wait!($bootstrap.progress().eose == true)
 $connection = $r.transport()
 $traffic = $connection.on_traffic()
 /show $traffic
 
-# 3. Ask for A. Its REQ, stored EVENT and EOSE appear in the live widget.
-$req = $r.request([{ kinds: 1, #e: [$a.id] }], ReqOptions::default())
-wait!($req.progress().eose == true)
+# 3. Two independent subscriptions start inside the same debounce window.
+# One wire REQ asks for Alice AND Bob. Each subscription receives only its own note.
+$filter = Filter::new().kinds(1).authors([$alice])
+$main = $fava.subscribe($filter).only_on_relays([$relay]).start()
+$peer = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay]).start()
+wait!($main.heard.eose == [$relay])
+wait!($peer.heard.eose == [$relay])
+assert_eq!($main.events, [$alice_note])
+assert_eq!($peer.events, [$bob_note])
+assert_eq!($r.subscriptions().count, 2)
 
-# At the prompt, add B and watch backfill, a fresh union REQ with limit:1, then older CLOSEs:
-# $req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
+# 4. At the prompt, add Carol to the SAME live Filter, keeping both subscriptions alive:
+# $filter.authors([$alice, $carol])
+# wait!($main.event_count == 2)
+# assert_eq!($main.events, [$carol_note, $alice_note])
+# assert_eq!($peer.events, [$bob_note])
+# A new REQ backfills Carol alone. Alice/Bob's shared REQ stays unchanged, with two holders;
+# no consolidation can close it while $peer still needs Bob.
+
+# 5. Optionally release Bob's independent subscription:
+# drop($peer)
 # wait!($r.subscriptions().count == 2)
+# Now $main alone holds its REQs: a NEW Alice/Carol REQ has limit:1. After its EOSE,
+# the older Alice/Bob and Carol REQs close. Bob is absent from the new full filter.
+# The other remaining REQ is the kind:0 warm-up, which keeps the connection available.
+
 # Select the expanded traffic chip (Option+Down, then Left/Right); PgUp/PgDn scroll,
 # Home reaches the first record, and End follows the latest. Full messages wrap across pages.
 # /hide $traffic and /show $traffic use the normal widget controls without stopping capture.
