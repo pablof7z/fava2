@@ -1066,7 +1066,9 @@ blocks (A49).
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
   one drops. One never written is removed without a message. Events a relay subscription delivered
   before a REQ referenced it are in the cache, which is [fava-subscriptions](subscriptions.md)' to
-  read.
+  read. Acquire-before-release holds on the wire too (2026-11-04 agent decision): a `CLOSE` waits
+  for the same debounce deadline as `REQ`s and is written after the `REQ`s of its pass, so a `Req`
+  that moves to a new subscription never leaves the relay without one.
 - A10. The relay mints subscription ids: `fava-<n>`,
   from one counter per `Relay`.
 - A11. A REQ's progress is `ReqProgress { state, eose }`. `state` is `ReqState::Pending` (its
@@ -1172,8 +1174,8 @@ blocks (A49).
   This does not block covering: a relay at its cap answers the next REQ with `CLOSED`, and the
   relay keeps that behaviour.
 - A34. A relay's networking and its query execution are distinct modules inside `fava-relay`
-  (`relay/connection.rs`, `sharing.rs`, `cover.rs`, `sends.rs`, `auth.rs`, `document.rs`), as the
-  user expected: "I would expect the same to hold here" (2026-08-19 09:22).
+  (`relay.rs` for the connection, sends, auth and document; `requests.rs` and `cover.rs` for query
+  execution), as the user expected: "I would expect the same to hold here" (2026-08-19 09:22).
 - A35. **Historical demand-placement question, resolved for this extraction by A38.** The user placed it on the pool (2026-09-09 12:30,
   2026-09-10 20:09; "fava-relay-pools where demands/queries for relay connections can be
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ

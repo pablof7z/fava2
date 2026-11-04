@@ -267,6 +267,42 @@ mod tests {
     }
 
     #[test]
+    fn absorb_joins_filters_that_differ_in_one_set_field() {
+        let (alice, bob, _) = authors();
+        let mut pending = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(bob);
+        assert!(absorb(&mut pending, &new));
+        assert_eq!(
+            pending,
+            FilterSnapshot::new()
+                .kind(Kind::TEXT_NOTE)
+                .authors([alice, bob])
+        );
+    }
+
+    #[test]
+    fn absorb_never_joins_filters_with_a_limit() {
+        // One limit of 20 over both authors would be 20 events in total instead of 20 each.
+        let (alice, bob, _) = authors();
+        let limited = |author| {
+            FilterSnapshot::new()
+                .kind(Kind::TEXT_NOTE)
+                .author(author)
+                .limit(20)
+        };
+        let mut pending = limited(alice);
+        assert!(!absorb(&mut pending, &limited(bob)));
+        assert_eq!(pending, limited(alice));
+        let mut unlimited = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        assert!(!absorb(&mut unlimited, &limited(bob)));
+        let mut limited_pending = limited(alice);
+        assert!(!absorb(
+            &mut limited_pending,
+            &FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(bob)
+        ));
+    }
+
+    #[test]
     fn covers_ids_for_superset_and_partial_overlap() {
         let (a, b, c) = ids();
         let open = FilterSnapshot::new().ids([a, b]);

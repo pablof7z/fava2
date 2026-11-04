@@ -26,8 +26,10 @@ pub struct RelayRequest {
 One `RelayRequest` per relay this subscription currently asks something of: `relay`, the
 `fava_relay::Relay` connection the REQ was opened on (its `url()`, `connection()` and
 `connect_error()` are that connection's status; `Pending` progress with `connection()` not
-`Connected` is a REQ waiting for the relay to come online); the filters actually sent
-there (which can be narrower than the subscription's own filters — see Routing below) and that
+`Connected` is a REQ waiting for the relay to come online); the filters this subscription
+asked of that relay (which can be narrower than the subscription's own filters — see Routing
+below; the relay may serve them from REQs it already had open, so they are not necessarily the
+filters written on the wire) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
 what EOSE means there).
 

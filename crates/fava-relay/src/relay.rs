@@ -1031,13 +1031,14 @@ fn place_demand(
                     .requests
                     .lock()
                     .expect("relay requests lock poisoned");
-                held.iter().all(|(id, joined_on)| {
-                    requests.subscriptions.get(id).is_some_and(|request| {
-                        request.sent_on == *joined_on
-                            && request.progress.eose
-                            && request.holders.contains(&demand)
+                // The demand must still hold exactly these subscriptions: a `set_filters` that
+                // added an uncovered value has made its `eose` false again.
+                requests.held(demand) == held.iter().map(|(id, _)| *id).collect()
+                    && held.iter().all(|(id, joined_on)| {
+                        requests.subscriptions.get(id).is_some_and(|request| {
+                            request.sent_on == *joined_on && request.progress.eose
+                        })
                     })
-                })
             };
             if still_held && let Some(on_eose) = &hooks.on_eose {
                 on_eose();
@@ -1310,13 +1311,15 @@ async fn write_pending(
             .flush_at
             .is_none_or(|deadline| tokio::time::Instant::now() >= deadline);
         // A subscription about to be written counts as written from here, so that a demand that
-        // lets go of it while the write is awaited still finds it to `CLOSE`.
-        let writes = requests
+        // lets go of it while the write is awaited still finds it to `CLOSE`. A `CLOSE` waits for
+        // the deadline too, and goes out after the `REQ`s of the same pass, so a `Req` that moves
+        // to a new subscription never leaves the relay without one (A9, A53).
+        let mut writes = requests
             .subscriptions
             .iter_mut()
             .filter_map(|(id, request)| {
                 if request.holders.is_empty() {
-                    Some((*id, None))
+                    due.then_some((*id, None))
                 } else if request.sent_on != connection
                     && !matches!(request.progress.state, ReqState::Closed(_))
                     && (request.written || due)
@@ -1329,6 +1332,7 @@ async fn write_pending(
                 }
             })
             .collect::<Vec<_>>();
+        writes.sort_by_key(|(id, filters)| (filters.is_none(), *id));
         if due {
             requests.flush_at = None;
         }
@@ -1350,24 +1354,20 @@ async fn write_pending(
         let Some(request) = requests.subscriptions.get_mut(&id) else {
             continue;
         };
-        if closing && request.holders.is_empty() {
+        if closing {
+            // Nothing can reference a subscription between its snapshot and its `CLOSE`: it was
+            // written already, so no demand joins it.
             requests.subscriptions.remove(&id);
-            publish_subscriptions(inner, &requests);
-            continue;
-        } else if closing {
-            request.sent_on = 0;
-            requests.set_wire_progress(id, ReqProgress::default());
-        } else {
-            if !request.holders.is_empty() && !matches!(request.progress.state, ReqState::Closed(_))
-            {
-                requests.set_wire_progress(
-                    id,
-                    ReqProgress {
-                        state: ReqState::Active,
-                        eose: false,
-                    },
-                );
-            }
+        } else if !request.holders.is_empty()
+            && !matches!(request.progress.state, ReqState::Closed(_))
+        {
+            requests.set_wire_progress(
+                id,
+                ReqProgress {
+                    state: ReqState::Active,
+                    eose: false,
+                },
+            );
         }
         publish_subscriptions(inner, &requests);
     }
@@ -2871,20 +2871,17 @@ mod tests {
             vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
-        let mut closed = false;
-        let new_id = loop {
-            match session.writes.recv().await.unwrap() {
-                ClientMessage::Close { subscription_id } => {
-                    assert_eq!(subscription_id, session.subscription_id);
-                    closed = true;
-                }
-                ClientMessage::Req {
-                    subscription_id, ..
-                } => break subscription_id,
-                message => panic!("unexpected {message:?}"),
-            }
+        let ClientMessage::Req {
+            subscription_id: new_id,
+            ..
+        } = session.writes.recv().await.unwrap()
+        else {
+            panic!("the replacement REQ goes out first");
         };
-        assert!(closed);
+        assert!(matches!(
+            session.writes.recv().await,
+            Some(ClientMessage::Close { subscription_id }) if subscription_id == session.subscription_id
+        ));
         // The new holder gets its own subscription id, so the old EOSE has nothing to mark.
         assert_ne!(new_id, session.subscription_id);
         task();
@@ -3106,11 +3103,11 @@ mod tests {
         request.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
         permits.send(()).unwrap();
         assert!(
-            matches!(writes.recv().await, Some(ClientMessage::Close { subscription_id }) if subscription_id == old_id)
+            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![FilterSnapshot::new().kind(Kind::METADATA)])
         );
         permits.send(()).unwrap();
         assert!(
-            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![FilterSnapshot::new().kind(Kind::METADATA)])
+            matches!(writes.recv().await, Some(ClientMessage::Close { subscription_id }) if subscription_id == old_id)
         );
         permits.send(()).unwrap();
     }
@@ -3418,8 +3415,28 @@ mod tests {
             .map(|one| one.holders)
     }
 
+    /// Lets the relay task run until it waits again.
+    async fn let_the_relay_task_run() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
     #[tokio::test]
-    async fn unsent_requests_inside_the_debounce_become_one() {
+    async fn requests_inside_the_debounce_on_an_open_connection_become_one() {
+        let (relay, _keeper, mut writes, _incoming) = open_relay().await;
+        let _a = relay.request(notes_by(&[1]), Default::default());
+        let_the_relay_task_run().await;
+        // With a debounce of 0 ms the relay task writes `a` alone at this point.
+        let _b = relay.request(notes_by(&[2]), Default::default());
+        let _c = relay.request(notes_by(&[3]), Default::default());
+        let (_, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, notes_by(&[1, 2, 3]));
+        nothing_written(&mut writes).await;
+    }
+
+    #[tokio::test]
+    async fn requests_made_before_the_connection_opens_become_one() {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             RelayUrl::parse("wss://relay.example").unwrap(),
@@ -3442,6 +3459,7 @@ mod tests {
     async fn a_new_subscription_waits_for_its_deadline_before_it_is_written() {
         let (relay, _keeper, mut writes, _incoming) = open_relay().await;
         let _a = relay.request(notes_by(&[1]), Default::default());
+        let_the_relay_task_run().await;
         assert!(writes.try_recv().is_err(), "still inside the debounce");
         let (_, filters) = next_req(&mut writes).await;
         assert_eq!(filters, notes_by(&[1]));
@@ -3493,10 +3511,116 @@ mod tests {
             .since(fava_primitives::Timestamp::from_secs(5));
         let _since = relay.request(vec![windowed.clone()], Default::default());
         assert_eq!(next_req(&mut writes).await.1, vec![windowed]);
+        let limited = FilterSnapshot::new()
+            .kind(Kind::TEXT_NOTE)
+            .author(key(1))
+            .limit(20);
+        let _limit = relay.request(vec![limited.clone()], Default::default());
+        assert_eq!(next_req(&mut writes).await.1, vec![limited]);
         let all_authors = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
         let _any = relay.request(all_authors.clone(), Default::default());
         assert_eq!(next_req(&mut writes).await.1, all_authors);
         assert_eq!(held_by(&relay, &open_id), Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_exclusive_request_does_not_cover_a_narrower_one() {
+        let (relay, _keeper, mut writes, _incoming) = open_relay().await;
+        let _alone = relay.request(
+            notes_by(&[1, 2]),
+            ReqOptions {
+                groupable: false,
+                ..ReqOptions::default()
+            },
+        );
+        let (alone_id, _) = next_req(&mut writes).await;
+        let _narrower = relay.request(notes_by(&[1]), Default::default());
+        let (own_id, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, notes_by(&[1]));
+        assert_eq!(held_by(&relay, &alone_id), Some(1));
+        assert_eq!(held_by(&relay, &own_id), Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_closed_request_does_not_cover_a_narrower_one() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let wide = relay.request(notes_by(&[1, 2]), Default::default());
+        let (wide_id, _) = next_req(&mut writes).await;
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id: wide_id.clone(),
+                message: "auth-required".into(),
+            }))
+            .await
+            .unwrap();
+        while !matches!(wide.progress().snapshot().state, ReqState::Closed(_)) {
+            tokio::task::yield_now().await;
+        }
+        let _narrower = relay.request(notes_by(&[1]), Default::default());
+        let (own_id, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, notes_by(&[1]));
+        assert_ne!(own_id, wide_id);
+        assert_eq!(held_by(&relay, &wide_id), Some(1));
+    }
+
+    #[tokio::test]
+    async fn the_old_close_goes_out_after_the_replacement_req() {
+        let (relay, _keeper, mut writes, _incoming) = open_relay().await;
+        let x = relay.request(notes_by(&[1]), Default::default());
+        let (old_id, _) = next_req(&mut writes).await;
+        // A window nothing covers: x needs a new subscription and the old one has no holder.
+        let windowed = FilterSnapshot::new()
+            .kind(Kind::TEXT_NOTE)
+            .author(key(1))
+            .since(fava_primitives::Timestamp::from_secs(5));
+        x.set_filters(vec![windowed.clone()]);
+        let_the_relay_task_run().await;
+        assert!(
+            writes.try_recv().is_err(),
+            "the CLOSE waits for the replacement REQ"
+        );
+        let (new_id, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![windowed]);
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Close { subscription_id }) if subscription_id == old_id
+        ));
+        assert_ne!(new_id, old_id);
+    }
+
+    #[tokio::test]
+    async fn a_late_joiner_that_gains_an_uncovered_value_is_not_told_eose_early() {
+        let mut session = held_session().await;
+        send_message(
+            &session,
+            RelayMessage::Eose {
+                subscription_id: session.subscription_id.clone(),
+            },
+        )
+        .await;
+        run_next(&session.held).await;
+        let (heard, hooks) = listening();
+        let notes = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+        let metadata = FilterSnapshot::new().kind(Kind::METADATA);
+        let late = session.relay.request(vec![notes.clone()], hooks);
+        assert!(late.progress().snapshot().eose);
+        // Before its settle task runs, the joiner asks for something no open subscription has.
+        late.set_filters(vec![notes, metadata]);
+        assert!(!late.progress().snapshot().eose);
+        run_next(&session.held).await;
+        assert!(
+            heard.lock().unwrap().is_empty(),
+            "eose is false: the new subscription has not answered"
+        );
+        let ClientMessage::Req {
+            subscription_id, ..
+        } = session.writes.recv().await.unwrap()
+        else {
+            panic!("expected the REQ for the new value");
+        };
+        send_message(&session, RelayMessage::Eose { subscription_id }).await;
+        run_next(&session.held).await;
+        assert_eq!(*heard.lock().unwrap(), ["eose"]);
     }
 
     #[tokio::test]

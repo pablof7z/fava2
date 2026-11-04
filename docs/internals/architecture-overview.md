@@ -539,9 +539,11 @@ reuses the first's subscription id, both are updated to the same facts together 
 own progress value to read, and the request closes when the last of them releases it.
 
 A sent wire request is never rewritten in place to carry new demand. When one reader's filters
-change, that reader moves to a new or another already-matching request — acquired before it releases
-the old one — so a reader still relying on the old request is undisturbed, and that request stays
-open until nothing references it.
+change, the relay plans them again: the reader keeps the wire requests that still cover it,
+references any other that covers part, and gets a new one only for what nothing covers. It
+references the new ones before it lets go of the old, and an old request's `CLOSE` is written after
+the replacement `REQ`, so a reader still relying on the old request is undisturbed, and that request
+stays open until nothing references it.
 
 A short debounce window (5 ms from the first waiting request) combines new, compatible requests into
 one union before anything is sent. A new request is compared with the wire requests already on the

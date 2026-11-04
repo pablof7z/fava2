@@ -85,20 +85,19 @@ never one per (relay, filter): when more than one source names the same URL, tha
 request or route acquires every replacement `RelayRequest` it wants and publishes the whole new
 demand map in one step before releasing what it no longer wants, so a reader of `requests()` never
 sees a wanted URL without an entry for it — a guarantee about `RelayRequest` ownership and
-publication order, not about wire order: the new REQ and the old CLOSE can still reach the relay
-in either order. Separately, at the relay itself, two subscriptions' demands share one wire REQ
-only when their filter lists are exactly equal — `fava-relay` compares whole filter lists, not
-individual fields or subsets. The wire subscription id this produces is the relay's own
-bookkeeping, not a `Subscription`'s identity.
+publication order. Separately, at the relay itself, a demand references every open wire REQ that
+covers its filters, wholly or in part, and only the values none covers are sent in a new REQ;
+`fava-relay` compares filter by filter, field by field, and an old REQ's CLOSE goes out after the
+replacement REQ is written. The wire subscription id this produces is the relay's own bookkeeping,
+not a `Subscription`'s identity.
 
 - Real signature: `pub struct RelayRequest { relay: RelayUrl, filters: Arc<[Filter]>, progress:
   Live<ReqProgress> }`.
-- Worked example: two subscriptions, each scoped to the same relay with exactly equal filters,
-  share one wire request and its progress while keeping separate `RelayRequest.progress` handles;
-  a third whose filters differ in one field gets its own wire request.
-- Cross-reference, not repeated here: combining different-but-overlapping requests before
-  sending, and letting an already-sent broader request cover a narrower one, are the architecture
-  overview's named, user-required, not-yet-built gap (§6, §9).
+- Worked example: one subscription asks a relay for `kinds:[1] authors:[a,b]`; a second asks for
+  `authors:[b,c]`. The second references the first's wire request and a new one for `authors:[c]`,
+  each keeping a separate `RelayRequest.progress` handle; a third asking for `authors:[a]` is
+  covered whole and sends nothing.
+- Cross-reference, not repeated here: the covering rules are `fava-relay`'s (relays A7 to A9, A53).
 
 ## 5. Reading a subscription
 

@@ -72,7 +72,7 @@ impl Requests {
     }
 
     /// The relay subscriptions `demand` references.
-    fn held(&self, demand: u64) -> BTreeSet<u64> {
+    pub(crate) fn held(&self, demand: u64) -> BTreeSet<u64> {
         self.subscriptions
             .iter()
             .filter(|(_, subscription)| subscription.holders.contains(&demand))
