@@ -24,7 +24,8 @@ let on_record: EventRecorder = Arc::new(|record, _then| {
 // `settled` runs a task after every event given to `record` so far has been delivered or
 // rejected, and a relay applies its `EOSE` through it.
 let input = EventInput { record: on_record, settled: Arc::new(|task| task()) };
-let pools = FavaRelayPools::new(transport, input);
+// How long each relay holds new subscriptions for others to join before it writes them.
+let pools = FavaRelayPools::new(transport, input, fava_relay::DEFAULT_REQ_DEBOUNCE);
 # }
 ```
 

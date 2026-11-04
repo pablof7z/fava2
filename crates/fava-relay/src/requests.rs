@@ -13,8 +13,9 @@ use tokio::time::Instant;
 use crate::cover::{Cover, absorb, covers, subtract};
 use crate::relay::{ReqOptions, ReqProgress, ReqState};
 
-/// How long new relay subscriptions wait for others to join them before they are written (A6).
-pub(crate) const REQ_DEBOUNCE: Duration = Duration::from_millis(5);
+/// How long new relay subscriptions wait for others to join them before they are written, unless
+/// [`Relay::with_req_debounce`](crate::Relay::with_req_debounce) sets another (A6, A62).
+pub const DEFAULT_REQ_DEBOUNCE: Duration = Duration::from_millis(5);
 
 /// The subscription id written in a `REQ` message for the relay subscription numbered `number`.
 pub(crate) fn wire_id(number: u64) -> String {
@@ -67,15 +68,18 @@ pub(crate) struct Requests {
     pub(crate) demands: BTreeMap<u64, Demand>,
     /// When the oldest relay subscription still waiting for its first write may be written (A6).
     pub(crate) flush_at: Option<Instant>,
+    /// How long `flush_at` lies after the first relay subscription starts waiting (A6, A62).
+    debounce: Duration,
     next: u64,
 }
 
 impl Requests {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(debounce: Duration) -> Self {
         Self {
             subscriptions: BTreeMap::new(),
             demands: BTreeMap::new(),
             flush_at: None,
+            debounce,
             next: 1,
         }
     }
@@ -182,7 +186,7 @@ impl Requests {
             },
         );
         if self.flush_at.is_none() {
-            self.flush_at = Some(Instant::now() + REQ_DEBOUNCE);
+            self.flush_at = Some(Instant::now() + self.debounce);
         }
         id
     }

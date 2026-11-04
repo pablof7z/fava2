@@ -872,6 +872,19 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   connection is ready at the deadline, the REQ is sent at once (2026-09-09). The debounce length is
   not the user's: "a few millisecond debounce" (2026-09-14); "I think the debounce is one frame,
   16ms?" was a question (2026-08-31).
+- The debounce length is settable (2026-11-04). The user asked:
+
+  > I want to make it possible to change the configuration of how to merge subscriptions, right
+  > now it uses 5ms; I want it to be possible to change that to any value so that I can experiment
+  > with it on the repl manually (like changing it to any large number so I can play with it)
+
+  and, when an agent was building a runtime setter, corrected it:
+
+  > this setting could just be provided at fava builder or something; I don't need to change it
+  > beyond setup!() use -- whatever is simplest; I don't need anything complex -- KISS
+
+  So the value is chosen at setup and stays; no setter changes it afterwards. Recorded as relays
+  A62 and fava A46.
 - After sending: a REQ that has executed is never merged, narrowed or replaced: "Once a subscription
   fucking executed IT IS NOT DUCKING REPLACED" (2026-09-14), no "post-EOSE" merge (2026-09-14; what he meant, 2026-11-04, is below), and
   the user never asked for "regroup" and "wouldn't mind completely dropping" it (2026-08-31). An

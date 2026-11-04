@@ -47,6 +47,21 @@ first. There is no relay default: a relay is chained on each `$fava.subscribe(..
 `.groupable(false)` set the same options, and `.start()` starts the subscription. `groupable(false)`
 gives it a relay `REQ` of its own instead of sharing one with an equal subscription.
 
+## Hold a subscription longer before it is written
+
+A relay waits 5 ms after the first new subscription for others to join it before it writes the
+REQ. `Fava::builder(..).req_debounce(seconds).build()` sets that wait when the Fava is assembled,
+and `Fava::new` is the 5 ms default. `seconds` may be fractional (`0.005` is 5 ms); `0` writes at
+once and `60` holds every new REQ a minute, which is a way to watch the wait:
+
+```
+$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new()).req_debounce(60).build()
+$sub = $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
+$sub.heard.eose
+```
+
+[`req_debounce.txt`](scripts/req_debounce.txt) runs it with a 5 second wait.
+
 ## Skip relays checked recently
 
 `.accepted_staleness(seconds)` on the `subscribe` builder sets the age a check may have. A relay

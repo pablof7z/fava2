@@ -9,6 +9,7 @@
 use std::any::Any;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 use e2e_support::MemoryPublicationStore;
 use fava_event_store::{EventCache, EventStore};
@@ -113,6 +114,81 @@ pub(super) fn fava_new() -> Function {
             fava::Fava::new(store, cache, transport)
                 .map(|fava| Value::Native(Native::Fava(ReplFava::new(fava))))
                 .map_err(|error| Failure::call(&error))
+        },
+    )
+}
+
+/// `Fava::builder`'s arguments and the setup choices made on it so far.
+#[derive(Clone)]
+struct FavaBuilderObject {
+    publication_store: MemoryPublicationStore,
+    event_cache: Arc<dyn EventCache>,
+    transport: Arc<dyn Transport>,
+    req_debounce: Duration,
+}
+named_object!(FavaBuilderObject, "FavaBuilder");
+
+/// `Fava::builder`, a function of the `fava` module's `Fava`.
+pub(super) fn fava_builder() -> Function {
+    Function::sync(
+        "builder",
+        None,
+        params![
+            ("publication_store", "impl PublicationStore"),
+            ("event_cache", "Arc<dyn EventCache>"),
+            ("transport", "Arc<dyn Transport>")
+        ],
+        "pub fn builder<S: PublicationStore>(publication_store: S, event_cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> FavaBuilder<S>",
+        "Begins assembling a Fava with `new`'s arguments and the setup choices on the builder: `.req_debounce(seconds).build()`. Nothing is assembled until `build`.",
+        |call| {
+            Ok(app(FavaBuilderObject {
+                publication_store: call
+                    .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?
+                    .0
+                    .clone(),
+                event_cache: Arc::clone(&call.app_arg::<EventCacheObject>(1, "EventStore")?.0),
+                transport: Arc::clone(&call.app_arg::<TransportObject>(2, "WebSocketTransport")?.0),
+                req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
+            }))
+        },
+    )
+}
+
+/// `FavaBuilder::req_debounce`.
+pub(super) fn req_debounce_method() -> Function {
+    Function::sync(
+        "req_debounce",
+        Some(Receiver::Value),
+        params![("req_debounce", "Duration")],
+        "pub fn req_debounce(self, req_debounce: Duration) -> Self",
+        "How long, in seconds (fractions allowed: `0.005` is 5 ms, the default), each relay holds new subscriptions for others to join before it writes their REQ. The first waiting subscription sets the deadline. `0` writes at once; `60` delays every new REQ a minute.",
+        |call| {
+            let mut builder = call.app::<FavaBuilderObject>()?.clone();
+            builder.req_debounce = call.convert(0, convert::seconds)?;
+            Ok(app(builder))
+        },
+    )
+}
+
+/// `FavaBuilder::build`.
+pub(super) fn build_method() -> Function {
+    Function::sync(
+        "build",
+        Some(Receiver::Value),
+        params![],
+        "pub fn build(self) -> Result<Fava, StoreFailure>",
+        "Assembles the Fava as `Fava.new` does, with the choices made on the builder.",
+        |call| {
+            let builder = call.app::<FavaBuilderObject>()?;
+            fava::Fava::builder(
+                builder.publication_store.clone(),
+                Arc::clone(&builder.event_cache),
+                Arc::clone(&builder.transport),
+            )
+            .req_debounce(builder.req_debounce)
+            .build()
+            .map(|fava| Value::Native(Native::Fava(ReplFava::new(fava))))
+            .map_err(|error| Failure::call(&error))
         },
     )
 }

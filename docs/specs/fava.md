@@ -540,6 +540,15 @@ stands (A40).
 
 ## Assumptions
 
+- A46. **`Fava::builder` sets the relay REQ debounce at setup (2026-11-04; the user's words are
+  quoted in [fava-relay](relays.md), Requested, "The debounce length is set at setup").**
+  `Fava::builder(publication_store, event_cache, transport)` returns a `FavaBuilder` holding
+  `Fava::new`'s arguments and `req_debounce(Duration)` (default
+  `fava_relay::DEFAULT_REQ_DEBOUNCE`, 5 ms); `build()` assembles. `Fava::new` is
+  `builder(..).build()`, so there is one assembly. The builder holds these and nothing else: it is
+  not a configuration framework, and the value is read before any owner starts, so nothing changes
+  it later (relays A62). The REPL binds it one to one: `Fava::builder(..)`, `.req_debounce(seconds)`
+  and `.build()`, `seconds` being a number that may be fractional (`0.005` is 5 ms).
 - A45. **A route that lacks a key costs a CLOSE and a REQ; cause found and fixed in
   `fava-router-outbox` (2026-11-04).** A37 saw, in some runs, two relays close a one-key REQ when
   a key was added and write it again when a key was removed. That happens when a route lacks a key
