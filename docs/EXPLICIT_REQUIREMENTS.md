@@ -997,6 +997,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   - The backfill REQ stays open until the new REQ's `EOSE`, then both old REQs close (khatru may
     run a `CLOSE` before an earlier `REQ`): "Keep: close both on EOSE".
   - Fold after every addition, not only near a relay's subscription cap: "Every addition".
+
+  Then (2026-11-04 22:17Z), asked whether master's split (the primitive `fava.subscribe(filter).flat_map(f)`
+  in fava, `fava-follows` a thin DSL on it) is the architecture he wanted: "Yes, close it". Asked
+  whether to build handling for a relay's subscription cap now: "Not now".
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
 - Subscription ids: with "no strong preference either way", the user thought the one that knows all

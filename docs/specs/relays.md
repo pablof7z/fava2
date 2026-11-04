@@ -1277,7 +1277,8 @@ The length is chosen once, at setup (A62).
   its limit).
 - A32. Open: what a relay does at its subscription limit (NIP-11 `max_subscriptions`, or refusals
   as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
-  whole filter as one REQ and close older ones. Neither is built. Recommendation: hold them
+  whole filter as one REQ and close older ones. Neither is built; asked whether to build it now,
+  the user answered "Not now" (2026-11-04). Recommendation: hold them
   pending, since the second replaces sent REQs. A growing filter folds back into one REQ once
   its backfill has its `EOSE` (A57), but until then every follow added while the app runs opens
   one more small REQ, and a new `Req` with two uncovered filters opens two (A7), so about 20
@@ -1525,7 +1526,7 @@ The length is chosen once, at setup (A62).
      event.
 
   Cost, accepted by the user: each addition resends the full filter, so adding one follow to 1001
-  pubkeys sends a 201 KB REQ; it returns at most one stored event, so nothing already held is
+  pubkeys on three relays sends three REQs of about 67 KB each, 201 KB in all; each returns at most one stored event, so nothing already held is
   downloaded again. Avoiding the resend needs a second REQ for the additions. He accepted the
   resend ("ok, that's fine"; ledger, fava-relay and fava-relay-pools, the 2026-11-04 REQ-fold entry).
 
