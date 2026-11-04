@@ -944,7 +944,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > ok, then we can just close sub2; create a new subscription with the full filter
   > ([a,b,c,d]) with limit:0 -- when it eoses, then we close sub1?
 
-  That last message is the variant that holds now.
+  That last message is the variant that holds now. Then he asked about its cost:
+
+  > wait, why does adding one follow still re-downloads all the data we already had??
+
+  He was told the 201 KB is the outgoing REQ carrying all 1001 pubkeys (`limit: 1` returns at most
+  one stored event), and that avoiding it means a second REQ for additions. He replied:
+
+  > ok, that's fine
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
 - Subscription ids: with "no strong preference either way", the user thought the one that knows all
