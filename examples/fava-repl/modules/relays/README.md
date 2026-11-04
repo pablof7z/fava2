@@ -56,26 +56,41 @@ The relay at that URL must already be running. The script leaves you at the prom
 traffic card open and capture active. Its comments give the next statements to enter. You can
 also enter the setup statements in an open REPL after setting `$relay`.
 
-The script creates two target events, A and B, and stored notes tagging each one. It connects,
-attaches the traffic callback to that existing socket, and asks for `{ kinds:1, #e:[$a.id] }`.
+The script stores notes by Alice, Bob and Carol, and configures a two-second REQ debounce.
+A high-level kind-0 subscription opens the connection before capture is attached to that socket.
 The script opens the traffic widget with the normal terminal instruction:
 
 ```text
 /show $traffic
 ```
 
-Its chip counts captured observations. The card updates while you type. Add B to the same
-request at the prompt:
+It then starts two compatible high-level subscriptions next to each other:
 
 ```text
-$req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
+$filter = Filter::new().kinds(1).authors([$alice])
+$main = $fava.subscribe($filter).only_on_relays([$relay]).start()
+$peer = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay]).start()
 ```
 
-Watch a REQ backfill B's stored note, its EOSE,
-a fresh REQ for A and B with `limit:1`,
-its EOSE, and CLOSEs for both earlier REQs. The union has a new ID; neither earlier REQ is
-rewritten. This changes the same public `Req` with `set_filters` and demonstrates grouping on
-an ordinary array field.
+The debounce merges them into one REQ for Alice and Bob. The traffic chip counts observations;
+the card updates while you type. With both subscriptions still live, add Carol to the main
+subscription's shared filter at the prompt:
+
+```text
+$filter.authors([$alice, $carol])
+```
+
+The subscription reacts automatically: watch a separate REQ backfill Carol's stored note and
+receive EOSE. The base REQ still serves the peer's Bob filter, so consolidation waits. To see
+it proceed, drop that peer:
+
+```text
+drop($peer)
+```
+
+Watch a fresh REQ for the main subscription's current Alice-and-Carol filter with `limit:1`,
+its EOSE, and CLOSEs for both older REQs. The new REQ has a fresh ID. Bob leaves the wire
+filter because only the main subscription remains.
 
 Each observation has a capture number and relay URL, with the raw incoming text or outgoing
 write attempt and its local completion or failure. Incoming text is captured before decoding.

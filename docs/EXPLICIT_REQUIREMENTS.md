@@ -3909,6 +3909,11 @@ unnecessary implementation (2026-11-04, same session; exact UTC message time una
 
 > make it properly, a widget, no bullshit, no hacks, clean up the bullshit you added for no reason
 
+On 2026-11-05, in the same Codex session (exact UTC message time unavailable), the user asked
+to see compatible subscriptions merge and a reactive filter grow in that visualizer:
+
+> is there a showcase that shows the req merging when two subs have compatible filters withing the req debounce winidow, and showing how reactive filter works when adding an item to the filter? I want to see that with the traffic visualizer
+
 On a showcase script for the relay pool's connection states and running it (2026-11-04; session
 id and exact UTC time unavailable), the user wrote:
 

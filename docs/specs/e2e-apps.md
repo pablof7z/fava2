@@ -1036,6 +1036,12 @@ earlier agreement that an app's helpers become a module:
 
 Recorded as A110.
 
+> is there a showcase that shows the req merging when two subs have compatible filters withing the req debounce winidow, and showing how reactive filter works when adding an item to the filter? I want to see that with the traffic visualizer
+
+2026-11-05, Codex session `01a1a6bd-386e-72e0-8bba-2ddb32827aaa`; exact UTC message
+time unavailable. The existing traffic scenario demonstrates both through high-level
+subscriptions and a shared mutable `Filter` (A105).
+
 ## Assumptions
 
 - A108. **A statement whose value is an unfinished `QueryBuilder` runs it (2026-11-04; built;
@@ -1121,9 +1127,9 @@ Recorded as A110.
   `showcase/relays-traffic-folding/relays-traffic-folding.fava` is the dedicated complete demonstration, from
   setup through the growth and callback-removal statements a person enters at the prompt.
   The existing terminal `-c` init-file workflow runs its setup with a relay URL supplied as
-  `$relay`, executes `/show $traffic`, and leaves capture and the initial request active.
-  The file also documents the growth and stop statements for the person to enter while watching
-  the card. A terminal run against the ordinary local fixture exercises the same file. There is
+  `$relay`, executes `/show $traffic`, and leaves capture and the subscriptions active.
+  The file also documents the growth, peer-drop and stop statements to enter while watching the
+  card. A terminal run against the ordinary local fixture exercises the same file. There is
   one scenario file and no separate launcher or split setup script.
   The relay showcase binds the active connection accessor and its `on_traffic` operation.
   As with `SubscribeBuilder::start`, the REPL supplies its own collector where Rust takes a
@@ -1140,13 +1146,16 @@ Recorded as A110.
   existing widget lifecycle; the callback only appends and notifies.
   Capture starts after installation on the existing connection;
   detachment is awaited before claiming capture has stopped. Only the REPL owns this history.
-  The relay showcase's local demonstration grows one retained `Req`'s `#e` filter through the
-  public `Req::set_filters`, showing incremental backfill followed by a fresh
-  union REQ with `limit:1`, its EOSE and both older CLOSEs ([relays](relays.md) A57–A60).
-  It uses the ordinary local relay and thin bindings of `Relay::request`, `ReqOptions::default`,
-  `Req::progress` and `Req::set_filters`. The request is moved like the Rust `Req`; app objects
-  declare whether their underlying Rust value is cloneable. This proves the relay primitive
-  directly, independently of domain-derived query changes.
+  The local demonstration uses high-level `Fava::subscribe` throughout (2026-11-05). Its setup
+  chooses a two-second `req_debounce`, warms the connection with a kind-0 subscription, then
+  attaches capture. Adjacent starts subscribe to kind-1 notes by Alice and by Bob; the first
+  takes a shared mutable `Filter`. They merge within the debounce into one REQ for Alice and
+  Bob. While both subscriptions remain live, `$filter.authors([$alice, $carol])` changes the
+  first subscription automatically and backfills Carol with a separate REQ. The shared base
+  remains while the peer needs Bob, so consolidation waits. The optional `drop($peer)` makes
+  the main subscription the sole holder: a fresh REQ for its current Alice-and-Carol filter
+  with `limit:1`, its EOSE and the older CLOSEs show consolidation ([relays](relays.md)
+  A57–A60). The app changes the filter it supplied; the library retains and updates its `Req`.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/fava-repl/modules/nip19/README.md`](../../examples/fava-repl/modules/nip19/README.md) (A87). The app mounts shared
