@@ -4464,17 +4464,53 @@ mod tests {
         text
     }
 
-    const RELAY_NAMES: [&str; 3] = ["relay1", "relay2", "relay3"];
+    /// The relays are called r1, r2 and r3 in the tables.
+    const RELAYS: usize = 3;
     /// What the scenario relays do with the `EOSE` of a `REQ`.
     const ANSWER_ALL: u8 = 0;
     const WITHHOLD_ALL: u8 = 1;
     const WITHHOLD_RELAY3_BACKFILL_4: u8 = 2;
 
+    /// A filter as the table prints it: `"#e":[1,10]`.
+    fn filter_text(filters: &[FilterSnapshot]) -> String {
+        show(filters)
+            .replace(",\"kinds\":[1]", "")
+            .replace(['{', '}'], "")
+    }
+
+    /// What happened outside `Requests`: the app's actions and the frames on the wire, each with
+    /// its place in the order shared with `Requests`' decisions.
+    enum Step {
+        App {
+            sub: &'static str,
+            what: String,
+            filter: String,
+            relays: Vec<usize>,
+        },
+        Req {
+            relay: usize,
+            id: String,
+            filter: String,
+        },
+        Close {
+            relay: usize,
+            id: String,
+        },
+        Eose {
+            relay: usize,
+            id: String,
+        },
+    }
+
     /// Three relays on the tokio test clock that log every frame written, with the `EOSE` answered
     /// at once unless `mode` says to withhold it.
     struct Scenario {
         start: tokio::time::Instant,
-        log: Arc<Mutex<Vec<String>>>,
+        log: Arc<Mutex<Vec<(u64, u128, Step)>>>,
+        /// The subscription each relay's demand stands for.
+        names: Mutex<BTreeMap<(usize, u64), &'static str>>,
+        /// What each subscription asked for last, to say what an app change added or removed.
+        asked: Mutex<BTreeMap<&'static str, Vec<u8>>>,
         mode: Arc<std::sync::atomic::AtomicU8>,
         held: Arc<Mutex<Vec<(usize, String)>>>,
         relays: Vec<Relay>,
@@ -4485,32 +4521,36 @@ mod tests {
     impl Scenario {
         async fn new() -> Self {
             let mut open = Vec::new();
-            for _ in RELAY_NAMES {
+            for _ in 0..RELAYS {
                 open.push(open_relay().await);
             }
             // Opening the connections took the keepers' debounce; the clock starts here.
             let start = tokio::time::Instant::now();
-            let log: Arc<Mutex<Vec<String>>> = Arc::default();
+            let log: Arc<Mutex<Vec<(u64, u128, Step)>>> = Arc::default();
             let mode = Arc::new(std::sync::atomic::AtomicU8::new(ANSWER_ALL));
             let held: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
             let (mut relays, mut answers, mut keepers) = (Vec::new(), Vec::new(), Vec::new());
-            for (index, (name, (relay, keeper, mut writes, incoming))) in
-                RELAY_NAMES.into_iter().zip(open).enumerate()
-            {
+            for (index, (relay, keeper, mut writes, incoming)) in open.into_iter().enumerate() {
                 let (log, mode, held) = (Arc::clone(&log), Arc::clone(&mode), Arc::clone(&held));
                 let answer = incoming.clone();
                 tokio::spawn(async move {
                     while let Some(message) = writes.recv().await {
                         let at = start.elapsed().as_millis();
+                        let sequence = crate::requests::trace::next_sequence();
                         match message {
                             ClientMessage::Req {
                                 subscription_id,
                                 filters,
                             } => {
-                                let text = show(&filters);
-                                log.lock()
-                                    .unwrap()
-                                    .push(format!("t+{at:<3} {name} REQ {subscription_id} {text}"));
+                                log.lock().unwrap().push((
+                                    sequence,
+                                    at,
+                                    Step::Req {
+                                        relay: index,
+                                        id: subscription_id.clone(),
+                                        filter: filter_text(&filters),
+                                    },
+                                ));
                                 let withheld = match mode.load(Ordering::Relaxed) {
                                     WITHHOLD_ALL => true,
                                     WITHHOLD_RELAY3_BACKFILL_4 => {
@@ -4521,13 +4561,25 @@ mod tests {
                                 if withheld {
                                     held.lock().unwrap().push((index, subscription_id));
                                 } else {
+                                    log.lock().unwrap().push((
+                                        crate::requests::trace::next_sequence(),
+                                        at,
+                                        Step::Eose {
+                                            relay: index,
+                                            id: subscription_id.clone(),
+                                        },
+                                    ));
                                     answer_eose(&answer, &subscription_id).await;
                                 }
                             }
-                            ClientMessage::Close { subscription_id } => log
-                                .lock()
-                                .unwrap()
-                                .push(format!("t+{at:<3} {name} CLOSE {subscription_id}")),
+                            ClientMessage::Close { subscription_id } => log.lock().unwrap().push((
+                                sequence,
+                                at,
+                                Step::Close {
+                                    relay: index,
+                                    id: subscription_id,
+                                },
+                            )),
                             _ => {}
                         }
                     }
@@ -4536,9 +4588,15 @@ mod tests {
                 answers.push(incoming);
                 relays.push(relay);
             }
+            // The keepers' own decisions are not part of the scenario.
+            for relay in &relays {
+                relay.0.requests.lock().unwrap().trace.clear();
+            }
             Self {
                 start,
                 log,
+                names: Mutex::default(),
+                asked: Mutex::default(),
                 mode,
                 held,
                 relays,
@@ -4556,50 +4614,387 @@ mod tests {
             self.mode.store(ANSWER_ALL, Ordering::Relaxed);
             let held: Vec<(usize, String)> = self.held.lock().unwrap().drain(..).collect();
             for (index, id) in held {
+                self.log.lock().unwrap().push((
+                    crate::requests::trace::next_sequence(),
+                    self.start.elapsed().as_millis(),
+                    Step::Eose {
+                        relay: index,
+                        id: id.clone(),
+                    },
+                ));
                 answer_eose(&self.answers[index], &id).await;
             }
         }
 
-        /// Who holds each REQ on each relay, by the subscription names in `reqs`.
-        fn snapshot(&self, reqs: &BTreeMap<(&str, usize), Req>, label: &str) -> String {
-            let mut out = format!("{label} (t+{})\n", self.start.elapsed().as_millis());
-            for (index, relay) in self.relays.iter().enumerate() {
-                let requests = relay.0.requests.lock().unwrap();
-                for (id, request) in &requests.subscriptions {
-                    let holders: Vec<&str> = reqs
-                        .iter()
-                        .filter(|((_, on), req)| {
-                            *on == index && request.holders.contains(&req.demand)
-                        })
-                        .map(|((sub, _), _)| *sub)
-                        .collect();
-                    if holders.is_empty() && request.replaces.is_empty() {
-                        continue;
-                    }
-                    let note = if request.replaces.is_empty() {
-                        ""
-                    } else {
-                        " (fold, no holders until its EOSE)"
-                    };
-                    out.push_str(&format!(
-                        "  {} {} {} held by {:?}{note}\n",
-                        RELAY_NAMES[index],
-                        wire_id(*id),
-                        show(&request.filters),
-                        holders
-                    ));
-                }
-            }
-            out
+        /// Records what the app just did to `sub` on `relays`.
+        fn app(&self, sub: &'static str, what: String, filter: String, relays: &[usize]) {
+            self.log.lock().unwrap().push((
+                crate::requests::trace::next_sequence(),
+                self.start.elapsed().as_millis(),
+                Step::App {
+                    sub,
+                    what,
+                    filter,
+                    relays: relays.to_vec(),
+                },
+            ));
         }
 
-        /// The frames written so far, then the tables.
-        fn report(&self, tables: &[String]) -> String {
-            let report = format!(
-                "{}\n\n{}",
-                self.log.lock().unwrap().join("\n"),
-                tables.join("\n")
+        /// The app starts `sub` on `on`, asking for events tagging `tagged`.
+        fn place(&self, reqs: &mut Reqs, sub: &'static str, on: &[usize], tagged: &[u8]) {
+            self.app(
+                sub,
+                "starts a new demand".to_owned(),
+                filter_text(&[notes_tagging(tagged)]),
+                on,
             );
+            self.asked.lock().unwrap().insert(sub, tagged.to_vec());
+            for index in on {
+                let req =
+                    self.relays[*index].request(vec![notes_tagging(tagged)], Default::default());
+                self.names.lock().unwrap().insert((*index, req.demand), sub);
+                reqs.insert((sub, *index), req);
+            }
+        }
+
+        /// The app changes `sub` on `on` to ask for events tagging `tagged`.
+        fn change(&self, reqs: &Reqs, sub: &'static str, on: &[usize], tagged: &[u8]) {
+            let before = self.asked.lock().unwrap().insert(sub, tagged.to_vec());
+            let before = before.expect("a placed subscription");
+            let list = |values: Vec<&u8>| {
+                values
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let added = list(tagged.iter().filter(|v| !before.contains(v)).collect());
+            let removed = list(before.iter().filter(|v| !tagged.contains(v)).collect());
+            let what = match (added.is_empty(), removed.is_empty()) {
+                (false, true) => format!("expands: adds {added}"),
+                (true, false) => format!("narrows: removes {removed}"),
+                _ => format!("changes: adds {added}, removes {removed}"),
+            };
+            self.app(sub, what, filter_text(&[notes_tagging(tagged)]), on);
+            for index in on {
+                reqs[&(sub, *index)].set_filters(vec![notes_tagging(tagged)]);
+            }
+        }
+
+        /// The app drops `sub`.
+        fn drop_sub(&self, reqs: &mut Reqs, sub: &'static str) {
+            let on: Vec<usize> = reqs
+                .keys()
+                .filter(|(name, _)| *name == sub)
+                .map(|(_, index)| *index)
+                .collect();
+            self.app(sub, "drops the demand".to_owned(), String::new(), &on);
+            reqs.retain(|(name, _), _| *name != sub);
+        }
+
+        /// Every step in the order it happened, as a table: the app's actions, the decisions
+        /// `Requests` recorded as it made them, and the frames on the wire. The holders of a
+        /// REQ come from the holder changes `Requests` recorded.
+        fn report(&self) -> String {
+            use crate::requests::trace::Decision;
+            use std::collections::BTreeSet;
+
+            enum Item<'a> {
+                Step(&'a Step),
+                Decision(usize, &'a Decision),
+            }
+            let log = self.log.lock().unwrap();
+            let names = self.names.lock().unwrap();
+            let requests: Vec<_> = self
+                .relays
+                .iter()
+                .map(|relay| relay.0.requests.lock().unwrap())
+                .collect();
+            let mut items: Vec<(u64, u128, Item)> = log
+                .iter()
+                .map(|(sequence, ms, step)| (*sequence, *ms, Item::Step(step)))
+                .collect();
+            for (relay, requests) in requests.iter().enumerate() {
+                for entry in &requests.trace {
+                    let ms = entry.at.duration_since(self.start).as_millis();
+                    items.push((entry.sequence, ms, Item::Decision(relay, &entry.decision)));
+                }
+            }
+            items.sort_by_key(|(sequence, _, _)| *sequence);
+            let folds: BTreeSet<(usize, u64)> = items
+                .iter()
+                .filter_map(|(_, _, item)| match item {
+                    Item::Decision(relay, Decision::FoldStarted { id, .. }) => Some((*relay, *id)),
+                    _ => None,
+                })
+                .collect();
+
+            let sub = |relay: usize, demand: u64| names.get(&(relay, demand)).copied();
+            let ids = |list: &mut dyn Iterator<Item = u64>| {
+                list.map(wire_id).collect::<Vec<_>>().join(", ")
+            };
+            let relay_names = |relays: &[usize]| {
+                relays
+                    .iter()
+                    .map(|relay| format!("r{}", relay + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut holders: BTreeMap<(usize, u64), BTreeSet<&str>> = BTreeMap::new();
+            let held_by =
+                |holders: &BTreeMap<(usize, u64), BTreeSet<&str>>, relay, id| match holders
+                    .get(&(relay, id))
+                    .filter(|holders| !holders.is_empty())
+                {
+                    Some(holders) => format!(
+                        "held by {}",
+                        holders.iter().copied().collect::<Vec<_>>().join(", ")
+                    ),
+                    None => "held by nobody".to_owned(),
+                };
+            let req = |relay: usize, id: u64| format!("r{}: {}", relay + 1, wire_id(id));
+
+            let mut rows: Vec<[String; 6]> = Vec::new();
+            for (_, ms, item) in &items {
+                let time = format!("t+{ms}");
+                let mut row =
+                    |actor: &str, id: String, what: String, filter: String, last: String| {
+                        rows.push([time.clone(), actor.to_owned(), id, what, filter, last]);
+                    };
+                match item {
+                    Item::Step(Step::App {
+                        sub,
+                        what,
+                        filter,
+                        relays,
+                    }) => row(
+                        "APP",
+                        (*sub).to_owned(),
+                        what.clone(),
+                        filter.clone(),
+                        relay_names(relays),
+                    ),
+                    Item::Step(Step::Req { relay, id, filter }) => {
+                        let number = parse_id(id).expect("a minted id");
+                        let what = if folds.contains(&(*relay, number)) {
+                            "sends REQ (fold)"
+                        } else {
+                            "sends REQ"
+                        };
+                        row(
+                            "fava-relay",
+                            format!("r{}: {id}", relay + 1),
+                            what.to_owned(),
+                            filter.clone(),
+                            held_by(&holders, *relay, number),
+                        );
+                    }
+                    Item::Step(Step::Close { relay, id }) => {
+                        let number = parse_id(id).expect("a minted id");
+                        row(
+                            "fava-relay",
+                            format!("r{}: {id}", relay + 1),
+                            "sends CLOSE".to_owned(),
+                            String::new(),
+                            held_by(&holders, *relay, number),
+                        );
+                    }
+                    Item::Step(Step::Eose { relay, id }) => row(
+                        &format!("r{}", relay + 1),
+                        format!("r{}: {id}", relay + 1),
+                        "answers EOSE".to_owned(),
+                        String::new(),
+                        String::new(),
+                    ),
+                    Item::Decision(relay, decision) => {
+                        let relay = *relay;
+                        let at = |id: u64| req(relay, id);
+                        match decision {
+                            Decision::Opened { demand, id, filter } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        format!("opens {} for {sub}", wire_id(*id)),
+                                        filter_text(filter),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::Joined { demand, id, merged } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        format!(
+                                            "merges {sub} into {}, which is not written yet",
+                                            wire_id(*id)
+                                        ),
+                                        filter_text(std::slice::from_ref(merged)),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::Covered {
+                                demand,
+                                id,
+                                filter,
+                                all,
+                            } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    let what = if *all {
+                                        format!(
+                                            "{} already covers {sub}: nothing sent",
+                                            wire_id(*id)
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} covers part of {sub}, the rest is still needed",
+                                            wire_id(*id)
+                                        )
+                                    };
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        what,
+                                        filter_text(std::slice::from_ref(filter)),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::Held {
+                                id,
+                                gained,
+                                lost,
+                                holders: now,
+                            } => {
+                                let named = |set: &BTreeSet<u64>| -> Vec<&str> {
+                                    set.iter().filter_map(|d| sub(relay, *d)).collect()
+                                };
+                                let (gained, lost) = (named(gained), named(lost));
+                                holders.insert((relay, *id), named(now).into_iter().collect());
+                                if gained.is_empty() && lost.is_empty() {
+                                    continue;
+                                }
+                                let mut what = Vec::new();
+                                if !gained.is_empty() {
+                                    what.push(format!("{} gains it", gained.join(", ")));
+                                }
+                                if !lost.is_empty() {
+                                    what.push(format!("{} lets go", lost.join(", ")));
+                                }
+                                row(
+                                    "fava-relay",
+                                    at(*id),
+                                    what.join("; "),
+                                    String::new(),
+                                    held_by(&holders, relay, *id),
+                                );
+                            }
+                            Decision::FoldStarted {
+                                demand,
+                                id,
+                                members,
+                                filter,
+                            } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        format!(
+                                            "starts a fold for {sub}: {} is to replace {}",
+                                            wire_id(*id),
+                                            ids(&mut members.iter().copied())
+                                        ),
+                                        filter_text(std::slice::from_ref(filter)),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::FoldKept {
+                                demand,
+                                survivor,
+                                dropped,
+                            } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    row(
+                                        "fava-relay",
+                                        at(*survivor),
+                                        format!(
+                                            "fold for {sub} needs no new REQ: {} is the whole filter, {sub} lets go of {}",
+                                            wire_id(*survivor),
+                                            ids(&mut dropped.iter().copied())
+                                        ),
+                                        String::new(),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::FoldCompleted {
+                                demand,
+                                id,
+                                sources,
+                            } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        format!(
+                                            "fold for {sub} completes: {sub} moves from {} to {}",
+                                            ids(&mut sources.iter().copied()),
+                                            wire_id(*id)
+                                        ),
+                                        String::new(),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::FoldAbandoned { demand, id } => {
+                                if let Some(sub) = sub(relay, *demand) {
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        format!(
+                                            "fold for {sub} moves nothing: {sub} changed meanwhile"
+                                        ),
+                                        String::new(),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::FoldRefused { id, sources } => row(
+                                "fava-relay",
+                                at(*id),
+                                format!(
+                                    "fold REQ refused: {} keep serving",
+                                    ids(&mut sources.iter().copied())
+                                ),
+                                String::new(),
+                                String::new(),
+                            ),
+                        }
+                    }
+                }
+            }
+            let widths: Vec<usize> = (0..5)
+                .map(|column| rows.iter().map(|row| row[column].len()).max().unwrap_or(0))
+                .collect();
+            let mut report = String::new();
+            for row in &rows {
+                let mut cells: Vec<String> = row
+                    .iter()
+                    .enumerate()
+                    .map(|(column, cell)| match widths.get(column) {
+                        Some(width) => format!("{cell:<width$}"),
+                        None => cell.clone(),
+                    })
+                    .collect();
+                while cells.last().is_some_and(|cell| cell.trim().is_empty()) {
+                    cells.pop();
+                }
+                report.push_str(cells.join(" | ").trim_end());
+                report.push('\n');
+            }
             println!("{report}");
             report
         }
@@ -4608,21 +5003,6 @@ mod tests {
     /// Each Req is named by its subscription and the relay index.
     type Reqs = BTreeMap<(&'static str, usize), Req>;
 
-    fn place(scenario: &Scenario, reqs: &mut Reqs, sub: &'static str, on: &[usize], tagged: &[u8]) {
-        for index in on {
-            reqs.insert(
-                (sub, *index),
-                scenario.relays[*index].request(vec![notes_tagging(tagged)], Default::default()),
-            );
-        }
-    }
-
-    fn change(reqs: &Reqs, sub: &'static str, on: &[usize], tagged: &[u8]) {
-        for index in on {
-            reqs[&(sub, *index)].set_filters(vec![notes_tagging(tagged)]);
-        }
-    }
-
     /// Scenario B: three subscriptions placed, grown, changed and dropped over half a second, with
     /// relay3 answering one backfill late. Time is the tokio test clock, so the milliseconds are
     /// exact.
@@ -4630,55 +5010,38 @@ mod tests {
     async fn three_subscriptions_on_three_relays_over_half_a_second() {
         let scenario = Scenario::new().await;
         let mut reqs: Reqs = BTreeMap::new();
-        let mut tables: Vec<String> = Vec::new();
 
         scenario.at(0).await;
-        place(&scenario, &mut reqs, "sub1", &[0, 1], &[1, 10]);
+        scenario.place(&mut reqs, "sub1", &[0, 1], &[1, 10]);
         // Inside relay2's debounce window for sub1.
         scenario.at(2).await;
-        place(&scenario, &mut reqs, "sub2", &[1, 2], &[1, 2]);
-        scenario.at(60).await;
-        tables.push(scenario.snapshot(&reqs, "after sub1 and sub2 are placed"));
+        scenario.place(&mut reqs, "sub2", &[1, 2], &[1, 2]);
 
         scenario.at(100).await;
-        place(&scenario, &mut reqs, "sub3", &[0, 1, 2], &[1, 3]);
-        scenario.at(150).await;
-        tables.push(scenario.snapshot(&reqs, "after sub3 is placed"));
+        scenario.place(&mut reqs, "sub3", &[0, 1, 2], &[1, 3]);
 
         // sub3 grows; relay3 answers the [4] backfill late.
         scenario.at(200).await;
         scenario
             .mode
             .store(WITHHOLD_RELAY3_BACKFILL_4, Ordering::Relaxed);
-        change(&reqs, "sub3", &[0, 1, 2], &[1, 3, 4]);
-        scenario.at(250).await;
-        tables.push(scenario.snapshot(
-            &reqs,
-            "after sub3 grows (relay3 has not answered its backfill)",
-        ));
+        scenario.change(&reqs, "sub3", &[0, 1, 2], &[1, 3, 4]);
 
         // sub2 moves to [2,4] while relay3's fold is pending.
         scenario.at(300).await;
-        change(&reqs, "sub2", &[1, 2], &[2, 4]);
-        scenario.at(330).await;
-        tables.push(scenario.snapshot(&reqs, "after sub2 changes (relay3 still waiting)"));
+        scenario.change(&reqs, "sub2", &[1, 2], &[2, 4]);
 
         scenario.at(350).await;
         scenario.release().await;
-        scenario.at(380).await;
-        tables.push(scenario.snapshot(&reqs, "after relay3's backfill EOSE"));
 
         scenario.at(400).await;
-        change(&reqs, "sub1", &[0, 1], &[10]);
-        scenario.at(450).await;
-        tables.push(scenario.snapshot(&reqs, "after sub1 removes 1"));
+        scenario.change(&reqs, "sub1", &[0, 1], &[10]);
 
         scenario.at(500).await;
-        reqs.retain(|(sub, _), _| *sub != "sub1");
+        scenario.drop_sub(&mut reqs, "sub1");
         scenario.at(550).await;
-        tables.push(scenario.snapshot(&reqs, "after sub1 is dropped"));
 
-        let report = scenario.report(&tables);
+        let report = scenario.report();
         assert_eq!(report, include_str!("../scenarios/b_delayed_backfill.txt"));
     }
 
@@ -4700,37 +5063,26 @@ mod tests {
         let scenario = Scenario::new().await;
         scenario.mode.store(mode, Ordering::Relaxed);
         let mut reqs: Reqs = BTreeMap::new();
-        let mut tables: Vec<String> = Vec::new();
         scenario.at(0).await;
-        place(&scenario, &mut reqs, "sub1", &[0, 1], &[1, 10]);
+        scenario.place(&mut reqs, "sub1", &[0, 1], &[1, 10]);
         scenario.at(1).await;
-        place(&scenario, &mut reqs, "sub2", &[1, 2], &[1, 2]);
+        scenario.place(&mut reqs, "sub2", &[1, 2], &[1, 2]);
         scenario.at(2).await;
-        place(&scenario, &mut reqs, "sub3", &[0, 1, 2], &[3]);
-        scenario.at(4).await;
-        tables.push(scenario.snapshot(&reqs, "all placed, before any deadline"));
-        scenario.at(8).await;
-        tables.push(scenario.snapshot(&reqs, "after the batches are written"));
+        scenario.place(&mut reqs, "sub3", &[0, 1, 2], &[3]);
         scenario.at(10).await;
-        change(&reqs, "sub3", &[0, 1, 2], &[3, 4]);
+        scenario.change(&reqs, "sub3", &[0, 1, 2], &[3, 4]);
         scenario.at(11).await;
-        change(&reqs, "sub2", &[1, 2], &[2, 4]);
-        scenario.at(14).await;
-        tables.push(scenario.snapshot(&reqs, "after sub3 and sub2 expand"));
+        scenario.change(&reqs, "sub2", &[1, 2], &[2, 4]);
         scenario.at(15).await;
-        change(&reqs, "sub1", &[0, 1], &[10]);
-        scenario.at(19).await;
-        tables.push(scenario.snapshot(&reqs, "after sub1 removes 1"));
+        scenario.change(&reqs, "sub1", &[0, 1], &[10]);
         scenario.at(20).await;
-        reqs.retain(|(sub, _), _| *sub != "sub1");
+        scenario.drop_sub(&mut reqs, "sub1");
         scenario.at(30).await;
-        tables.push(scenario.snapshot(&reqs, "after sub1 is dropped"));
         if mode == WITHHOLD_ALL {
             scenario.at(100).await;
             scenario.release().await;
             scenario.at(110).await;
-            tables.push(scenario.snapshot(&reqs, "after every EOSE arrives at t+100"));
         }
-        scenario.report(&tables)
+        scenario.report()
     }
 }

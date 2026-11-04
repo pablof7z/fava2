@@ -1,50 +1,62 @@
-t+5   relay1 REQ fava-2 {"#e":[1,3,10],"kinds":[1]}
-t+5   relay2 REQ fava-2 {"#e":[1,2,3,10],"kinds":[1]}
-t+6   relay3 REQ fava-2 {"#e":[1,2,3],"kinds":[1]}
-t+15  relay1 REQ fava-3 {"#e":[4],"kinds":[1]}
-t+15  relay2 REQ fava-3 {"#e":[4],"kinds":[1]}
-t+15  relay3 REQ fava-3 {"#e":[4],"kinds":[1]}
-t+100 relay1 REQ fava-4 {"#e":[3,4],"kinds":[1],"limit":1}
-t+100 relay1 CLOSE fava-2
-t+100 relay1 CLOSE fava-3
-
-all placed, before any deadline (t+4)
-  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
-
-after the batches are written (t+8)
-  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
-
-after sub3 and sub2 expand (t+14)
-  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay1 fava-3 {"#e":[4],"kinds":[1]} held by ["sub3"]
-  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-
-after sub1 removes 1 (t+19)
-  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay1 fava-3 {"#e":[4],"kinds":[1]} held by ["sub3"]
-  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-
-after sub1 is dropped (t+30)
-  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub3"]
-  relay1 fava-3 {"#e":[4],"kinds":[1]} held by ["sub3"]
-  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub2", "sub3"]
-  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-
-after every EOSE arrives at t+100 (t+110)
-  relay1 fava-4 {"#e":[3,4],"kinds":[1]} held by ["sub3"]
-  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub2", "sub3"]
-  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
-  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
+t+0   | APP        | sub1       | starts a new demand                                               | "#e":[1,10]          | r1, r2
+t+0   | fava-relay | r1: fava-2 | opens fava-2 for sub1                                             | "#e":[1,10]
+t+0   | fava-relay | r1: fava-2 | sub1 gains it                                                     |                      | held by sub1
+t+0   | fava-relay | r2: fava-2 | opens fava-2 for sub1                                             | "#e":[1,10]
+t+0   | fava-relay | r2: fava-2 | sub1 gains it                                                     |                      | held by sub1
+t+1   | APP        | sub2       | starts a new demand                                               | "#e":[1,2]           | r2, r3
+t+1   | fava-relay | r2: fava-2 | fava-2 covers part of sub2, the rest is still needed              | "#e":[2]
+t+1   | fava-relay | r2: fava-2 | merges sub2 into fava-2, which is not written yet                 | "#e":[1,2,10]
+t+1   | fava-relay | r2: fava-2 | sub2 gains it                                                     |                      | held by sub1, sub2
+t+1   | fava-relay | r3: fava-2 | opens fava-2 for sub2                                             | "#e":[1,2]
+t+1   | fava-relay | r3: fava-2 | sub2 gains it                                                     |                      | held by sub2
+t+2   | APP        | sub3       | starts a new demand                                               | "#e":[3]             | r1, r2, r3
+t+2   | fava-relay | r1: fava-2 | merges sub3 into fava-2, which is not written yet                 | "#e":[1,3,10]
+t+2   | fava-relay | r1: fava-2 | sub3 gains it                                                     |                      | held by sub1, sub3
+t+2   | fava-relay | r2: fava-2 | merges sub3 into fava-2, which is not written yet                 | "#e":[1,2,3,10]
+t+2   | fava-relay | r2: fava-2 | sub3 gains it                                                     |                      | held by sub1, sub2, sub3
+t+2   | fava-relay | r3: fava-2 | merges sub3 into fava-2, which is not written yet                 | "#e":[1,2,3]
+t+2   | fava-relay | r3: fava-2 | sub3 gains it                                                     |                      | held by sub2, sub3
+t+5   | fava-relay | r1: fava-2 | sends REQ                                                         | "#e":[1,3,10]        | held by sub1, sub3
+t+5   | fava-relay | r2: fava-2 | sends REQ                                                         | "#e":[1,2,3,10]      | held by sub1, sub2, sub3
+t+6   | fava-relay | r3: fava-2 | sends REQ                                                         | "#e":[1,2,3]         | held by sub2, sub3
+t+10  | APP        | sub3       | expands: adds 4                                                   | "#e":[3,4]           | r1, r2, r3
+t+10  | fava-relay | r1: fava-2 | fava-2 covers part of sub3, the rest is still needed              | "#e":[4]
+t+10  | fava-relay | r1: fava-3 | opens fava-3 for sub3                                             | "#e":[4]
+t+10  | fava-relay | r1: fava-3 | sub3 gains it                                                     |                      | held by sub3
+t+10  | fava-relay | r2: fava-2 | fava-2 covers part of sub3, the rest is still needed              | "#e":[4]
+t+10  | fava-relay | r2: fava-3 | opens fava-3 for sub3                                             | "#e":[4]
+t+10  | fava-relay | r2: fava-3 | sub3 gains it                                                     |                      | held by sub3
+t+10  | fava-relay | r3: fava-2 | fava-2 covers part of sub3, the rest is still needed              | "#e":[4]
+t+10  | fava-relay | r3: fava-3 | opens fava-3 for sub3                                             | "#e":[4]
+t+10  | fava-relay | r3: fava-3 | sub3 gains it                                                     |                      | held by sub3
+t+11  | APP        | sub2       | changes: adds 4, removes 1                                        | "#e":[2,4]           | r2, r3
+t+11  | fava-relay | r2: fava-2 | fava-2 covers part of sub2, the rest is still needed              | "#e":[4]
+t+11  | fava-relay | r2: fava-3 | fava-3 already covers sub2: nothing sent                          | "#e":[4]
+t+11  | fava-relay | r2: fava-3 | sub2 gains it                                                     |                      | held by sub2, sub3
+t+11  | fava-relay | r3: fava-2 | fava-2 covers part of sub2, the rest is still needed              | "#e":[4]
+t+11  | fava-relay | r3: fava-3 | fava-3 already covers sub2: nothing sent                          | "#e":[4]
+t+11  | fava-relay | r3: fava-3 | sub2 gains it                                                     |                      | held by sub2, sub3
+t+15  | APP        | sub1       | narrows: removes 1                                                | "#e":[10]            | r1, r2
+t+15  | fava-relay | r1: fava-2 | fava-2 already covers sub1: nothing sent                          | "#e":[10]
+t+15  | fava-relay | r2: fava-2 | fava-2 already covers sub1: nothing sent                          | "#e":[10]
+t+15  | fava-relay | r1: fava-3 | sends REQ                                                         | "#e":[4]             | held by sub3
+t+15  | fava-relay | r2: fava-3 | sends REQ                                                         | "#e":[4]             | held by sub2, sub3
+t+15  | fava-relay | r3: fava-3 | sends REQ                                                         | "#e":[4]             | held by sub2, sub3
+t+20  | APP        | sub1       | drops the demand                                                  |                      | r1, r2
+t+20  | fava-relay | r1: fava-2 | sub1 lets go                                                      |                      | held by sub3
+t+20  | fava-relay | r2: fava-2 | sub1 lets go                                                      |                      | held by sub2, sub3
+t+100 | r1         | r1: fava-2 | answers EOSE
+t+100 | r2         | r2: fava-2 | answers EOSE
+t+100 | r3         | r3: fava-2 | answers EOSE
+t+100 | r1         | r1: fava-3 | answers EOSE
+t+100 | r2         | r2: fava-3 | answers EOSE
+t+100 | r3         | r3: fava-3 | answers EOSE
+t+100 | fava-relay | r1: fava-4 | starts a fold for sub3: fava-4 is to replace fava-2, fava-3       | "#e":[3,4]
+t+100 | fava-relay | r1: fava-4 | sends REQ (fold)                                                  | "#e":[3,4],"limit":1 | held by nobody
+t+100 | r1         | r1: fava-4 | answers EOSE
+t+100 | fava-relay | r1: fava-4 | fold for sub3 completes: sub3 moves from fava-2, fava-3 to fava-4
+t+100 | fava-relay | r1: fava-2 | sub3 lets go                                                      |                      | held by nobody
+t+100 | fava-relay | r1: fava-3 | sub3 lets go                                                      |                      | held by nobody
+t+100 | fava-relay | r1: fava-4 | sub3 gains it                                                     |                      | held by sub3
+t+100 | fava-relay | r1: fava-2 | sends CLOSE                                                       |                      | held by nobody
+t+100 | fava-relay | r1: fava-3 | sends CLOSE                                                       |                      | held by nobody
