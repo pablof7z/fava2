@@ -87,6 +87,113 @@ fn line_with(screen: &str, wanted: &str) -> String {
         .to_owned()
 }
 
+/// Only the card, excluding ordinary command echoes/results in terminal scrollback.
+fn traffic_card(screen: &str) -> String {
+    screen
+        .lines()
+        .skip_while(|line| !line.contains("Traffic log ·"))
+        .take_while(|line| !line.starts_with("fava>"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn traffic_is_a_live_widget_with_complete_navigable_history(
+    binary: &Path,
+    launcher: &Path,
+    relay_binary: &Path,
+    script: &Path,
+) {
+    let relay = OrdinaryRelay::start(launcher, relay_binary);
+    let relay_var = format!("relay={}", relay.url);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &["-c", script.to_str().unwrap(), "--var", &relay_var],
+        &[],
+        ROWS,
+        COLUMNS,
+    );
+    terminal.wait_for("Traffic log · 4 observations");
+    terminal.wait_for("[\"EOSE\",\"fava-2\"]");
+    terminal.wait_for("fava>");
+    assert!(traffic_card(&terminal.screen())
+        .replace('\n', "")
+        .contains("A: stored before subscribing"));
+    println!(
+        "--- ordinary traffic widget after the actual init script\n{}",
+        terminal.screen()
+    );
+
+    // Hiding uses the existing widget lifecycle; traffic must not print into the console.
+    enter(&mut terminal, "/hide $traffic");
+    terminal.wait_until_gone("Traffic log ·");
+    enter(
+        &mut terminal,
+        "$req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])",
+    );
+    terminal.wait_for("⇅16");
+    assert!(
+        !terminal.screen().contains("B: backfill me when added"),
+        "hidden traffic must not leak into console output"
+    );
+    enter(&mut terminal, "/show $traffic");
+    terminal.wait_for("Traffic log · 16 observations");
+    terminal.wait_for("[\"CLOSE\",\"fava-3\"]");
+    let screen = terminal.screen();
+    let card = traffic_card(&screen).replace('\n', "");
+    assert!(card.contains("B: backfill me when added"), "{screen}");
+    assert!(card.contains("\"limit\":1"), "{screen}");
+    assert!(card.contains("[\"CLOSE\",\"fava-2\"]"), "{screen}");
+    assert!(card.contains("[\"CLOSE\",\"fava-3\"]"), "{screen}");
+    println!("--- retained folding conversation, shown through the same widget\n{screen}");
+
+    // One raw EVENT exceeds the entire viewport. Both ends must be reachable through paging.
+    let body = format!(
+        "LONG-BEGIN{}LONG-MIDDLE{}LONG-END",
+        "x".repeat(7_500),
+        "x".repeat(7_500)
+    );
+    enter(
+        &mut terminal,
+        &format!(
+            "$long_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($a).set_content(\"{body}\").created_at(1700000012))"
+        ),
+    );
+    terminal.wait_for("Traffic log · 17 observations");
+    terminal.wait_for("LONG-END");
+    assert!(!traffic_card(&terminal.screen()).contains("LONG-BEGIN"));
+
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    terminal.send(RIGHT);
+    terminal.wait_for("$traffic");
+    terminal.send("\x1b[5~"); // PageUp, handled by the selected widget.
+    terminal.wait_until_gone("LONG-END");
+    assert!(traffic_card(&terminal.screen()).contains("LONG-MIDDLE"));
+    println!(
+        "--- a page inside the oversized raw event\n{}",
+        terminal.screen()
+    );
+    terminal.send("\x1b[H"); // Home.
+    terminal.wait_for("0001 →");
+    assert!(traffic_card(&terminal.screen()).contains("0001 →"));
+    terminal.send("\x1b[F"); // End resumes following the latest.
+    terminal.wait_for("LONG-END");
+    assert!(traffic_card(&terminal.screen()).contains("LONG-END"));
+    terminal.send(ESC);
+    terminal.wait_for("⌥↓ status bar");
+    enter(&mut terminal, "/hide $traffic");
+    terminal.wait_until_gone("Traffic log ·");
+    enter(&mut terminal, "$traffic.stop()");
+    terminal.wait_for("null");
+    enter(&mut terminal, "assert_eq!($traffic.entries.count, 17)");
+    terminal.wait_for_last_row("fava>");
+    assert!(
+        !terminal.screen().contains("error:"),
+        "{}",
+        terminal.screen()
+    );
+}
+
 /// A line binding the pool's relays puts a chip on the bar, the relays counted by connection state, and
 /// `/show` expands the pool card, whose rows follow each relay; a relay row opens that relay into
 /// a variable, whose chip is the host and its REQs and whose card shows its NIP-11 document and

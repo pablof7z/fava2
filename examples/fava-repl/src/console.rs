@@ -17,14 +17,6 @@ use crate::widget::Shown;
 
 /// What the engine has to show.
 pub(crate) enum Printed {
-    /// One raw connection observation, numbered and retained by the REPL collector.
-    Traffic {
-        sequence: usize,
-        relay: String,
-        direction: &'static str,
-        raw: Option<String>,
-        error: Option<String>,
-    },
     /// Help text, printed as it is.
     Help(String),
     /// A result, printed as one JSON value, then `note` if any.
@@ -49,25 +41,6 @@ impl Printed {
     /// The text a server without a screen prints, and where.
     pub(crate) fn plain(&self, interactive: bool) -> (Stream, String) {
         match self {
-            Self::Traffic {
-                sequence,
-                relay,
-                direction,
-                raw,
-                error,
-            } => {
-                let mark = match *direction {
-                    "sending" => "→",
-                    "received" => "←",
-                    "sent" => "✓",
-                    _ => "✕",
-                };
-                let body = raw
-                    .as_deref()
-                    .or(error.as_deref())
-                    .unwrap_or("write completed");
-                (Stream::Out, format!("{sequence:04} {mark} {relay} {body}"))
-            }
             Self::Help(help) => (Stream::Out, help.trim_end().to_owned()),
             Self::Json { shown, note } => {
                 let mut text = shown.to_string();

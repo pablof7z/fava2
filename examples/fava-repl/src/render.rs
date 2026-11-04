@@ -3,12 +3,43 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
+use unicode_width::UnicodeWidthChar;
 
 /// Indented, coloured JSON, one `Line` per row.
 pub(crate) fn lines(value: &Value) -> Vec<Line<'static>> {
     let mut rows = Rows::default();
     write(&mut rows, value, 0);
     rows.finish()
+}
+
+/// Breaks every line at `width` columns without losing text or span styles.
+pub(crate) fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let mut wrapped = Vec::new();
+    for line in lines {
+        let mut current: Vec<Span<'static>> = Vec::new();
+        let mut used = 0;
+        for span in line.spans {
+            let mut chunk = String::new();
+            for character in span.content.chars() {
+                let columns = character.width().unwrap_or(0);
+                if used > 0 && used + columns > width {
+                    if !chunk.is_empty() {
+                        current.push(Span::styled(std::mem::take(&mut chunk), span.style));
+                    }
+                    wrapped.push(Line::from(std::mem::take(&mut current)));
+                    used = 0;
+                }
+                chunk.push(character);
+                used += columns;
+            }
+            if !chunk.is_empty() {
+                current.push(Span::styled(chunk, span.style));
+            }
+        }
+        wrapped.push(Line::from(current));
+    }
+    wrapped
 }
 
 #[derive(Default)]
@@ -83,6 +114,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_long_line_wraps_at_the_width_without_losing_text() {
+        let lines = vec![Line::from(vec![
+            Span::styled("abcd", Style::new().fg(Color::Red)),
+            Span::raw("efghij"),
+        ])];
+        let wrapped = wrap(lines, 4);
+        let text: Vec<_> = wrapped.iter().map(Line::to_string).collect();
+        assert_eq!(text, ["abcd", "efgh", "ij"]);
+        assert_eq!(wrapped[0].spans[0].style, Style::new().fg(Color::Red));
+    }
 
     #[test]
     fn json_is_indented_and_coloured() {

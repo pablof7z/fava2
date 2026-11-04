@@ -50,7 +50,6 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Widget};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
-use unicode_width::UnicodeWidthChar;
 
 use crate::complete::LanguageCompleter;
 use crate::console::{Ask, Printed};
@@ -389,36 +388,6 @@ impl Focus {
     }
 }
 
-/// Breaks every line at `width` columns, so nothing a result shows is cut off.
-fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
-    let width = usize::from(width.max(1));
-    let mut wrapped = Vec::new();
-    for line in lines {
-        let mut current: Vec<Span<'static>> = Vec::new();
-        let mut used = 0;
-        for span in line.spans {
-            let mut chunk = String::new();
-            for character in span.content.chars() {
-                let columns = character.width().unwrap_or(0);
-                if used > 0 && used + columns > width {
-                    if !chunk.is_empty() {
-                        current.push(Span::styled(std::mem::take(&mut chunk), span.style));
-                    }
-                    wrapped.push(Line::from(std::mem::take(&mut current)));
-                    used = 0;
-                }
-                chunk.push(character);
-                used += columns;
-            }
-            if !chunk.is_empty() {
-                current.push(Span::styled(chunk, span.style));
-            }
-        }
-        wrapped.push(Line::from(current));
-    }
-    wrapped
-}
-
 /// How the viewport divides its rows, top to bottom: a blank row, the expanded cards, the entry,
 /// the menu, the status bar and a row for the hint.
 #[derive(Debug, PartialEq, Eq)]
@@ -654,7 +623,7 @@ impl Screen {
         self.resize(input)?;
         let width = self.size.width;
         for block in std::mem::take(&mut self.scrollback) {
-            for lines in wrap(block, width).chunks(1000) {
+            for lines in render::wrap(block, width).chunks(1000) {
                 let height = u16::try_from(lines.len()).unwrap_or(u16::MAX);
                 self.terminal.insert_before(height, |buffer| {
                     Paragraph::new(Text::from(lines.to_vec())).render(buffer.area, buffer);
@@ -828,12 +797,6 @@ impl Screen {
 
     fn print(&mut self, printed: Printed) {
         let lines = match printed {
-            traffic @ Printed::Traffic { .. } => traffic
-                .plain(true)
-                .1
-                .split('\n')
-                .map(|line| Line::from(line.to_owned()))
-                .collect(),
             Printed::Json { shown, note } => {
                 let mut lines = render::lines(&shown);
                 lines.extend(note.map(Line::from));
@@ -1010,6 +973,14 @@ impl Screen {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && control) {
             self.focus = None;
+            return;
+        }
+        if self
+            .widgets
+            .iter()
+            .find(|widget| widget.id == focus.widget())
+            .is_some_and(|widget| widget.expanded && widget.drawing.key(&widget.value, key.code))
+        {
             return;
         }
         if key.code == SWITCH_TAB {
@@ -1273,17 +1244,6 @@ mod tests {
 
     fn text(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(Line::to_string).collect()
-    }
-
-    #[test]
-    fn a_long_line_wraps_at_the_width_without_losing_text() {
-        let lines = vec![Line::from(vec![
-            Span::styled("abcd", Style::new().fg(Color::Red)),
-            Span::raw("efghij"),
-        ])];
-        let wrapped = wrap(lines, 4);
-        assert_eq!(text(&wrapped), ["abcd", "efgh", "ij"]);
-        assert_eq!(wrapped[0].spans[0].style, Style::new().fg(Color::Red));
     }
 
     #[test]

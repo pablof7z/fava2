@@ -139,6 +139,12 @@ pub trait Widget: Send + Sync + 'static {
     fn changes(&self, _state: &Self::State) -> Vec<Changes> {
         Vec::new()
     }
+
+    /// Handles a navigation key while this expanded widget is selected. Unhandled keys retain
+    /// the screen's ordinary chip/row behavior.
+    fn key(&self, _state: &Self::State, _key: crossterm::event::KeyCode) -> bool {
+        false
+    }
 }
 
 /// A widget the screen is handed: the `Live` a line gave and the widget that draws it.
@@ -172,9 +178,13 @@ pub(crate) trait Drawing: Send + Sync {
     fn summary(&self, value: &Value) -> Vec<Span<'static>>;
     fn changes(&self, value: &Value) -> Vec<Changes>;
     fn kept(&self, value: &Value) -> Option<Value>;
+    fn key(&self, value: &Value, key: crossterm::event::KeyCode) -> bool;
 }
 
 impl<W: Widget> Drawing for W {
+    fn key(&self, value: &Value, key: crossterm::event::KeyCode) -> bool {
+        W::state(value).is_some_and(|state| Widget::key(self, state, key))
+    }
     fn chip(&self, value: &Value, pulse: Pulse) -> Vec<Span<'static>> {
         W::state(value).map_or_else(Vec::new, |state| Widget::chip(self, state, pulse))
     }
