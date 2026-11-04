@@ -134,8 +134,22 @@ impl Input {
         }
     }
 
-    async fn next(&mut self) -> Option<io::Result<Event>> {
-        self.events.recv().await
+    /// The next event and every one already waiting behind it, so that the screen applies keys
+    /// that arrived together before it draws a frame. A frame per key costs a write to the
+    /// terminal each; on a busy host the drawing falls behind the typing by seconds.
+    async fn next(&mut self) -> Option<io::Result<Vec<Event>>> {
+        let first = match self.events.recv().await? {
+            Ok(event) => event,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut events = vec![first];
+        while let Ok(waiting) = self.events.try_recv() {
+            match waiting {
+                Ok(event) => events.push(event),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        Some(Ok(events))
     }
 
     /// Runs `ask`, which queries the terminal, with nothing else reading its input: the answer
@@ -1178,7 +1192,11 @@ pub(crate) async fn serve(
                 Some(ask) => screen.ask(ask),
             },
             event = input.next() => match event {
-                Some(Ok(event)) => screen.event(event),
+                Some(Ok(events)) => {
+                    for event in events {
+                        screen.event(event);
+                    }
+                }
                 // The terminal is gone: the open question gets no answer.
                 _ => break,
             },
