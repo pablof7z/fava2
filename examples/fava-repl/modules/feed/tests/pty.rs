@@ -91,7 +91,7 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
             ),
         );
         terminal.wait_for(&format!("\"created_at\": {}", 1_700_000_000 + at));
-        terminal.settle(Duration::from_millis(300));
+        terminal.wait_for_last_row("fava>");
     }
 
     // Assigned, a feed is a chip: the events it shows.
@@ -106,8 +106,10 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
 
     // `/show` expands the card: the newest note only.
     enter(&mut terminal, "/show $feed");
+    // The status bar is the last part of a frame the viewport draws: once the expanded chip shows,
+    // the card above it is whole.
     terminal.wait_for("1 event");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("▾≡ ↓1");
     let screen = terminal.screen();
     println!("--- the card\n{screen}");
     assert!(screen.contains("FEED"), "{screen}");
@@ -121,10 +123,9 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
     enter(&mut terminal, "$feed.load_older(1)");
     terminal.wait_for("2 events");
     terminal.wait_for("middle note");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("≡ ↓2");
     let screen = terminal.screen();
     println!("--- after load_older\n{screen}");
-    assert!(screen.contains("≡ ↓2"), "{screen}");
 
     // The card's `l` key runs the same call with its page size.
     terminal.send(ALT_DOWN);
@@ -135,10 +136,9 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
     terminal.wait_for("fava> $feed.load_older(20)");
     terminal.wait_for("3 events");
     terminal.wait_for("oldest note");
-    terminal.settle(Duration::from_millis(300));
+    terminal.wait_for("≡ ↓3");
     let screen = terminal.screen();
     println!("--- after l\n{screen}");
-    assert!(screen.contains("≡ ↓3"), "{screen}");
     assert!(
         !screen.lines().any(|line| line.starts_with("error:")),
         "{screen}"
