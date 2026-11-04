@@ -1,0 +1,69 @@
+# Several subscriptions with different and overlapping filters open on one `$fava`: each ends up
+# with exactly the events its filter matches, and the relay is asked through fewer REQs than there
+# are subscriptions. Run through the ordinary fixture profile with `--var relay={relay}`: $relay is
+# the ordinary relay. The 2 second REQ debounce holds the first REQ until all four subscriptions
+# below are started, so they are folded together before anything is written.
+
+$event_cache = EventStore::new(MemoryStoreBackend::new(1000))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(2), [])
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$on_relay = [$relay]
+
+# Four events on the relay, written by a client that shares no cache with `$fava`.
+$alice_note = seed($alice_signer, $relay, EventBuilder::new().kind(1).set_content("alice note").created_at(1700000001))
+$bob_note = seed($bob_signer, $relay, EventBuilder::new().kind(1).set_content("bob note").created_at(1700000002))
+$alice_reaction = seed($alice_signer, $relay, EventBuilder::new().kind(7).set_content("+").created_at(1700000003))
+$bob_reaction = seed($bob_signer, $relay, EventBuilder::new().kind(7).set_content("+").created_at(1700000004))
+
+# Four filters that overlap: Alice's notes are in the first and the second, Bob's note in the
+# second and the third, Bob's reaction in the third and the fourth.
+$alice_notes = $fava.subscribe({ authors: $alice, kinds: 1 }).only_on_relays($on_relay).start()
+$both_notes = $fava.subscribe({ authors: [$alice, $bob], kinds: 1 }).only_on_relays($on_relay).start()
+$bob_everything = $fava.subscribe({ authors: $bob, kinds: [1, 7] }).only_on_relays($on_relay).start()
+$all_reactions = $fava.subscribe({ kinds: 7 }).only_on_relays($on_relay).start()
+
+wait!($alice_notes.heard.eose == [$relay])
+wait!($both_notes.heard.eose == [$relay])
+wait!($bob_everything.heard.eose == [$relay])
+wait!($all_reactions.heard.eose == [$relay])
+
+# Each subscription holds the events its own filter matches, newest first.
+assert_eq!($alice_notes.event_count, 1)
+assert_eq!($alice_notes.events.0.id, $alice_note.id)
+assert_eq!($both_notes.event_count, 2)
+assert_eq!($both_notes.events.0.id, $bob_note.id)
+assert_eq!($both_notes.events.1.id, $alice_note.id)
+assert_eq!($bob_everything.event_count, 2)
+assert_eq!($bob_everything.events.0.id, $bob_reaction.id)
+assert_eq!($bob_everything.events.1.id, $bob_note.id)
+assert_eq!($all_reactions.event_count, 2)
+assert_eq!($all_reactions.events.0.id, $bob_reaction.id)
+assert_eq!($all_reactions.events.1.id, $alice_reaction.id)
+
+# Four subscriptions, three REQs on the relay: the first two subscriptions' filters fold into the
+# REQ for authors Alice and Bob, kind 1, which the third subscription's kind 1 part also uses
+# (three holders). Which REQs exist is the relay layer's: `relays-traffic-folding` shows the frames.
+$wire = $fava.relays().relays().snapshot()
+assert_eq!($wire.count, 1)
+assert_eq!($wire.0.subscriptions.count, 3)
+assert_eq!($wire.0.subscriptions.0.holders, 3)
+
+# Live events reach every subscription whose filter matches and no other. Alice's note goes to
+# the first two; then Bob's reaction goes to the last two.
+$alice_live = seed($alice_signer, $relay, EventBuilder::new().kind(1).set_content("alice again").created_at(1700000005))
+wait!($alice_notes.event_count == 2)
+wait!($both_notes.event_count == 3)
+assert_eq!($alice_notes.events.0.id, $alice_live.id)
+assert_eq!($both_notes.events.0.id, $alice_live.id)
+assert_eq!($bob_everything.event_count, 2)
+assert_eq!($all_reactions.event_count, 2)
+$bob_live = seed($bob_signer, $relay, EventBuilder::new().kind(7).set_content("-").created_at(1700000006))
+wait!($bob_everything.event_count == 3)
+wait!($all_reactions.event_count == 3)
+assert_eq!($bob_everything.events.0.id, $bob_live.id)
+assert_eq!($all_reactions.events.0.id, $bob_live.id)
+assert_eq!($alice_notes.event_count, 2)
+assert_eq!($both_notes.event_count, 3)
