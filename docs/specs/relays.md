@@ -1051,10 +1051,20 @@ blocks (A49).
 
 2026-11-02, same session. Gaps in this work are decided by the agent and recorded as assumptions.
 
+### The debounce length is set at setup
+
+> I want to make it possible to change the configuration of how to merge subscriptions, right now it uses 5ms; I want it to be possible to change that to any value so that I can experiment with it on the repl manually (like changing it to any large number so I can play with it)
+
+2026-11-04, Claude Code session. After an agent began a runtime setter, the user corrected it:
+
+> this setting could just be provided at fava builder or something; I don't need to change it beyond setup!() use -- whatever is simplest; I don't need anything complex -- KISS
+
+The length is chosen once, at setup (A62).
+
 ## Assumptions
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
-  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventInput)` and
+  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventInput, Duration)` (the duration is A62's) and
   `relay(RelayUrl) -> fava_relay::Relay`. Clones share one registry; lookup
   creates a relay on first use and retains it for the registry's lifetime. Equal URLs
   reuse that relay; distinct URLs create distinct handles. The key was `(URL, required account)`
@@ -1100,7 +1110,7 @@ blocks (A49).
 - A5. On every new connection the relay writes again each relay subscription already sent, with
   the same id and filters, and every send still waiting for its answer. A
   relay subscription still pending is written once its deadline has passed.
-- A6. New relay subscriptions wait up to 5 ms before being written. The deadline is set by the
+- A6. New relay subscriptions wait up to 5 ms before being written (A62 sets another length). The deadline is set by the
   first pending relay subscription and later REQs do not extend it. The 5 ms is the agent's number; the user's words are "a few
   millisecond debounce".
 - A7. While relay subscriptions are pending, a new filter joins a pending filter that is equal to
@@ -1523,6 +1533,17 @@ blocks (A49).
   Req3 #e:[3]                           REQ b {#e:[3]}     (Req3 alone: a and b never merge)
   ```
 
+- A62. **The debounce length is a setup value (2026-11-04, the user's "provided at fava builder or
+  something", quoted in Requested).** A6's 5 ms is `fava_relay::DEFAULT_REQ_DEBOUNCE`, defined
+  once. `Relay::new` uses it; `Relay::with_req_debounce(url, transport, input, duration)` takes
+  another. `FavaRelayPools::new` takes the duration and gives it to every relay it creates, and
+  `Fava::builder(..).req_debounce(duration).build()` supplies it ([fava](fava.md) A46). It is one
+  immutable value per relay: nothing changes it after the relay exists, and the first pending
+  relay subscription still sets the deadline (A6). Any duration is accepted: zero writes at the
+  next pass of the relay's task, and a large one holds every new REQ that long. There is no cap.
+  Proof, on a paused clock: the first REQ is written exactly 5 ms, 0 and 60 s after the request
+  (`a_req_waits_the_relays_debounce_before_it_is_written`).
+
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1545,7 +1566,7 @@ through `FavaRelayPools::relay(url)` (A38). fava assembles the registry with
 its transport and event callback.
 
 ```rust,ignore
-let pools = FavaRelayPools::new(transport, input);
+let pools = FavaRelayPools::new(transport, input, DEFAULT_REQ_DEBOUNCE);
 let relay = pools.relay("wss://relay.example".parse()?);
 let req = relay.request(vec![FilterSnapshot::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>

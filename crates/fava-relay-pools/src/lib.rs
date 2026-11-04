@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fava_event_model::EventInput;
 use fava_live::{Live, Value};
@@ -18,6 +19,7 @@ pub struct FavaRelayPools {
 struct Inner {
     transport: Arc<dyn Transport>,
     input: EventInput,
+    req_debounce: Duration,
     relays: Value<Arc<RelayMap>>,
     /// Serializes creation so two lookups of one key share one relay.
     creating: Mutex<()>,
@@ -28,12 +30,15 @@ pub type RelayMap = BTreeMap<RelayUrl, Relay>;
 
 impl FavaRelayPools {
     /// Supplies transport and event input for every relay created here. Each relay applies its
-    /// `EOSE` through `input.settled`, after the events it sent before it.
-    pub fn new(transport: Arc<dyn Transport>, input: EventInput) -> Self {
+    /// `EOSE` through `input.settled`, after the events it sent before it. `req_debounce` is how
+    /// long each relay holds new subscriptions for others to join before it writes them
+    /// ([`fava_relay::DEFAULT_REQ_DEBOUNCE`] is the usual value).
+    pub fn new(transport: Arc<dyn Transport>, input: EventInput, req_debounce: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
                 transport,
                 input,
+                req_debounce,
                 relays: Value::new(Arc::new(BTreeMap::new())),
                 creating: Mutex::new(()),
             }),
@@ -59,10 +64,11 @@ impl FavaRelayPools {
         if let Some(relay) = held.get(&url) {
             return relay.clone();
         }
-        let relay = Relay::new(
+        let relay = Relay::with_req_debounce(
             url.clone(),
             Arc::clone(&self.inner.transport),
             self.inner.input.clone(),
+            self.inner.req_debounce,
         );
         let mut grown = RelayMap::clone(&held);
         grown.insert(url, relay.clone());
@@ -98,6 +104,7 @@ mod tests {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
             },
+            fava_relay::DEFAULT_REQ_DEBOUNCE,
         )
     }
 

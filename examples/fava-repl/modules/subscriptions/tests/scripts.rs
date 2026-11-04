@@ -13,6 +13,16 @@ fn subscribe_script_runs_against_the_ordinary_fixture() {
 }
 
 #[test]
+fn req_debounce_script_runs_against_the_ordinary_fixture() {
+    support::against_the_fixture(
+        "ordinary",
+        "subscriptions",
+        "req_debounce.txt",
+        &["relay={relay}"],
+    );
+}
+
+#[test]
 fn staleness_script_runs_against_the_ordinary_fixture() {
     let cache = support::cache_var("staleness");
     support::against_the_fixture(

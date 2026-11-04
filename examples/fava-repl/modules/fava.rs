@@ -17,6 +17,13 @@ pub fn fava() -> Module {
         name: "fava",
         types: vec![
             fava_type(),
+            TypeBinding::new(
+                "FavaBuilder",
+                vec![
+                    super::assembly::req_debounce_method(),
+                    super::assembly::build_method(),
+                ],
+            ),
             subscribe_builder_type(),
             publish_builder_type(),
             query_builder_type(),
@@ -128,7 +135,7 @@ fn subscribe_builder_type() -> TypeBinding {
             Some(Receiver::Value),
             params![("accepted_staleness", "Duration")],
             "pub fn accepted_staleness(self, accepted_staleness: Duration) -> Self",
-            "A relay whose recent check is at most this many seconds old (whole seconds) is not asked for the authors of replaceable events that check covers. A relay left with nothing to ask gets no REQ (requests() omits it) and appears in `heard.skipped`.",
+            "A relay whose recent check is at most this many seconds old (fractions allowed) is not asked for the authors of replaceable events that check covers. A relay left with nothing to ask gets no REQ (requests() omits it) and appears in `heard.skipped`.",
             |call| {
                 let age = call.convert(0, convert::seconds)?;
                 Ok(native!(
@@ -445,6 +452,7 @@ fn fava_type() -> TypeBinding {
         widget: None,
         functions: vec![
             super::assembly::fava_new(),
+            super::assembly::fava_builder(),
             super::assembly::routing_method(),
             Function::sync(
                 "log_in",

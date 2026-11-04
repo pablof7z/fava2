@@ -25,6 +25,16 @@ the installed router as a handle.
 let fava = Fava::new(store, cache, transport)?;
 ```
 
+A relay waits 5 ms after the first new subscription for others to join it before it writes the
+REQ. `Fava::builder` takes the same three dependencies and sets that wait at setup; `Fava::new`
+is `builder(..).build()`:
+
+```rust,ignore
+let fava = Fava::builder(store, cache, transport)
+    .req_debounce(Duration::from_secs(60))
+    .build()?;
+```
+
 Construction loads retained publications silently, connects their event and stop callbacks, then
 resumes delivery. Stored events come from the supplied cache. Nobody is logged in yet: a restored
 unsigned publication waits, saved and unsigned, with `SignError::SignerUnavailable(pubkey)`, until

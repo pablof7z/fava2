@@ -205,9 +205,18 @@ pub(crate) fn publication_id(value: &Value) -> Converted<fava_publications::Publ
     }
 }
 
-/// Whole seconds, as a `Duration`.
+/// Seconds, whole or fractional (`0.005` is 5 ms), as a `Duration`.
 pub(crate) fn seconds(value: &Value) -> Converted<std::time::Duration> {
-    unsigned(value).map(std::time::Duration::from_secs)
+    match value {
+        Value::Number(number) => match number.as_u64() {
+            Some(whole) => Ok(std::time::Duration::from_secs(whole)),
+            None => number
+                .as_f64()
+                .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok())
+                .ok_or_else(|| format!("expected a non-negative number of seconds, got {number}")),
+        },
+        other => expected("a number of seconds", other),
+    }
 }
 
 /// A private key from hex or nsec. An `ncryptsec1…` is the caller's to decrypt.

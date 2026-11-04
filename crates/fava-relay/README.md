@@ -30,7 +30,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   entry and one wire write, but each caller's own `SendHandle` keeps an independent `SendProgress`.
 - A `Req` references the relay subscriptions (`REQ` messages) that serve its filters; a relay
   subscription's `holders` are the `Req`s that reference it. New relay subscriptions wait about
-  5 ms for others (the first one sets the deadline) and, while they wait, filters that are equal or
+  5 ms (`DEFAULT_REQ_DEBOUNCE`, or the length `Relay::with_req_debounce` takes) for others (the first one sets the deadline) and, while they wait, filters that are equal or
   differ in the values of one field become one. A new filter is compared with every relay
   subscription already on the relay, sent or waiting: the `Req` references each one that covers
   all or part of it (same `since` and `until`, no `limit` unless equal, every field the open

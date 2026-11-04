@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use fava_event_model::{EventContinuation, EventInput, EventWithRelays};
 use fava_live::{Live, Value};
@@ -11,7 +12,7 @@ use fava_primitives::{Event, EventId, FilterSnapshot, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
-use crate::requests::{Late, Requests, parse_id, wire_id};
+use crate::requests::{DEFAULT_REQ_DEBOUNCE, Late, Requests, parse_id, wire_id};
 use crate::{ClientMessage, RelayMessage, Transport, TransportError, TransportSession};
 
 /// The relay's own answer to one published event, carried in its `OK`
@@ -584,6 +585,19 @@ impl Relay {
     /// # }
     /// ```
     pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Self {
+        Self::with_req_debounce(relay, transport, input, DEFAULT_REQ_DEBOUNCE)
+    }
+
+    /// [`Relay::new`] with `req_debounce` as how long new relay subscriptions wait for others to
+    /// join them before they are written, instead of [`DEFAULT_REQ_DEBOUNCE`]. The first waiting
+    /// subscription sets the deadline; later ones do not move it. Zero writes at the next pass of
+    /// the relay's task; a large value holds every new subscription that long.
+    pub fn with_req_debounce(
+        relay: RelayUrl,
+        transport: Arc<dyn Transport>,
+        input: EventInput,
+        req_debounce: Duration,
+    ) -> Self {
         let wake = Arc::new(Wake {
             notify: Notify::new(),
         });
@@ -592,7 +606,7 @@ impl Relay {
             transport,
             input,
             pending: Mutex::new(BTreeMap::new()),
-            requests: Mutex::new(Requests::new()),
+            requests: Mutex::new(Requests::new(req_debounce)),
             next_demand: AtomicU64::new(1),
             document: Value::new(None),
             document_requested: AtomicBool::new(false),
@@ -1855,6 +1869,50 @@ mod tests {
         drop(first);
         subscriptions_until(&mut subscriptions, |all| all.is_empty()).await;
         drop(incoming);
+    }
+
+    /// How long after `request` the first `REQ` is written on an open connection, on the paused
+    /// clock, so the answer is the debounce itself.
+    async fn req_delay(req_debounce: Option<Duration>) -> Duration {
+        let (connects, mut connection_requests) = mpsc::unbounded_channel();
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let transport = Arc::new(TestTransport { connects });
+        let relay = match req_debounce {
+            Some(req_debounce) => {
+                Relay::with_req_debounce(url, transport, discarded_records(), req_debounce)
+            }
+            None => Relay::new(url, transport, discarded_records()),
+        };
+        let started = tokio::time::Instant::now();
+        let _first = relay.request(
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
+            Default::default(),
+        );
+        let (mut written, _incoming, connection) = session();
+        assert!(
+            connection_requests
+                .recv()
+                .await
+                .unwrap()
+                .send(connection)
+                .is_ok()
+        );
+        assert!(matches!(
+            written.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
+        started.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_req_waits_the_relays_debounce_before_it_is_written() {
+        assert_eq!(req_delay(None).await, DEFAULT_REQ_DEBOUNCE);
+        assert_eq!(DEFAULT_REQ_DEBOUNCE, Duration::from_millis(5));
+        assert_eq!(req_delay(Some(Duration::ZERO)).await, Duration::ZERO);
+        assert_eq!(
+            req_delay(Some(Duration::from_secs(60))).await,
+            Duration::from_secs(60)
+        );
     }
 
     fn session() -> (

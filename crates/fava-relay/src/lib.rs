@@ -11,5 +11,6 @@ pub use relay::{
     Connection, Relay, RelayDocument, RelaySubscription, Req, ReqOptions, ReqProgress, ReqState,
     SendHandle, SendOutcome, SendProgress, SendReply,
 };
+pub use requests::DEFAULT_REQ_DEBOUNCE;
 pub use transport::{BoxFuture, Transport, TransportError, TransportSession, TransportWriter};
 pub use wire::{ClientMessage, RelayMessage, WireError, decode, encode};

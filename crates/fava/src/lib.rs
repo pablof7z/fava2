@@ -12,6 +12,7 @@ mod values;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub use fava_event_builder::Draft;
 use fava_event_builder::EventBuilder;
@@ -99,6 +100,43 @@ impl Settings {
     }
 }
 
+/// The arguments of [`Fava::new`] and the setup choices it does not take, from [`Fava::builder`].
+/// The choices are made before any owner is assembled and stay as they are.
+///
+/// ```text
+/// let fava = Fava::builder(store, cache, transport)
+///     .req_debounce(Duration::from_secs(60))
+///     .build()?;
+/// ```
+pub struct FavaBuilder<S: PublicationStore> {
+    publication_store: S,
+    event_cache: Arc<dyn EventCache>,
+    transport: Arc<dyn Transport>,
+    req_debounce: Duration,
+}
+
+impl<S: PublicationStore> FavaBuilder<S> {
+    /// How long each relay holds new subscriptions for others to join before it writes them
+    /// (default [`fava_relay::DEFAULT_REQ_DEBOUNCE`], 5 ms). The first waiting subscription sets
+    /// the deadline. Zero writes at once; any larger value, such as a minute, delays every new
+    /// subscription's `REQ` that long.
+    #[must_use]
+    pub fn req_debounce(mut self, req_debounce: Duration) -> Self {
+        self.req_debounce = req_debounce;
+        self
+    }
+
+    /// Assembles the `Fava` as [`Fava::new`] does.
+    pub fn build(self) -> Result<Fava, StoreFailure> {
+        Fava::assemble(
+            self.publication_store,
+            self.event_cache,
+            self.transport,
+            self.req_debounce,
+        )
+    }
+}
+
 /// Assembles existing owners and only forwards full relay records to fava-events.
 ///
 /// All app operations enter here: [`query`](Self::query), [`subscribe`](Self::subscribe),
@@ -125,6 +163,30 @@ impl Fava {
         event_cache: Arc<dyn EventCache>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
+        Self::builder(publication_store, event_cache, transport).build()
+    }
+
+    /// Begins assembling a `Fava` with a setup choice [`new`](Self::new) does not take. Nothing
+    /// is assembled until [`FavaBuilder::build`].
+    pub fn builder<S: PublicationStore>(
+        publication_store: S,
+        event_cache: Arc<dyn EventCache>,
+        transport: Arc<dyn Transport>,
+    ) -> FavaBuilder<S> {
+        FavaBuilder {
+            publication_store,
+            event_cache,
+            transport,
+            req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
+        }
+    }
+
+    fn assemble(
+        publication_store: impl PublicationStore,
+        event_cache: Arc<dyn EventCache>,
+        transport: Arc<dyn Transport>,
+        req_debounce: Duration,
+    ) -> Result<Self, StoreFailure> {
         let publications = FavaPublications::open(publication_store)?;
         let events = FavaEvents::new(event_cache);
         let observations = FavaObservations::new(events.clone());
@@ -132,7 +194,7 @@ impl Fava {
         let settled = Arc::clone(&input.settled);
         publications.on_event(events.event_callback());
         publications.on_stop(events.stop_callback());
-        let relays = FavaRelayPools::new(transport, input);
+        let relays = FavaRelayPools::new(transport, input, req_debounce);
         let inner = Arc::new(Inner {
             observations,
             routing: FavaRouting::new(),

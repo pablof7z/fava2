@@ -545,7 +545,7 @@ references the new ones before it lets go of the old, and an old request's `CLOS
 the replacement `REQ`, so a reader still relying on the old request is undisturbed, and that request
 stays open until nothing references it.
 
-A short debounce window (5 ms from the first waiting request) combines new, compatible requests into
+A short debounce window (5 ms from the first waiting request, or the length `Fava::builder(..).req_debounce(..)` sets at setup) combines new, compatible requests into
 one union before anything is sent. A new request is compared with the wire requests already on the
 relay: it references those that cover it, wholly or in part, and only the values none covers are
 sent. Nothing uncovered sends nothing. A reader references several wire requests when no single one
