@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::{ClientMessage, RelayMessage};
 
-/// The boxed, pinned future every [`Transport`] and [`TransportWriter`]
+/// The boxed, pinned future every [`Transport`] and [`TransportConnection`]
 /// method returns, so the trait stays object-safe across an `async fn`-free
 /// signature.
 ///
@@ -59,21 +59,54 @@ impl std::error::Error for TransportError {}
 pub struct TransportSession {
     /// Writes every `EVENT`/`REQ`/`CLOSE` message the relay sends on this
     /// session.
-    pub writer: Arc<dyn TransportWriter>,
+    pub connection: Arc<dyn TransportConnection>,
     /// The decoded messages this session reads from the relay; an `Err` or a
     /// closed channel ends the session the same way a failed write does.
     pub incoming: mpsc::Receiver<Result<RelayMessage, TransportError>>,
 }
 
-/// The write half of one [`TransportSession`].
+/// A handle to one open transport session, shared with its reader and writer.
 ///
 /// See [`Relay::new`](crate::Relay::new)'s example, which implements this
 /// trait and has its `write` called for every outbound message.
-pub trait TransportWriter: Send + Sync + 'static {
+pub trait TransportConnection: Send + Sync + 'static {
     /// Writes `message` on this session. Resolving `Err` tells the relay this
     /// session is unusable; it moves on to reconnecting.
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>>;
+
+    /// Ends this session even while another caller retains its handle.
+    fn close(&self);
+
+    /// Attaches (`Some`) or detaches (`None`) a synchronous raw Nostr text callback.
+    /// Resolves after both directions have switched, finishing an in-flight write first.
+    /// The callback receives only activity observed after attachment, on this connection;
+    /// reconnects create another connection. Transports with no raw text surface report an error.
+    fn on_traffic(
+        &self,
+        _callback: Option<TrafficCallback>,
+    ) -> BoxFuture<Result<(), TransportError>> {
+        Box::pin(async {
+            Err(TransportError::new(
+                "this transport has no raw text traffic",
+            ))
+        })
+    }
 }
+
+/// One local observation of a raw Nostr text message. WebSocket control frames are not included.
+/// `Sending` is an attempt; `Sent` means the local write completed, not relay acceptance.
+/// The next `Sent` or `SendFailed` pairs with the preceding `Sending` on this connection.
+#[derive(Debug)]
+pub enum Traffic<'a> {
+    Sending(&'a str),
+    Sent,
+    SendFailed(&'a TransportError),
+    Received(&'a str),
+}
+
+/// Called synchronously, with borrowed text, in serialized local observation order.
+/// The transport retains no traffic history. The callback must return before I/O continues.
+pub type TrafficCallback = Arc<dyn for<'a> Fn(&RelayUrl, Traffic<'a>) + Send + Sync>;
 
 /// The network contract a `fava_relay::Relay` drives: opening a connection
 /// and fetching a relay's NIP-11 document. `fava-relay` itself never opens a

@@ -930,7 +930,8 @@ mod tests {
     }
 
     struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::ClientMessage>);
-    impl fava_relay::TransportWriter for Writer {
+    impl fava_relay::TransportConnection for Writer {
+        fn close(&self) {}
         fn write(
             &self,
             message: fava_relay::ClientMessage,
@@ -955,7 +956,7 @@ mod tests {
         assert!(
             session
                 .send(TransportSession {
-                    writer: Arc::new(Writer(written)),
+                    connection: Arc::new(Writer(written)),
                     incoming,
                 })
                 .is_ok()
@@ -1222,7 +1223,7 @@ mod tests {
         assert!(
             session
                 .send(TransportSession {
-                    writer: Arc::new(Writer(written)),
+                    connection: Arc::new(Writer(written)),
                     incoming,
                 })
                 .is_ok()

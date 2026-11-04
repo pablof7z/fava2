@@ -14,8 +14,8 @@ use fava_event_store_memory::MemoryStoreBackend;
 use fava_primitives::{Event, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
-    BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-    TransportWriter, encode,
+    BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+    TransportSession, encode,
 };
 use fava_router_outbox::OutboxRouter;
 use fava_routing::Routers;
@@ -57,7 +57,8 @@ struct Writer {
     lists: Option<RelayLists>,
 }
 
-impl TransportWriter for Writer {
+impl TransportConnection for Writer {
+    fn close(&self) {}
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         if let ClientMessage::Req {
             subscription_id,
@@ -115,7 +116,12 @@ impl Transport for Recording {
             reply: sender,
             lists,
         });
-        Box::pin(async move { Ok(TransportSession { writer, incoming }) })
+        Box::pin(async move {
+            Ok(TransportSession {
+                connection: writer,
+                incoming,
+            })
+        })
     }
     fn document(
         &self,

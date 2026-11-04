@@ -13,8 +13,8 @@ use fava_primitives::{
 };
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
-    BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-    TransportWriter,
+    BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+    TransportSession,
 };
 use fava_test_support::TestAccount;
 use tokio::sync::{mpsc, oneshot};
@@ -163,7 +163,8 @@ impl Transport for TestTransport {
 
 struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
-impl TransportWriter for TestWriter {
+impl TransportConnection for TestWriter {
+    fn close(&self) {}
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         let sent = self.0.send(message);
         Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
@@ -242,7 +243,7 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     assert!(
         session
             .send(TransportSession {
-                writer: Arc::new(TestWriter(written)),
+                connection: Arc::new(TestWriter(written)),
                 incoming: received,
             })
             .is_ok()
@@ -397,7 +398,7 @@ async fn connect(
     assert!(
         session
             .send(TransportSession {
-                writer: Arc::new(TestWriter(written)),
+                connection: Arc::new(TestWriter(written)),
                 incoming: received
             })
             .is_ok()
@@ -868,7 +869,7 @@ async fn event_seen_cost_through_the_worker() {
             assert!(
                 session
                     .send(TransportSession {
-                        writer: Arc::new(TestWriter(written)),
+                        connection: Arc::new(TestWriter(written)),
                         incoming: received,
                     })
                     .is_ok()
@@ -942,7 +943,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     assert!(
         session
             .send(TransportSession {
-                writer: Arc::new(TestWriter(written)),
+                connection: Arc::new(TestWriter(written)),
                 incoming: received,
             })
             .is_ok()
@@ -1056,7 +1057,7 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     assert!(
         session
             .send(TransportSession {
-                writer: Arc::new(TestWriter(written)),
+                connection: Arc::new(TestWriter(written)),
                 incoming: received,
             })
             .is_ok()

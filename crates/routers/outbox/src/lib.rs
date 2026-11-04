@@ -727,8 +727,8 @@ mod tests {
     use fava_primitives::Timestamp;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-        TransportWriter,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+        TransportSession,
     };
     use fava_routing::Routers;
     use fava_test_support::TestAccount;
@@ -769,7 +769,8 @@ mod tests {
     }
 
     struct Writer(mpsc::UnboundedSender<ClientMessage>);
-    impl TransportWriter for Writer {
+    impl TransportConnection for Writer {
+        fn close(&self) {}
         fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             let sent = self.0.send(message).is_ok();
             Box::pin(async move {
@@ -895,7 +896,7 @@ mod tests {
         assert!(
             session
                 .send(TransportSession {
-                    writer: Arc::new(Writer(writes)),
+                    connection: Arc::new(Writer(writes)),
                     incoming: receiver,
                 })
                 .is_ok()
@@ -1010,7 +1011,7 @@ mod tests {
         assert!(
             session
                 .send(TransportSession {
-                    writer: Arc::new(Writer(writes)),
+                    connection: Arc::new(Writer(writes)),
                     incoming: receiver,
                 })
                 .is_ok()
@@ -1226,7 +1227,7 @@ mod tests {
                 .remove(&relay("a"))
                 .unwrap()
                 .send(TransportSession {
-                    writer: Arc::new(Writer(writes)),
+                    connection: Arc::new(Writer(writes)),
                     incoming: receiver,
                 })
                 .is_ok()

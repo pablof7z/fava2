@@ -1,66 +1,13 @@
 //! The production WebSocket transport for [`fava_relay::Relay`].
 #![doc = include_str!("../README.md")]
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use fava_relay::{
-    BoxFuture, ClientMessage, Transport, TransportError, TransportSession, TransportWriter, decode,
-    encode,
-};
-use futures_util::{SinkExt, StreamExt};
-use tokio::sync::{mpsc, oneshot, watch};
-use tokio_tungstenite::tungstenite::Message;
+use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+
+mod connection;
 
 const DOCUMENT_DEADLINE: Duration = Duration::from_secs(20);
-
-enum Command {
-    Write {
-        message: ClientMessage,
-        completed: oneshot::Sender<Result<(), TransportError>>,
-    },
-}
-
-struct Writer {
-    commands: mpsc::Sender<Command>,
-    session: Arc<Session>,
-}
-
-struct Session {
-    stopped: watch::Sender<bool>,
-}
-
-impl Session {
-    fn stop(&self) {
-        self.stopped.send_replace(true);
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        self.session.stop();
-    }
-}
-
-impl TransportWriter for Writer {
-    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-        let commands = self.commands.clone();
-        let mut stopped = self.session.stopped.subscribe();
-        Box::pin(async move {
-            let (completed, result) = oneshot::channel();
-            tokio::select! {
-                _ = stopped.changed() => return Err(TransportError::new("WebSocket connection is closed")),
-                sent = commands.send(Command::Write { message, completed }) => {
-                    sent.map_err(|_| TransportError::new("WebSocket connection is closed"))?;
-                }
-            }
-            tokio::select! {
-                _ = stopped.changed() => Err(TransportError::new("WebSocket connection is closed")),
-                result = result => result.map_err(|_| TransportError::new("WebSocket write task ended"))?,
-            }
-        })
-    }
-}
 
 /// Concrete WebSocket transport injected by application assembly.
 #[derive(Clone, Default)]
@@ -79,84 +26,7 @@ impl Transport for WebSocketTransport {
         &self,
         relay: fava_primitives::RelayUrl,
     ) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async move {
-            let (socket, _) = tokio_tungstenite::connect_async(relay.as_str())
-                .await
-                .map_err(|error| TransportError::new(error.to_string()))?;
-            let (mut sink, mut stream) = socket.split();
-            let (commands, mut command_rx) = mpsc::channel(32);
-            let (incoming, incoming_rx) = mpsc::channel(32);
-            let (stopped, _) = watch::channel(false);
-            let session = Arc::new(Session { stopped });
-
-            let writer_stop = Arc::clone(&session);
-            let mut writer_stopped = session.stopped.subscribe();
-            tokio::spawn(async move {
-                'writer: loop {
-                    let command = tokio::select! {
-                        _ = writer_stopped.changed() => break,
-                        command = command_rx.recv() => command,
-                    };
-                    let Some(Command::Write { message, completed }) = command else {
-                        break;
-                    };
-                    let result = tokio::select! {
-                        _ = writer_stopped.changed() => {
-                            let _ = completed.send(Err(TransportError::new("WebSocket connection is closed")));
-                            break 'writer;
-                        }
-                        result = async {
-                            match encode(&message) {
-                                Ok(text) => sink.send(Message::Text(text.into()))
-                                    .await
-                                    .map_err(|error| TransportError::new(error.to_string())),
-                                Err(error) => Err(TransportError::new(error.to_string())),
-                            }
-                        } => result,
-                    };
-                    let failed = result.is_err();
-                    let _ = completed.send(result);
-                    if failed {
-                        break;
-                    }
-                }
-                writer_stop.stop();
-            });
-
-            let reader_stop = Arc::clone(&session);
-            let mut reader_stopped = session.stopped.subscribe();
-            tokio::spawn(async move {
-                loop {
-                    let item = tokio::select! {
-                        _ = reader_stopped.changed() => break,
-                        message = stream.next() => match message {
-                            Some(Ok(Message::Text(text))) => match decode(text.as_str()) {
-                                Ok(Some(relay_message)) => Some(Ok(relay_message)),
-                                Ok(None) | Err(_) => None,
-                            },
-                            Some(Ok(Message::Close(frame))) => Some(Err(TransportError::new(
-                                frame.map(|frame| frame.reason.to_string()).unwrap_or_else(|| "WebSocket closed".into())
-                            ))),
-                            Some(Ok(_)) => None,
-                            Some(Err(error)) => Some(Err(TransportError::new(error.to_string()))),
-                            None => Some(Err(TransportError::new("WebSocket stream ended"))),
-                        },
-                    };
-                    let Some(item) = item else { continue };
-                    let terminal = item.is_err();
-                    if incoming.send(item).await.is_err() || terminal {
-                        break;
-                    }
-                }
-                reader_stop.stop();
-            });
-
-            let writer = Arc::new(Writer { commands, session });
-            Ok(TransportSession {
-                writer,
-                incoming: incoming_rx,
-            })
-        })
+        Box::pin(connection::open(relay))
     }
 
     fn document(
@@ -199,10 +69,11 @@ impl Transport for WebSocketTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_relay::RelayMessage;
+    use fava_relay::{ClientMessage, RelayMessage};
+    use futures_util::{SinkExt, StreamExt};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     #[tokio::test]
     async fn writes_a_nostr_frame_and_reads_a_relay_answer() {
@@ -226,7 +97,7 @@ mod tests {
             .await
             .unwrap();
         session
-            .writer
+            .connection
             .write(ClientMessage::Close {
                 subscription_id: "records".into(),
             })

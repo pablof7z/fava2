@@ -12,8 +12,8 @@ use fava_primitives::{
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
-    BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-    TransportWriter,
+    BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+    TransportSession,
 };
 use fava_test_support::TestAccount;
 use tokio::sync::mpsc;
@@ -202,7 +202,7 @@ impl Transport for WorldTransport {
         });
         Box::pin(async move {
             Ok(TransportSession {
-                writer,
+                connection: writer,
                 incoming: received,
             })
         })
@@ -221,7 +221,8 @@ struct WorldWriter {
     url: RelayUrl,
 }
 
-impl TransportWriter for WorldWriter {
+impl TransportConnection for WorldWriter {
+    fn close(&self) {}
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         let relay = self.world.relay(&self.url);
         let world = Arc::clone(&self.world);

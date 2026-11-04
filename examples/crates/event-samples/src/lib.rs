@@ -629,8 +629,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-        TransportWriter,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+        TransportSession,
     };
     use fava_test_support::TestAccount;
     use tokio::sync::{mpsc, oneshot};
@@ -684,7 +684,8 @@ mod tests {
 
     struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
-    impl TransportWriter for TestWriter {
+    impl TransportConnection for TestWriter {
+        fn close(&self) {}
         fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
@@ -816,7 +817,7 @@ mod tests {
         assert!(
             session
                 .send(TransportSession {
-                    writer: Arc::new(TestWriter(written)),
+                    connection: Arc::new(TestWriter(written)),
                     incoming: received,
                 })
                 .is_ok(),
@@ -894,7 +895,7 @@ mod tests {
         assert!(
             session
                 .send(TransportSession {
-                    writer: Arc::new(TestWriter(written)),
+                    connection: Arc::new(TestWriter(written)),
                     incoming: received,
                 })
                 .is_ok(),

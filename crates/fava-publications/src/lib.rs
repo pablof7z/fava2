@@ -1084,8 +1084,8 @@ mod tests {
     use fava_primitives::Event;
     use fava_primitives::{FilterSnapshot, Kind};
     use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
-        TransportWriter,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
+        TransportSession,
     };
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use fava_test_support::TestAccount;
@@ -1442,7 +1442,8 @@ mod tests {
 
     struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
-    impl TransportWriter for TestWriter {
+    impl TransportConnection for TestWriter {
+        fn close(&self) {}
         fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
@@ -1915,7 +1916,7 @@ mod tests {
         assert!(
             request
                 .send(TransportSession {
-                    writer: Arc::new(TestWriter(writes)),
+                    connection: Arc::new(TestWriter(writes)),
                     incoming: received,
                 })
                 .is_ok()
@@ -2310,7 +2311,7 @@ mod tests {
         assert!(
             connect
                 .send(TransportSession {
-                    writer: Arc::new(TestWriter(writes)),
+                    connection: Arc::new(TestWriter(writes)),
                     incoming: received,
                 })
                 .is_ok()
@@ -2396,7 +2397,7 @@ mod tests {
         assert!(
             first
                 .send(TransportSession {
-                    writer: Arc::new(TestWriter(first_writes)),
+                    connection: Arc::new(TestWriter(first_writes)),
                     incoming: first_received,
                 })
                 .is_ok()
@@ -2471,7 +2472,7 @@ mod tests {
             assert!(
                 connection
                     .send(TransportSession {
-                        writer: Arc::new(TestWriter(writes)),
+                        connection: Arc::new(TestWriter(writes)),
                         incoming: received,
                     })
                     .is_ok()
@@ -2508,7 +2509,7 @@ mod tests {
             assert!(
                 connection
                     .send(TransportSession {
-                        writer: Arc::new(TestWriter(writes)),
+                        connection: Arc::new(TestWriter(writes)),
                         incoming: received,
                     })
                     .is_ok()

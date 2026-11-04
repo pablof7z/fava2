@@ -11,5 +11,8 @@ pub use relay::{
     Connection, Relay, RelayDocument, RelaySubscription, Req, ReqOptions, ReqProgress, ReqState,
     SendHandle, SendOutcome, SendProgress, SendReply,
 };
-pub use transport::{BoxFuture, Transport, TransportError, TransportSession, TransportWriter};
+pub use transport::{
+    BoxFuture, Traffic, TrafficCallback, Transport, TransportConnection, TransportError,
+    TransportSession,
+};
 pub use wire::{ClientMessage, RelayMessage, WireError, decode, encode};
