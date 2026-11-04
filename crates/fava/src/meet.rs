@@ -18,6 +18,9 @@ pub(crate) struct Piece<V> {
     pub(crate) values: Live<BTreeSet<V>>,
     /// Whether `values` reflects every input under it at this instant.
     pub(crate) current: Live<bool>,
+    /// The identity of the started query this is, so one query held twice counts as one input.
+    /// `None` for a plain or live set, each of which is its own input.
+    pub(crate) query: Option<(usize, usize)>,
 }
 
 impl<V> Clone for Piece<V> {
@@ -25,7 +28,35 @@ impl<V> Clone for Piece<V> {
         Self {
             values: self.values.clone(),
             current: self.current.clone(),
+            query: self.query,
         }
+    }
+}
+
+/// The inputs that can change under some pieces, counted so that one query held in two places is
+/// one input.
+#[derive(Clone, Default)]
+pub(crate) struct Moving {
+    sets: usize,
+    queries: BTreeSet<(usize, usize)>,
+}
+
+impl Moving {
+    /// One input that is not a query.
+    pub(crate) fn one_set() -> Self {
+        Self {
+            sets: 1,
+            queries: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn add(&mut self, other: &Moving) {
+        self.sets += other.sets;
+        self.queries.extend(other.queries.iter().copied());
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.sets + self.queries.len()
     }
 }
 
@@ -35,6 +66,7 @@ impl<V: Ord + Send + Sync + 'static> Piece<V> {
         Self {
             values,
             current: Live::fixed(true),
+            query: None,
         }
     }
 
@@ -44,12 +76,38 @@ impl<V: Ord + Send + Sync + 'static> Piece<V> {
     }
 }
 
+/// `pieces` with the ones that can never change folded into one fixed set, so a list of a
+/// thousand written-out values costs what one set costs.
+pub(crate) fn fold_closed<V: Ord + Clone + Send + Sync + 'static>(
+    pieces: Vec<Piece<V>>,
+) -> Vec<Piece<V>> {
+    let (closed, mut open): (Vec<_>, Vec<_>) = pieces
+        .into_iter()
+        .partition(|piece| piece.values.is_closed() && piece.current.is_closed());
+    match closed.len() {
+        0 => {}
+        1 => open.extend(closed),
+        _ => {
+            let lives: Vec<Live<BTreeSet<V>>> =
+                closed.iter().map(|piece| piece.values.clone()).collect();
+            open.push(Piece::plain(Live::fixed(union_of(&lives))));
+        }
+    }
+    open
+}
+
 /// How many of `pieces` can change.
-pub(crate) fn moving<V>(pieces: &[Piece<V>]) -> usize {
-    pieces
-        .iter()
-        .filter(|piece| !piece.values.is_closed())
-        .count()
+pub(crate) fn moving<V>(pieces: &[Piece<V>]) -> Moving {
+    let mut moving = Moving::default();
+    for piece in pieces.iter().filter(|piece| !piece.values.is_closed()) {
+        match piece.query {
+            Some(query) => {
+                moving.queries.insert(query);
+            }
+            None => moving.sets += 1,
+        }
+    }
+    moving
 }
 
 /// Whether every piece is current.
@@ -97,19 +155,19 @@ pub(crate) fn gated<T: Clone + Send + Sync + 'static>(
     whole: impl Fn() -> bool + Send + Sync + 'static,
     read: impl Fn() -> T + Send + Sync + 'static,
 ) -> Live<T> {
-    // Held across the read, so a later read never stores an older value over a newer one.
+    // Whether to hold and the value are read in one derived, so fava-live makes the pair one
+    // instant: a pair computed across an input change is discarded before `last` sees it.
+    let pair = Live::derived(inputs, move || (moving() >= 2 && !whole(), read()));
     let last: Mutex<Option<T>> = Mutex::new(None);
-    Live::derived(inputs, move || {
+    pair.map(move |(hold, value)| {
         let mut last = last.lock().expect("gated read poisoned");
-        if moving() >= 2
-            && !whole()
-            && let Some(held) = &*last
-        {
-            return held.clone();
+        match (&*last, hold) {
+            (Some(held), true) => held.clone(),
+            _ => {
+                *last = Some(value.clone());
+                value.clone()
+            }
         }
-        let value = read();
-        *last = Some(value.clone());
-        value
     })
 }
 
@@ -120,13 +178,13 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
     op: fn(&BTreeSet<V>, &BTreeSet<V>) -> BTreeSet<V>,
 ) -> Piece<V> {
     let mut all = vec![first];
-    all.extend(rest);
+    all.extend(fold_closed(rest));
     let current = all_current(&all);
     let values = gated(
         inputs(&all),
         {
             let all = all.clone();
-            move || moving(&all)
+            move || moving(&all).count()
         },
         {
             let current = current.clone();
@@ -146,7 +204,11 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
             }
         },
     );
-    Piece { values, current }
+    Piece {
+        values,
+        current,
+        query: None,
+    }
 }
 
 #[cfg(test)]
@@ -171,6 +233,7 @@ mod tests {
             Piece {
                 values: self.values.live(),
                 current: self.current.live(),
+                query: None,
             }
         }
         fn move_to(&self, values: &[u8], current: bool) {
@@ -215,6 +278,44 @@ mod tests {
         }
         mutes.move_to(&[], true);
         assert_eq!(*shown.values.snapshot(), set(&[1, 5]));
+    }
+
+    /// Two threads read while a third switches the account: the follows part reads the new
+    /// account first, the mutes part later. Account `n` gives both parts `{n}`, so a read that
+    /// holds two numbers mixed two accounts.
+    #[test]
+    fn a_read_on_another_thread_never_shows_two_accounts_mixed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (follows, mutes) = (Part::new(&[0]), Part::new(&[0]));
+        let shown = operate(follows.piece(), vec![mutes.piece()], |first, others| {
+            first.union(others).copied().collect()
+        });
+        // The first read is the last whole value; a gate holds that, so it is read before the
+        // switching starts.
+        assert_eq!(shown.values.snapshot().len(), 1);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::SeqCst) {
+                        let seen = shown.values.snapshot();
+                        assert_eq!(seen.len(), 1, "two accounts mixed: {seen:?}");
+                    }
+                });
+            }
+            for account in 1..=2000u32 {
+                let value = (account % 200) as u8 + 1;
+                follows.current.set(false).unwrap();
+                mutes.current.set(false).unwrap();
+                follows.values.set(set(&[value])).unwrap();
+                follows.current.set(true).unwrap();
+                std::thread::yield_now();
+                mutes.values.set(set(&[value])).unwrap();
+                mutes.current.set(true).unwrap();
+            }
+            done.store(true, Ordering::SeqCst);
+        });
     }
 
     #[test]

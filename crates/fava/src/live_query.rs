@@ -63,13 +63,13 @@ impl Config {
 }
 
 /// A query started for one operation.
-struct Started<V> {
+pub(crate) struct Started<V> {
     /// The set, and whether it is current.
-    piece: Piece<V>,
+    pub(crate) piece: Piece<V>,
     /// The subscriptions this query opened itself: close and stop reach each.
-    subscriptions: Vec<Arc<Subscription>>,
+    pub(crate) subscriptions: Vec<Arc<Subscription>>,
     /// The key space the query started its parts in, when it made one of its own.
-    child: Option<Arc<NestedQueries>>,
+    pub(crate) child: Option<Arc<NestedQueries>>,
 }
 
 /// Starts a query: given the settings it runs under (its own over the inherited ones), its own
@@ -147,6 +147,7 @@ impl SubscribeBuilder {
                 piece: Piece {
                     values: values.keep_alive(Arc::clone(&subscription)),
                     current: subscription.current(),
+                    query: None,
                 },
                 subscriptions: vec![subscription],
                 child: None,
@@ -156,7 +157,7 @@ impl SubscribeBuilder {
 }
 
 impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
-    fn new(
+    pub(crate) fn new(
         own: Config,
         start: impl Fn(&Config, &Config, &Arc<NestedQueries>) -> Started<V> + Send + Sync + 'static,
     ) -> Self {
@@ -178,8 +179,8 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
     }
 
     /// Relays to ask in addition to the destinations routers discover, for this query (on a
-    /// `without` or `intersect`, for every part that sets none). Replaces an earlier call, on the builder or
-    /// here. Ignored when an `only_on_relays` set applies, whatever the order.
+    /// `without` or `intersect`, for every part that sets none). Replaces an earlier call, on the
+    /// builder or here. Ignored when an `only_on_relays` set applies, whatever the order.
     pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         self.with_own(|own| own.settings.on_relays = relays.into_iter().collect())
     }
@@ -371,7 +372,8 @@ impl NestedQueries {
         let node = &query.0;
         let effective = node.own.over(&self.config);
         // Not under the lock: a `without` starts its parts through this same space.
-        let started = (node.start)(&effective, &node.own, self);
+        let mut started = (node.start)(&effective, &node.own, self);
+        started.piece.query = Some((Arc::as_ptr(self) as usize, key));
         let mut state = self.state.lock().expect("nested queries poisoned");
         Self::sweep_dead(&mut state);
         if let Some(entry) = state.started.get(&key) {
@@ -457,8 +459,8 @@ impl NestedQueries {
         })
     }
 
-    /// The key space a `without` or `intersect` with its own settings starts its parts in. It is closed and
-    /// stopped with this one.
+    /// The key space a `without` or `intersect` with its own settings starts its parts in. It is
+    /// closed and stopped with this one.
     fn child(&self, config: &Config) -> Arc<Self> {
         let child = Self::new(config.clone());
         let mut state = self.state.lock().expect("nested queries poisoned");

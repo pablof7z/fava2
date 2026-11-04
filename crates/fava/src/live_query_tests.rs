@@ -305,10 +305,10 @@ async fn a_without_with_its_own_settings_runs_its_parts_under_them() {
             None => query,
         }
     };
-    let combination = query(Some(&part))
+    let difference = query(Some(&part))
         .without(query(None))
         .only_on_relays([combined.clone()]);
-    let started = combination.start();
+    let started = difference.start();
     let mut relays: Vec<RelayUrl> = started
         .requests()
         .snapshot()
@@ -318,7 +318,7 @@ async fn a_without_with_its_own_settings_runs_its_parts_under_them() {
     relays.sort();
     let mut expected = vec![part, combined];
     expected.sort();
-    // The first part asks its own relay, the second the combination's; the operation's `outer`
+    // The first part asks its own relay, the second the difference's; the operation's `outer`
     // reaches neither.
     assert_eq!(relays, expected);
     assert!(!relays.contains(&outer));
@@ -512,7 +512,7 @@ impl Sampler {
         let sampler = self.clone();
         move |_| sampler.sample()
     }
-    /// A list query as `named_by_kind`, sampled at each change it delivers.
+    /// A list query naming the keys of the lists of `kind`, sampled at each change it delivers.
     fn list(
         &self,
         fava: &Fava,
@@ -700,81 +700,92 @@ async fn a_switch_reads_bobs_follows_from_the_cache_or_starts_with_bob_alone() {
     assert_eq!(sampler.seen(), vec![state(&[a, x]), state(&[b, y])]);
 }
 
-#[tokio::test]
-async fn a_chain_with_one_changing_input_keeps_moving_while_that_input_keeps_changing() {
-    let fava = quiet();
-    let owner = TestAccount::new("gf-o");
-    let people: Vec<TestAccount> = (0..40)
-        .map(|index| TestAccount::new(&format!("gf-{index}")))
-        .collect();
-    let sampler = Sampler::default();
-    // The owner's list, then the notes of the keys it names: one input at each level.
-    let chain = Filter::new().kinds(Kind::TEXT_NOTE).authors(sampler.list(
-        &fava,
-        MUTES,
-        owner.public_key(),
-    ));
-    let (used, _nested) = sampler.watch(&chain);
-
-    // A newer list every few milliseconds; the chain moves while they keep coming, not only
-    // after they stop.
-    let mut moved_during = BTreeSet::new();
-    for (at, person) in people.iter().enumerate() {
-        publish(
-            &fava,
-            &list_of(&owner, MUTES, at as u64 + 1, &[person.public_key()]).await,
-        );
-        tokio::time::sleep(Duration::from_millis(8)).await;
-        if let Some(authors) = &used.snapshot()[0].authors {
-            moved_during.insert(authors.clone());
+/// A query whose set and currency the test moves by hand.
+struct Hand {
+    values: fava_live::Value<BTreeSet<PublicKey>>,
+    current: fava_live::Value<bool>,
+}
+impl Hand {
+    fn new() -> Self {
+        Self {
+            values: fava_live::Value::new(BTreeSet::new()),
+            current: fava_live::Value::new(true),
         }
     }
-    assert!(
-        moved_during.len() >= 10,
-        "the chain moved {} times during 40 changes of its input",
-        moved_during.len()
-    );
+    fn query(&self) -> LiveQuery<PublicKey> {
+        let (values, current) = (self.values.live(), self.current.live());
+        LiveQuery::new(Config::default(), move |_, _, _| {
+            crate::live_query::Started {
+                piece: crate::meet::Piece {
+                    values: values.clone(),
+                    current: current.clone(),
+                    query: None,
+                },
+                subscriptions: Vec::new(),
+                child: None,
+            }
+        })
+    }
+    fn move_to(&self, keys: &[PublicKey], current: bool) {
+        self.values.set(keys.iter().copied().collect()).unwrap();
+        self.current.set(current).unwrap();
+    }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn an_inner_refilter_to_the_same_filters_does_not_wake_the_outer_into_a_refilter() {
-    let fava = quiet();
-    let (alice, bob) = (TestAccount::new("gq-a"), TestAccount::new("gq-b"));
-    let shared = TestAccount::new("gq-s").public_key();
-    // The same follows: the inner query refilters on a switch and ends with the same set.
-    publish(&fava, &list_of(&alice, FOLLOWS, 1, &[shared]).await);
-    publish(&fava, &list_of(&bob, FOLLOWS, 1, &[shared]).await);
-    let outer = fava
-        .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(named_by_kind(
-            &fava,
-            FOLLOWS,
-            fava.current_pubkey(),
-        )))
-        .use_relays(false)
-        .start();
-    fava.log_in(alice.signer());
-    let observation = &outer.owner.observation;
-    let target = reads(&Filter::new().kinds(Kind::TEXT_NOTE).authors(shared));
-    wait_until(|| *observation.filters().snapshot() == target).await;
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
-    let (filters, delivered) = (
-        observation.filters().revision(),
-        observation.delivered().revision(),
-    );
-
-    fava.log_in(bob.signer());
-    for _ in 0..100 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(*observation.filters().snapshot(), target);
-    assert_eq!(observation.filters().revision(), filters);
-    assert_eq!(observation.delivered().revision(), delivered);
+/// The authors the operation reads for `filter`.
+fn authors_of(used: &fava_live::Live<Filters>) -> Option<BTreeSet<PublicKey>> {
+    used.snapshot()[0].authors.clone()
 }
 
-fn named_by_kind(fava: &Fava, kind: u16, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
-    fava.subscribe(Filter::new().kinds(Kind::from(kind)).authors(authors))
-        .use_relays(false)
-        .flat_map(keys)
+fn keys_of(names: &[&str]) -> Vec<PublicKey> {
+    names
+        .iter()
+        .map(|name| TestAccount::new(name).public_key())
+        .collect()
+}
+
+#[test]
+fn a_filter_with_one_changing_query_follows_it_while_it_is_not_current() {
+    let k = keys_of(&["h1-a", "h1-b"]);
+    let inner = Hand::new();
+    let filter = Filter::new().authors(inner.query());
+    let nested = NestedQueries::new(Config::default());
+    let used = crate::filter::fold(std::slice::from_ref(&filter), &nested).used;
+    inner.move_to(&[k[0]], false);
+    assert_eq!(authors_of(&used), Some(BTreeSet::from([k[0]])));
+    inner.move_to(&[k[1]], false);
+    assert_eq!(authors_of(&used), Some(BTreeSet::from([k[1]])));
+}
+
+#[test]
+fn one_query_held_in_two_places_is_one_changing_input() {
+    let k = keys_of(&["h2-a", "h2-b"]);
+    for filter in [
+        |q: LiveQuery<PublicKey>| Filter::new().authors([q.clone(), q]),
+        |q: LiveQuery<PublicKey>| Filter::new().authors(q.clone()).pubkeys(q),
+    ] {
+        let inner = Hand::new();
+        let filter = filter(inner.query());
+        let nested = NestedQueries::new(Config::default());
+        let used = crate::filter::fold(std::slice::from_ref(&filter), &nested).used;
+        // A hold keeps the last value read, so read one first.
+        assert_eq!(authors_of(&used), Some(BTreeSet::new()));
+        inner.move_to(&[k[0]], false);
+        assert_eq!(authors_of(&used), Some(BTreeSet::from([k[0]])));
+    }
+}
+
+#[test]
+fn two_changing_queries_hold_until_both_are_current() {
+    let k = keys_of(&["h3-a", "h3-b"]);
+    let (first, second) = (Hand::new(), Hand::new());
+    let filter = Filter::new().authors((first.query(), second.query()));
+    let nested = NestedQueries::new(Config::default());
+    let used = crate::filter::fold(std::slice::from_ref(&filter), &nested).used;
+    assert_eq!(authors_of(&used), Some(BTreeSet::new()));
+    first.move_to(&[k[0]], true);
+    second.move_to(&[], false);
+    assert_eq!(authors_of(&used), Some(BTreeSet::new()));
+    second.move_to(&[k[1]], true);
+    assert_eq!(authors_of(&used), Some(BTreeSet::from([k[0], k[1]])));
 }

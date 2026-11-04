@@ -7,7 +7,7 @@ use fava_primitives::{
 };
 
 use crate::live_query::{LiveQuery, NestedQueries, pieces};
-use crate::meet::{self, Piece};
+use crate::meet::{self, Moving, Piece};
 use crate::values::Values;
 
 impl From<&Filter> for Vec<Filter> {
@@ -49,7 +49,13 @@ pub(crate) fn fold(filters: &[Filter], nested: &Arc<NestedQueries>) -> Folded {
         inputs,
         {
             let unders = Arc::clone(&unders);
-            move || unders.iter().map(|under| *under.moving.snapshot()).sum()
+            move || {
+                let mut moving = Moving::default();
+                for under in unders.iter() {
+                    moving.add(&under.moving.snapshot());
+                }
+                moving.count()
+            }
         },
         {
             let whole = whole.clone();
@@ -71,7 +77,7 @@ struct Under {
     /// Whether every query under the filter is current.
     whole: Live<bool>,
     /// How many of the filter's inputs can change.
-    moving: Live<usize>,
+    moving: Live<Moving>,
 }
 
 /// What `filter` holds now, as a one-instant [`FilterSnapshot`]. It reads and opens nothing: a
@@ -171,7 +177,7 @@ struct Started {
     /// Whether every query under the field is current.
     current: Live<bool>,
     /// How many of the field's parts can change.
-    moving: usize,
+    moving: Moving,
 }
 
 type StartField = Arc<dyn Fn(&Arc<NestedQueries>) -> Started + Send + Sync>;
@@ -183,7 +189,7 @@ struct Slot {
     /// The field as a plain read sees it: a query reads as the empty set.
     plain: Live<Field>,
     /// How many of the plain parts can change.
-    plain_moving: usize,
+    plain_moving: Moving,
     /// The field as an operation reads it, starting its queries through the operation's
     /// [`NestedQueries`]. `None` when the field is just `plain`.
     start: Option<StartField>,
@@ -203,7 +209,8 @@ impl Slot {
                 Part::Query(query) => queries.push(Part::Query(query)),
             }
         }
-        let plain_pieces: Vec<Piece<V>> = lives.into_iter().map(Piece::plain).collect();
+        let plain_pieces =
+            meet::fold_closed(lives.into_iter().map(Piece::plain).collect::<Vec<_>>());
         let plain_moving = meet::moving(&plain_pieces);
         let plain = meet::union(&plain_pieces).map({
             let wrap = wrap.clone();
@@ -213,6 +220,7 @@ impl Slot {
             Arc::new(move |nested: &Arc<NestedQueries>| {
                 let mut all = plain_pieces.clone();
                 all.extend(pieces(queries.clone(), nested));
+                let all = meet::fold_closed(all);
                 let wrap = wrap.clone();
                 Started {
                     field: meet::union(&all).map(move |values| wrap(values.clone())),
@@ -234,7 +242,7 @@ impl Slot {
             None => Started {
                 field: self.plain.clone(),
                 current: Live::fixed(true),
-                moving: self.plain_moving,
+                moving: self.plain_moving.clone(),
             },
         }
     }
@@ -292,7 +300,11 @@ macro_rules! set_scalars {
         $(#[$doc])*
         pub fn $name(&self, value: impl Into<Live<$value>>) -> Self {
             let plain = value.into().map(|value| Field::$field(*value));
-            let moving = usize::from(!plain.is_closed());
+            let moving = if plain.is_closed() {
+                Moving::default()
+            } else {
+                Moving::one_set()
+            };
             self.set(Slot {
                 key: plain.snapshot().key(),
                 plain,
@@ -394,7 +406,13 @@ impl Filter {
             })
             .all()
             .map(|currents| currents.iter().all(|current| **current));
-        let moving = slots.map(|slots| slots.iter().map(|started| started.moving).sum());
+        let moving = slots.map(|slots| {
+            let mut moving = Moving::default();
+            for started in slots.iter() {
+                moving.add(&started.moving);
+            }
+            moving
+        });
         Under {
             snapshot,
             whole,
