@@ -174,20 +174,6 @@ pub(crate) fn session(value: &Value) -> Converted<fava::Session> {
     }
 }
 
-pub(crate) fn local_signer(value: &Value) -> Converted<&fava_signer_local::LocalSigner> {
-    match value {
-        Value::Native(Native::Signer(signer)) => Ok(signer),
-        other => expected("a signer (LocalSigner)", other),
-    }
-}
-
-pub(crate) fn builder(value: &Value) -> Converted<&fava_event_builder::EventBuilder> {
-    match value {
-        Value::Native(Native::Builder(builder)) => Ok(builder),
-        other => expected("EventBuilder", other),
-    }
-}
-
 /// `null` is `None`; anything else is converted.
 pub(crate) fn optional<'a, T>(
     value: &'a Value,
@@ -454,16 +440,6 @@ impl Call {
     /// Argument `index` as a `RelayUrl`.
     pub fn relay_url(&self, index: usize) -> Result<RelayUrl, Failure> {
         self.convert(index, relay_url)
-    }
-
-    /// Argument `index` as an `EventBuilder`.
-    pub fn builder(&self, index: usize) -> Result<&fava_event_builder::EventBuilder, Failure> {
-        self.convert(index, builder)
-    }
-
-    /// Argument `index` as a `LocalSigner`.
-    pub fn local_signer(&self, index: usize) -> Result<&fava_signer_local::LocalSigner, Failure> {
-        self.convert(index, local_signer)
     }
 
     /// Argument `index` as the app type `T`, the Rust type `name`.
