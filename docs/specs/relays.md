@@ -741,6 +741,20 @@ And, after being told that the same-id replacement can lose events for existing 
 
 2026-11-04, same session; exact UTC message times unavailable.
 
+Later the same day, what his 2026-09-14 19:16 "I don't want post-EOSE fucking merge" (above) meant. He was asked: "on 2026-09-14 you said 'I don't want post-EOSE fucking merge', and the fold is exactly that. Two REQs that both have their EOSE become one new REQ. Does your fold choice supersede that ruling when a list grows while a subscription is open?" He answered:
+
+> By that I meant that:
+>
+> sub1: on relay1 kinds:[1], "#e": [1]
+> sub2: on relay1 kinds:[1], "#e": [2]
+> 5ms elapse since sub1 was started -> gets merged and executes on relay1 as kinds:[1], "#e":[1,2] (subscription id "a")
+>
+> sub3: on relay1 kinds:[1], "#e": [3]
+>
+> what I said is that subscription on relay1 with "#e":[1,2] should NOT merge with "#e":[3]; once sub1 and sub2's where grouped in a single REQ, we don't try to merge them with sub3's demand.
+
+2026-11-04, same session; exact UTC message time unavailable (A61).
+
 > …
 > If there’s a REQ for a,b that has not been fucking executed and one for a,b,c comes in then a,b + a,b,c = a,b,c!!!! So the fucking req would execute as a single fucking req
 > …
@@ -1457,7 +1471,7 @@ blocks (A49).
 - A60. **Fold and the rest of the REQ model (2026-11-04 agent decisions).**
   1. Only subscriptions with their `EOSE` fold: closing one still backfilling would cut its
      backfill. Whichever `EOSE` comes last triggers it.
-  2. Only subscriptions that share a `Req` fold: lookups opened by separate `Req`s and released once
+  2. Only subscriptions that share a `Req` fold (A61): lookups opened by separate `Req`s and released once
      answered would otherwise resend every value looked up so far on each fold.
   3. A fold changes no `Req`'s progress and runs no `on_eose`. A late joiner's queued `on_eose`
      (A46) runs when every subscription the `Req` holds now has `eose` on the connection it joined
@@ -1487,6 +1501,28 @@ blocks (A49).
      addition, an agent decision pending his confirmation; the alternatives are folding only near
      a relay's subscription cap, and folding the backfills into each other while the base REQ
      stays.
+
+- A61. **Separate `Req`s never merge once their REQ is written (2026-11-04, the user's "subscription
+  on relay1 with "#e":[1,2] should NOT merge with "#e":[3]", quoted in Requested).** His
+  2026-09-14 "I don't want post-EOSE fucking merge" means this: subscriptions that were grouped
+  into one REQ in the debounce window are not later merged with another `Req`'s demand. It does
+  not forbid the fold (A57 to A60), which is consistent with it: separate `Req`s, and the
+  subscriptions only they hold, never merge after their REQ is written. A fold applies only to
+  relay subscriptions that one `Req` holds together, because its own filter grew
+  (`set_filters`) or was only partly covered when it opened (A8). The code checks this by the
+  holders: two subscriptions fold only when they share at least one holder (`start_fold` in
+  `crates/fava-relay/src/requests.rs`).
+
+  Unresolved: a subscription held by several `Req`s moves all its holders into the fold's new
+  REQ. So when `Req1` holds `a` (shared with `Req2`) and `b` (shared with `Req3`), the fold joins
+  `Req2`'s and `Req3`'s subscriptions through `Req1`. Whether that is within his ruling is not
+  settled.
+
+  ```text
+  Req1 #e:[1]  Req2 #e:[2]   debounce   REQ a {#e:[1,2]}   (held by Req1, Req2)
+  Req3 #e:[3]                           REQ b {#e:[3]}     (Req3 alone: a and b never merge)
+  ```
+
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`

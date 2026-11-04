@@ -873,7 +873,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   not the user's: "a few millisecond debounce" (2026-09-14); "I think the debounce is one frame,
   16ms?" was a question (2026-08-31).
 - After sending: a REQ that has executed is never merged, narrowed or replaced: "Once a subscription
-  fucking executed IT IS NOT DUCKING REPLACED" (2026-09-14), no "post-EOSE" merge (2026-09-14), and
+  fucking executed IT IS NOT DUCKING REPLACED" (2026-09-14), no "post-EOSE" merge (2026-09-14; what he meant, 2026-11-04, is below), and
   the user never asked for "regroup" and "wouldn't mind completely dropping" it (2026-08-31). An
   agent proposed that the relay session mint subscription ids and the regroup machinery be deleted;
   the user agreed ("yes", 2026-08-31). A new REQ is compared with the compatible subscriptions
@@ -952,6 +952,21 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   one stored event), and that avoiding it means a second REQ for additions. He replied:
 
   > ok, that's fine
+
+  Clarified (2026-11-04), what his 2026-09-14 "I don't want post-EOSE fucking merge" meant. He was
+  asked: "on 2026-09-14 you said 'I don't want post-EOSE fucking merge', and the fold is exactly
+  that. Two REQs that both have their EOSE become one new REQ. Does your fold choice supersede
+  that ruling when a list grows while a subscription is open?" He answered:
+
+  > By that I meant that:
+  >
+  > sub1: on relay1 kinds:[1], "#e": [1]
+  > sub2: on relay1 kinds:[1], "#e": [2]
+  > 5ms elapse since sub1 was started -> gets merged and executes on relay1 as kinds:[1], "#e":[1,2] (subscription id "a")
+  >
+  > sub3: on relay1 kinds:[1], "#e": [3]
+  >
+  > what I said is that subscription on relay1 with "#e":[1,2] should NOT merge with "#e":[3]; once sub1 and sub2's where grouped in a single REQ, we don't try to merge them with sub3's demand.
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
 - Subscription ids: with "no strong preference either way", the user thought the one that knows all
