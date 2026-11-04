@@ -99,7 +99,7 @@ rust_test(
         "tests/support.rs",
     ],
     edition = crate_edition(),
-    data = [":fava-repl"] + glob(["modules/account/scripts/*.txt"]) + FIXTURE,
+    data = [":fava-repl"] + glob(["showcase/account-*/*.fava"]) + FIXTURE,
     env_inherit = ["PATH"],
     rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
     timeout = "long",
@@ -117,7 +117,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + ["//crates/fava-primitives:lib"],
-    data = [":fava-repl"] + glob(["modules/event_builder/scripts/*.txt"]),
+    data = [":fava-repl"] + glob(["showcase/event-builder-*/*.fava"]),
 )
 
 rust_test(
@@ -135,7 +135,7 @@ rust_test(
         "//crates/fava-nip19:lib",
         "//crates/fava-primitives:lib",
     ],
-    data = [":fava-repl"] + glob(["modules/nip19/scripts/*.txt"]),
+    data = [":fava-repl"] + glob(["showcase/nip19-*/*.fava"]),
 )
 
 rust_test(
@@ -147,7 +147,7 @@ rust_test(
         "tests/support.rs",
     ],
     edition = crate_edition(),
-    data = [":fava-repl"] + glob(["modules/publication_progress/scripts/*.txt"]) + FIXTURE,
+    data = [":fava-repl"] + glob(["showcase/publication-progress/*.fava"]) + FIXTURE,
     env_inherit = ["PATH"],
     rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
     timeout = "long",
@@ -184,7 +184,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True),
     deps = all_crate_deps(normal_dev = True) + ["//examples/crates/e2e-terminal:lib"],
-    data = [":fava-repl", "modules/relays/scripts/traffic-folding.txt"] + FIXTURE,
+    data = [":fava-repl", "showcase/relays-traffic-folding/relays-traffic-folding.fava"] + FIXTURE,
     env_inherit = ["PATH"],
     rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
 )
@@ -233,16 +233,16 @@ rust_test(
             "tests/support.rs",
         ],
         edition = crate_edition(),
-        data = [":fava-repl"] + glob(["modules/%s/scripts/*.txt" % showcase]) + FIXTURE,
+        data = [":fava-repl"] + glob(["showcase/%s/*.fava" % scripts]) + FIXTURE,
         env_inherit = ["PATH"],
         rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
         timeout = "long",
     )
-    for showcase in [
-        "feed",
-        "relays",
-        "replaceable_update",
-        "routing",
-        "subscriptions",
-    ]
+    for showcase, scripts in {
+        "feed": "feed-*",
+        "relays": "relays-*",
+        "replaceable_update": "replaceable-update",
+        "routing": "routing",
+        "subscriptions": "subscriptions-*",
+    }.items()
 ]

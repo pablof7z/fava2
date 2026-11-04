@@ -6,10 +6,10 @@ end to end against real relays, and its showcases show what an app writes to do 
 
 ```sh
 tools/cargow run -p fava-repl                          # a person types, after the init file
-tools/cargow run -p fava-repl < some-script.txt        # a script runs, after the init file
+tools/cargow run -p fava-repl < some-script.fava       # a script runs, after the init file
 tools/cargow run -p fava-repl -- -c work.fava          # run this init file instead of the default one
-tools/cargow run -p fava-repl -- -c /dev/null < some-script.txt   # run no init file: the script builds its own $fava
-tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.txt   # $indexer is "wss://purplepag.es"
+tools/cargow run -p fava-repl -- -c /dev/null < some-script.fava   # run no init file: the script builds its own $fava
+tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
 tools/cargow run -p fava-repl -- ./examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava   # run a file, then stay at the prompt
 ```
 
@@ -61,8 +61,8 @@ scripts build their own `$fava` in their opening lines, so they run with `-c /de
 ## Showcases
 
 Each directory under [`modules/`](modules/) is one thing an app does: the code that gives it to the
-REPL (if it needs any), a README that tells it in runnable lines, and its scripts, each a Cargo and
-Bazel test against real local relays. The crates' own READMEs are the reference for each method.
+REPL (if it needs any), a README that tells it in runnable lines, and its scripts in
+[`showcase/`](showcase/), each a Cargo and Bazel test against real local relays. The crates' own READMEs are the reference for each method.
 
 | Showcase | What an app does |
 | --- | --- |
@@ -73,12 +73,12 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
 | [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). Queries composed by hand with `flat_map`: the follows written out, and the groups whose admins the user follows. |
 | [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; a `Subscription` is drawn as a card. |
-| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`traffic-folding.txt`](modules/relays/scripts/traffic-folding.txt) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
+| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`relays-traffic-folding`](showcase/relays-traffic-folding/) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
 `fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are
 what every showcase uses. `modules/fixture` is what the scripts need that fava does not give:
-`seed` and `occurrences`. It has no README.
+`seed`. It has no README.
 
 NIP-29 groups, interactive AUTH and the group-dependent composed feed remain desired capabilities
 whose implementations are absent, so no showcase claims them (`docs/specs/e2e-apps.md`).
@@ -217,8 +217,9 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `$fava.subscribe(filters)` is Rust's `subscribe(..)` builder, with the relay settings
 `.on_relays([..])`, `.only_on_relays([..])` and `.use_relays(bool)`, `.with_session(..)`,
 `.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
-same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
-and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
+same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
+A statement whose value is a query runs it: `$fava.query({ kinds: 1 })` shows the known events and
+`$events = $fava.query($f)` binds them. `.get()` does the same, as in Rust. There is no relay default: a relay is chained on each, or routers choose it,
 and an `AppRouter` listed in `Fava::new` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
@@ -378,7 +379,7 @@ with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
 `call.builder(2)?`). The session has no state a function can reach: a function that needs the
-`Fava` or the event cache takes it as an argument, as `occurrences(cache, id)` does. A value of a
+`Fava` or the event cache takes it as an argument. A value of a
 type the module defines is an `AppObject`, whose methods are its `TypeBinding`;
 `modules/feed/mod.rs`'s `FeedObject` is the example, and `modules/assembly.rs` defines the values
 `Fava::new` is built from the same way.
@@ -406,11 +407,11 @@ is from.
 | `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
-| `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
+| `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
 | `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from, with `FavaRelayPools::builder(transport)` |
-| `fixture` | `seed`, `occurrences(cache, id)` |
+| `fixture` | `seed` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
 bare or after `Path::`. The prompt shows the current account (shortened

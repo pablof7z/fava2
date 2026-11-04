@@ -9,6 +9,34 @@ cargo run -p fava-repl -- ./examples/fava-repl/showcase/<slug>/<slug>.fava
 
 At a terminal the statements run as if typed and leave you at the prompt; piped, they run as a script.
 
+Scripts that read a relay take its address from `--var` (`$relay` and the like). The test harness
+starts the relays and passes them (`run-supervised.py ... --var relay={relay}`); each README names
+the Cargo test that runs its script. Each module's test is also a Bazel target.
+
 | Script | What it shows |
 | --- | --- |
 | [`relay-pool-states`](relay-pool-states/) | The relay pool going through connecting, connected, retrying and disconnected, counted live by the status bar chip `● 3 ◌ 1 ✕ 1 ○ 2`. |
+| [`account-accounts`](account-accounts/) | A new user gets a key, backs it up, signs in and adds a second account; no relay. |
+| [`account-events`](account-events/) | A "my posts" column that follows the selected account across a switch. Needs the test harness's relay. |
+| [`account-publish`](account-publish/) | Signing is separate from publishing; a publish with no signer sends the event as it is. Needs the test harness's relay. |
+| [`event-builder-comment`](event-builder-comment/) | `EventBuilder::reply` under an article gives a NIP-22 comment; no relay. |
+| [`event-builder-drafts`](event-builder-drafts/) | A saved JSON draft restored, then the language on a draft; no relay. |
+| [`event-builder-objects`](event-builder-objects/) | Two accounts sign two notes in one client; no relay. |
+| [`event-builder-reply`](event-builder-reply/) | A thread whose NIP-10 tags `EventBuilder::reply` writes; no relay. |
+| [`event-builder-tagging`](event-builder-tagging/) | `tag_event` and `tag_pubkey` choose the rows and skip duplicates; no relay. |
+| [`event-builder-tampering`](event-builder-tampering/) | Altered events fail `verify()`, each with its reason; no relay. |
+| [`feed-composition`](feed-composition/) | Queries composed by hand with a named mapping function. Needs the test harness's relay. |
+| [`feed-following`](feed-following/) | A "Following" feed: follow adds a person's notes, unfollow removes them. Needs the test harness's relay. |
+| [`feed-lists`](feed-lists/) | A filter field takes a list of live, fixed and query parts. Needs the test harness's relay. |
+| [`feed-load-older`](feed-load-older/) | One feed over two relays, newest first, extended by `load_older`. Needs the test harness's relays. |
+| [`feed-relay-cases`](feed-relay-cases/) | A feed with an offline relay, `CLOSED`, reversed order, a capped `limit` and an ended history. Needs the harness's `feed` profile. |
+| [`nip19-decode`](nip19-decode/) | Decoding pasted NIP-19 text and rejecting what is not; no relay. |
+| [`nip19-events`](nip19-events/) | Encoding a profile, note and article as NIP-19 links that decode back; no relay. |
+| [`publication-progress`](publication-progress/) | A post's progress: each relay's answer, a retry, routed targets, a cancel. Needs the harness's `publication-progress` profile. |
+| [`relays-pool`](relays-pool/) | The relay pool and the REQs a relay has on the wire. Needs the test harness's relay. |
+| [`relays-traffic-folding`](relays-traffic-folding/) | Incremental backfill and REQ consolidation in the live traffic widget. Needs a relay address in `--var relay`. |
+| [`replaceable-update`](replaceable-update/) | A late edit does not overwrite a newer replaceable list. Needs the test harness's relay. |
+| [`routing`](routing/) | A read with no relay named, sent where the outbox and fallback routers choose. Needs the test harness's relays. |
+| [`subscriptions-req-debounce`](subscriptions-req-debounce/) | The REQ debounce wait. Needs the test harness's relay. |
+| [`subscriptions-staleness`](subscriptions-staleness/) | Recent relay checks and `.accepted_staleness(..)`. Needs the test harness's relay. |
+| [`subscriptions-subscribe`](subscriptions-subscribe/) | Backfill, live arrival, EOSE, admission, deletion, `close`, `stop`, `limit`. Needs the test harness's relays. |

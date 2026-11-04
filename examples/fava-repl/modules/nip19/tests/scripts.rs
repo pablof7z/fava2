@@ -2,20 +2,16 @@ mod scenarios;
 #[path = "../../../tests/support.rs"]
 mod support;
 
-use support::binary;
-
-fn script(name: &str) -> String {
-    support::script("nip19", name)
-}
+use support::{binary, script};
 
 #[test]
 fn events_encode_to_the_references_they_should() {
-    scenarios::events_encode_to_the_references_they_should(&binary(), &script("events.txt"));
+    scenarios::events_encode_to_the_references_they_should(&binary(), &script("nip19-events"));
 }
 
 #[test]
 fn published_text_decodes_and_bad_text_fails() {
-    scenarios::published_text_decodes_and_bad_text_fails(&binary(), &script("decode.txt"));
+    scenarios::published_text_decodes_and_bad_text_fails(&binary(), &script("nip19-decode"));
 }
 
 #[test]

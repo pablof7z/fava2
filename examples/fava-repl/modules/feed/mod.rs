@@ -1,10 +1,8 @@
 //! `fava_feed`: `Feed`, one ordered list merged from several subscriptions, with older pages on
 //! demand and each relay's paging state. The widget is in [`feed_card`].
 //!
-//! The REPL adds two things the Rust feed does not have, because they are what a card shows and
-//! not what an app asks of the feed: `seen_on(id)`, the relays an event was seen on, collected by an
-//! `on_event_seen` the REPL puts on every builder it hands the feed, and `reveal()`, which shows
-//! the events the card held back as new.
+//! The REPL adds one thing the Rust feed does not have, because it is what a card shows and not
+//! what an app asks of the feed: `reveal()`, which shows the events the card held back as new.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -15,13 +13,13 @@ use fava_primitives::Event;
 use serde_json::json;
 
 mod feed_card;
-mod seen;
+mod held;
 
 use super::{native, params};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{AppObject, LiveView, Native, Value};
-use seen::{Held, Seen, Shown};
+use held::{Held, Shown};
 
 pub fn fava_feed() -> Module {
     Module::new("fava_feed").with_type(
@@ -36,17 +34,8 @@ pub fn fava_feed() -> Module {
                     "Starts the described subscriptions as the feed's own, one request per filter, and merges them into one list, newest first, each event once.",
                     |call| {
                         let builders = call.convert(0, |value| convert::list(value, builder))?;
-                        let seen = Seen::new();
-                        let builders: Vec<_> = builders
-                            .into_iter()
-                            .map(|builder| {
-                                let seen = Arc::clone(&seen);
-                                builder.on_event_seen(move |event, relay| seen.record(event.id, relay))
-                            })
-                            .collect();
                         Ok(Value::Native(Native::App(Arc::new(FeedObject::new(
                             Feed::new(builders),
-                            seen,
                         )))))
                     },
                 ),
@@ -83,24 +72,6 @@ pub fn fava_feed() -> Module {
                     },
                 ),
                 Function::sync(
-                    "seen_on",
-                    Some(Receiver::Ref),
-                    params![("id", "EventId")],
-                    "REPL only: fn seen_on(&self, id: EventId) -> Vec<RelayUrl>",
-                    "The relays an EVENT frame of this event arrived from on any of the feed's requests, the first requests and pages alike.",
-                    |call| {
-                        let id = call.event_id(0)?;
-                        Ok(Value::List(
-                            call.app::<FeedObject>()?
-                                .seen
-                                .of(&id)
-                                .into_iter()
-                                .map(|relay| Value::Text(relay.to_string()))
-                                .collect(),
-                        ))
-                    },
-                ),
-                Function::sync(
                     "reveal",
                     Some(Receiver::Ref),
                     params![],
@@ -129,18 +100,16 @@ pub(crate) struct FeedObject {
     feed: Feed,
     events: Live<Vec<Arc<Event>>>,
     relays: Live<Vec<RelayPaging>>,
-    seen: Arc<Seen>,
     held: Mutex<Held>,
 }
 
 impl FeedObject {
-    fn new(feed: Feed, seen: Arc<Seen>) -> Self {
+    fn new(feed: Feed) -> Self {
         let (events, relays) = (feed.events(), feed.relays());
         Self {
             feed,
             events,
             relays,
-            seen,
             held: Mutex::new(Held::default()),
         }
     }
@@ -251,11 +220,7 @@ impl AppObject for FeedObject {
     }
 
     fn watch(&self) -> Vec<Changes> {
-        vec![
-            self.events.changes(),
-            self.relays.changes(),
-            self.seen.changes(),
-        ]
+        vec![self.events.changes(), self.relays.changes()]
     }
 
     fn as_any(&self) -> &dyn Any {

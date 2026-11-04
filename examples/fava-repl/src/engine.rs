@@ -733,6 +733,22 @@ Modules:",
         let outcome = self.eval(&expr, &mut env, true).await;
         let by_value_chain = env.by_value_chain;
         let (value, carried) = match outcome {
+            // A statement whose value is an unfinished query runs it (A108).
+            Ok(Evaluated {
+                value: Value::Native(Native::QueryBuilder(query)),
+                origins,
+            }) => (
+                Value::List(
+                    query
+                        .get()
+                        .iter()
+                        .map(|event| {
+                            Value::Native(Native::Event(Box::new(event.as_ref().clone())))
+                        })
+                        .collect(),
+                ),
+                origins,
+            ),
             Ok(done) => (done.value, done.origins),
             Err(Failure::Call(message)) if binding.is_some() => (
                 Value::from_json(serde_json::json!({ "error": true, "message": message })),

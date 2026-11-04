@@ -69,6 +69,6 @@ tools/cargow test -p fava-repl --test routing
 ```
 
 which runs `run-supervised.py --profile ordinary --relay-bin <relay> -- fava-repl --var relay={relay}
-...` and feeds a showcase's script (`modules/routing/scripts/routing.txt`) over its stdin, in the
+...` and feeds a showcase's script (`showcase/routing/routing.fava`) over its stdin, in the
 language `fava-repl`'s README documents. See `live/README.md` for the other fixture profiles and
 the placeholders each one fills.

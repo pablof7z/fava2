@@ -6,20 +6,21 @@ it without switching, then switches, and her "my posts" column follows her to th
 account. `modules/account` binds `fava_signer_local` (`LocalSigner`).
 
 The lines are [`fava-repl`](../../README.md)'s language; key formats are in
-[`fava-signer-local`'s README](../../../../crates/fava-signer-local/README.md). `scripts/accounts.txt`
+[`fava-signer-local`'s README](../../../../crates/fava-signer-local/README.md). [`account-accounts`](../../showcase/account-accounts/)
 needs no relay:
 
 ```sh
-tools/cargow run -p fava-repl -- -c /dev/null < examples/fava-repl/modules/account/scripts/accounts.txt
+tools/cargow run -p fava-repl -- -c /dev/null examples/fava-repl/showcase/account-accounts/account-accounts.fava
 ```
 
-`events.txt` and `publish.txt` publish to the ordinary fixture's relay, which the launcher
+[`account-events`](../../showcase/account-events/) and
+[`account-publish`](../../showcase/account-publish/) publish to the ordinary fixture's relay, which the launcher
 gives them as `$relay` (`--var relay={relay}`):
 
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} < examples/fava-repl/modules/account/scripts/events.txt
+  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} < examples/fava-repl/showcase/account-events/account-events.fava
 ```
 
 ## Join and keep a backup
@@ -61,7 +62,7 @@ assert_eq!($first.pubkey, $alice.pubkey)
 ```
 
 Signing and publishing are separate steps: the signed event is what goes out, so a publish with
-no signer publishes it as it is (`scripts/publish.txt`):
+no signer publishes it as it is ([`account-publish`](../../showcase/account-publish/)):
 
 ```text
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
@@ -115,5 +116,5 @@ wait!($mine.events == [$announcement])
 ```
 
 `$fava.current_pubkey()` is a live value, and a `Filter` field follows a live value, so the one
-subscription changes its author when the session changes. `scripts/events.txt` is this column. A
+subscription changes its author when the session changes. [`account-events`](../../showcase/account-events/) is this column. A
 column of the people the signed-in user follows is [`feed`](../feed/README.md)'s.

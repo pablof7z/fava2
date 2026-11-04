@@ -1,0 +1,15 @@
+# routing
+
+A read with no relay named goes to the relays the routers choose: `fava-router-outbox`, whose relay
+lists come from the indexer, then `fava-router-fallback`. The story is told in
+[`routing`](../../modules/routing/README.md).
+
+## Run
+
+The script reads the ordinary relay, an indexer holding relay lists and a fallback relay
+(`$relay`, `$indexer`, `$fallback`), plus `$cache`, a SQLite file. The test harness starts the
+relays and passes them with `--var`. Run it through the harness:
+
+```sh
+tools/cargow test -p fava-repl --test routing routing_script_runs_against_the_ordinary_fixture
+```

@@ -8,10 +8,11 @@ published here: [`publication_progress`](../publication_progress/) sends events 
 
 The lines are [`fava-repl`](../../README.md)'s language, and each method is in
 [`fava-event-builder`'s README](../../../../crates/fava-event-builder/README.md). Each section
-below is one of `scripts/`, which you can replay:
+below is one of the `event-builder-*` scripts in [`showcase/`](../../showcase/), which you can
+replay:
 
 ```sh
-tools/cargow run -p fava-repl < examples/fava-repl/modules/event_builder/scripts/reply.txt
+tools/cargow run -p fava-repl < examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava
 ```
 
 ## Three people, one client
@@ -42,7 +43,7 @@ $note.verify()
 # null
 ```
 
-Signing fills in the author, the time, the id and the signature. `scripts/objects.txt` also signs
+Signing fills in the author, the time, the id and the signature. `event-builder-objects` also signs
 a note of Bob's in the same session.
 
 A mention inside the text (`nostr:nprofile1…`) is written in Rust with `fava-event-builder`'s
@@ -72,7 +73,7 @@ $answer.tags
 #  ["p","<bob>"],["p","<alice>"],["p","<carol>"]]
 ```
 
-`scripts/reply.txt`.
+`event-builder-reply`.
 
 ## Comment on an article
 
@@ -92,7 +93,7 @@ $answer.tags
 #  ["e","<comment>","","<bob>"],["k","1111"],["p","<bob>"]]
 ```
 
-`scripts/comment.txt`.
+`event-builder-comment`.
 
 ## Share an article and a note
 
@@ -109,7 +110,7 @@ assert_eq!($again.tags.count, 4)
 $shared = $bob_signer.sign($share)
 ```
 
-`scripts/tagging.txt`, which also keeps a `p` row written by hand.
+`event-builder-tagging`, which also keeps a `p` row written by hand.
 
 ## Pick up a saved draft
 
@@ -127,7 +128,7 @@ assert_eq!($e.message, "MissingKind")
 $draft = $draft.kind(1).set_content("Notes from the meetup, part 1")
 ```
 
-`scripts/drafts.txt` goes on to run the language on that draft.
+`event-builder-drafts` goes on to run the language on that draft.
 
 ## Catch an altered note
 
@@ -147,5 +148,5 @@ assert_eq!($v.message, "Signature")
 ```
 
 `.id`, `.sig` and `.pubkey` are how a test builds what a forger would send; signing never repairs
-them. `scripts/tampering.txt` adds the unsigned event and a wrong id, and its test checks each
+them. `event-builder-tampering` adds the unsigned event and a wrong id, and its test checks each
 event with `Event::verify` from outside the REPL.

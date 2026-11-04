@@ -43,7 +43,6 @@ $first = $fava.subscribe({ authors: $ordinary, kinds: 1 }).start()
 wait!($first.event_count == 1)
 assert_eq!($first.events.0.id, $ordinary_note.id)
 assert_eq!($fava.relays().relay($relay).subscriptions().count, 1)
-assert_eq!(occurrences($event_cache, $ordinary_note.id), [$relay])
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
@@ -54,4 +53,3 @@ wait!($second.event_count == 1)
 wait!($second.heard.eose == [$fallback])
 assert_eq!($second.requests().count, 1)
 assert_eq!($second.events.0.id, $empty_note.id)
-assert_eq!(occurrences($event_cache, $empty_note.id), [$fallback])

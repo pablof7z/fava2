@@ -89,7 +89,7 @@ fn text(value: &Value) -> String {
 
 /// Two accounts sign two notes; the owner's `Event::verify` accepts both.
 pub fn signed_events_verify(binary: &Path, script: &str) {
-    let run = checked_in(binary, "objects.txt", script);
+    let run = checked_in(binary, "event-builder-objects", script);
     let account = |line: &str| result_after(&run.stdout, line)["pubkey"].clone();
     let alice = account("$alice = $alice_signer.public_key()");
     let bob = account("$bob = $bob_signer.public_key()");
@@ -128,7 +128,7 @@ pub fn signed_events_verify(binary: &Path, script: &str) {
 
 /// The drafts script covers JSON import, by-value methods, interpolation and finalizing.
 pub fn drafts_script_passes(binary: &Path, script: &str) {
-    let run = checked_in(binary, "drafts.txt", script);
+    let run = checked_in(binary, "event-builder-drafts", script);
     // A by-value method on a variable, alone on its line, says it did not bind.
     assert!(
         run.stdout
@@ -148,7 +148,7 @@ pub fn drafts_script_passes(binary: &Path, script: &str) {
 /// `tag_pubkey` and `tag_event` yield the rows the builder chooses, once each, and a written
 /// duplicate is kept.
 pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
-    let run = checked_in(binary, "tagging.txt", script);
+    let run = checked_in(binary, "event-builder-tagging", script);
     let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
@@ -204,7 +204,7 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
 /// `EventBuilder::reply` yields the NIP-10 rows for a reply to a note and to that reply, and the
 /// signed replies verify.
 pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
-    let run = checked_in(binary, "reply.txt", script);
+    let run = checked_in(binary, "event-builder-reply", script);
     let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
@@ -247,7 +247,7 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
 /// `EventBuilder::reply` to a kind 30023 article yields the NIP-22 rows, and so does a reply to that
 /// comment, which keeps the comment's root scope; the signed comments verify.
 pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str) {
-    let run = checked_in(binary, "comment.txt", script);
+    let run = checked_in(binary, "event-builder-comment", script);
     let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
@@ -300,7 +300,7 @@ pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str
 /// Events built through the builder's `id`, `pubkey` and `sig` fail `Event::verify` with the name
 /// each failure has, and the script's own checks agree.
 pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
-    let run = checked_in(binary, "tampering.txt", script);
+    let run = checked_in(binary, "event-builder-tampering", script);
     let printed = |line: &str| event(result_after(&run.stdout, line));
     let note = printed(
         "$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content(\"Meetup on Friday at 7\").add_tags([[\"t\", \"nostr\"]]).created_at(10000))",

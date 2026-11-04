@@ -1,0 +1,16 @@
+# account-events
+
+Alice's "my posts" column: one read whose author is the selected account, which follows her switch
+to her project account. The story is told in [`account`](../../modules/account/README.md).
+
+## Run
+
+The script reads `$relay`, the ordinary fixture's relay, which the test harness starts and passes
+with `--var relay={relay}`. Run it through the harness:
+
+```sh
+tools/cargow test -p fava-repl --test account events_script_runs_against_the_ordinary_fixture
+```
+
+To run it by hand, start a relay and pass its address:
+`cargo run -p fava-repl -- -c /dev/null --var relay=ws://127.0.0.1:7777 ./examples/fava-repl/showcase/account-events/account-events.fava`.

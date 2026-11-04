@@ -1,5 +1,5 @@
 //! The widget of a `Feed`, in the subscription card's visual language: how many events, the
-//! events newest first with the relays each was seen on, a chip for the arrivals the card holds
+//! events newest first, a chip for the arrivals the card holds
 //! back, a row per relay with its paging state, and keys to load older events and show new ones.
 
 use ratatui::buffer::Buffer;
@@ -12,8 +12,8 @@ use fava_feed::{RelayPaging, RelayStatus};
 
 use super::{FeedObject, status_word};
 use crate::bindings::card::{
-    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, count, event_rows_with,
-    host, pad, row, styled,
+    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, count, event_rows, host,
+    pad, row, styled,
 };
 use crate::value::{Native, Value};
 use crate::widget::{Action, Pulse, Row, Widget};
@@ -88,16 +88,7 @@ impl FeedCard {
                 BG,
             ));
         }
-        lines.extend(event_rows_with(
-            &shown.events,
-            RECENT,
-            "newest first",
-            width,
-            |event| {
-                let seen = feed.seen.of(&event.id);
-                (!seen.is_empty()).then(|| seen.iter().map(host).collect::<Vec<_>>().join(" "))
-            },
-        ));
+        lines.extend(event_rows(&shown.events, RECENT, "newest first", width));
         lines.push(blank(width));
         lines.push(row(
             vec![bold("  Relays", FG), styled("  per subscription", DIM)],
@@ -177,10 +168,6 @@ impl Widget for FeedCard {
     }
 
     fn changes(&self, feed: &FeedObject) -> Vec<Changes> {
-        vec![
-            feed.events.changes(),
-            feed.relays.changes(),
-            feed.seen.changes(),
-        ]
+        vec![feed.events.changes(), feed.relays.changes()]
     }
 }
