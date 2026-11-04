@@ -178,39 +178,52 @@ fn is_note_req(message: &ClientMessage) -> bool {
     }))
 }
 
-/// The author count of every note REQ written after `from`, summed.
-fn note_authors_since(log: &Log, from: usize) -> usize {
-    log.lock().unwrap()[from..]
-        .iter()
-        .filter(|(_, _, message)| is_note_req(message))
-        .filter_map(|(_, _, message)| match message {
-            ClientMessage::Req { filters, .. } => Some(filters),
-            _ => None,
-        })
-        .flat_map(|filters| filters.iter())
-        .filter_map(|filter| filter.authors.as_ref())
-        .map(|authors| authors.len())
-        .sum()
+/// How many (relay, author) pairs the note REQs written after `from` ask for that no note REQ
+/// written before `from` asked for. A fold that asks a relay for the authors it already asked
+/// counts nothing, so this reaches the expected number only once routing has reached every new
+/// pair.
+fn new_note_pairs_since(log: &Log, from: usize) -> usize {
+    let log = log.lock().unwrap();
+    let pairs = |entries: &[(Instant, RelayUrl, ClientMessage)]| {
+        entries
+            .iter()
+            .filter(|(_, _, message)| is_note_req(message))
+            .filter_map(|(_, relay, message)| match message {
+                ClientMessage::Req { filters, .. } => Some((relay, filters)),
+                _ => None,
+            })
+            .flat_map(|(relay, filters)| {
+                filters
+                    .iter()
+                    .filter_map(|filter| filter.authors.as_ref())
+                    .flatten()
+                    .map(move |author| (relay.clone(), *author))
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = pairs(&log[..from]);
+    pairs(&log[from..]).difference(&before).count()
 }
 
 /// Waits for the relay traffic after `from` to go quiet. It first waits until the note REQs
-/// written since `from` ask for `expected_authors` authors in all, however long routing takes on a
-/// loaded machine; with none expected it waits long enough for one to have shown up.
+/// written since `from` ask `expected_pairs` (relay, author) pairs no earlier REQ asked, however
+/// long routing takes on a loaded machine; with none expected it waits long enough for one to have
+/// shown up.
 async fn measure(
     log: &Log,
     from: usize,
     sent_at: Instant,
-    expected_authors: usize,
+    expected_pairs: usize,
     indexer: &RelayUrl,
 ) -> Cost {
-    if expected_authors > 0 {
+    if expected_pairs > 0 {
         tokio::time::timeout(Duration::from_secs(60), async {
-            while note_authors_since(log, from) < expected_authors {
+            while new_note_pairs_since(log, from) < expected_pairs {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
-        .expect("the note REQs never asked for the expected authors");
+        .expect("the note REQs never asked for the expected (relay, author) pairs");
     } else {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -335,7 +348,7 @@ async fn run_steps(
     me: &TestAccount,
     list_relay: &RelayUrl,
     keys: &[PublicKey],
-    expected_authors: [usize; 3],
+    expected_pairs: [usize; 3],
     mut check: impl FnMut(&str, &Cost),
 ) {
     let list_sub = list_subscription(transport, list_relay).await;
@@ -344,17 +357,17 @@ async fn run_steps(
         (
             "first list, 1000 keys",
             contact_list(me, 10, &keys[..N]).await,
-            expected_authors[0],
+            expected_pairs[0],
         ),
         (
             "one follow added",
             contact_list(me, 11, &keys[..=N]).await,
-            expected_authors[1],
+            expected_pairs[1],
         ),
         (
             "one follow removed",
             contact_list(me, 12, &keys[1..=N]).await,
-            expected_authors[2],
+            expected_pairs[2],
         ),
     ];
     for (name, list, expected) in steps {
