@@ -1015,6 +1015,8 @@ fn detach_demand(inner: &Inner, demand: u64) {
     let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
     requests.release(demand);
     publish_subscriptions(inner, &requests);
+    // Letting go can start a fold or `CLOSE` a REQ (A61).
+    inner.wake.notify.notify_one();
 }
 
 /// Republishes [`Relay::subscriptions`] from `requests` when it differs from
@@ -4118,6 +4120,45 @@ mod tests {
         assert_eq!(held_by(&relay, &f), Some(1));
         assert!(req2.progress().snapshot().eose);
         drop((req1, req2));
+    }
+
+    #[tokio::test]
+    async fn a_fold_writes_what_the_req_asks_for_now_not_the_union_of_its_reqs() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let req = relay.request(vec![notes_tagging(&[1, 2])], Default::default());
+        let (a, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &a).await;
+        req.set_filters(vec![notes_tagging(&[1, 2, 3])]);
+        let (b, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[3])]);
+        // 2 is no longer asked for before the backfill answers.
+        req.set_filters(vec![notes_tagging(&[1, 3])]);
+        answer_eose(&incoming, &b).await;
+        let (c, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 3]).limit(1)]);
+        answer_eose(&incoming, &c).await;
+        assert_eq!(next_two_closes(&mut writes).await, vec![a, b]);
+    }
+
+    #[tokio::test]
+    async fn a_req_that_becomes_the_sole_holder_folds_its_reqs() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let req1 = relay.request(vec![notes_tagging(&[1, 2])], Default::default());
+        let (a, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &a).await;
+        let req2 = relay.request(vec![notes_tagging(&[1])], Default::default());
+        req1.set_filters(vec![notes_tagging(&[1, 2, 3])]);
+        let (b, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &b).await;
+        // `a` is shared with req2: no fold.
+        nothing_written(&mut writes).await;
+        // req2 lets go: req1 holds two REQs alone, so they fold.
+        drop(req2);
+        let (c, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3]).limit(1)]);
+        answer_eose(&incoming, &c).await;
+        assert_eq!(next_two_closes(&mut writes).await, vec![a, b]);
+        drop(req1);
     }
 
     #[tokio::test]

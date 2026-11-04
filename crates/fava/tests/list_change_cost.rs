@@ -483,17 +483,34 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
                 "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
                 // The added key's two write relays are asked, for that key alone; each then
                 // folds it with its open REQ (relays A57): a new REQ with the whole list of that
-                // relay and `limit: 1`, then a CLOSE of each of the two older REQs. No other
-                // relay is written to.
+                // relay and `limit: 1`, then a CLOSE of each of the two older REQs. Another relay
+                // is written to only when the change let a `Req` of the previous route go, which
+                // makes the current one the sole holder of two REQs it can fold (relays A61):
+                // then it gets one whole-list REQ and two CLOSEs, and no one-key REQ. Which
+                // relays that is depends on timing.
                 "one follow added" => {
-                    assert_eq!(cost.reqs(), 4, "{name}: {cost:?}");
-                    assert_eq!(cost.closed(), 4, "{name}: {:?}", cost.closes);
-                    for relay in [write_relay(N), write_relay(N * 7 + 3)] {
-                        let asked = &cost.note_reqs[&relay];
-                        assert_eq!(asked.len(), 2, "{name}: {relay:?}");
-                        assert_eq!(asked[0], 1, "{name}: {relay:?}");
-                        assert!(asked[1] > 1, "{name}: {relay:?}");
-                        assert_eq!(cost.closes.get(&relay), Some(&2), "{name}");
+                    let gaining = [write_relay(N), write_relay(N * 7 + 3)];
+                    for relay in &gaining {
+                        let asked = &cost.note_reqs[relay];
+                        assert_eq!(
+                            asked.iter().filter(|n| **n == 1).count(),
+                            1,
+                            "{name}: {relay:?}"
+                        );
+                    }
+                    for (relay, asked) in &cost.note_reqs {
+                        // Every other REQ is a fold of the whole list, with two CLOSEs.
+                        let folds = asked.iter().filter(|n| **n > 1).count();
+                        assert_eq!(
+                            asked.len() - folds,
+                            usize::from(gaining.contains(relay)),
+                            "{name}: {relay:?}"
+                        );
+                        assert_eq!(
+                            cost.closes.get(relay).copied().unwrap_or(0),
+                            2 * folds,
+                            "{name}: {relay:?}"
+                        );
                     }
                 }
                 // The removal leaves `OutboxRouter` with every list an open route names, so
