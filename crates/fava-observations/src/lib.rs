@@ -247,7 +247,6 @@ impl View {
         {
             return;
         }
-        let moved = self.delivered.snapshot().as_deref() != Some(filters);
         let delta = {
             let mut selection = self
                 .selection
@@ -256,10 +255,8 @@ impl View {
             if self.closed.load(Ordering::Acquire) {
                 return;
             }
-            if moved {
-                // After the closed check, so a view closed mid-refilter keeps its last `Some`.
-                let _ = self.delivered.set(None);
-            }
+            // After the closed check, so a view closed mid-refilter keeps its last `Some`.
+            let _ = self.delivered.set(None);
             let prepared_filters: Vec<_> = filters.iter().cloned().map(Arc::new).collect();
             let generation = selection.next_generation();
             // Arrivals can route while the source read is in flight, then wait for this commit.
@@ -305,9 +302,7 @@ impl View {
             let _ = self.filters.set(filters.to_vec());
         }
         self.emit(delta);
-        if moved {
-            let _ = self.delivered.set(Some(filters.to_vec()));
-        }
+        let _ = self.delivered.set(Some(filters.to_vec()));
     }
     fn apply<'a>(
         &self,
@@ -370,6 +365,9 @@ impl View {
             task.abort();
         }
         self.filters.close();
+        // A refilter that was mid-delivery cannot write its `Some` once closed, so write it here.
+        let _ = self.delivered.set(Some(self.filters.snapshot().to_vec()));
+        self.delivered.close();
         let mut registry = self.registry.lock().expect("observations lock poisoned");
         registry.views.remove(&self.id);
         registry.routing.remove(self.id);

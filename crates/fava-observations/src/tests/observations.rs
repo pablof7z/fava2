@@ -1018,6 +1018,18 @@ async fn a_refilter_to_equal_delivered_filters_reads_and_wakes_nothing() {
 }
 
 #[tokio::test]
+async fn closing_a_view_closes_delivered_at_its_last_filters() {
+    let source = Source::new();
+    let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
+    let view = source.views.clone().observe(filters.clone(), None);
+    let delivered = view.delivered();
+    assert!(!delivered.is_closed());
+    view.inner.close();
+    assert!(delivered.is_closed());
+    assert_eq!(*delivered.snapshot(), Some(filters));
+}
+
+#[tokio::test]
 async fn delivered_is_none_while_a_refilter_delivers_and_names_the_filters_after() {
     let source = Source::new();
     let keys = TestAccount::new("k-delivered");
