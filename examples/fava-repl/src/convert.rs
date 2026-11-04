@@ -115,8 +115,11 @@ pub(crate) fn relay_url(value: &Value) -> Converted<RelayUrl> {
     RelayUrl::parse(&text(value)?).map_err(|error| error.to_string())
 }
 
-/// A list, converted item by item.
-pub(crate) fn list<T>(value: &Value, item: impl Fn(&Value) -> Converted<T>) -> Converted<Vec<T>> {
+/// A list, converted item by item. An item may borrow from the list.
+pub(crate) fn list<'a, T>(
+    value: &'a Value,
+    item: impl Fn(&'a Value) -> Converted<T>,
+) -> Converted<Vec<T>> {
     match value {
         Value::List(items) => items.iter().map(item).collect(),
         other => expected("a list", other),
@@ -379,7 +382,7 @@ pub(crate) fn order(value: &Value) -> Converted<fava::By> {
 /// The `Fava` a call is given.
 pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
     match value {
-        Value::Native(Native::Fava(fava)) => Ok(&fava.fava),
+        Value::Native(Native::Fava(fava)) => Ok(fava),
         other => expected("Fava", other),
     }
 }

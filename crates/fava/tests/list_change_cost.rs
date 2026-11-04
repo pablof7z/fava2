@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fava::{Fava, Filter};
+use fava::{Fava, Filter, PreparedRouter};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
@@ -20,8 +20,8 @@ use fava_relay::{
     BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
     TransportSession, encode,
 };
+use fava_relay_pools::FavaRelayPools;
 use fava_router_outbox::OutboxRouter;
-use fava_routing::Routers;
 use fava_test_support::TestAccount;
 use tokio::sync::mpsc;
 
@@ -274,13 +274,14 @@ fn show(name: &str, cost: &Cost) {
     );
 }
 
-fn fava_over(transport: &Recording) -> Fava {
+fn fava_over(transport: &Recording, routers: impl IntoIterator<Item = PreparedRouter>) -> Fava {
     Fava::new(
         NoPublications,
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             std::num::NonZeroUsize::new(10_000).unwrap(),
         ))),
-        Arc::new(transport.clone()),
+        FavaRelayPools::builder(Arc::new(transport.clone())),
+        routers,
     )
     .unwrap()
 }
@@ -381,7 +382,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
         indexer: relay("no-indexer"),
         lists: Arc::new(BTreeMap::new()),
     };
-    let fava = fava_over(&transport);
+    let fava = fava_over(&transport, []);
     let me = TestAccount::new("cost-me");
     let pinned = [relay("a"), relay("b"), relay("c")];
     let follows = fava
@@ -454,10 +455,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
         indexer: indexer.clone(),
         lists: Arc::new(lists),
     };
-    let fava = fava_over(&transport);
-    let outbox = OutboxRouter::new(&fava);
-    outbox.add(indexer.clone());
-    fava.routing().install(Routers::new().with(outbox));
+    let fava = fava_over(&transport, [OutboxRouter::build([indexer.clone()])]);
 
     let me = TestAccount::new("cost-me");
     let home = relay("home");

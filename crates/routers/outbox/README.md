@@ -42,6 +42,7 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 # use fava::Fava;
 # use fava_publications_store_json::JsonPublicationStore;
 # use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+# use fava_relay_pools::FavaRelayPools;
 # use fava_primitives::RelayUrl;
 # use std::sync::Arc;
 # struct OfflineTransport;
@@ -54,24 +55,25 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 #     }
 # }
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
-# let fava = Fava::new(
-#     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
-#     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-#     Arc::new(OfflineTransport),
-# )?;
-let outbox = fava_router_outbox::OutboxRouter::new(&fava);
+# let later_indexer: RelayUrl = "wss://later-indexer.example".parse()?;
+let fava = Fava::new(
+    JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
+    FavaRelayPools::builder(Arc::new(OfflineTransport)),
+    [fava_router_outbox::OutboxRouter::build([indexer])],
+)?;
+let outbox = fava.router::<fava_router_outbox::OutboxRouter>().unwrap();
 outbox.set_author_max_write_relays(Some(3));
-fava.routing()
-    .install(fava_routing::Routers::new().with(outbox.clone()));
-outbox.add(indexer); // indexers can be added at any time after install
+outbox.add(later_indexer); // indexers can be added at any time after construction
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Indexers
 
-`OutboxRouter::new` takes no relays: the indexers, the relays asked for authors' relay lists, are
-added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet<RelayUrl>>`).
-`OutboxRouter` is cloneable and clones share one state, so the app keeps a clone after installing it.
+`OutboxRouter::build(indexers)` takes the starting indexers, the relays asked for authors' relay
+lists, and returns the `PreparedRouter` that goes in `Fava::new`'s router list. Later `outbox.add(relay)`
+adds one and `outbox.relays()` lists them (`Live<BTreeSet<RelayUrl>>`). `OutboxRouter` is cloneable
+and clones share one state; `fava.router::<OutboxRouter>()` returns the installed handle.
 
 - `add` wakes every open route: kind-0/3/1xxxx publications gain the new indexer, and every author
   whose lookup is still unresolved is also asked of the new indexer.
@@ -142,10 +144,11 @@ route reading `OutboxRouter`'s destinations re-runs its pass then, not on a time
 #     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
 #     TransportConnection,
 # };
-# use fava_routing::{RouteRequest, Routers};
+# use fava::Filter;
+# use fava_relay_pools::FavaRelayPools;
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
-# use fava_primitives::{FilterSnapshot, KIND_RELAY_LIST, RelayUrl, Tag, Timestamp};
+# use fava_primitives::{KIND_RELAY_LIST, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone)]
@@ -171,21 +174,17 @@ route reading `OutboxRouter`'s destinations re-runs its pass then, not on a time
 # #[tokio::main]
 # async fn main() {
 let (connections, mut pending) = mpsc::unbounded_channel();
+let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
 let fava = Fava::new(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest-learn")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-    Arc::new(TestTransport(connections)),
+    FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+    [fava_router_outbox::OutboxRouter::build([indexer.clone()])],
 )
 .unwrap();
-let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
-let routing = fava.routing();
-let outbox = fava_router_outbox::OutboxRouter::new(&fava);
-outbox.add(indexer.clone());
-routing.install(Routers::new().with(outbox));
 
 let author = TestAccount::new("author");
-let route = routing.route(RouteRequest::read([FilterSnapshot::new().author(author.public_key())]));
-assert!(!route.snapshot().finished()); // unresolved: still looking the author up
+let subscription = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(author.public_key())).start();
 
 // Stand in for the indexer connection OutboxRouter opened to resolve the unknown author.
 let (connected, session) = pending.recv().await.unwrap();
@@ -207,11 +206,15 @@ let list = EventBuilder::new().kind(KIND_RELAY_LIST)
 let list = author.sign(list).await;
 incoming.send(Ok(RelayMessage::Event { subscription_id, event: list })).await.unwrap();
 
-let mut live = route.live();
-while live.snapshot().destinations().is_empty() {
-    live.changed().await.unwrap(); // RouterWork::changes() wakes once the list lands
+// The router's `changes()` wakes the subscription's route once the list lands, and the
+// subscription asks the author's write relay.
+let mut requests = subscription.requests();
+while !requests
+    .snapshot()
+    .iter()
+    .any(|request| request.relay.url().as_str() == "wss://alice-writes.example")
+{
+    requests.changed().await.unwrap();
 }
-assert_eq!(live.snapshot().destinations()[0].relay().as_str(), "wss://alice-writes.example");
-assert!(live.snapshot().finished());
 # }
 ```

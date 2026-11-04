@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use fava::{Fava, Filter, RelayRequest, Signer, Subscription};
 use fava_event_builder::EventBuilder;
@@ -16,7 +16,6 @@ use fava_relay_pools::{FavaRelayPools, RelayMap};
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
 use fava_router_outbox::OutboxRouter;
-use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
 use serde_json::{Map, Number, json};
 
@@ -179,54 +178,11 @@ pub trait AppObject: Send + Sync + 'static {
     fn as_any(&self) -> &dyn Any;
 }
 
-/// The REPL's `Fava`: the `Fava` and the routers its install binding installed, which
-/// `$fava.router(..)` reads (`Fava::router` panics for one that is not installed). Clones share
-/// the record, as they share the `Fava`.
-#[derive(Clone)]
-pub struct ReplFava {
-    pub(crate) fava: Fava,
-    installed: Arc<OnceLock<Vec<&'static str>>>,
-}
-
-impl std::ops::Deref for ReplFava {
-    type Target = Fava;
-
-    fn deref(&self) -> &Fava {
-        &self.fava
-    }
-}
-
-impl ReplFava {
-    pub(crate) fn new(fava: Fava) -> Self {
-        Self {
-            fava,
-            installed: Arc::default(),
-        }
-    }
-
-    /// Installs `routers`, named by their type, once. A second install is the REPL's error:
-    /// `FavaRouting::install` panics for it.
-    pub(crate) fn install(&self, routers: Routers, names: Vec<&'static str>) -> Result<(), String> {
-        self.installed.set(names).map_err(|_| {
-            "routers are already installed on this Fava: it takes them once".to_owned()
-        })?;
-        self.fava.routing().install(routers);
-        Ok(())
-    }
-
-    /// Whether a router named `name` (`"AppRouter"`) is installed.
-    pub(crate) fn has_router(&self, name: &str) -> bool {
-        self.installed
-            .get()
-            .is_some_and(|names| names.contains(&name))
-    }
-}
-
 /// The Rust types the bindings carry. A type that is `Clone` is cloned where Rust clones it;
 /// one that is not is moved (A69).
 #[derive(Clone)]
 pub enum Native {
-    Fava(ReplFava),
+    Fava(Fava),
     PublicKey(PublicKey),
     Signer(LocalSigner),
     Builder(Box<EventBuilder>),
@@ -556,6 +512,17 @@ impl std::fmt::Debug for Value {
 }
 
 impl Value {
+    /// Whether Rust would copy this value where a call or an array takes it by value: a list
+    /// or object holding a value that is not `Clone` is itself moved.
+    pub(crate) fn is_clone(&self) -> bool {
+        match self {
+            Self::Native(native) => native.is_clone(),
+            Self::List(items) => items.iter().all(Self::is_clone),
+            Self::Object(members) => members.values().all(Self::is_clone),
+            _ => true,
+        }
+    }
+
     pub fn from_json(value: serde_json::Value) -> Self {
         match value {
             serde_json::Value::Null => Self::Null,

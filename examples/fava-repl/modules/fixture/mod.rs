@@ -9,6 +9,7 @@ use fava::{Fava, Signer};
 use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
+use fava_relay_pools::FavaRelayPools;
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
 
@@ -45,7 +46,8 @@ pub(super) fn fixture() -> Module {
                 let seeder = Fava::new(
                     MemoryPublicationStore::new(),
                     memory_cache(),
-                    Arc::new(WebSocketTransport::new()),
+                    FavaRelayPools::builder(Arc::new(WebSocketTransport::new())),
+                    [],
                 )
                 .map_err(|error| Failure::call(&error))?;
                 seed(&seeder, signer, relay, draft)
@@ -190,7 +192,8 @@ mod tests {
         let seeder = Fava::new(
             MemoryPublicationStore::new(),
             memory_cache(),
-            Arc::new(AcceptingTransport(Arc::clone(&accepted))),
+            FavaRelayPools::builder(Arc::new(AcceptingTransport(Arc::clone(&accepted)))),
+            [],
         )
         .unwrap();
         let draft = EventBuilder::new().kind(20001).set_content("ephemeral");

@@ -28,20 +28,50 @@ struct Inner {
 /// Every relay a pool holds, keyed by URL. Equal URLs share one `Relay`.
 pub type RelayMap = BTreeMap<RelayUrl, Relay>;
 
-impl FavaRelayPools {
-    /// Supplies transport and event input for every relay created here. Each relay applies its
-    /// `EOSE` through `input.settled`, after the events it sent before it. `req_debounce` is how
-    /// long each relay holds new subscriptions for others to join before it writes them
-    /// ([`fava_relay::DEFAULT_REQ_DEBOUNCE`] is the usual value).
-    pub fn new(transport: Arc<dyn Transport>, input: EventInput, req_debounce: Duration) -> Self {
-        Self {
+/// A pool's configuration, completed by [`build`](Self::build) when `Fava::new` assembles. It
+/// holds the transport and the setup choices, and nothing else.
+///
+/// ```text
+/// let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60));
+/// ```
+pub struct FavaRelayPoolsBuilder {
+    transport: Arc<dyn Transport>,
+    req_debounce: Duration,
+}
+
+impl FavaRelayPoolsBuilder {
+    /// How long each relay holds new subscriptions for others to join before it writes them
+    /// (default [`fava_relay::DEFAULT_REQ_DEBOUNCE`], 5 ms). The first waiting subscription sets
+    /// the deadline. Zero writes at once; any larger value, such as a minute, delays every new
+    /// subscription's `REQ` that long.
+    #[must_use]
+    pub fn req_debounce(mut self, req_debounce: Duration) -> Self {
+        self.req_debounce = req_debounce;
+        self
+    }
+
+    /// Completes the pool with the event input of the `Fava` being assembled. Each relay applies
+    /// its `EOSE` through `input.settled`, after the events it sent before it.
+    pub fn build(self, input: EventInput) -> FavaRelayPools {
+        FavaRelayPools {
             inner: Arc::new(Inner {
-                transport,
+                transport: self.transport,
                 input,
-                req_debounce,
+                req_debounce: self.req_debounce,
                 relays: Value::new(Arc::new(BTreeMap::new())),
                 creating: Mutex::new(()),
             }),
+        }
+    }
+}
+
+impl FavaRelayPools {
+    /// Begins a pool over `transport`, which supplies every relay's connection. `Fava::new` takes
+    /// the builder and completes it.
+    pub fn builder(transport: Arc<dyn Transport>) -> FavaRelayPoolsBuilder {
+        FavaRelayPoolsBuilder {
+            transport,
+            req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
         }
     }
 
@@ -98,14 +128,10 @@ mod tests {
     }
 
     fn registry() -> FavaRelayPools {
-        FavaRelayPools::new(
-            Arc::new(IdleTransport),
-            EventInput {
-                record: Arc::new(|_, _| {}),
-                settled: Arc::new(|task| task()),
-            },
-            fava_relay::DEFAULT_REQ_DEBOUNCE,
-        )
+        FavaRelayPools::builder(Arc::new(IdleTransport)).build(EventInput {
+            record: Arc::new(|_, _| {}),
+            settled: Arc::new(|task| task()),
+        })
     }
 
     #[tokio::test]

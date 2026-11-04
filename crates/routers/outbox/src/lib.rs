@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, Filter, ObservationChange, Subscription};
+use fava::{Fava, Filter, ObservationChange, PreparedRouter, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, KIND_RELAY_LIST, PublicKey, RelayUrl, SingleLetterTag, Tag,
@@ -19,20 +19,35 @@ const RELAYS_PER_AUTHOR: usize = 2;
 
 /// Routes through authors' selected NIP-65 relay lists.
 ///
-/// Starts with no indexers; [`OutboxRouter::add`] gives it some. Clones share one state, so the app
-/// keeps a clone after installing the router.
+/// Clones share one state, so the app asks `Fava::router::<OutboxRouter>()` after installing the
+/// router.
 #[derive(Clone)]
 pub struct OutboxRouter {
     shared: Arc<Shared>,
 }
 
 impl OutboxRouter {
-    /// Uses the ordinary subscription consumer twice: first without
-    /// relay work to hold selected relay lists, then with fixed indexers for
-    /// unresolved authors. Neither subscription can invoke routing.
+    /// A router for [`Fava::new`]'s router list, asking `indexers` for authors' relay lists.
+    /// `fava.router::<OutboxRouter>()` hands back the installed handle, and
+    /// [`add`](Self::add), [`remove`](Self::remove) and [`set`](Self::set) change the indexers
+    /// later.
     ///
-    /// Without indexers an unknown author stays unresolved until [`OutboxRouter::add`] gives one.
-    pub fn new(fava: &Fava) -> Self {
+    /// The router uses the ordinary subscription consumer twice: first without relay work to hold
+    /// selected relay lists, then with fixed indexers for unresolved authors. Neither
+    /// subscription can invoke routing. Without indexers an unknown author stays unresolved until
+    /// [`OutboxRouter::add`] gives one.
+    pub fn build(indexers: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter {
+        let indexers: Vec<_> = indexers.into_iter().collect();
+        PreparedRouter::new(move |fava| {
+            let router = Self::new(fava);
+            for indexer in indexers {
+                router.add(indexer);
+            }
+            router
+        })
+    }
+
+    fn new(fava: &Fava) -> Self {
         Self::with_capacity(fava, CAPACITY)
     }
 
@@ -730,7 +745,8 @@ mod tests {
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
         TransportSession,
     };
-    use fava_routing::Routers;
+    use fava_relay_pools::FavaRelayPools;
+    use fava_routing::{FavaRouting, Routers};
     use fava_test_support::TestAccount;
     use tokio::sync::{mpsc, oneshot};
 
@@ -862,10 +878,11 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(TestTransport(connections)),
+            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            [],
         )
         .unwrap();
-        let routing = fava.routing();
+        let routing = FavaRouting::new();
         let outbox = OutboxRouter::new(&fava);
         outbox.add(relay("indexer"));
         if let Some(limit) = set_limit {
@@ -956,11 +973,12 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(TestTransport(connections)),
+            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            [],
         )
         .unwrap();
         let outbox = OutboxRouter::new(&fava);
-        let routing = fava.routing();
+        let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()
@@ -993,12 +1011,13 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(TestTransport(connections)),
+            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            [],
         )
         .unwrap();
         let outbox = OutboxRouter::new(&fava);
         outbox.add(relay("indexer"));
-        let routing = fava.routing();
+        let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox));
         let author = TestAccount::new("author");
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()
@@ -1126,7 +1145,8 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(TestTransport(connections)),
+            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            [],
         )
         .unwrap();
         (fava, pending)
@@ -1207,7 +1227,7 @@ mod tests {
         let (fava, mut pending) = offline_fava();
         let outbox = OutboxRouter::new(&fava);
         outbox.set([relay("a"), relay("b")]);
-        let routing = fava.routing();
+        let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()

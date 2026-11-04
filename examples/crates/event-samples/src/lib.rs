@@ -502,7 +502,12 @@ pub async fn fetch_events(
             std::num::NonZeroUsize::new(1000).unwrap(),
         ),
     ));
-    let fava = Fava::new(NoPublications, cache, transport)?;
+    let fava = Fava::new(
+        NoPublications,
+        cache,
+        fava_relay_pools::FavaRelayPools::builder(transport),
+        [],
+    )?;
     let (timed_out, outcomes) =
         fetch_until_done(&fava, &relays, filter, &appender, limit, timeout).await;
     let (total, counts) = appender.finish()?;

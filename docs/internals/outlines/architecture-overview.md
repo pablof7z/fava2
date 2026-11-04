@@ -82,7 +82,7 @@ Teaches fava-routing answering from memory and growing, one relay per URL whose 
 async policy chain that blocks nothing — falling through on no decision, ending on a decision either
 way.
 
-- `OutboxRouter::new` + `install` sample.
+- `Fava::new(.., [OutboxRouter::build(..)])` sample.
 - fava-routing-pass trace: one route growing across two passes.
 - Connection-identity table: one URL, three connections.
 - AUTH timeline: challenge → chain → sign → the relay's answer, with open REQs and waiting sends

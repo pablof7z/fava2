@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
+use crate::FallbackRouter;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Tags};
-use fava_router_fallback::FallbackRouter;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
 };

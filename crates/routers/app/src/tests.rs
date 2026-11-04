@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
+use crate::AppRouter;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
-use fava_router_app::AppRouter;
 use fava_routing::{FavaRouting, RouteRequest, Routers};
 use fava_test_support::TestAccount;
 
@@ -141,6 +141,6 @@ async fn clones_share_one_list() {
 async fn routing_hands_back_the_installed_handle() {
     let app = AppRouter::new([]);
     let routing = installed(&app);
-    routing.router::<AppRouter>().add(relay("a"));
+    routing.router::<AppRouter>().unwrap().add(relay("a"));
     assert_eq!(*app.relays().snapshot(), BTreeSet::from([relay("a")]));
 }

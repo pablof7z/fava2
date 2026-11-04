@@ -235,7 +235,12 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     let screen = terminal.screen();
     println!("--- the empty pool's chip\n{screen}");
     assert!(!screen.contains("Relay pool"), "{screen}");
-    assert!(!screen.contains("[]"), "{screen}");
+    // The pool line's own output: the assembly line above it ends in `[]` (no routers).
+    let after_pool_line = screen
+        .split_once("$pool = $fava.relays().relays()")
+        .unwrap_or_else(|| panic!("the pool line is not on the screen:\n{screen}"))
+        .1;
+    assert!(!after_pool_line.contains("[]"), "{screen}");
     enter(&mut terminal, "/show $pool");
     terminal.wait_for("Relay pool");
     terminal.wait_for("no relays yet");

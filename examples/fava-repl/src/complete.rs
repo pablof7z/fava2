@@ -269,7 +269,7 @@ mod tests {
             words("$x = fava::"),
             [
                 "fava::Fava::",
-                "fava::FavaBuilder::",
+                "fava::PreparedRouter::",
                 "fava::SubscribeBuilder::",
                 "fava::PublishBuilder::",
                 "fava::QueryBuilder::",

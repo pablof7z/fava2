@@ -7,7 +7,7 @@
 # is the SQLite file of the event cache.
 
 $event_cache = EventStore::new(SqliteStoreBackend::open($cache))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
 $signer = LocalSigner::generate()
 $author = $signer.public_key()
 $filter = {"authors": [$author], "kinds": [1], "limit": 2}

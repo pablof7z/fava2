@@ -884,7 +884,8 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > beyond setup!() use -- whatever is simplest; I don't need anything complex -- KISS
 
   So the value is chosen at setup and stays; no setter changes it afterwards. Recorded as relays
-  A62 and fava A46.
+  A62 and fava A46. On 2026-11-04 the user then asked for the routers at construction (see fava,
+  "Construction does all the setup"); where this setting is made now is fava A49.
 - After sending: a REQ that has executed is never merged, narrowed or replaced: "Once a subscription
   fucking executed IT IS NOT DUCKING REPLACED" (2026-09-14), no "post-EOSE" merge (2026-09-14; what he meant, 2026-11-04, is below), and
   the user never asked for "regroup" and "wouldn't mind completely dropping" it (2026-08-31). An
@@ -2999,6 +3000,32 @@ fava-scope).
   (2026-09-10).
 - Routers are installed at construction, like `Fava::new().routers([ router1, outbox, whatever ])`,
   with no separate install step (2026-09-07 sketch, 2026-09-10). How routers use fava is in fava-routing.
+- Construction does all the setup (2026-11-04). The user asked why routers could not be built from
+  their relays and listed at construction:
+
+  > why cant I just fucking do let outbox = OutboxRouter::build([ "wss://relay1", "wss://relay2" ])
+  > let app_relays = AppRelaysRouter::build([ .. ])
+  >
+  > let fava = Fava::builder(...).routers([ app_relays, outbox ]).
+
+  and, of starting delivery:
+
+  > explicit delivery startup = its correct that start_delivery would attempt restored and newly
+  > created publications (tbh, I'm not sure what's the fucking difference between those two
+  > things!) -- and yes, I'm saying to call that as one of the last steps of .build(), so
+  > fava::builder would create fava, set things up like routers and whatnot, and then call
+  > publications.start_delivery()... not sure why this is hard
+
+  and asked whether the router list should be required like the other arguments:
+
+  > so this aproach is superior? should the array of routers be also a required parameter in the
+  > builder like store, cache ool?
+
+  An agent proposed `Fava::new(store, cache, pool, [app_relays, outbox])`, with no separate root
+  builder, the router list required (`[]` is a valid list) and delivery started last by the
+  construction itself; the user agreed: "sounds good to me". The `Fava::builder(...).routers(..)`
+  line is the user's sketch; `AppRelaysRouter` is the user's name for the app router. Recorded as
+  fava A49 and routing A34.
 - `Fava`'s own methods are the handle's with the default values, one path for both (see fava-scope).
   Since 2026-11-02 `fava.subscribe()` and `fava.publish()` exist and equal `fava.default().subscribe()`
   and `fava.default().publish()`; `fava.default()` is still the factory for everything else.

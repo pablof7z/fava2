@@ -8,7 +8,8 @@ clones of that handle.
 
 ## Create a registry
 
-Supply an `Arc<dyn fava_relay::Transport>` and an `EventInput`. Each relay sends the events it
+`FavaRelayPools::builder(transport)` takes an `Arc<dyn fava_relay::Transport>`; `build(input)`
+completes it with an `EventInput`. Each relay sends the events it
 accepted or showed, with that relay, to its `record` callback.
 
 ```rust
@@ -24,8 +25,11 @@ let on_record: EventRecorder = Arc::new(|record, _then| {
 // `settled` runs a task after every event given to `record` so far has been delivered or
 // rejected, and a relay applies its `EOSE` through it.
 let input = EventInput { record: on_record, settled: Arc::new(|task| task()) };
-// How long each relay holds new subscriptions for others to join before it writes them.
-let pools = FavaRelayPools::new(transport, input, fava_relay::DEFAULT_REQ_DEBOUNCE);
+// `Fava::new` takes the builder and completes it with its own input. `req_debounce` is how
+// long each relay holds new subscriptions for others to join before it writes them (default 5 ms).
+let pools = FavaRelayPools::builder(transport)
+    .req_debounce(std::time::Duration::from_millis(5))
+    .build(input);
 # }
 ```
 

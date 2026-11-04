@@ -89,16 +89,42 @@ impl Bindings {
     }
 }
 
-/// What evaluating an expression gave, and the bare variable it read, if it was one.
+/// What evaluating an expression gave, and the variables whose values that is not `Clone`
+/// carries: moves pending until the outer consumer (a call or an assignment) takes the value.
+/// A bare variable carries itself; an array or object carries its elements'.
 struct Evaluated {
     value: Value,
-    var: Option<String>,
+    origins: Vec<String>,
 }
 
 impl Evaluated {
     fn of(value: Value) -> Self {
-        Self { value, var: None }
+        Self {
+            value,
+            origins: Vec::new(),
+        }
     }
+
+    /// The array or object `value` made of `parts`, which carries their pending moves. A
+    /// variable that two parts would move is the line's error, before anything moves.
+    fn aggregate(value: Value, parts: Vec<Evaluated>) -> Result<Self, Failure> {
+        let origins = pending(parts.iter())?;
+        Ok(Self { value, origins })
+    }
+}
+
+/// The pending moves of `parts`; a variable twice is an error, since Rust moves it once.
+fn pending<'a>(parts: impl Iterator<Item = &'a Evaluated>) -> Result<Vec<String>, Failure> {
+    let mut origins: Vec<String> = Vec::new();
+    for origin in parts.flat_map(|part| &part.origins) {
+        if origins.contains(origin) {
+            return Err(Failure::repl(format!(
+                "${origin} is moved more than once on this line"
+            )));
+        }
+        origins.push(origin.clone());
+    }
+    Ok(origins)
 }
 
 /// Per-statement state.
@@ -139,12 +165,10 @@ impl Engine {
         }
     }
 
-    /// Marks the variable an argument read as moved when Rust would move it.
+    /// Marks the variables a value carries as moved, as Rust moves them into its consumer.
     fn consume(&self, evaluated: &Evaluated, line: usize) {
-        if let (Some(var), Value::Native(native)) = (&evaluated.var, &evaluated.value)
-            && !native.is_clone()
-        {
-            self.bindings.moved(var, line);
+        for origin in &evaluated.origins {
+            self.bindings.moved(origin, line);
         }
     }
 
@@ -169,29 +193,46 @@ impl Engine {
                     Ok(Evaluated::of(Value::Text(self.bindings.text_of(template)?)))
                 }
                 Expr::Array(items) => {
-                    let mut values = Vec::new();
+                    // Rust moves each element into the array when its consumer takes it: the
+                    // array carries the moves of its non-`Clone` elements until then.
+                    let mut elements = Vec::new();
                     for item in items {
-                        values.push(self.eval(item, env, false).await?.value);
+                        elements.push(self.eval(item, env, false).await?);
                     }
-                    Ok(Evaluated::of(Value::List(values)))
+                    let values = elements.iter().map(|part| part.value.clone()).collect();
+                    Evaluated::aggregate(Value::List(values), elements)
                 }
                 Expr::Object(members) => {
                     let mut object = BTreeMap::new();
+                    let mut parts = Vec::new();
                     for (key, member) in members {
                         let key = self.bindings.text_of(key)?;
-                        object.insert(key, self.eval(member, env, false).await?.value);
+                        let part = self.eval(member, env, false).await?;
+                        object.insert(key, part.value.clone());
+                        parts.push(part);
                     }
-                    Ok(Evaluated::of(Value::Object(object)))
+                    Evaluated::aggregate(Value::Object(object), parts)
                 }
-                Expr::Var(name) => Ok(Evaluated {
-                    value: self.bindings.read(name)?,
-                    var: Some(name.clone()),
-                }),
+                Expr::Var(name) => {
+                    let value = self.bindings.read(name)?;
+                    let origins = if value.is_clone() {
+                        Vec::new()
+                    } else {
+                        vec![name.clone()]
+                    };
+                    Ok(Evaluated { value, origins })
+                }
                 Expr::Field { receiver, name } => {
                     let receiver = self.eval(receiver, env, spine).await?;
-                    Ok(Evaluated::of(
-                        receiver.value.field(name).map_err(Failure::repl)?,
-                    ))
+                    let value = receiver.value.field(name).map_err(Failure::repl)?;
+                    // Taking a part that is not `Clone` takes its owner: the owner's variable
+                    // moves with it when the line consumes the part.
+                    let origins = if value.is_clone() {
+                        Vec::new()
+                    } else {
+                        receiver.origins
+                    };
+                    Ok(Evaluated { value, origins })
                 }
                 Expr::Method {
                     receiver,
@@ -357,6 +398,17 @@ impl Engine {
                 .map_err(|error| Failure::repl(error.message()))?;
             args.push(self.eval(&expr, env, false).await?);
         }
+        // What the call moves: checked as a whole before the call runs, so a variable given
+        // twice moves nothing.
+        let moved_this = this
+            .as_ref()
+            .filter(|_| matches!(function.receiver, Some(Receiver::Value)));
+        let moved_args = args
+            .iter()
+            .zip(function.params)
+            .filter(|(_, param)| !param.by_reference())
+            .map(|(arg, _)| arg);
+        pending(moved_this.into_iter().chain(moved_args))?;
         let call = Call {
             this: this.as_ref().map(|this| this.value.clone()),
             args: args.iter().map(|arg| arg.value.clone()).collect(),
@@ -680,11 +732,12 @@ Modules:",
         };
         let outcome = self.eval(&expr, &mut env, true).await;
         let by_value_chain = env.by_value_chain;
-        let value = match outcome {
-            Ok(done) => done.value,
-            Err(Failure::Call(message)) if binding.is_some() => {
-                Value::from_json(serde_json::json!({ "error": true, "message": message }))
-            }
+        let (value, carried) = match outcome {
+            Ok(done) => (done.value, done.origins),
+            Err(Failure::Call(message)) if binding.is_some() => (
+                Value::from_json(serde_json::json!({ "error": true, "message": message })),
+                Vec::new(),
+            ),
             Err(failure) => return Err(CommandError::new(failure.message())),
         };
         let mut note = if binding.is_none() && by_value_chain {
@@ -733,15 +786,9 @@ Modules:",
             });
         }
         if let Some(name) = binding {
-            // `$y = $x` moves a value that is not `Clone`.
-            if let Expr::Var(from) = &expr {
-                self.consume(
-                    &Evaluated {
-                        value: value.clone(),
-                        var: Some(from.clone()),
-                    },
-                    line,
-                );
+            // `$y = $x` and `$y = [$x]` move what is not `Clone`.
+            for origin in carried {
+                self.bindings.moved(&origin, line);
             }
             self.bindings.bind(&name, value);
         }

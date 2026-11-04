@@ -10,6 +10,7 @@ LOCAL_DEPS = [
     "//crates/fava-event-store-memory:lib",
     "//crates/fava-publications:lib",
     "//crates/fava-relay:lib",
+    "//crates/fava-relay-pools:lib",
     "//crates/fava-signer-local:lib",
     "//crates/fava-transport-websocket:lib",
 ]

@@ -50,12 +50,12 @@ gives it a relay `REQ` of its own instead of sharing one with an equal subscript
 ## Hold a subscription longer before it is written
 
 A relay waits 5 ms after the first new subscription for others to join it before it writes the
-REQ. `Fava::builder(..).req_debounce(seconds).build()` sets that wait when the Fava is assembled,
-and `Fava::new` is the 5 ms default. `seconds` may be fractional (`0.005` is 5 ms); `0` writes at
+REQ. `FavaRelayPools::builder(..).req_debounce(seconds)` sets that wait when the Fava is assembled,
+and a builder without it is the 5 ms default. `seconds` may be fractional (`0.005` is 5 ms); `0` writes at
 once and `60` holds every new REQ a minute, which is a way to watch the wait:
 
 ```
-$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new()).req_debounce(60).build()
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(60), [])
 $sub = $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
 $sub.heard.eose
 ```

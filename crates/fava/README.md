@@ -10,33 +10,46 @@ arrivals and publication updates enter one event input; queries and live subscri
 its results. `query`, `subscribe` and `publish` return builders that carry the operation's relay
 settings and, for `subscribe` and `publish`, the session it runs as; the operation resolves them
 when it starts. There are no app-wide relay settings: relays an app always wants are an `AppRouter`
-router (`fava-router-app`) installed on `routing()`, and `fava.router::<AppRouter>()` hands back
+router (`fava-router-app`) listed in `Fava::new`, and `fava.router::<AppRouter>()` hands back
 the installed router as a handle.
 
 ## Construct the SDK
 
-`Fava::new(publication_store, event_cache, transport)` takes three application-supplied dependencies:
+`Fava::new(publication_store, event_cache, pool, routers)` takes four application-supplied
+arguments and does all the setup before it returns:
 
 - `PublicationStore` persists publication intent: event, publishing session, destinations and answers.
 - `Arc<dyn EventCache>` supplies stored events and accepts interpreted event changes.
-- `Arc<dyn Transport>` supplies relay connections and relay-information documents.
+- `FavaRelayPoolsBuilder` (`FavaRelayPools::builder(transport)`, from `fava-relay-pools`) holds the
+  `Arc<dyn Transport>` that supplies relay connections and relay-information documents.
+- The routers, in the order they run: any `IntoIterator<Item = PreparedRouter>`. `[]` routes
+  nothing; only explicit relays and the cache serve.
 
 ```rust,ignore
-let fava = Fava::new(store, cache, transport)?;
+let fava = Fava::new(
+    store,
+    cache,
+    FavaRelayPools::builder(transport),
+    [AppRouter::build([app_relay]), OutboxRouter::build([indexer]), FallbackRouter::build()],
+)?;
 ```
 
 A relay waits 5 ms after the first new subscription for others to join it before it writes the
-REQ. `Fava::builder` takes the same three dependencies and sets that wait at setup; `Fava::new`
-is `builder(..).build()`:
+REQ. The pool builder sets that wait at setup:
 
 ```rust,ignore
-let fava = Fava::builder(store, cache, transport)
-    .req_debounce(Duration::from_secs(60))
-    .build()?;
+let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60));
 ```
 
-Construction loads retained publications silently, connects their event and stop callbacks, then
-resumes delivery. Stored events come from the supplied cache. Nobody is logged in yet: a restored
+A router crate's `build` returns a `PreparedRouter`. An app's own router is
+`PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once, in list order,
+before the routers are installed, so `fava.router::<R>()` returns `None` inside it. A router that
+took a `Fava` clone there keeps the default recent-check memory that `with_recent_check_capacity`
+does not reach.
+
+Construction loads retained publications silently, connects their event and stop callbacks,
+completes the pool, builds and installs the routers, then starts delivery of the restored and new
+publications. Stored events come from the supplied cache. Nobody is logged in yet: a restored
 unsigned publication waits, saved and unsigned, with `SignError::SignerUnavailable(pubkey)`, until
 `log_in` provides its author's signer.
 
@@ -54,20 +67,17 @@ let me = fava.current_pubkey();            // Live<Option<PublicKey>>, wakes onl
 fava.log_out();
 ```
 
-`routing()` and `relays()` return the shared `FavaRouting` and `FavaRelayPools` owners. Router
-installation and direct relay lookup go through those owners. Which sessions an app knows and
-offers is app state: the app holds its signers.
+`relays()` returns the shared `FavaRelayPools` owner for direct relay lookup. Which sessions an app
+knows and offers is app state: the app holds its signers.
 
-`router::<R>()` returns a clone of the first installed router of type `R` (`R: Router + Clone`), so
-the app keeps no handle of its own after installing its routers. The built-in routers' clones share
-one relay list, so a change through the returned handle reaches the installed router. It panics
-when no router of type `R` is installed, like indexing past the end: a missing router is a bug in
-the app's own setup.
+`router::<R>()` returns `Some` clone of the first installed router of type `R` (`R: Router +
+Clone`), so the app keeps no handle of its own. The built-in routers' clones share one relay list,
+so a change through the returned handle reaches the installed router. It returns `None` when no
+router of type `R` is installed.
 
 ```rust,ignore
-fava.routing().install(Routers::new().with(AppRouter::new([])).with(FallbackRouter::new()));
-fava.router::<AppRouter>().add(url);       // reaches open subscriptions
-fava.router::<FallbackRouter>().set([a, b]);
+fava.router::<AppRouter>().unwrap().add(url);       // reaches open subscriptions
+fava.router::<FallbackRouter>().unwrap().set([a, b]);
 ```
 
 ```rust,ignore

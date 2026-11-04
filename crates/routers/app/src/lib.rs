@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use fava::PreparedRouter;
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{FilterSnapshot, RelayUrl};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
@@ -11,8 +12,8 @@ use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterW
 /// Puts its relays in every route: with all the filters of a read, and with no filters for a
 /// publication. Covers no one, so a later router still covers the pubkeys nothing else covers.
 ///
-/// A cheap handle: clones share one relay list, so the app keeps a clone (or asks
-/// `Fava::router::<AppRouter>()`) after installing the router. [`add`](Self::add) and
+/// A cheap handle: clones share one relay list, so the app asks `Fava::router::<AppRouter>()`
+/// after installing the router. [`add`](Self::add) and
 /// [`set`](Self::set) reach routes already open; routes only grow, so [`remove`](Self::remove)
 /// and the relays `set` drops affect only routes opened later.
 #[derive(Clone)]
@@ -30,8 +31,14 @@ impl std::fmt::Debug for AppRouter {
 }
 
 impl AppRouter {
-    /// A router with these relays as its starting list.
-    pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+    /// A router with these relays as its starting list, for [`Fava::new`](fava::Fava::new)'s
+    /// router list. `fava.router::<AppRouter>()` hands back the installed handle.
+    pub fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter {
+        let relays: Vec<_> = relays.into_iter().collect();
+        PreparedRouter::new(move |_| Self::new(relays))
+    }
+
+    fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         Self {
             relays: Arc::new(Value::new(relays.into_iter().collect())),
             changing: Arc::new(Mutex::new(())),
@@ -114,3 +121,6 @@ impl RouterWork for AppWork {
         Some(self.relays.live().changes())
     }
 }
+
+#[cfg(test)]
+mod tests;

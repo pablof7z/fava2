@@ -26,7 +26,7 @@ mod subscriptions;
 
 pub use account::fava_signer_local;
 pub use assembly::{
-    e2e_support, fava_event_store, fava_event_store_memory, fava_event_store_sqlite, fava_routing,
+    e2e_support, fava_event_store, fava_event_store_memory, fava_event_store_sqlite,
     fava_transport_websocket,
 };
 pub use event_builder::fava_event_builder;
@@ -64,7 +64,6 @@ pub(crate) fn all() -> Vec<Module> {
         fava_router_app(),
         fava_router_outbox(),
         fava_router_fallback(),
-        fava_routing(),
         fava_event_store(),
         fava_event_store_memory(),
         fava_event_store_sqlite(),

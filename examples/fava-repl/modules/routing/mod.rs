@@ -1,35 +1,37 @@
 //! `fava_router_app`: `AppRouter`, `fava_router_outbox`: `OutboxRouter`, and `fava_router_fallback`: `FallbackRouter`,
-//! (`docs/specs/routing.md`, A29, A33). A script builds them and installs them with
-//! `$fava.routing().install($routers)` (`assembly`); `$fava.router("..")` is `Fava::router`
-//! (A11).
+//! (`docs/specs/routing.md`). A script builds them with `build` and hands them to `Fava.new` in a
+//! list (`assembly`); `$fava.router("..")` is `Fava::router` (A11).
 
 use std::collections::BTreeSet;
 
+use fava::Fava;
 use fava_live::Live;
 use fava_primitives::RelayUrl;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
 use fava_router_outbox::OutboxRouter;
 
+use super::assembly::prepared_router;
 use super::{native, params, this};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::{LiveView, ReplFava, Value};
+use crate::value::{LiveView, Value};
 
-/// `Fava::router::<R>()` for the router types installed on this `Fava`, `R` named as text:
-/// `$fava.router("AppRouter")`. A name that is not an installed router is the line's error,
-/// since `Fava::router` panics for one.
-pub(super) fn router(fava: &ReplFava, name: &str) -> Result<Value, Failure> {
+/// `Fava::router::<R>()`, `R` named as text: `$fava.router("AppRouter")`. Null when that router
+/// is not installed. A name that is not one of the router types is the line's error.
+pub(super) fn router(fava: &Fava, name: &str) -> Result<Value, Failure> {
     match name {
-        "AppRouter" if fava.has_router(name) => Ok(native!(AppRouter, fava.router::<AppRouter>())),
-        "OutboxRouter" if fava.has_router(name) => {
-            Ok(native!(OutboxRouter, fava.router::<OutboxRouter>()))
-        }
-        "FallbackRouter" if fava.has_router(name) => {
-            Ok(native!(FallbackRouter, fava.router::<FallbackRouter>()))
-        }
+        "AppRouter" => Ok(fava
+            .router::<AppRouter>()
+            .map_or(Value::Null, |router| native!(AppRouter, router))),
+        "OutboxRouter" => Ok(fava
+            .router::<OutboxRouter>()
+            .map_or(Value::Null, |router| native!(OutboxRouter, router))),
+        "FallbackRouter" => Ok(fava
+            .router::<FallbackRouter>()
+            .map_or(Value::Null, |router| native!(FallbackRouter, router))),
         other => Err(Failure::repl(format!(
-            "`{other}` is not an installed router (install them with `$fava.routing().install($routers)`): AppRouter, OutboxRouter or FallbackRouter"
+            "`{other}` is not a router type: AppRouter, OutboxRouter or FallbackRouter"
         ))),
     }
 }
@@ -110,14 +112,14 @@ macro_rules! relay_list_methods {
 
 pub fn fava_router_app() -> Module {
     let mut functions = vec![Function::sync(
-        "new",
+        "build",
         None,
         params![("relays", "impl IntoIterator<Item = RelayUrl>")],
-        "pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> AppRouter",
-        "A router that puts these relays in every read, with all its filters, and every publication.",
+        "pub fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter",
+        "A router that puts these relays in every read, with all its filters, and every publication. `Fava.new` takes it and installs it.",
         |call| {
             let relays = call.convert(0, |value| convert::list(value, convert::relay_url))?;
-            Ok(native!(AppRouter, AppRouter::new(relays)))
+            Ok(prepared_router(AppRouter::build(relays)))
         },
     )];
     functions.extend(relay_list_methods!(AppRouter, "app relays"));
@@ -128,14 +130,14 @@ pub fn fava_router_outbox() -> Module {
     let mut functions = Vec::from(relay_list_methods!(OutboxRouter, "indexers"));
     functions.extend([
         Function::sync(
-            "new",
+            "build",
             None,
-            params![("fava", "&Fava")],
-            "pub fn new(fava: &Fava) -> OutboxRouter",
-            "A router that sends to the write relays of the authors it routes for, learned from their relay lists on its indexers (none yet: `add` gives it some). It reads them through this Fava.",
+            params![("indexers", "impl IntoIterator<Item = RelayUrl>")],
+            "pub fn build(indexers: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter",
+            "A router that sends to the write relays of the authors it routes for, learned from their relay lists on its indexers (`add` gives it more later). It reads them through the Fava that takes it.",
             |call| {
-                let fava = call.convert(0, convert::fava)?;
-                Ok(native!(OutboxRouter, OutboxRouter::new(fava)))
+                let indexers = call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                Ok(prepared_router(OutboxRouter::build(indexers)))
             },
         ),
         Function::sync(
@@ -172,12 +174,12 @@ pub fn fava_router_outbox() -> Module {
 
 pub fn fava_router_fallback() -> Module {
     let mut functions = vec![Function::sync(
-        "new",
+        "build",
         None,
         params![],
-        "pub fn new() -> FallbackRouter",
+        "pub fn build() -> PreparedRouter",
         "A router with no relays, which covers what the routers before it leave unrouted (`add` gives it relays).",
-        |_| Ok(native!(FallbackRouter, FallbackRouter::new())),
+        |_| Ok(prepared_router(FallbackRouter::build())),
     )];
     functions.extend(relay_list_methods!(FallbackRouter, "fallback relays"));
     Module::new("fava_router_fallback").with_type(TypeBinding::new("FallbackRouter", functions))

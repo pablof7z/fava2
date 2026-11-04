@@ -3,7 +3,7 @@
 # $relay is the ordinary relay and $cache the SQLite file of the event cache.
 
 $event_cache = EventStore::new(SqliteStoreBackend::open($cache))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
 

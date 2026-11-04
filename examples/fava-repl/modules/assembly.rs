@@ -1,28 +1,30 @@
-//! What `Fava::new` is assembled from, and how its routers are installed: the constructors of
+//! What `Fava::new` is assembled from: the constructors of
 //! `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_event_store`,
-//! `fava_transport_websocket`, `e2e_support` and `fava_routing` (`docs/specs/e2e-apps.md`, A98). A
+//! `fava_transport_websocket` and `e2e_support`, and the pool builder and prepared routers it
+//! takes, which are moved (`docs/specs/e2e-apps.md`, A98). A
 //! script builds `$fava` from them; the REPL builds nothing for it.
 //!
 //! Each of their types is an [`AppObject`], so no fava crate and no `Native` variant knows it.
-//! They derive `Clone`, so they are cloned where a call takes them (A69).
+//! The backends, cache, transport and publication store are cloned where a call takes them; the
+//! pool builder and the prepared routers are not `Clone`, so they are moved (A69).
 
 use std::any::Any;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use e2e_support::MemoryPublicationStore;
+use fava::PreparedRouter;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_relay::Transport;
-use fava_routing::Routers;
+use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
 use fava_transport_websocket::WebSocketTransport;
 
 use super::params;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::{AppObject, Native, ReplFava, Value};
+use crate::value::{AppObject, Native, Value};
 
 fn app(object: impl AppObject) -> Value {
     Value::Native(Native::App(Arc::new(object)))
@@ -63,18 +65,58 @@ named_object!(TransportObject, "WebSocketTransport");
 pub(super) struct PublicationStoreObject(pub(super) MemoryPublicationStore);
 named_object!(PublicationStoreObject, "MemoryPublicationStore");
 
-/// `Routers` and the type name of each router added, in order: the record
-/// [`ReplFava::install`] keeps.
-pub(super) struct RoutersObject {
-    routers: Routers,
-    names: Vec<&'static str>,
+/// A Rust value that is not `Clone` and is moved into the call that takes it (A69): the REPL's
+/// handle holds it until that call takes it out.
+pub(super) struct Once<T>(Mutex<Option<T>>);
+
+impl<T> Once<T> {
+    pub(super) fn new(value: T) -> Self {
+        Self(Mutex::new(Some(value)))
+    }
+
+    pub(super) fn take(&self) -> Option<T> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
 }
 
-named_object!(RoutersObject, "Routers");
+/// Defines an [`AppObject`] that is moved, not cloned, and renders as its type's name.
+macro_rules! moved_object {
+    ($object:ident, $name:literal) => {
+        impl AppObject for $object {
+            fn type_name(&self) -> &'static str {
+                $name
+            }
 
-/// `Fava::routing()`: the install handle of one `Fava`.
-struct RoutingObject(ReplFava);
-named_object!(RoutingObject, "FavaRouting");
+            fn is_clone(&self) -> bool {
+                false
+            }
+
+            fn render(&self) -> serde_json::Value {
+                serde_json::json!($name)
+            }
+
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+    };
+}
+
+/// A `PreparedRouter`, which the routers' `build` return.
+pub(super) struct PreparedRouterObject(Once<PreparedRouter>);
+moved_object!(PreparedRouterObject, "PreparedRouter");
+
+/// Wraps a `PreparedRouter` as a value.
+pub(super) fn prepared_router(router: PreparedRouter) -> Value {
+    app(PreparedRouterObject(Once::new(router)))
+}
+
+/// A `FavaRelayPoolsBuilder`: not `Clone`, so `Fava.new` and `req_debounce` move it.
+pub(super) struct PoolBuilderObject(pub(super) Once<FavaRelayPoolsBuilder>);
+moved_object!(PoolBuilderObject, "FavaRelayPoolsBuilder");
 
 /// Which backend an argument is, and the cache `EventStore::new` builds over it.
 fn event_store(value: &Value) -> Result<Arc<dyn EventCache>, String> {
@@ -99,62 +141,61 @@ pub(super) fn fava_new() -> Function {
         params![
             ("publication_store", "impl PublicationStore"),
             ("event_cache", "Arc<dyn EventCache>"),
-            ("transport", "Arc<dyn Transport>")
+            ("pool", "FavaRelayPoolsBuilder"),
+            ("routers", "impl IntoIterator<Item = PreparedRouter>")
         ],
-        "pub fn new(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> Result<Fava, StoreFailure>",
-        "Assembles a Fava. Nobody is logged in and no router is installed: `$fava.routing().install($routers)` installs them, once. It consumes the publication store; the event cache and the transport can serve another Fava.",
+        "pub fn new(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, pool: FavaRelayPoolsBuilder, routers: impl IntoIterator<Item = PreparedRouter>) -> Result<Fava, StoreFailure>",
+        "Assembles a Fava: the relay pool, then the routers in the order listed (`[]` for none), then it starts delivering the restored publications. Nobody is logged in. It consumes the publication store, the pool builder and the routers; the event cache can serve another Fava.",
         |call| {
             let store = call
                 .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?
                 .0
                 .clone();
             let cache = Arc::clone(&call.app_arg::<EventCacheObject>(1, "EventStore")?.0);
-            let transport =
-                Arc::clone(&call.app_arg::<TransportObject>(2, "WebSocketTransport")?.0);
-            fava::Fava::new(store, cache, transport)
-                .map(|fava| Value::Native(Native::Fava(ReplFava::new(fava))))
+            let pool = call.app_arg::<PoolBuilderObject>(2, "FavaRelayPoolsBuilder")?;
+            let routers = call.convert(3, |value| {
+                convert::list(value, |router| {
+                    convert::app_object::<PreparedRouterObject>(router, "PreparedRouter")
+                })
+            })?;
+            // Every argument converted: the call runs, and moves what it takes.
+            let pool = take(pool.0.take())?;
+            let routers = routers
+                .into_iter()
+                .map(|router| take(router.0.take()))
+                .collect::<Result<Vec<_>, _>>()?;
+            fava::Fava::new(store, cache, pool, routers)
+                .map(|fava| Value::Native(Native::Fava(fava)))
                 .map_err(|error| Failure::call(&error))
         },
     )
 }
 
-/// `Fava::builder`'s arguments and the setup choices made on it so far.
-#[derive(Clone)]
-struct FavaBuilderObject {
-    publication_store: MemoryPublicationStore,
-    event_cache: Arc<dyn EventCache>,
-    transport: Arc<dyn Transport>,
-    req_debounce: Duration,
+/// What a moved value's handle held; a handle already taken is not reachable from a line, since
+/// the line that took it moved its variable.
+fn take<T>(value: Option<T>) -> Result<T, Failure> {
+    value.ok_or_else(|| Failure::repl("internal: the value was already moved"))
 }
-named_object!(FavaBuilderObject, "FavaBuilder");
 
-/// `Fava::builder`, a function of the `fava` module's `Fava`.
-pub(super) fn fava_builder() -> Function {
+/// `FavaRelayPools::builder`, a function of the `fava_relay_pools` module's `FavaRelayPools`.
+pub(super) fn pool_builder() -> Function {
     Function::sync(
         "builder",
         None,
-        params![
-            ("publication_store", "impl PublicationStore"),
-            ("event_cache", "Arc<dyn EventCache>"),
-            ("transport", "Arc<dyn Transport>")
-        ],
-        "pub fn builder(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> FavaBuilder",
-        "Begins assembling a Fava with `new`'s arguments and the setup choices on the builder: `.req_debounce(seconds).build()`. Nothing is assembled until `build`.",
+        params![("transport", "Arc<dyn Transport>")],
+        "pub fn builder(transport: Arc<dyn Transport>) -> FavaRelayPoolsBuilder",
+        "The configuration of a relay pool over this transport, which `Fava.new` completes.",
         |call| {
-            Ok(app(FavaBuilderObject {
-                publication_store: call
-                    .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?
-                    .0
-                    .clone(),
-                event_cache: Arc::clone(&call.app_arg::<EventCacheObject>(1, "EventStore")?.0),
-                transport: Arc::clone(&call.app_arg::<TransportObject>(2, "WebSocketTransport")?.0),
-                req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
-            }))
+            let transport =
+                Arc::clone(&call.app_arg::<TransportObject>(0, "WebSocketTransport")?.0);
+            Ok(app(PoolBuilderObject(Once::new(FavaRelayPools::builder(
+                transport,
+            )))))
         },
     )
 }
 
-/// `FavaBuilder::req_debounce`.
+/// `FavaRelayPoolsBuilder::req_debounce`.
 pub(super) fn req_debounce_method() -> Function {
     Function::sync(
         "req_debounce",
@@ -163,51 +204,11 @@ pub(super) fn req_debounce_method() -> Function {
         "pub fn req_debounce(self, req_debounce: Duration) -> Self",
         "How long, in seconds (fractions allowed: `0.005` is 5 ms, the default), each relay holds new subscriptions for others to join before it writes their REQ. The first waiting subscription sets the deadline. `0` writes at once; `60` delays every new REQ a minute.",
         |call| {
-            let mut builder = call.app::<FavaBuilderObject>()?.clone();
-            builder.req_debounce = call.convert(0, convert::seconds)?;
-            Ok(app(builder))
-        },
-    )
-}
-
-/// `FavaBuilder::build`.
-pub(super) fn build_method() -> Function {
-    Function::sync(
-        "build",
-        Some(Receiver::Value),
-        params![],
-        "pub fn build(self) -> Result<Fava, StoreFailure>",
-        "Assembles the Fava as `Fava.new` does, with the choices made on the builder.",
-        |call| {
-            let builder = call.app::<FavaBuilderObject>()?;
-            fava::Fava::builder(
-                builder.publication_store.clone(),
-                Arc::clone(&builder.event_cache),
-                Arc::clone(&builder.transport),
-            )
-            .req_debounce(builder.req_debounce)
-            .build()
-            .map(|fava| Value::Native(Native::Fava(ReplFava::new(fava))))
-            .map_err(|error| Failure::call(&error))
-        },
-    )
-}
-
-/// `Fava::routing`, a method of the `fava` module's `Fava`.
-pub(super) fn routing_method() -> Function {
-    Function::sync(
-        "routing",
-        Some(Receiver::Ref),
-        params![],
-        "pub fn routing(&self) -> FavaRouting",
-        "The routing owner of this Fava: `install` takes its routers, once.",
-        |call| {
-            let Some(Value::Native(Native::Fava(fava))) = &call.this else {
-                return Err(Failure::repl(
-                    "internal: the receiver is not the bound type",
-                ));
-            };
-            Ok(app(RoutingObject(fava.clone())))
+            let req_debounce = call.convert(0, convert::seconds)?;
+            let builder = take(call.app::<PoolBuilderObject>()?.0.take())?;
+            Ok(app(PoolBuilderObject(Once::new(
+                builder.req_debounce(req_debounce),
+            ))))
         },
     )
 }
@@ -298,75 +299,4 @@ pub fn e2e_support() -> Module {
             |_| Ok(app(PublicationStoreObject(MemoryPublicationStore::new()))),
         )],
     ))
-}
-
-pub fn fava_routing() -> Module {
-    Module::new("fava_routing")
-        .with_type(TypeBinding::new(
-            "Routers",
-            vec![
-                Function::sync(
-                    "new",
-                    None,
-                    params![],
-                    "pub fn new() -> Routers",
-                    "An empty router list.",
-                    |_| {
-                        Ok(app(RoutersObject {
-                            routers: Routers::new(),
-                            names: Vec::new(),
-                        }))
-                    },
-                ),
-                Function::sync(
-                    "with",
-                    Some(Receiver::Value),
-                    params![("router", "impl Router")],
-                    "pub fn with(self, router: impl Router) -> Routers",
-                    "Appends a router (AppRouter, OutboxRouter or FallbackRouter), to run after every router already added. The routers run in the order they are added.",
-                    |call| {
-                        let list = call.app::<RoutersObject>()?;
-                        let (routers, name) = match call.arg(0) {
-                            Value::Native(Native::AppRouter(router)) => {
-                                (list.routers.clone().with(router.clone()), "AppRouter")
-                            }
-                            Value::Native(Native::OutboxRouter(router)) => {
-                                (list.routers.clone().with(router.clone()), "OutboxRouter")
-                            }
-                            Value::Native(Native::FallbackRouter(router)) => {
-                                (list.routers.clone().with(router.clone()), "FallbackRouter")
-                            }
-                            other => {
-                                return Err(Failure::repl(format!(
-                                    "argument `router: impl Router`: expected AppRouter, OutboxRouter or FallbackRouter, got {}",
-                                    other.type_name()
-                                )));
-                            }
-                        };
-                        let mut names = list.names.clone();
-                        names.push(name);
-                        Ok(app(RoutersObject { routers, names }))
-                    },
-                ),
-            ],
-        ))
-        .with_type(TypeBinding::new(
-            "FavaRouting",
-            vec![Function::sync(
-                "install",
-                Some(Receiver::Ref),
-                params![("routers", "Routers")],
-                "pub fn install(&self, routers: Routers)",
-                "Installs the app's routers, once per Fava; a second install is an error. `$fava.router(\"AppRouter\")` reads an installed router.",
-                |call| {
-                    let routing = call.app::<RoutingObject>()?;
-                    let routers = call.app_arg::<RoutersObject>(0, "Routers")?;
-                    routing
-                        .0
-                        .install(routers.routers.clone(), routers.names.clone())
-                        .map(|()| Value::Null)
-                        .map_err(Failure::repl)
-                },
-            )],
-        ))
 }

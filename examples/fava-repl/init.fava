@@ -7,17 +7,12 @@
 $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
 # $event_cache = EventStore::new(SqliteStoreBackend::open("/tmp/fava-repl.db"))
 
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
-
 # The routers choose the relays of every read and publication. They run in the order they are
-# added to $routers.
-$app_router = AppRouter::new(["wss://relay.primal.net"])
-$outbox_router = OutboxRouter::new($fava)
-$outbox_router.add("wss://purplepag.es")
-$routers = Routers::new()
-$routers = $routers.with($app_router)
-$routers = $routers.with($outbox_router)
-$fava.routing().install($routers)
+# listed.
+$app_router = AppRouter::build(["wss://relay.primal.net"])
+$outbox_router = OutboxRouter::build(["wss://purplepag.es"])
+
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [$app_router, $outbox_router])
 
 # Sign in, so publications are signed and `authors` follows you. A key is hex, an nsec or an
 # ncryptsec (it asks for its password).

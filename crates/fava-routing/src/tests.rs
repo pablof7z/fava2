@@ -534,22 +534,20 @@ fn router_returns_the_first_installed_router_of_the_type_as_a_shared_handle() {
             .with(first.clone())
             .with(second.clone()),
     );
-    let found = engine.router::<Controlled>();
+    let found = engine.router::<Controlled>().expect("installed");
     assert!(Arc::ptr_eq(&found.0, &first.0));
     assert!(!Arc::ptr_eq(&found.0, &second.0));
-    let _ = engine.router::<Other>();
+    assert!(engine.router::<Other>().is_some());
 }
 
 #[test]
-#[should_panic(expected = "no router of type")]
-fn router_panics_when_the_type_is_not_installed() {
+fn router_is_none_when_the_type_is_not_installed() {
     let engine = FavaRouting::new();
     engine.install(Routers::new().with(Other));
-    engine.router::<Controlled>();
+    assert!(engine.router::<Controlled>().is_none());
 }
 
 #[test]
-#[should_panic(expected = "no router of type")]
-fn router_panics_before_install() {
-    FavaRouting::new().router::<Other>();
+fn router_is_none_before_install() {
+    assert!(FavaRouting::new().router::<Other>().is_none());
 }

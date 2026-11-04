@@ -215,7 +215,8 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(NoTransport),
+            fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+            [],
         )
         .unwrap();
         let alice = TestAccount::new("alice");

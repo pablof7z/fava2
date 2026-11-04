@@ -1435,6 +1435,16 @@ existing widget lifecycle (A105).
     `$sub.stop()` end it while such values are still bound ([fava](fava.md) A24, A75 item 3).
   - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
     handle (`Scoped`, a `Live`) shares its owner's state, as in Rust.
+  - **Arrays and objects (2026-11-04, agent decision with the prepared-router list).** Evaluating
+    a plain array or object literal moves nothing: its value carries, with each non-`Clone`
+    element, the variable it came from (a pending origin), nested literals included
+    (`[$app, $outbox]`, `{r: $app}`). Only an assignment or a by-value call consumes the value
+    and moves those variables, and only after every element is checked: a line that fails
+    (`[[$app], $typo]`) leaves every variable in it bound, and a variable repeated in one literal
+    (`[$app, $app]`) is rejected before anything is moved. A bare expression statement prints its
+    value without moving. Consuming a non-`Clone` field or list index (`$x.field`, `$x.0`) moves
+    its owning variable: there is no partial-field ownership. The rule is bounded to aggregate,
+    field and index ownership; an arbitrary call that fails halfway is not rolled back.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
   don't need to make it super verbose on the repl". Each parameter's binding converts its
   argument:
@@ -2415,6 +2425,11 @@ existing widget lifecycle (A105).
     no deferred session build, no `RouterOptions`, and the REPL's `toml` dependency is gone.
     `$fava` may be bound by any statement (`$fava = ..` was refused). The prompt reads the key from
     the `$fava` variable when it holds a `Fava`, else it is the plain `fava`.
+  - **Superseded 2026-11-04 by [fava](fava.md) A49 and [routing](routing.md) A34.** `Fava::new`
+    takes `(publication_store, event_cache, FavaRelayPools::builder(transport), [routers])`;
+    the REPL lists `AppRouter::build(..)`, `OutboxRouter::build(..)` and `FallbackRouter::build()`
+    in it, and `Routers`, `FavaRouting::install` and `Fava::routing()` are gone from the REPL. The
+    constructor names in this bullet are the earlier state.
   - **Constructors, not a builder.** The user's `FavaBuilder::new()` is the shape of his sample;
     fava2 has no `FavaBuilder`, so no one is added (A98's "one door"): `Fava::new(publication_store,
     event_cache, transport)` stays the only way in, and the REPL mounts it with the types it takes:
@@ -2423,14 +2438,15 @@ existing widget lifecycle (A105).
     `AppRouter::new(relays)`, `OutboxRouter::new(&fava)`, `FallbackRouter::new()`,
     `Routers::new().with(router)` and `$fava.routing().install($routers)`. They are
     `Native::App` values (A72), so no fava crate and no `Native` variant knows them.
-  - **Clones.** `MemoryStoreBackend`, `SqliteStoreBackend`, `MemoryPublicationStore` and
-    `Routers` derive `Clone`, so they are cloned where a call takes them (A69); the REPL adds no
-    move rule of its own. Two `Fava`s can share an event cache; `fixture::seed` builds a second
-    `Fava`.
-  - **Installed routers.** `Native::Fava` holds a `ReplFava`: the `Fava` and the record of which
-    routers its install binding installed. A second `install` is a REPL error, where
-    `FavaRouting::install` panics, and `$fava.router("AppRouter")` reads the record, where
-    `Fava::router` panics for a router that is not installed.
+  - **Clones.** `MemoryStoreBackend`, `SqliteStoreBackend` and `MemoryPublicationStore` derive
+    `Clone`, so they are cloned where a call takes them (A69). The pool builder and the prepared
+    routers (`PreparedRouter`) are not `Clone`: they are moved by A69's rule, including inside the
+    router array (**superseded 2026-11-04: `Routers` is no longer a REPL value**). Two `Fava`s can
+    share an event cache; `fixture::seed` builds a second `Fava`.
+  - **Installed routers (superseded 2026-11-04).** The `ReplFava` record of an install binding
+    and the install error are gone with `FavaRouting::install` in the REPL.
+    `$fava.router("AppRouter")` binds `Fava::router::<R>()`, which returns an `Option`: a router
+    that is not installed on that `Fava` reads as `null`, not an error.
   - **The init file** is `$XDG_CONFIG_HOME/fava-repl/init.fava`, else `~/.config/fava-repl/init.fava`;
     `-c <path>` runs that file instead (it has to exist, else the program exits 2 with
     `error: <path>: ..`); with neither, the REPL runs the `init.fava` embedded in the crate

@@ -92,10 +92,12 @@ fava-subscriptions provide the parallel network work.
    creates a `Relay` on first use and hands it that same callback.
 6. Build `FavaSubscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
    fava-events or a record; it only ever sees filters and routes.
-7. Call `FavaPublications::start_delivery` with the app's signers, fava-routing and the relay factory.
-   It resumes missing work without replaying loaded records.
+7. Build each `PreparedRouter` the app listed, with the new `Fava`, in list order, and install them
+   on fava-routing.
+8. Call `FavaPublications::start_delivery` with fava-routing and the relay factory. It resumes
+   missing work without replaying loaded records, and its routes see the installed routers.
 
-The app then installs its routers on `fava.routing()` and starts operating.
+`Fava::new` returns after step 8, and the app starts operating.
 
 ## 2. A scope is one operation's context
 
@@ -468,11 +470,14 @@ sees the addition without asking again. A read or a send uses an unfinished rout
 anything in it.
 
 ```rust
-let outbox = OutboxRouter::new(&fava);
-let fallback = FallbackRouter::new();
-fava.routing().install(Routers::new().with(outbox.clone()).with(fallback.clone()));
-outbox.add(indexer_relay);      // routers start empty; open routes gain what is added
-fallback.add(fallback_relay);
+let fava = Fava::new(
+    store,
+    cache,
+    FavaRelayPools::builder(transport),
+    [OutboxRouter::build([indexer_relay]), FallbackRouter::build()],
+)?;
+// the fallback starts empty; open routes gain what is added
+fava.router::<FallbackRouter>().unwrap().add(fallback_relay);
 ```
 
 `OutboxRouter` is built from two kinds of ordinary scoped subscription of its own: one with relay work off,
@@ -545,7 +550,7 @@ references the new ones before it lets go of the old, and an old request's `CLOS
 the replacement `REQ`, so a reader still relying on the old request is undisturbed, and that request
 stays open until nothing references it.
 
-A short debounce window (5 ms from the first waiting request, or the length `Fava::builder(..).req_debounce(..)` sets at setup) combines new, compatible requests into
+A short debounce window (5 ms from the first waiting request, or the length `FavaRelayPools::builder(..).req_debounce(..)` sets at setup) combines new, compatible requests into
 one union before anything is sent. A new request is compared with the wire requests already on the
 relay: it references those that cover it, wholly or in part, and only the values none covers are
 sent. Nothing uncovered sends nothing. A reader references several wire requests when no single one

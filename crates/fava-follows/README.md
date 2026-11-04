@@ -71,7 +71,8 @@ let notes = fava
 # let fava = Fava::new(
 #     MemoryStore::default(),
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-#     Arc::new(NoTransport),
+#     fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+#     [],
 # )
 # .unwrap();
 let viewer = TestAccount::new("viewer");

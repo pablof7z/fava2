@@ -35,21 +35,17 @@ runs the [`init.fava`](init.fava) it ships:
 ```
 $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
 # $event_cache = EventStore::new(SqliteStoreBackend::open("/tmp/fava-repl.db"))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
-$app_router = AppRouter::new(["wss://relay.primal.net"])
-$outbox_router = OutboxRouter::new($fava)
-$outbox_router.add("wss://purplepag.es")
-$routers = Routers::new()
-$routers = $routers.with($app_router)
-$routers = $routers.with($outbox_router)
-$fava.routing().install($routers)
+$app_router = AppRouter::build(["wss://relay.primal.net"])
+$outbox_router = OutboxRouter::build(["wss://purplepag.es"])
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [$app_router, $outbox_router])
 # $me = LocalSigner::try_from("nsec1...")
 # $fava.log_in($me)
 ```
 
 There is no `if` and no list to push to: you choose by commenting a whole statement in or out
 (`#` comments a whole statement, not a line inside brackets, so each choice is a statement of
-its own). A `Fava` installs its routers once; `$fava.router("AppRouter")` reads an installed one.
+its own). `Fava::new` takes its routers, in the order listed, and each is moved into it;
+`$fava.router("AppRouter")` reads an installed one.
 Two `Fava`s can coexist, and they can share an event cache.
 
 A failing statement prints `<file> line N: message` and skips the rest of the file. A terminal
@@ -223,7 +219,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
 same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
 and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
-and an `AppRouter` installed with `$fava.routing().install($routers)` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
+and an `AppRouter` listed in `Fava::new` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -401,20 +397,19 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`new`, `builder`, `routing`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `FavaBuilder` (`req_debounce` in seconds, fractions allowed; `build`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`new`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `PreparedRouter` (what a router's `build` returns; `Fava::new` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), and the functions `ids`, `authors`, `event_ids`, `public_keys`, `identifier` (to name, not call, for `flat_map`) |
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
 | `fava_live` | `Live` (`snapshot`) |
-| `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
+| `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
-| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` and `FallbackRouter` (`new`), `OutboxRouter` (`new($fava)`), and on each `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
-| `fava_routing` | `Routers` (`new`, `with`: the routers run in the order they are added), `FavaRouting` (`install`: once per `Fava`; `$fava.routing()` gives it) |
-| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from |
+| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
+| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from, with `FavaRelayPools::builder(transport)` |
 | `fixture` | `seed`, `occurrences(cache, id)` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,

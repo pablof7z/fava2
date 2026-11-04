@@ -616,15 +616,45 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   `coordinates` or `identifier`. A value set holds each value once, so no mapping de-duplicates.
   That a sorted entry carries the numbers is his decision (A47).
 
-- A46. **`Fava::builder` sets the relay REQ debounce at setup (2026-11-04; the user's words are
-  quoted in [fava-relay](relays.md), Requested, "The debounce length is set at setup").**
-  `Fava::builder(publication_store, event_cache, transport)` returns a `FavaBuilder` holding
-  `Fava::new`'s arguments and `req_debounce(Duration)` (default
-  `fava_relay::DEFAULT_REQ_DEBOUNCE`, 5 ms); `build()` assembles. `Fava::new` is
-  `builder(..).build()`, so there is one assembly. The builder holds these and nothing else: it is
-  not a configuration framework, and the value is read before any owner starts, so nothing changes
-  it later (relays A62). The REPL binds it one to one: `Fava::builder(..)`, `.req_debounce(seconds)`
-  and `.build()`, `seconds` being a number that may be fractional (`0.005` is 5 ms).
+- A49. **`Fava::new` does all the setup; routers and the pool arrive prepared (2026-11-04; the
+  user's words are in [the ledger](../EXPLICIT_REQUIREMENTS.md), fava, "Construction does all the
+  setup"). Replaces A46's `Fava::builder`, and A3's separate install step.**
+  ```rust,ignore
+  let fava = Fava::new(
+      store,
+      cache,
+      FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60)),
+      [AppRouter::build([app_relay]), OutboxRouter::build([indexer])],
+  )?;
+  ```
+  - The pool is a `fava_relay_pools::FavaRelayPoolsBuilder` (transport and `req_debounce`, default
+    5 ms; relays A62), completed with the event input of the `Fava` being assembled. `fava` does
+    not re-export it: the app imports it from `fava-relay-pools`.
+  - The router list is a required argument; `[]` is valid and routes nothing, so explicit-relay
+    and cache-only use is unchanged. Each element is a `PreparedRouter`, one concrete type, so
+    routers of different types make one list. `PreparedRouter::new(|fava: &Fava| router)` is the
+    only constructor: a router crate's `build` calls it, and an app's own router uses it. The
+    closure runs once, in list order, with the `Fava` the router will run on; `fava` names no
+    router crate. It is not `Clone`.
+  - Order: open the publication store; create fava-events and fava-observations; complete the pool;
+    create the routing owner and `Fava`; build each router; install them; start delivery of the
+    restored and new publications (`publications.start_delivery`); return. Delivery starts last,
+    so a restored publication's first route already sees the routers.
+  - `FavaRouting` still starts uninstalled and retains the routes opened before `install`: the
+    owner has to exist before `Fava`, and `Fava` before any router is built, and a build closure
+    may subscribe. Such a route starts when the routers are installed. `Fava::routing()` and the
+    public install step are gone; `Fava::router::<R>()` returns `Option<R>`, `None` inside a build
+    closure because nothing is installed yet.
+  - A router that took a `Fava` clone while `new` built it keeps the recent-check memory that
+    clone had, so `with_recent_check_capacity` (A25) does not reach it.
+  - A router that holds `Fava` (the outbox router) and `Fava` holding the routers are a strong
+    reference cycle, as before this change; construction neither adds nor removes it.
+  - No fallible router setup: a `PreparedRouter` closure returns the router.
+- A46. **Superseded by A49 (2026-11-04): `Fava::builder` and `FavaBuilder` no longer exist.** The
+  relay REQ debounce is set at setup on the pool builder handed to `Fava::new` (relays A62); the
+  value is read before any owner starts, so nothing changes it later. The REPL binds it as
+  `FavaRelayPools::builder(transport).req_debounce(seconds)`, `seconds` being a number that may be
+  fractional (`0.005` is 5 ms).
 - A45. **A route that lacks a key costs a CLOSE and a REQ; cause found and fixed in
   `fava-router-outbox` (2026-11-04).** A37 saw, in some runs, two relays close a one-key REQ when
   a key was added and write it again when a key was removed. That happens when a route lacks a key
@@ -1097,7 +1127,8 @@ Same session and day, his answer to an agent's proposal of named mapping functio
 
 - A25. **Accepted staleness (2026-10-29, user's "second method"; form changed by A23).**
   `SubscribeBuilder::accepted_staleness(d)` sets what `SubscribeInput::accepted_staleness` carries.
-  `Fava::with_recent_check_capacity(n)` sets the recent-check LRU size (default 100,000). What
+  `Fava::with_recent_check_capacity(n)` sets the recent-check LRU size (default 100,000); a router
+  that took a `Fava` clone while `new` built it keeps the default (A49). What
   staleness does is fava-subscriptions' ([fava-subscriptions](subscriptions.md) A38–A43, A41).
 
 - A24. **Closing and stopping a held subscription (2026-10-28; implemented).**
@@ -1211,10 +1242,9 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
   A16 replaces that builder; there is no `Stores` wrapper or compatibility constructor. The
   user's policy-chain sketch remains historical Requested context, not a current builder API.
-- A3. After `Fava::new(..)`, an app installs routers once through
-  `fava.routing().install(Routers::new().with(..))`. A router is built with the same ordinary
-  `Fava` an app uses. `FavaRouting::install` panics on a second call. No fava wrapper or special
-  router construction boundary exists.
+- A3. **Superseded by A49 (2026-11-04).** It had an app install routers once after `Fava::new(..)`
+  through `fava.routing().install(..)`. `Fava::new` now takes the prepared routers and installs
+  them; a router is still built with the ordinary `Fava` an app uses.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
   challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
   `fava` signs that builder with the signer the policy returns
@@ -1315,8 +1345,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _fava = Fava::new(
         JsonPublicationStore::new("publications"),
         event_cache,
-        Arc::new(WebSocketTransport::new()),
-        [], // the signers of restored unsigned publications
+        FavaRelayPools::builder(Arc::new(WebSocketTransport::new())),
+        [], // the routers; none routes nothing
     )?;
     Ok(())
 }
@@ -1329,7 +1359,8 @@ fava-events processes the record on its own worker before sending resolved chang
 Observation
 queries pass through fava-events with its fixed cache and fava-publications dependencies.
 Construction loads fava-publications silently, creates fava-events, attaches its processing-only
-event callback to producers, then resumes publication delivery. fava applies no event interpretation.
+event callback to producers, completes the pool, builds and installs the routers, then starts
+publication delivery (A49). fava applies no event interpretation.
 fava-relay-pools creates one
 `Relay` for each URL through `fava.relays().relay(url)`; the relay owns
 its own connection work, and accounts never name a relay ([Authentication](authentication.md) A11). What a policy decides is in [Authentication](authentication.md).
@@ -1337,7 +1368,7 @@ its own connection work, and accounts never name a relay ([Authentication](authe
 fava-events owns its processing worker and targeted cache metadata. The facade installs owner
 dependencies and forwards the observation callback (A20).
 
-The app installs its routers on `fava.routing()` after construction. A router that reads, such as
+The app lists its routers in `Fava::new` (A49). A router that reads, such as
 `OutboxRouter`, receives `&Fava` and uses the same scoped subscriptions as an app
 ([fava-routing](routing.md)); there is no assembly wrapper around that consumer path.
 
@@ -1356,8 +1387,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Publication progress: `publication(id)` reads the live state and `stop_publication(id)` cancels
   delivery ([fava-publications](publications.md), A21).
 - Context: there are no app-wide relay settings and no handle; relays an app always wants are an
-  `AppRouter` router installed on `routing()`; `router::<R>()` returns that installed router as a
-  handle (routing A31), so the app keeps none. Other convenience methods remain out until the user
+  `AppRouter` router listed in `Fava::new`; `router::<R>()` returns that installed router as an
+  `Option` handle (routing A31, A34), so the app keeps none. Other convenience methods remain out until the user
   asks.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).

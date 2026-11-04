@@ -1106,7 +1106,8 @@ The length is chosen once, at setup (A62).
   directions are active; removal returns after both directions stop calling the callback.
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
-  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventInput, Duration)` (the duration is A62's) and
+  `FavaRelayPools::builder(Arc<dyn fava_relay::Transport>)`, whose `.req_debounce(Duration)` is A62's
+  and whose `.build(EventInput)` `Fava::new` calls, and
   `relay(RelayUrl) -> fava_relay::Relay`. Clones share one registry; lookup
   creates a relay on first use and retains it for the registry's lifetime. Equal URLs
   reuse that relay; distinct URLs create distinct handles. The key was `(URL, required account)`
@@ -1323,7 +1324,7 @@ The length is chosen once, at setup (A62).
   message order, so it applies `EOSE` and `CLOSED` through `EventInput::settled`
   (`fava_event_model`): `fava-events` runs the task on its worker after every arrival queued
   before it. `EventInput` pairs that callback with `record`, both from `FavaEvents::input()`, and
-  `Relay::new` takes it as its one event argument (`FavaRelayPools::new` passes it on). A task that runs after the connection ended is dropped, as A13
+  `Relay::new` takes it as its one event argument (`FavaRelayPoolsBuilder::build` passes it on). A task that runs after the connection ended is dropped, as A13
   drops a stale `EOSE`. A REQ whose last holder left is never reused: an equal request that joins
   later gets a new subscription id, so a queued `EOSE` finds nothing to mark. Events still take
   the one path of A12; the callback carries a task, not an event, and nothing polls.
@@ -1632,8 +1633,9 @@ The length is chosen once, at setup (A62).
 - A62. **The debounce length is a setup value (2026-11-04, the user's "provided at fava builder or
   something", quoted in Requested).** A6's 5 ms is `fava_relay::DEFAULT_REQ_DEBOUNCE`, defined
   once. `Relay::new` uses it; `Relay::with_req_debounce(url, transport, input, duration)` takes
-  another. `FavaRelayPools::new` takes the duration and gives it to every relay it creates, and
-  `Fava::builder(..).req_debounce(duration).build()` supplies it ([fava](fava.md) A46). It is one
+  another. `FavaRelayPools::builder(transport).req_debounce(duration)` holds the duration; the
+  `build(input)` that `Fava::new` calls gives it to every relay the pool creates
+  ([fava](fava.md) A49, which replaced A46's `Fava::builder`). It is one
   immutable value per relay: nothing changes it after the relay exists, and the first pending
   relay subscription still sets the deadline (A6). Any duration is accepted: zero writes at the
   next pass of the relay's task, and a large one holds every new REQ that long. There is no cap.
@@ -1662,7 +1664,7 @@ through `FavaRelayPools::relay(url)` (A38). fava assembles the registry with
 its transport and event callback.
 
 ```rust,ignore
-let pools = FavaRelayPools::new(transport, input, DEFAULT_REQ_DEBOUNCE);
+let pools = FavaRelayPools::builder(transport).build(input); // Fava::new does this
 let relay = pools.relay("wss://relay.example".parse()?);
 let req = relay.request(vec![FilterSnapshot::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>

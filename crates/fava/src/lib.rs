@@ -14,7 +14,6 @@ mod values;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 pub use fava_event_builder::Draft;
 use fava_event_builder::EventBuilder;
@@ -27,10 +26,9 @@ use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
-use fava_relay::Transport;
 pub use fava_relay::{Connection, ReqState};
-use fava_relay_pools::FavaRelayPools;
-use fava_routing::{FavaRouting, Router};
+use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
+use fava_routing::{FavaRouting, Router, Routers};
 use fava_scope::Scope;
 pub use fava_scope::Session;
 pub use fava_signer::{SignError, Signer, SignerError};
@@ -102,40 +100,26 @@ impl Settings {
     }
 }
 
-/// The arguments of [`Fava::new`] and the setup choices it does not take, from [`Fava::builder`].
-/// The choices are made before any owner is assembled and stay as they are.
+/// A router whose construction waits for the `Fava` it is installed on. A router crate's
+/// `build` returns one, so routers of different types make one list for [`Fava::new`].
 ///
 /// ```text
-/// let fava = Fava::builder(store, cache, transport)
-///     .req_debounce(Duration::from_secs(60))
-///     .build()?;
+/// let fava = Fava::new(store, cache, pool, [AppRouter::build([a]), OutboxRouter::build([idx])])?;
 /// ```
-pub struct FavaBuilder<S: PublicationStore> {
-    publication_store: S,
-    event_cache: Arc<dyn EventCache>,
-    transport: Arc<dyn Transport>,
-    req_debounce: Duration,
-}
+///
+/// An app's own router is `PreparedRouter::new(|_| MyRouter::default())`; a router that reads
+/// through `Fava`, as the outbox router does, uses the `&Fava` it is given.
+pub struct PreparedRouter(Build);
 
-impl<S: PublicationStore> FavaBuilder<S> {
-    /// How long each relay holds new subscriptions for others to join before it writes them
-    /// (default [`fava_relay::DEFAULT_REQ_DEBOUNCE`], 5 ms). The first waiting subscription sets
-    /// the deadline. Zero writes at once; any larger value, such as a minute, delays every new
-    /// subscription's `REQ` that long.
-    #[must_use]
-    pub fn req_debounce(mut self, req_debounce: Duration) -> Self {
-        self.req_debounce = req_debounce;
-        self
-    }
+/// What a prepared router does once: add its router to the list, given the `Fava` it runs on.
+type Build = Box<dyn FnOnce(&Fava, Routers) -> Routers + Send>;
 
-    /// Assembles the `Fava` as [`Fava::new`] does.
-    pub fn build(self) -> Result<Fava, StoreFailure> {
-        Fava::assemble(
-            self.publication_store,
-            self.event_cache,
-            self.transport,
-            self.req_debounce,
-        )
+impl PreparedRouter {
+    /// Builds the router once, when `Fava::new` assembles, with the `Fava` it will run on. The
+    /// routers are installed after every one is built, so `fava.router::<R>()` inside `build`
+    /// panics; a subscription started there gets its route when the routers are installed.
+    pub fn new<R: Router>(build: impl FnOnce(&Fava) -> R + Send + 'static) -> Self {
+        Self(Box::new(move |fava, routers| routers.with(build(fava))))
     }
 }
 
@@ -144,8 +128,8 @@ impl<S: PublicationStore> FavaBuilder<S> {
 /// All app operations enter here: [`query`](Self::query), [`subscribe`](Self::subscribe),
 /// [`sign`](Self::sign), [`publish`](Self::publish) and [`publication`](Self::publication). Each
 /// of `query`, `subscribe` and `publish` returns a builder whose relay settings are chained on it.
-/// There are no app-wide relay settings: an app's own relays are an `AppRouter` router installed
-/// on [`routing`](Self::routing).
+/// There are no app-wide relay settings: an app's own relays are an `AppRouter` router listed
+/// passed to [`Fava::new`].
 ///
 /// See the [crate-level example](crate) for the operations used together in one flow.
 #[derive(Clone)]
@@ -160,34 +144,25 @@ impl Fava {
     ///
     /// Nobody is logged in: unsigned publications restored from `publication_store` wait with
     /// `SignerUnavailable` until [`log_in`](Self::log_in) provides their author's signer.
+    ///
+    /// Everything is set up before it returns: `pool` is completed with the event input,
+    /// `routers` are built and installed in the order given (an empty list routes nothing, so
+    /// only explicit relays and the cache serve), and delivery of the restored and new
+    /// publications starts last.
+    ///
+    /// ```text
+    /// let fava = Fava::new(
+    ///     store,
+    ///     cache,
+    ///     FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60)),
+    ///     [AppRouter::build([app_relay]), OutboxRouter::build([indexer])],
+    /// )?;
+    /// ```
     pub fn new(
         publication_store: impl PublicationStore,
         event_cache: Arc<dyn EventCache>,
-        transport: Arc<dyn Transport>,
-    ) -> Result<Self, StoreFailure> {
-        Self::builder(publication_store, event_cache, transport).build()
-    }
-
-    /// Begins assembling a `Fava` with a setup choice [`new`](Self::new) does not take. Nothing
-    /// is assembled until [`FavaBuilder::build`].
-    pub fn builder<S: PublicationStore>(
-        publication_store: S,
-        event_cache: Arc<dyn EventCache>,
-        transport: Arc<dyn Transport>,
-    ) -> FavaBuilder<S> {
-        FavaBuilder {
-            publication_store,
-            event_cache,
-            transport,
-            req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
-        }
-    }
-
-    fn assemble(
-        publication_store: impl PublicationStore,
-        event_cache: Arc<dyn EventCache>,
-        transport: Arc<dyn Transport>,
-        req_debounce: Duration,
+        pool: FavaRelayPoolsBuilder,
+        routers: impl IntoIterator<Item = PreparedRouter>,
     ) -> Result<Self, StoreFailure> {
         let publications = FavaPublications::open(publication_store)?;
         let events = FavaEvents::new(event_cache);
@@ -196,7 +171,7 @@ impl Fava {
         let settled = Arc::clone(&input.settled);
         publications.on_event(events.event_callback());
         publications.on_stop(events.stop_callback());
-        let relays = FavaRelayPools::new(transport, input, req_debounce);
+        let relays = pool.build(input);
         let inner = Arc::new(Inner {
             observations,
             routing: FavaRouting::new(),
@@ -210,32 +185,35 @@ impl Fava {
             Arc::new(move |url: &RelayUrl| relays.relay(url.clone()))
         };
         let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for, settled);
-        let relay_for = move |url| relays.relay(url);
-        publications.start_delivery(inner.routing.clone(), relay_for);
-        Ok(Self {
+        let fava = Self {
             inner,
             subscriptions,
             publications,
-        })
+        };
+        let routers = routers
+            .into_iter()
+            .fold(Routers::new(), |routers, router| (router.0)(&fava, routers));
+        fava.inner.routing.install(routers);
+        let relay_for = move |url| relays.relay(url);
+        fava.publications
+            .start_delivery(fava.inner.routing.clone(), relay_for);
+        Ok(fava)
     }
 
     /// Sets how many recent relay checks subscriptions remember (default 100,000 keys). Call it
-    /// right after construction: it starts an empty memory.
+    /// right after construction: it starts an empty memory. A router that took a `Fava` clone while
+    /// `new` built it keeps the default memory.
     #[must_use]
     pub fn with_recent_check_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
         self.subscriptions = self.subscriptions.with_recent_check_capacity(capacity);
         self
     }
 
-    /// The shared routing owner. Install the app's routers on it once, after construction.
-    pub fn routing(&self) -> FavaRouting {
-        self.inner.routing.clone()
-    }
-    /// The installed router of type `R` (the first one, in routing order) as a clone of its
-    /// handle, so the app does not keep its own: `fava.router::<AppRouter>().add(url)`. Panics
-    /// if none is installed, as indexing past the end does; a missing router is a bug in the
-    /// app's own setup.
-    pub fn router<R: Router + Clone>(&self) -> R {
+    /// The router of type `R` (the first one, in routing order) as a clone of its handle, so the
+    /// app keeps none of its own: `fava.router::<AppRouter>()`, then `.add(url)`. `None` when no
+    /// router of type `R` is installed, and inside a [`PreparedRouter::new`] closure, where
+    /// nothing is installed yet.
+    pub fn router<R: Router + Clone>(&self) -> Option<R> {
         self.inner.routing.router::<R>()
     }
     /// The shared relay registry, with lookup by URL.
@@ -907,7 +885,7 @@ mod tests {
     use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::KIND_TEXT_NOTE;
     use fava_publications::PublicationRecord;
-    use fava_relay::{BoxFuture, TransportError, TransportSession};
+    use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
     use fava_test_support::TestAccount;
 
     fn cache() -> Arc<dyn EventCache> {
@@ -1090,7 +1068,7 @@ mod tests {
                 .finalize(alice.public_key())
                 .unwrap(),
         );
-        let first = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
+        let first = Fava::new(store.clone(), cache(), pool(), []).unwrap();
         first.log_in(alice.signer());
         let id = first
             .publish(unsigned)
@@ -1099,7 +1077,7 @@ mod tests {
             .unwrap();
         drop(first);
 
-        let fava = Fava::new(store, cache(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(store, cache(), pool(), []).unwrap();
         let mut progress = fava.publication(id).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while progress.snapshot().signing_error.is_none() {
@@ -1157,7 +1135,7 @@ mod tests {
     #[tokio::test]
     async fn publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
-        let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(store.clone(), cache(), pool(), []).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
@@ -1190,12 +1168,11 @@ mod tests {
     }
 
     pub(crate) fn quiet_fava() -> Fava {
-        Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-        )
-        .unwrap()
+        fava_with([])
+    }
+
+    fn pool() -> FavaRelayPoolsBuilder {
+        FavaRelayPools::builder(Arc::new(UnavailableTransport))
     }
 
     #[test]
@@ -1282,19 +1259,107 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn router_returns_the_installed_handle() {
-        let fava = quiet_fava();
-        let installed = Marked::default();
-        fava.routing()
-            .install(fava_routing::Routers::new().with(installed.clone()));
-        assert!(Arc::ptr_eq(&fava.router::<Marked>().0, &installed.0));
+    fn fava_with(routers: impl IntoIterator<Item = PreparedRouter>) -> Fava {
+        Fava::new(MemoryStore::default(), cache(), pool(), routers).unwrap()
     }
 
     #[tokio::test]
-    #[should_panic(expected = "no router of type")]
-    async fn router_panics_when_none_is_installed() {
-        quiet_fava().router::<Marked>();
+    async fn router_returns_the_installed_handle() {
+        let installed = Marked::default();
+        let handle = installed.clone();
+        let fava = fava_with([PreparedRouter::new(move |_| handle)]);
+        let found = fava.router::<Marked>().expect("installed");
+        assert!(Arc::ptr_eq(&found.0, &installed.0));
+    }
+
+    #[tokio::test]
+    async fn router_is_none_when_none_is_installed() {
+        assert!(quiet_fava().router::<Marked>().is_none());
+    }
+
+    #[tokio::test]
+    async fn router_is_none_inside_a_prepared_construction() {
+        let seen = Arc::new(Mutex::new(None));
+        let record = Arc::clone(&seen);
+        let _fava = fava_with([PreparedRouter::new(move |fava| {
+            *record.lock().unwrap() = Some(fava.router::<Marked>().is_none());
+            Marked::default()
+        })]);
+        assert_eq!(*seen.lock().unwrap(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn routers_run_in_the_order_listed_and_a_subscription_made_while_building_is_routed() {
+        #[derive(Clone)]
+        struct Named(&'static str);
+        impl Router for Named {
+            fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+                struct Work(&'static str);
+                impl fava_routing::RouterWork for Work {
+                    fn routes(
+                        &self,
+                        earlier: &[fava_routing::Destination],
+                    ) -> fava_routing::RouterObservation {
+                        let mut destinations = Vec::new();
+                        if self.0 == "second" {
+                            // Sees what the first picked.
+                            assert_eq!(earlier.len(), 1);
+                        }
+                        destinations.push(fava_routing::Destination {
+                            relay: RelayUrl::parse(&format!("wss://{}.example", self.0)).unwrap(),
+                            filters: Vec::new(),
+                            covers: Default::default(),
+                        });
+                        fava_routing::RouterObservation {
+                            destinations,
+                            finished: true,
+                        }
+                    }
+                }
+                Box::new(Work(self.0))
+            }
+        }
+        let held = Arc::new(Mutex::new(None));
+        let hold = Arc::clone(&held);
+        let fava = fava_with([
+            PreparedRouter::new(move |fava| {
+                // A subscription made while building starts its route at install.
+                *hold.lock().unwrap() = Some(
+                    fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+                        .groupable(false)
+                        .start(),
+                );
+                Named("first")
+            }),
+            PreparedRouter::new(|_| Named("second")),
+        ]);
+        let subscription = held.lock().unwrap().take().unwrap();
+        // The route's relays reach the subscription's requests on the runtime, after install.
+        let mut requests = subscription.requests();
+        let relays = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let relays: Vec<_> = requests
+                    .snapshot()
+                    .iter()
+                    .map(|request| request.relay.url().as_str().to_owned())
+                    .collect();
+                if relays.len() >= 2 {
+                    return relays;
+                }
+                requests.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the subscription made while building gets its routed relays");
+        assert!(
+            relays.iter().any(|url| url.contains("first.example")),
+            "{relays:?}"
+        );
+        assert!(
+            relays.iter().any(|url| url.contains("second.example")),
+            "{relays:?}"
+        );
+        drop(fava);
     }
 
     #[tokio::test]

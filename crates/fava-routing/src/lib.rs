@@ -501,24 +501,14 @@ impl FavaRouting {
     }
     /// The installed router of type `R`, the first one in routing order, as a clone of the
     /// handle the app installed: for a router whose clones share state, a handle to the live
-    /// router. Panics if no router of type `R` is installed (routers not installed yet
-    /// included): a missing router is a bug in the app's own setup, as an out-of-range index is.
-    pub fn router<R: Router + Clone>(&self) -> R {
-        let found = {
-            let state = self.owner.state.lock().expect("routing owner poisoned");
-            state.routers.as_ref().and_then(|routers| {
-                routers
-                    .0
-                    .iter()
-                    .find_map(|installed| installed.typed.downcast_ref::<R>().cloned())
-            })
-        };
-        // Panics outside the lock, so misuse does not poison the owner.
-        found.unwrap_or_else(|| {
-            panic!(
-                "no router of type {} is installed",
-                std::any::type_name::<R>()
-            )
+    /// router. `None` if no router of type `R` is installed, routers not installed yet included.
+    pub fn router<R: Router + Clone>(&self) -> Option<R> {
+        let state = self.owner.state.lock().expect("routing owner poisoned");
+        state.routers.as_ref().and_then(|routers| {
+            routers
+                .0
+                .iter()
+                .find_map(|installed| installed.typed.downcast_ref::<R>().cloned())
         })
     }
     /// Opens a route for one read or publication, running the first pass against every

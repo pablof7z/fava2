@@ -5,13 +5,10 @@
 # $refuse refuses them and $indexer holds relay lists. The session's routers start with no relay;
 # the script gives the fallback both.
 
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
-$outbox_router = OutboxRouter::new($fava)
-$fallback_router = FallbackRouter::new()
-$fava.routing().install(Routers::new().with($outbox_router).with($fallback_router))
-$fallback_router.add($accept)
-$fallback_router.add($refuse)
-assert_eq!($fallback_router.relays().count, 2)
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [OutboxRouter::build([]), FallbackRouter::build()])
+$fava.router("FallbackRouter").add($accept)
+$fava.router("FallbackRouter").add($refuse)
+assert_eq!($fava.router("FallbackRouter").relays().count, 2)
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $fava.log_in($alice_signer)
@@ -53,7 +50,7 @@ assert_ne!($retry.record.id, $refused.record.id)
 # With no relay named, the routers choose. fava-router-outbox looks Alice's relay list up on the
 # indexer and finds none, so fava-router-fallback's two relays are the targets; the post is over
 # once both have answered.
-$outbox_router.add($indexer)
+$fava.router("OutboxRouter").add($indexer)
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
 $routed_id = $fava.publish($routed_post).start()
 $routed = $fava.publication($routed_id)

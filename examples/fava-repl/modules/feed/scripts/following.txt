@@ -4,7 +4,7 @@
 # to, and $cache the SQLite file of the event cache.
 
 $event_cache = EventStore::new(SqliteStoreBackend::open($cache))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
 
 # The people Alice may follow each have a note on the relay.
 $bob_signer = LocalSigner::generate()

@@ -599,11 +599,13 @@ handle names or else the account logged in then. A held subscription keeps it af
 
 ## Assumptions
 
-- A1. One `AuthenticationPolicy` per `Fava`, given at construction with
-  `Fava::builder(stores).auth_policy(policy)`, which does not name the transport. Every relay in
+- A1. One `AuthenticationPolicy` per `Fava`, given at construction, which does not name the
+  transport. `Fava::builder(stores).auth_policy(policy)`, the spelling written here, no longer
+  exists ([fava](fava.md) A49 removed `Fava::builder`); where the policy is supplied in
+  `Fava::new` is not designed, and this feature is not built. Every relay in
   the app's pool asks that one policy, for reads and writes alike. No query, subscription or
   publication carries a policy of its own.
-- A2. `Fava::builder` installs `Decline`, a policy that declines every challenge, until
+- A2. Construction installs `Decline`, a policy that declines every challenge, until
   `auth_policy` replaces it: an app that gives no policy never authenticates. The user did not say what happens without a policy.
 - A3. The policy is a trait with one method, `decide`, that takes an `AuthenticationChallenge` and
   returns a future of an `AuthenticationDecision` (`AuthenticationDecisionFuture`). An app that
@@ -702,9 +704,9 @@ handle names or else the account logged in then. A held subscription keeps it af
 
 ### The policy
 
-An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1). `Fava::builder`
-declines every challenge (A2); an app that authenticates passes its policy to `auth_policy` on
-the builder. The
+An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1). Construction
+declines every challenge (A2); an app that authenticates supplies its policy at construction (how
+is open, A1). The
 policy is a trait, not a required closure: `decide(AuthenticationChallenge)` returns a future of
 `AuthenticationDecision::{Decline, Authenticate { signer }}` (A3, A4). The challenge says which
 relay, the challenge text, which connection to it this is, and the account the connection

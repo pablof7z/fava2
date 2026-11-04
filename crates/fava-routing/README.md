@@ -238,19 +238,18 @@ Dropping the last `Route`/`Live` handle that retains a route's registration drop
 router work (and aborts its background wake task, if it has one); routing does not own relay
 connections.
 
-An app normally gets its one shared `FavaRouting` from `Fava::routing()` rather than constructing one
-directly with `FavaRouting::new()`.
+An app does not construct or install a `FavaRouting`: `Fava::new` owns one and installs the
+app's `PreparedRouter` list into it.
 
-`FavaRouting::router::<R>()` (and `Fava::router::<R>()`) returns a clone of the installed router
+`FavaRouting::router::<R>()` (and `Fava::router::<R>()`) returns `Some` clone of the installed router
 of type `R`, the first one in routing order. For a router whose clones share state, such as
 `AppRouter`, `OutboxRouter` and `FallbackRouter`, the clone is a handle to the installed router, so the app
-keeps none of its own. `R` must be `Router + Clone`. It **panics** when no router of type `R` is
-installed, routers not installed yet included, like indexing past the end: a missing router is a bug
-in the app's own setup. There is no `Option`-returning twin.
+keeps none of its own. `R` must be `Router + Clone`. It returns `None` when no router of type `R` is
+installed, routers not installed yet included.
 
-`FavaRouting::install(routers)` installs the app's routers exactly once; it **panics** if called twice.
-Install it right after building `Fava`, before opening any route whose correctness depends on
-routers being present (routes opened earlier simply stay unrouted until install runs).
+`FavaRouting::install(routers)` installs the routers exactly once; it **panics** if called twice.
+`Fava::new` calls it after building every router. Routes opened earlier, by a subscription a router
+started while being built, stay unrouted until install runs.
 
 ## API
 
@@ -315,7 +314,7 @@ impl WeakRoute { // Clone
 impl FavaRouting { // Clone; all clones share one engine
     fn new() -> Self
     fn install(&self, routers: Routers) // panics if called twice
-    fn router<R: Router + Clone>(&self) -> R // first installed R; panics if none
+    fn router<R: Router + Clone>(&self) -> Option<R> // first installed R; None if none
     fn route(&self, request: RouteRequest) -> Route
 }
 ```

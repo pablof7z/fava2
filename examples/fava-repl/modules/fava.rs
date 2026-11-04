@@ -17,13 +17,7 @@ pub fn fava() -> Module {
         name: "fava",
         types: vec![
             fava_type(),
-            TypeBinding::new(
-                "FavaBuilder",
-                vec![
-                    super::assembly::req_debounce_method(),
-                    super::assembly::build_method(),
-                ],
-            ),
+            TypeBinding::new("PreparedRouter", Vec::new()),
             subscribe_builder_type(),
             publish_builder_type(),
             query_builder_type(),
@@ -506,8 +500,6 @@ fn fava_type() -> TypeBinding {
         widget: None,
         functions: vec![
             super::assembly::fava_new(),
-            super::assembly::fava_builder(),
-            super::assembly::routing_method(),
             Function::sync(
                 "log_in",
                 Some(Receiver::Ref),
@@ -548,8 +540,8 @@ fn fava_type() -> TypeBinding {
                 "router",
                 Some(Receiver::Ref),
                 params![("R", "Router + Clone")],
-                "pub fn router<R: Router + Clone>(&self) -> R",
-                "The installed router of type R, named as text: \"AppRouter\", \"OutboxRouter\" or \"FallbackRouter\". It is a handle: its relays() are read, and add, remove and set change them.",
+                "pub fn router<R: Router + Clone>(&self) -> Option<R>",
+                "The installed router of type R, named as text: \"AppRouter\", \"OutboxRouter\" or \"FallbackRouter\"; null when none is installed. It is a handle: its relays() are read, and add, remove and set change them.",
                 |call| {
                     let name = call.convert(0, convert::text)?;
                     super::routing::router(this!(call, Fava), &name)

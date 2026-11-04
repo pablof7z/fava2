@@ -5,25 +5,21 @@
 # fallback and $cache the SQLite file of the event cache.
 
 $event_cache = EventStore::new(SqliteStoreBackend::open($cache))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
-$app_router = AppRouter::new([])
-$outbox_router = OutboxRouter::new($fava)
-$fallback_router = FallbackRouter::new()
-$fava.routing().install(Routers::new().with($app_router).with($outbox_router).with($fallback_router))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([]), OutboxRouter::build([]), FallbackRouter::build()])
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
-assert_eq!($outbox_router.relays(), [])
-assert_eq!($fallback_router.relays(), [])
-$outbox_router.add($indexer)
-$fallback_router.add($fallback)
-assert_eq!($outbox_router.relays(), [$indexer])
+assert_eq!($fava.router("OutboxRouter").relays(), [])
+assert_eq!($fava.router("FallbackRouter").relays(), [])
+$fava.router("OutboxRouter").add($indexer)
+$fava.router("FallbackRouter").add($fallback)
+assert_eq!($fava.router("OutboxRouter").relays(), [$indexer])
 assert_eq!($fava.router("FallbackRouter").relays(), [$fallback])
 
 # AppRouter starts empty and changes at runtime like the others.
-assert_eq!($app_router.relays(), [])
-$app_router.add($relay)
-$app_router.remove($relay)
-assert_eq!($app_router.relays(), [])
+assert_eq!($fava.router("AppRouter").relays(), [])
+$fava.router("AppRouter").add($relay)
+$fava.router("AppRouter").remove($relay)
+assert_eq!($fava.router("AppRouter").relays(), [])
 
 $ordinary_signer = LocalSigner::generate()
 $ordinary = $ordinary_signer.public_key()

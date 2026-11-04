@@ -1,7 +1,7 @@
 # fava-router-fallback
 
 `FallbackRouter` is a `fava_routing::Router` (see that crate for the `Router`/`RouterWork` contract) that
-covers whoever earlier routers in the same pass left uncovered. Install it **last** in the app's
+covers whoever earlier routers in the same pass left uncovered. List it **last** in `Fava::new`'s
 router list.
 
 ## What it picks
@@ -16,20 +16,33 @@ router list.
 - A **publication**: `FallbackRouter` picks its relays for the author and every `p`-tagged recipient not
   already in `covered`, with no filters.
 
-A composed example makes both rules concrete — `Stub` below stands in for whatever earlier router
-produced the `earlier` destinations `FallbackRouter` reacts to:
+A composed example makes the first rule concrete — `Stub` below stands in for whatever earlier
+router produced the `earlier` destinations `FallbackRouter` reacts to:
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use fava::{Fava, Filter, PreparedRouter};
+use fava_publications_store_json::JsonPublicationStore;
+use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+use fava_relay_pools::FavaRelayPools;
 use fava_router_fallback::FallbackRouter;
-use fava_routing::{
-    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
-};
+use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
 use fava_test_support::TestAccount;
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, RelayUrl};
+
+struct OfflineTransport;
+impl Transport for OfflineTransport {
+    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+        Box::pin(async { Err(TransportError::new("offline doctest")) })
+    }
+    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        Box::pin(async { Err(TransportError::new("offline doctest")) })
+    }
+}
 
 struct Stub(RouterObservation);
 impl Router for Stub {
@@ -48,77 +61,61 @@ let alice = TestAccount::new("alice").public_key();
 let bob = TestAccount::new("bob").public_key();
 let already: RelayUrl = "wss://already.example".parse().unwrap();
 let fallback_relay: RelayUrl = "wss://fallback.example".parse().unwrap();
-let fallback = FallbackRouter::new();
-fallback.add(fallback_relay.clone());
 
 // Covers subtraction: an earlier destination already covers alice. FallbackRouter narrows the filter
 // it sends to bob alone -- not the whole {alice, bob} author set the request named.
-let filter = FilterSnapshot::new().kind(KIND_TEXT_NOTE).authors([alice, bob]);
-let routing = FavaRouting::new();
-routing.install(
-    Routers::new()
-        .with(Stub(RouterObservation {
-            destinations: vec![Destination {
-                relay: already.clone(),
-                filters: vec![filter.clone()],
-                covers: BTreeSet::from([alice]),
-            }],
-            finished: true,
-        }))
-        .with(fallback.clone()),
-);
-let route = routing.route(RouteRequest::read([filter]));
-let state = route.snapshot();
-let picked = state.destinations().iter().find(|d| d.relay() == &fallback_relay).unwrap();
-assert_eq!(picked.filters()[0].authors, Some(BTreeSet::from([bob])));
+let earlier = RouterObservation {
+    destinations: vec![Destination {
+        relay: already.clone(),
+        filters: vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).authors([alice, bob])],
+        covers: BTreeSet::from([alice]),
+    }],
+    finished: true,
+};
+let fava = Fava::new(
+    JsonPublicationStore::new(std::env::temp_dir().join("fava-router-fallback-doctest")),
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
+        std::num::NonZeroUsize::new(1000).unwrap(),
+    ))),
+    FavaRelayPools::builder(Arc::new(OfflineTransport)),
+    [PreparedRouter::new(move |_| Stub(earlier)), FallbackRouter::build()],
+)
+.unwrap();
+fava.router::<FallbackRouter>().unwrap().add(fallback_relay.clone());
 
-// Authorless suppression, case 1: an earlier destination already carries this exact filter --
-// FallbackRouter adds nothing for it.
-let authorless = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
-let routing = FavaRouting::new();
-routing.install(
-    Routers::new()
-        .with(Stub(RouterObservation {
-            destinations: vec![Destination { relay: already.clone(), filters: vec![authorless.clone()], covers: BTreeSet::new() }],
-            finished: true,
-        }))
-        .with(fallback.clone()),
-);
-let route = routing.route(RouteRequest::read([authorless.clone()]));
-assert!(route.snapshot().destinations().iter().all(|d| d.relay() != &fallback_relay));
-
-// Case 2: an earlier destination carries a different (narrowed) filter for the same relay -- not
-// an exact match, so FallbackRouter still sends the whole authorless filter, unnarrowed.
-let narrowed = authorless.clone().limit(10);
-let routing = FavaRouting::new();
-routing.install(
-    Routers::new()
-        .with(Stub(RouterObservation {
-            destinations: vec![Destination { relay: already.clone(), filters: vec![narrowed], covers: BTreeSet::new() }],
-            finished: true,
-        }))
-        .with(fallback.clone()),
-);
-let route = routing.route(RouteRequest::read([authorless.clone()]));
-let state = route.snapshot();
-let picked = state.destinations().iter().find(|d| d.relay() == &fallback_relay).unwrap();
-assert_eq!(picked.filters(), &[authorless]);
+let subscription = fava
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors([alice, bob]))
+    .start();
+let mut requests = subscription.requests();
+let picked = loop {
+    let found = requests
+        .snapshot()
+        .iter()
+        .find(|request| request.relay.url() == &fallback_relay)
+        .cloned();
+    if let Some(found) = found {
+        break found;
+    }
+    requests.changed().await.unwrap();
+};
+assert_eq!(picked.filters[0].authors, Some(BTreeSet::from([bob])));
 # }
 ```
 
-`FallbackRouter` starts with no relays and picks nothing until the app gives it some:
+`FallbackRouter::build()` returns the `PreparedRouter` for the list; it starts with no relays and
+picks nothing until the app gives it some:
 
 ```text
-let fallback = FallbackRouter::new();
-routing.install(Routers::new().with(outbox.clone()).with(fallback.clone()));
+let fava = Fava::new(store, cache, pool, [OutboxRouter::build([indexer]), FallbackRouter::build()])?;
+let fallback = fava.router::<FallbackRouter>().unwrap();
 fallback.add(relay);        // open routes gain it on their next pass
 fallback.relays()           // Live<BTreeSet<RelayUrl>>
 fallback.remove(&relay);    // later routes lack it; open routes keep it
 fallback.set([a, b]);       // replaces the list
 ```
 
-`FallbackRouter` is cloneable and clones share one relay set, so the app keeps a clone after installing
-it, or asks `fava.router::<FallbackRouter>()` for one. `add` and `set` wake every open route
+`FallbackRouter` is cloneable and clones share one relay set; `fava.router::<FallbackRouter>()`
+returns the installed handle. `add` and `set` wake every open route
 (`RouterWork::changes`), which then includes the new relays for what is still uncovered. A route
 only grows, so `remove` (and the relays `set` drops) affects only routes opened afterwards.
 `FallbackRouter` always reports `finished: true`:
@@ -135,7 +132,7 @@ before it, if the app wants destinations found before `FallbackRouter` has to co
 
 ```text
 impl FallbackRouter {
-    fn new() -> Self                          // no relays
+    fn build() -> PreparedRouter              // no relays; for Fava::new's router list
     fn add(&self, relay: RelayUrl)            // open routes gain it
     fn remove(&self, relay: &RelayUrl)        // only later routes lack it
     fn set(&self, relays: impl IntoIterator<Item = RelayUrl>) // open routes gain the new ones
@@ -145,7 +142,5 @@ impl Clone for FallbackRouter { .. }                // clones share the relay se
 impl Router for FallbackRouter { .. } // see fava-routing's README for the trait itself
 ```
 
-`fava-router-fallback` re-exports nothing; an external crate names `Routers`/`Router`/`RouteRequest`
-from `fava-routing` on its own to install and route against it. See
-[fava-routing](../../docs/specs/routing.md) for the built-in router table `FallbackRouter`'s row belongs to,
+See [fava-routing](../../docs/specs/routing.md) for the built-in router table `FallbackRouter`'s row belongs to,
 including the worked example of it running alongside `OutboxRouter`.

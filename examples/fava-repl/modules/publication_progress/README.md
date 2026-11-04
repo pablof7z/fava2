@@ -9,8 +9,8 @@ The lines are [`fava-repl`](../../README.md)'s language; what each field means i
 [`fava-publications`' README](../../../../crates/fava-publications/README.md). The script runs
 against the fixture's relays, which the launcher gives it: `$accept` accepts events, `$refuse`
 refuses them, and `$indexer` holds relay lists. The script's opening statements build `$fava`
-and install the outbox and fallback routers with no relay (`OutboxRouter::new($fava)`,
-`FallbackRouter::new()`, `$fava.routing().install(..)`).
+with the outbox and fallback routers and no relay (`OutboxRouter::build([])`,
+`FallbackRouter::build()`).
 
 ```sh
 RELAY=...   # the ordinary relay executable (docs/testing.md)

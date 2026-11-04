@@ -2,7 +2,7 @@
 # switch to her project account. Run through the ordinary fixture profile with `--var relay={relay}`:
 # $relay is the ordinary relay.
 
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $project_signer = LocalSigner::generate()

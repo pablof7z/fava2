@@ -8,8 +8,9 @@ relays included, usually first.
 - A **publication** gets each relay, with no filters.
 - It **covers no one**, so a later router such as `fava-router-fallback` still covers the authors
   and recipients nothing else covers.
-- `AppRouter::new(relays)` gives the starting list. `AppRouter` is a cheap handle: clones share
-  one list, so the app keeps a clone after installing it, or asks `fava.router::<AppRouter>()`.
+- `AppRouter::build(relays)` gives the starting list and returns the `PreparedRouter` that goes in
+  `Fava::new`'s router list. `AppRouter` is a cheap handle: clones share one list, and
+  `fava.router::<AppRouter>()` returns the installed handle.
   `relays()` reads the list (`Live<BTreeSet<RelayUrl>>`); `add(relay)`, `remove(&relay)` and
   `set(relays)` change it.
 - `add` and the relays new in `set` reach routes already open: every route re-reads the list when
@@ -21,30 +22,55 @@ relays included, usually first.
 ```rust
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
-use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, RelayUrl};
+use std::sync::Arc;
+
+use fava::{Fava, Filter};
+use fava_publications_store_json::JsonPublicationStore;
+use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+use fava_relay_pools::FavaRelayPools;
+use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
 use fava_router_app::AppRouter;
-use fava_routing::{FavaRouting, RouteRequest, Routers};
 use fava_test_support::TestAccount;
 
+struct OfflineTransport;
+impl Transport for OfflineTransport {
+    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+        Box::pin(async { Err(TransportError::new("offline doctest")) })
+    }
+    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        Box::pin(async { Err(TransportError::new("offline doctest")) })
+    }
+}
+
 let app: RelayUrl = "wss://app.example".parse().unwrap();
-let filter = FilterSnapshot::new()
-    .kind(KIND_TEXT_NOTE)
-    .authors([TestAccount::new("alice").public_key()]);
+let fava = Fava::new(
+    JsonPublicationStore::new(std::env::temp_dir().join("fava-router-app-doctest")),
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
+        std::num::NonZeroUsize::new(1000).unwrap(),
+    ))),
+    FavaRelayPools::builder(Arc::new(OfflineTransport)),
+    [AppRouter::build([app.clone()])],
+)
+.unwrap();
 
-let routing = FavaRouting::new();
-routing.install(Routers::new().with(AppRouter::new([app.clone()])));
+let alice = TestAccount::new("alice").public_key();
+let subscription = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors([alice])).start();
+let mut requests = subscription.requests();
+while requests.snapshot().is_empty() {
+    requests.changed().await.unwrap();
+}
+let first = requests.snapshot();
+assert_eq!(first.len(), 1);
+assert_eq!(first[0].relay.url(), &app);
 
-let route = routing.route(RouteRequest::read([filter.clone()]));
-let state = route.snapshot();
-assert_eq!(state.destinations().len(), 1);
-assert_eq!(state.destinations()[0].relay(), &app);
-assert_eq!(state.destinations()[0].filters(), &[filter]);
-
-// Handles share the list: adding through a clone reaches the open route.
+// Handles share the list: adding through the installed handle reaches the open route.
 let other: RelayUrl = "wss://other.example".parse().unwrap();
-let handle = routing.router::<AppRouter>();
+let handle = fava.router::<AppRouter>().unwrap();
 handle.add(other.clone());
 assert!(handle.relays().snapshot().contains(&other));
+while requests.snapshot().len() < 2 {
+    requests.changed().await.unwrap();
+}
 # }
 ```
 
@@ -56,7 +82,7 @@ An exclusive relay set bypasses routing; `on_relays` adds its relays to routed p
 #[derive(Debug, Clone)] // clones share one relay list
 struct AppRouter;
 impl AppRouter {
-    fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self // the starting list
+    fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter // the starting list
     fn relays(&self) -> Live<BTreeSet<RelayUrl>>
     fn add(&self, relay: RelayUrl)                 // open routes gain it
     fn remove(&self, relay: &RelayUrl)             // only later routes lack it

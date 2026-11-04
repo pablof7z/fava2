@@ -311,7 +311,8 @@ impl Harness {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            Arc::new(WorldTransport(Arc::clone(&world))),
+            fava_relay_pools::FavaRelayPools::builder(Arc::new(WorldTransport(Arc::clone(&world)))),
+            [],
         )
         .unwrap();
         Self {

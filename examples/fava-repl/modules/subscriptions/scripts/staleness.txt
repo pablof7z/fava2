@@ -3,7 +3,7 @@
 # cache.
 
 $event_cache = EventStore::new(SqliteStoreBackend::open($cache))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob = LocalSigner::generate().public_key()

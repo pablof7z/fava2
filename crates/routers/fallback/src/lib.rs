@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use fava::PreparedRouter;
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{FilterSnapshot, PublicKey, RelayUrl};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
@@ -11,22 +12,21 @@ use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterW
 /// Covers request pubkeys no earlier router covers. List it last.
 ///
 /// Starts with no relays; [`FallbackRouter::add`] gives it some. Clones share one relay set, so the
-/// app keeps a clone after installing the router.
+/// app asks `Fava::router::<FallbackRouter>()` after installing the router.
 #[derive(Clone)]
 pub struct FallbackRouter {
     relays: Arc<Value<BTreeSet<RelayUrl>>>,
     adding: Arc<Mutex<()>>,
 }
 
-impl Default for FallbackRouter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl FallbackRouter {
-    /// A fallback with no relays.
-    pub fn new() -> Self {
+    /// A fallback with no relays, for [`Fava::new`](fava::Fava::new)'s router list. Give it relays
+    /// through `fava.router::<FallbackRouter>()` and [`add`](Self::add).
+    pub fn build() -> PreparedRouter {
+        PreparedRouter::new(|_| Self::new())
+    }
+
+    fn new() -> Self {
         Self {
             relays: Arc::new(Value::new(BTreeSet::new())),
             adding: Arc::new(Mutex::new(())),
@@ -150,3 +150,6 @@ impl RouterWork for FallbackWork {
         Some(self.relays.live().changes())
     }
 }
+
+#[cfg(test)]
+mod tests;

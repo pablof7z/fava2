@@ -17,6 +17,7 @@ use fava_relay::{
     BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
     TransportSession,
 };
+use fava_relay_pools::FavaRelayPools;
 use fava_test_support::TestAccount;
 use tokio::sync::{mpsc, oneshot};
 
@@ -181,7 +182,8 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     let fava = Fava::new(
         store.clone(),
         Arc::new(cache.clone()),
-        Arc::new(TestTransport { connects }),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
     )
     .unwrap();
     let signer = TestAccount::new("alice");
@@ -321,9 +323,10 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     let reopened = Fava::new(
         store.clone(),
         Arc::new(cache),
-        Arc::new(TestTransport {
+        FavaRelayPools::builder(Arc::new(TestTransport {
             connects: mpsc::unbounded_channel().0,
-        }),
+        })),
+        [],
     )
     .unwrap();
     let reopened_publication = reopened.publication(id).unwrap().snapshot().record.clone();
@@ -344,6 +347,73 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
         reopened.query(&cache_filter).get(),
         vec![Arc::clone(&cached)]
     );
+}
+
+/// Picks one fixed relay for every request.
+struct FixedRelay(RelayUrl);
+
+impl fava_routing::Router for FixedRelay {
+    fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+        Box::new(FixedRelayWork(self.0.clone()))
+    }
+}
+
+struct FixedRelayWork(RelayUrl);
+
+impl fava_routing::RouterWork for FixedRelayWork {
+    fn routes(&self, _: &[fava_routing::Destination]) -> fava_routing::RouterObservation {
+        fava_routing::RouterObservation {
+            destinations: vec![fava_routing::Destination {
+                relay: self.0.clone(),
+                filters: Vec::new(),
+                covers: BTreeSet::new(),
+            }],
+            finished: true,
+        }
+    }
+}
+
+/// `Fava::new` starts delivery of a restored publication itself: with nothing called after `new`,
+/// the restored publication attempts a connection to its saved target. The saved target is
+/// routing's finished answer from the first life; the second life consults no router and does not
+/// show that the relay accepted anything.
+#[tokio::test]
+async fn a_restored_publication_starts_delivery_inside_new() {
+    let store = MemoryStore::default();
+    let alice = TestAccount::new("alice");
+    let routed = RelayUrl::parse("wss://routed.example").unwrap();
+    let event = Arc::new(alice.note("restored", 1).await);
+
+    // First life: the publication is routed to `routed`, saved with that target, never answered.
+    let (connects, mut first_connections) = mpsc::unbounded_channel();
+    let first = Fava::new(
+        store.clone(),
+        Arc::new(EventStore::new(MemoryCache::default())),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [fava::PreparedRouter::new(move |_| FixedRelay(routed))],
+    )
+    .unwrap();
+    first.log_in(alice.signer());
+    first.publish(event.clone()).start().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), first_connections.recv())
+        .await
+        .expect("a new publication connects to the routed relay")
+        .unwrap();
+    drop(first);
+
+    // Second life: no routers, nothing called after `new`.
+    let (connects, mut second_connections) = mpsc::unbounded_channel();
+    let _second = Fava::new(
+        store,
+        Arc::new(EventStore::new(MemoryCache::default())),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), second_connections.recv())
+        .await
+        .expect("the restored publication connects to its saved target")
+        .unwrap();
 }
 
 async fn wait_for<T>(mut read: impl FnMut() -> Option<T>) -> T {
@@ -377,7 +447,8 @@ fn persisted_app(
     let fava = Fava::new(
         fava_publications_store_json::JsonPublicationStore::new(root.join("publications")),
         Arc::new(EventStore::new(backend.clone())),
-        Arc::new(TestTransport { connects }),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
     )
     .unwrap();
     fava.log_in(signer);
@@ -608,7 +679,8 @@ fn app() -> Fava {
     Fava::new(
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
-        Arc::new(TestTransport { connects }),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
     )
     .unwrap()
 }
@@ -781,7 +853,8 @@ async fn a_restart_binds_unsigned_publications_to_the_signer_logged_in() {
         Fava::new(
             store.clone(),
             Arc::new(EventStore::new(MemoryCache::default())),
-            Arc::new(TestTransport { connects }),
+            FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+            [],
         )
         .unwrap()
     };
@@ -837,7 +910,8 @@ async fn event_seen_cost_through_the_worker() {
             let fava = Fava::new(
                 MemoryStore::default(),
                 Arc::new(EventStore::new(MemoryCache::default())),
-                Arc::new(TestTransport { connects }),
+                FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+                [],
             )
             .unwrap();
             let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -911,7 +985,8 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let fava = Fava::new(
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
-        Arc::new(TestTransport { connects }),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
     )
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -999,7 +1074,8 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     let fava = Fava::new(
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
-        Arc::new(TestTransport { connects }),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
     )
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -1104,7 +1180,8 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     let fava = Fava::new(
         MemoryStore::default(),
         cache.clone(),
-        Arc::new(TestTransport { connects }),
+        FavaRelayPools::builder(Arc::new(TestTransport { connects })),
+        [],
     )
     .unwrap();
     let alice = TestAccount::new("alice");

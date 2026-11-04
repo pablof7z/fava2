@@ -3,7 +3,7 @@
 
 # 1. Create a client and stored notes about two targets, A and B.
 $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
 $writer = LocalSigner::generate()
 $a = seed($writer, $relay, EventBuilder::new().kind(1).set_content("target A").created_at(1700000001))
 $b = seed($writer, $relay, EventBuilder::new().kind(1).set_content("target B").created_at(1700000002))

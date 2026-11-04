@@ -91,7 +91,6 @@ fava-relay-pools.workspace = true
 fava-router-app.workspace = true
 fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true
-fava-routing.workspace = true
 fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
 ratatui.workspace = true

@@ -17,6 +17,7 @@ fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
+fava-relay-pools.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 fava-test-support.workspace = true

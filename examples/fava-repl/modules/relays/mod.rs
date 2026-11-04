@@ -23,8 +23,13 @@ pub fn fava_relay_pools() -> Module {
     Module::new("fava_relay_pools")
         .with_type(TypeBinding::new("RelayMap", Vec::new()).with_widget(PoolCard))
         .with_type(TypeBinding::new(
+            "FavaRelayPoolsBuilder",
+            vec![super::assembly::req_debounce_method()],
+        ))
+        .with_type(TypeBinding::new(
         "FavaRelayPools",
         vec![
+            super::assembly::pool_builder(),
             Function::sync(
                 "relays",
                 Some(Receiver::Ref),

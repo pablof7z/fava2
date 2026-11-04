@@ -26,6 +26,7 @@ fava-signer.workspace = true
 fava-primitives.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
+fava-relay-pools.workspace = true
 fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
 futures-util.workspace = true

@@ -790,14 +790,15 @@ is unchanged.
   (`AppRouter`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`OutboxRouter`) and
   `fava-router-fallback` (`FallbackRouter`). The user named the routers and asked for outbox naming; the
   crate and type names are agent choices.
-- A2. An app installs its routers once, after `Fava::new(..)`, through
-  `fava.routing().install(Routers::new().with(..))`. A router that needs fava is built from that
-  same ordinary `Fava` handle. `FavaRouting::install` panics when routers are already installed.
-  The direct call is the current public boundary; no fava router-installation
-  wrapper exists.
-- A3. A `Fava` built without routers routes nothing. A route opened before the routers are
-  installed, such as one for a publication recovered from its store while `Fava` is being built,
-  stays empty until they are, then fills like any other.
+- A2. **Superseded by A34 (2026-11-04).** An app listed its routers after `Fava::new(..)`, through
+  `fava.routing().install(Routers::new().with(..))`. `Fava::new` now takes the prepared routers
+  and installs them. A router that needs fava is still built from the ordinary `Fava` handle.
+  `FavaRouting::install` is the owner's call, made once by `Fava::new`; it panics when routers
+  are already installed.
+- A3. A `Fava` built with an empty router list routes nothing. A route opened before the routers
+  are installed, such as one a router's build closure starts by subscribing, stays empty until
+  they are, then fills like any other. Restored publications start delivery after install, so
+  theirs is never opened early.
 - A4. The router contract is two traits. `Router::open(&RouteRequest) -> Box<dyn RouterWork>` starts
   one request's work and may start lookups. `RouterWork::routes(earlier)` returns
   `RouterObservation { destinations, finished }`, derived from one state read and from memory
@@ -931,6 +932,8 @@ is unchanged.
   - `OutboxRouter::new(&fava)` and `FallbackRouter::new()` start empty; `add(relay)` is the one
     way to give either a relay. A constructor taking an initial set as well would be a second
     door for the same job, so `new` takes none. An app with fixed relays calls `add` after `new`.
+    A34 supersedes this for the outbox router (its `build(indexers)` takes the starting indexers,
+    as the user wrote) and keeps it for the fallback router (`FallbackRouter::build()`, then `add`).
   - Both are `Clone`; clones share one state. The app builds the router, installs a clone with
     `Routers::with`, and keeps its own handle. `Routers::with` takes the router by value, which
     is why the handle is a clone and not a borrow.
@@ -974,10 +977,9 @@ is unchanged.
     field was only the setter's starting value, a second door for the same job) is deleted.
   - `Routers` keeps each router both as a `dyn Router` and as an `Any` of the value the app gave.
     `FavaRouting::router::<R: Router + Clone>()` and `Fava::router::<R>()` return a clone of the
-    first installed router of type `R` in routing order and **panic** when none is installed,
-    routers not installed yet included: a missing router is a bug in the app's setup, as an
-    out-of-range index is. There is no `Option` twin (one door). The app therefore keeps no
-    handle of its own.
+    first installed router of type `R` in routing order. They **panicked** here when none was
+    installed; since A34 they return `Option<R>` (still one door, no twin). The app therefore
+    keeps no handle of its own.
   - The REPL: `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (the language has no
     bare type name, so the type is text). It installed all three here; since A33 a script installs the ones it builds,
     and a name that is not installed is the line's error. The `routing` module's `outbox()` and
@@ -994,11 +996,32 @@ is unchanged.
   receive their reads through a trait so they stop depending on `fava`, which would allow
   `fava::routers::..`. Nothing builds toward it until he picks it up. The REPL names are
   `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (A31).
+- A34. **Routers are listed in `Fava::new` and built by `build` (2026-11-04).** The user's words
+  are in [the ledger](../EXPLICIT_REQUIREMENTS.md), fava, "Construction does all the setup":
+  `OutboxRouter::build([ "wss://relay1", "wss://relay2" ])`, `AppRelaysRouter::build([ .. ])`
+  and a list of both in the `Fava` setup. Decisions, the agent's, checked by an Opus review:
+  - `AppRouter::build(relays)` and `OutboxRouter::build(indexers)` take their starting relays
+    (the user's `build([..])`); `FallbackRouter::build()` takes none, because the user named only
+    the other two and A29's no-initial-set ruling stands for it. Each returns `fava::PreparedRouter`,
+    one concrete type, so `[app_relays, outbox]` is one list with no closure, boxing or `.into` by
+    the caller. Each crate's `new` is private. This supersedes A29's "`new` takes none" for the app
+    and outbox routers; `add`, `remove` and `set` stay the runtime door.
+  - `PreparedRouter` lives in `fava`, because building a router needs `&Fava` and `fava` must name
+    no router crate; `fava-router-app` and `fava-router-fallback` therefore depend on `fava`.
+    `PreparedRouter::new(FnOnce(&Fava) -> R + Send)` is the one constructor, also the door for an
+    app's own router. It is not `Clone`.
+  - The handle comes from `fava.router::<R>()`, which returns `Option<R>` (A31 had it panic): `None`
+    when no router of type `R` is installed, and inside a build closure. `FavaRouting::router`
+    returns the same `Option`.
+  - `FavaRouting` keeps its uninstalled state and the routes it retains until `install`, which
+    `Fava::new` calls once ([fava](fava.md) A49).
 - A33. **The REPL's routers are installed by a script (2026-11-03; built; changed the same day by
   [E2E apps](e2e-apps.md) A100).** The user's "REPL router flags" request first became the flags
   `--routers`, `--app-router-relay`, `--outbox-router-relay` and `--fallback-router-relay`, then a
   config file and `setup!` (A98); all of them are deleted. A `Fava` has no router until a
-  statement installs them: `AppRouter::new(relays)`, `OutboxRouter::new($fava)` and
+  statement installs them (**superseded by A34 for the REPL too: the statements below built and
+  installed them after `Fava::new`; the REPL now lists them in `Fava::new`**):
+  `AppRouter::new(relays)`, `OutboxRouter::new($fava)` and
   `FallbackRouter::new()` build them, `Routers::new().with(..)` lists them in the order they run
   (the fallback last, because it covers what the earlier ones leave, A18) and
   `$fava.routing().install($routers)` installs them once; a second install is the line's error,
@@ -1021,27 +1044,26 @@ exist. Local and private relay URLs are routed like any other (A25).
 
 ### Routers
 
-The app installs its routers, in the order they run, after building `Fava` (A2):
+The app lists its routers, in the order they run, in `Fava::new` (A34):
 
 ```rust
-let routing = fava.routing();
-let outbox = OutboxRouter::new(&fava);
-let fallback = FallbackRouter::new();
-routing.install(
-    Routers::new()
-        .with(RelayHints::new(event_cache))
-        .with(outbox.clone())
-        .with(fallback.clone()),
-);
-outbox.add(indexer);     // open routes gain it (A29)
-fallback.add(fallback_relay);
+let fava = Fava::new(
+    store,
+    cache,
+    FavaRelayPools::builder(transport),
+    [
+        OutboxRouter::build([indexer]),
+        FallbackRouter::build(),
+    ],
+)?;
+fava.router::<FallbackRouter>().unwrap().add(fallback_relay); // open routes gain it (A29)
 ```
 
 A router uses existing public owners, with no router-only lookup interface. fava-router-outbox uses `&Fava`
 like an app does (`fava.scoped(..)`, `watch`, `subscribe`); fava-router-hints receives the existing `EventStore`
 provider for literal cache provenance (A12). `fava-router-outbox` depends on `fava`; fava-router-hints depends
 on fava-event-store and fava-event-model. `fava` and `fava-routing` depend on
-no router crate outside their tests. A `Fava` without routers routes nothing (A3).
+no router crate outside their tests. A `Fava` with an empty router list routes nothing (A3).
 
 A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
 whole read or publication as made (A6): `RouteRequest::Read` gives every filter and the read's
@@ -1090,10 +1112,10 @@ through `Publication::route()` when it is routed.
 
 | Router | Picks | `covers` | Lookups | Wakes |
 | --- | --- | --- | --- | --- |
-| `AppRouter::new(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
+| `AppRouter::build(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
 | `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
-| `OutboxRouter::new(fava)`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
-| `FallbackRouter::new()`, relays by `add`, `remove`, `set` (A29, A31) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
+| `OutboxRouter::build(indexers)`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `FallbackRouter::build()`, relays by `add`, `remove`, `set` (A29, A31) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
 
 `FallbackRouter` is the last router, not a role (A19).
 

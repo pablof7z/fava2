@@ -1676,7 +1676,8 @@ signer to use is the signer of that key; a publication whose author has no signe
 - A27. `FavaPublications::new` takes the relay pool and the shared routing engine and resumes recovered
   publications there: their waiting sends start and their routes open. There is no install step and
   no state without a pool or routing engine. It also takes the app's `done_when` (A13a).
-  `Fava::builder(..).build()` passes all three.
+  `Fava::new` passes all three, after it installed its routers ([fava](fava.md) A49;
+  `Fava::builder` no longer exists).
 - A29. **Replaced by A38.** A publication's relay update carried the full event, the relay and an
   optional observation time, with no time meaning an intended destination. Now only an accepting
   relay is sent, with the full event; intended relays stay in `targets`. There is no redundant

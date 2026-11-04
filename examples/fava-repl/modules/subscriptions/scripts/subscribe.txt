@@ -3,7 +3,7 @@
 # (A), $fallback another relay (B) and $cache the SQLite file of the event cache.
 
 $event_cache = EventStore::new(SqliteStoreBackend::open($cache))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [])
 $author_signer = LocalSigner::generate()
 $author = $author_signer.public_key()
 
@@ -109,7 +109,7 @@ wait!($alone.event_count == 3)
 
 # `$fava.subscribe(..)` and `$fava.publish($e)` run as the session `$fava.log_in(..)` set; there is
 # no relay default, so a relay is chained on each (an app that always wants some installs an
-# `AppRouter` router, installed with `$fava.routing().install(..)`), and `.use_relays(false)` reads
+# `AppRouter` router, listed in `Fava::new`), and `.use_relays(false)` reads
 # only what the session already holds.
 $fava.log_in($writer_signer)
 $by_session = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays($on_a).start()
