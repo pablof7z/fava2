@@ -1,0 +1,42 @@
+# Supply $relay as an existing relay URL, e.g. --var relay=ws://127.0.0.1:7777.
+# These are ordinary REPL statements: run this file on stdin or enter them step by step.
+
+# 1. Create a client and stored notes about two targets, A and B.
+$event_cache = EventStore::new(MemoryStoreBackend::new(1000))
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, WebSocketTransport::new())
+$writer = LocalSigner::generate()
+$a = seed($writer, $relay, EventBuilder::new().kind(1).set_content("target A").created_at(1700000001))
+$b = seed($writer, $relay, EventBuilder::new().kind(1).set_content("target B").created_at(1700000002))
+$a_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($a).set_content("A: stored before subscribing").created_at(1700000010))
+$b_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($b).set_content("B: backfill me when added").created_at(1700000011))
+
+# 2. Connect first, then attach raw traffic capture to that same socket.
+# The warm-up kind:0 REQ is outside the captured scenario.
+$r = $fava.relays().relay($relay)
+$bootstrap = $r.request([{ kinds: 0 }], ReqOptions::default())
+wait!($bootstrap.progress().eose == true)
+$connection = $r.transport()
+$traffic = $connection.on_traffic()
+
+# 3. Ask for A. Watch its REQ, stored EVENT, and EOSE print immediately.
+$req = $r.request([{ kinds: 1, #e: [$a.id] }], ReqOptions::default())
+wait!($req.progress().eose == true)
+
+# 4. Add B to the same request. Watch B's backfill REQ/EVENT/EOSE, a fresh union
+# REQ with limit:1, its EOSE, then CLOSEs for the two older REQs.
+$req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
+wait!($req.progress().eose == true)
+wait!($r.subscriptions().count == 2)
+
+# 5. Stop the callback; the socket and requests remain open. Show the capture count.
+$traffic.stop()
+assert_eq!($r.connection(), "Connected")
+assert_eq!($r.subscriptions().count, 2)
+$traffic
+# Optional history inspection in an open REPL: $traffic.entries
+
+# 6. Release the request. Moving it must not leave a hidden holder under the old name.
+$moved_req = $req
+assert_eq!($moved_req.progress().eose, true)
+drop($moved_req)
+wait!($r.subscriptions().count == 1)

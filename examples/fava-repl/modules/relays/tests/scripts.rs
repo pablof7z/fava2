@@ -14,40 +14,34 @@ fn relays_script_runs_against_the_ordinary_fixture() {
 
 #[test]
 fn traffic_shows_incremental_backfill_and_folding_in_callback_order() {
-    let setup = support::script("relays", "traffic.fava");
-    let steps = support::script("relays", "traffic.txt");
-    let run = support::against_the_fixture_text(
+    let run = support::against_the_fixture(
         "ordinary",
-        "raw traffic",
-        &format!("{setup}\n{steps}"),
+        "relays",
+        "traffic-folding.txt",
         &["relay={relay}"],
     );
     assert_traffic(&run.stdout);
 }
 
-/// The retained JSON transcript is the evidence; the independently printed sequence numbers
-/// prove that the console showed every retained callback in the same order.
+/// Compare the retained count with the live output, then inspect the raw JSON printed on each
+/// send/receive row. The runnable script need not print its history a second time.
 fn assert_traffic(stdout: &str) {
     use serde_json::{Value, json};
 
-    let transcript = stdout
+    let count = stdout
         .lines()
-        .find(|line| line.starts_with("[{") && line.contains("\"sequence\""))
-        .expect("the script prints its complete traffic entries");
-    let entries: Vec<Value> = serde_json::from_str(transcript).unwrap();
-    assert!(!entries.is_empty());
-    let expected: Vec<_> = (1..=entries.len()).collect();
-    let retained: Vec<_> = entries
-        .iter()
-        .map(|entry| entry["sequence"].as_u64().unwrap() as usize)
-        .collect();
-    assert_eq!(retained, expected);
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|value| value["count"].as_u64())
+        .next_back()
+        .expect("the script prints its final retained capture count");
+    assert!(count > 0);
+    let expected: Vec<_> = (1..=count).collect();
     let printed: Vec<_> = stdout
         .lines()
         .filter_map(|line| {
             let (number, rest) = line.split_once(' ')?;
             (rest.starts_with(['→', '←', '✓', '✕']))
-                .then(|| number.parse::<usize>().ok())
+                .then(|| number.parse::<u64>().ok())
                 .flatten()
         })
         .collect();
@@ -56,13 +50,21 @@ fn assert_traffic(stdout: &str) {
         "every callback prints once, in capture order"
     );
 
-    let frames: Vec<_> = entries
-        .iter()
-        .filter_map(|entry| {
-            let raw = entry["raw"].as_str()?;
+    let frames: Vec<_> = stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, ' ');
+            let sequence = fields.next()?.parse::<u64>().ok()?;
+            let direction = match fields.next()? {
+                "→" => "sending",
+                "←" => "received",
+                _ => return None,
+            };
+            let _relay = fields.next()?;
+            let raw = fields.next()?;
             Some((
-                entry["sequence"].as_u64().unwrap(),
-                entry["direction"].as_str().unwrap(),
+                sequence,
+                direction,
                 serde_json::from_str::<Value>(raw).unwrap(),
             ))
         })
@@ -76,7 +78,7 @@ fn assert_traffic(stdout: &str) {
     assert_eq!(
         requests.len(),
         3,
-        "initial, delta backfill, then union: {transcript}"
+        "initial, delta backfill, then union: {stdout}"
     );
     let [initial, delta, union] = requests.as_slice() else {
         unreachable!()

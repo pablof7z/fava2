@@ -991,9 +991,21 @@ A11.
 times unavailable. The library callback and unmonitored cost constraints are quoted in
 [fava-relay and fava-relay-pools](relays.md), Raw traffic callbacks on an existing connection.
 
+> what's tools/demo-relay-traffic??? I wanted just a repl script!
+
+> no, not the existing repl script the entrypoint! a new script for this shit bro
+
+2026-11-04, same session; exact UTC message times unavailable. The user rejected a shell
+launcher and asked for a new scenario script, keeping the ordinary REPL entrypoint.
+
 ## Assumptions
 
 - A105. **The REPL records raw connection callbacks (2026-11-04, approved agent design).**
+  `modules/relays/scripts/traffic-folding.txt` is the dedicated complete demonstration, from
+  setup through growth and callback removal. It runs through the existing stdin-script workflow
+  with an existing relay URL supplied as `$relay`, or its numbered sections can be entered in
+  an open REPL. The ordinary local fixture runs this same file for verification. There is one
+  scenario file and no separate launcher or split setup script.
   The relay showcase binds the active connection accessor and its `on_traffic` operation.
   As with `SubscribeBuilder::start`, the REPL supplies its own collector where Rust takes a
   callback. The collector retains complete raw observations in callback order, numbers and

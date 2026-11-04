@@ -236,7 +236,7 @@ rust_test(
         edition = crate_edition(),
         aliases = aliases() if showcase == "relays" else {},
         deps = all_crate_deps(normal = True) if showcase == "relays" else [],
-        data = [":fava-repl"] + glob(["modules/%s/scripts/*.txt" % showcase]) + (glob(["modules/relays/scripts/*.fava"]) if showcase == "relays" else []) + FIXTURE,
+        data = [":fava-repl"] + glob(["modules/%s/scripts/*.txt" % showcase]) + FIXTURE,
         env_inherit = ["PATH"],
         rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
         timeout = "long",

@@ -3801,6 +3801,15 @@ message time unavailable), the user asked for a small real-time REPL scenario:
 The ordering and callback-only requirements are quoted under Raw traffic monitoring in
 fava-relay and fava-relay-pools above.
 
+The agent supplied a shell launcher for the traffic demonstration. The user corrected the
+deliverable in the same session:
+
+> what's tools/demo-relay-traffic??? I wanted just a repl script!
+
+> no, not the existing repl script the entrypoint! a new script for this shit bro
+
+The requested deliverable is a new scenario script, with the ordinary REPL entrypoint kept.
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

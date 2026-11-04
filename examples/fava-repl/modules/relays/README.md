@@ -44,18 +44,26 @@ fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/qu
 
 ## Watch raw traffic and a growing filter
 
-Run `tools/demo-relay-traffic` from the repository root. It starts an isolated ordinary local
-relay and opens this REPL with two target events, A and B, and stored notes tagging each one.
-The setup attaches a callback to the connected socket and starts one retained request for
-`{ kinds:1, #e:[$a.id] }`. Raw traffic prints immediately above the prompt.
+[`scripts/traffic-folding.txt`](scripts/traffic-folding.txt) is one complete REPL script: setup,
+initial request, filter growth, and callback stop. Supply an existing relay URL as `$relay`.
+From the repository root, run it through the REPL's ordinary stdin workflow:
 
-Add B at the prompt:
-
-```text
-$req.set_filters($growth)
+```sh
+tools/cargow run -p fava-repl -- -c /dev/null --var relay=ws://127.0.0.1:7777 < examples/fava-repl/modules/relays/scripts/traffic-folding.txt
 ```
 
-`$growth` is `[{ kinds:1, #e:[$a.id, $b.id] }]`. Watch a REQ backfill B's stored note, its EOSE,
+The relay at that URL must already be running. To walk through it in an open REPL, first enter
+`$relay = "ws://127.0.0.1:7777"`, then execute the file's numbered sections as ordinary statements.
+
+The script creates two target events, A and B, and stored notes tagging each one. It connects,
+attaches the traffic callback to that existing socket, and asks for `{ kinds:1, #e:[$a.id] }`.
+Section 4 adds B to the same request:
+
+```text
+$req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
+```
+
+Watch a REQ backfill B's stored note, its EOSE,
 a fresh REQ for A and B with `limit:1`,
 its EOSE, and CLOSEs for both earlier REQs. The union has a new ID; neither earlier REQ is
 rewritten. This changes the same public `Req` with `set_filters` and demonstrates grouping on
@@ -72,6 +80,11 @@ Stop the callback while keeping the socket and subscriptions open:
 
 ```text
 $traffic.stop()
+```
+
+History inspection is optional:
+
+```text
 $traffic.entries
 ```
 
@@ -89,8 +102,8 @@ replaces it. Call `$traffic.stop()` explicitly to remove the current callback. D
 variable alone does not uninstall it; the connection retains the callback until removal,
 replacement or disconnect. A reconnect creates a different connection to attach to.
 
-The automated scenario is `scripts/traffic.fava` followed by `scripts/traffic.txt`; it checks the
-retained raw messages and verifies every callback was printed once in capture order.
+The same `scripts/traffic-folding.txt` runs against the ordinary local test fixture. Its check
+reads the live raw messages and compares their printed sequence with the retained capture count.
 
 ## Relay cards
 
