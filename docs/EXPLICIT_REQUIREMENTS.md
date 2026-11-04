@@ -3085,9 +3085,8 @@ fava-scope).
 
   > these proposal lgtm
 
-  The wrappers answer the earlier "wrappers on common patterns"; his point 3 keeps `flat_map` with
-  named functions in place of extractor methods, and his point 2 repeats the plain-number kinds
-  ruling above.
+  His point 3 keeps `flat_map` with named functions in place of extractor methods, and his point 2
+  repeats the plain-number kinds ruling above.
 
 ## fava-feed
 
