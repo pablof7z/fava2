@@ -886,10 +886,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - Changed (2026-11-04), answering that at a relay's REQ cap each follow added leaves one more small
   REQ open. The user first proposed two ways to fold the backfill into the open REQ, both by
   replacing a REQ under the same id, which would have changed "a subscription is never replaced"
-  above. After an agent told him a same-id replacement can lose events on one relay and asked
-  about the alternative of a second REQ, he chose the last variant below: a new subscription
-  with the full filter, and the old ones closed when it EOSEs. No REQ is replaced under its id,
-  so the 2026-09-14 ruling stands. The first proposal:
+  above. After an agent proposed a third option and told him a same-id replacement can lose
+  events on one relay, he chose the last variant below: close the backfill REQ, create a new
+  subscription with the full filter, and close the original one when the new one EOSEs. The
+  first proposal:
 
   > can't we backfill with the new REQ, once it EOSE's we replace it with a full REQ (replace =
   > same ID) but including the full original filter with a limit of 0 (the super small race
@@ -930,7 +930,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > encoded in anything related to "follow" since the issue is not about follows or `author` filter
   > specifically; it's about adding any new item to an array
 
-  Then, asked whether the first REQ should stay as it is and additions go to a second REQ:
+  Then, on the agent's third option, additions in a second REQ with the first left as it was:
 
   > so you are proposing a third option where additions go to a second req, so the first req is
   > whatever was in the initial filter; and the second one has whatever is added to the filter;

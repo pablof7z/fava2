@@ -731,7 +731,7 @@ The user's first proposal, two ways to replace a REQ under its own id once it ha
 
 2026-11-04, Claude Code session; exact UTC message time unavailable. Answering that at a relay's REQ cap each follow added leaves one more small REQ open (A32).
 
-Later the same day, asked whether additions should go to a second REQ with the first left as it was:
+Later the same day, on an agent's third option, additions in a second REQ with the first left as it was:
 
 > so you are proposing a third option where additions go to a second req, so the first req is whatever was in the initial filter; and the second one has whatever is added to the filter; compare that to the backfill where a req for "d" is added and closed the moment that sub2 EOSEs and the original filter is replaced with the full list and the limit:0 -- what was the problem you encounter with that aproach?
 

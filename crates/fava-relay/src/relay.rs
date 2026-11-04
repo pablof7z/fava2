@@ -172,7 +172,7 @@ pub struct RelaySubscription {
     /// with another REQ beside this one.
     pub filters: Vec<FilterSnapshot>,
     /// How many retained [`Req`]s reference this REQ. It is 0 while the `CLOSE`
-    /// is not yet written.
+    /// is not yet written, and for a REQ opened by a fold until its `EOSE`.
     pub holders: usize,
     /// This REQ's wire progress, which goes into every holder's [`Req::progress`].
     pub progress: ReqProgress,
