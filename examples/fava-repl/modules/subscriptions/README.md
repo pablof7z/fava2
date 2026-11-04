@@ -10,7 +10,7 @@ the builder, and reads `events` and `heard` as they change. `Fava::subscribe`, i
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
   tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var fallback={fallback} \
-  --var cache=/tmp/subscribe.db < examples/fava-repl/modules/subscriptions/scripts/subscribe.txt
+  --var cache=/tmp/subscribe.db < examples/fava-repl/showcase/subscriptions-subscribe/subscriptions-subscribe.fava
 ```
 
 Without `<` a person types instead. The launcher (profile `ordinary`) starts local relays and
@@ -60,7 +60,7 @@ $sub = $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
 $sub.heard.eose
 ```
 
-[`req_debounce.txt`](scripts/req_debounce.txt) runs it with a 5 second wait.
+[`subscriptions-req-debounce`](../../showcase/subscriptions-req-debounce/) runs it with a 5 second wait.
 
 ## Skip relays checked recently
 
@@ -83,7 +83,7 @@ assert_eq!($mixed.requests().0.filters.0.authors, [$bob])   # relay A is asked f
 ```
 
 A filter that names anything but replaceable or addressable kinds and authors is sent whole. The
-check memory holds 100,000 keys by default; the REPL does not configure it. `scripts/staleness.txt`
+check memory holds 100,000 keys by default; the REPL does not configure it. [`subscriptions-staleness`](../../showcase/subscriptions-staleness/)
 runs this. The design is [`docs/specs/subscriptions.md`](../../../../docs/specs/subscriptions.md)
 (A38 to A43).
 
@@ -114,7 +114,7 @@ $sub.stop()                           # later matching events no longer reach $s
 drop($sub)
 ```
 
-`scripts/subscribe.txt` covers the backfill of an event another client published earlier, a live
+[`subscriptions-subscribe`](../../showcase/subscriptions-subscribe/) covers the backfill of an event another client published earlier, a live
 arrival pushed by the relay, EOSE, a subscription exclusive to relay B not admitting an event seen only
 on relay A (the check follows `wait!`, so the relay had finished answering), a NIP-09 deletion
 removing a held event, `close()`, `stop()`, `limit` as backfill only, and `drop`. Not covered:

@@ -9,7 +9,7 @@ document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
   tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var cache=/tmp/relays.db \
-  < examples/fava-repl/modules/relays/scripts/relays.txt
+  < examples/fava-repl/showcase/relays-pool/relays-pool.fava
 ```
 
 ## Read the pool
@@ -40,16 +40,16 @@ wait!($fava.relays().relays().0.subscriptions.count == 0)
 ```
 
 `$fava.relays().relay($relay).nip11()` is the relay's NIP-11 document: `null` until
-fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/query.txt` reads it).
+fetched, then `{"Ok": document}` or `{"Err": reason}` (the removed `query.txt` script read it).
 
 ## Watch raw traffic and a growing filter
 
-[`scripts/traffic-folding.txt`](scripts/traffic-folding.txt) prepares a live traffic inspection
+[`relays-traffic-folding`](../../showcase/relays-traffic-folding/) prepares a live traffic inspection
 session. Supply an existing relay URL as `$relay` and run it at a terminal through the ordinary
 init-file option:
 
 ```sh
-tools/cargow run -p fava-repl -- -c examples/fava-repl/modules/relays/scripts/traffic-folding.txt --var relay=ws://127.0.0.1:7777
+tools/cargow run -p fava-repl -- -c examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava --var relay=ws://127.0.0.1:7777
 ```
 
 The relay at that URL must already be running. The script leaves you at the prompt with the
@@ -113,7 +113,7 @@ replaces it. Call `$traffic.stop()` explicitly to remove the current callback. D
 variable alone does not uninstall it; the connection retains the callback until removal,
 replacement or disconnect. A reconnect creates a different connection to attach to.
 
-The same `scripts/traffic-folding.txt` is exercised at a terminal against the ordinary local
+The same `relays-traffic-folding` script is exercised at a terminal against the ordinary local
 test fixture, including changing the filter while the card is visible.
 
 ## Relay cards

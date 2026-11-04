@@ -1006,7 +1006,7 @@ is unchanged.
   works as the user wrote. `$fava.router("AppRouter")` stays as the REPL's binding of
   `Fava::router::<R>()` (A31); for a router that is not installed on that `Fava` it is the line's
   error, where the Rust call panics. The e2e scripts install the routers they use
-  (`routing.txt`: app, outbox and fallback; `progress.txt`: outbox and fallback), and add relays
+  (`showcase/routing`: app, outbox and fallback; `showcase/publication-progress`: outbox and fallback), and add relays
   through the variables.
 
 ## Design

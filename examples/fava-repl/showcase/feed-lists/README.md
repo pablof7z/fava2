@@ -1,0 +1,14 @@
+# feed-lists
+
+A filter field takes a list of parts: a live value (`$fava.current_pubkey()`), a fixed one and a
+query mix in one list, and the field is their union. `.without(..)` and `.intersect(..)` take the
+same lists. The story is told in [`feed`](../../modules/feed/README.md).
+
+## Run
+
+The script reads `$relay`, the ordinary fixture's relay, which the test harness starts and passes
+with `--var relay={relay}`. Run it through the harness:
+
+```sh
+tools/cargow test -p fava-repl --test feed lists_script_runs_against_the_ordinary_fixture
+```

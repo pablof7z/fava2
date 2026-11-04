@@ -3876,6 +3876,17 @@ id and exact UTC time unavailable), the user wrote:
 
 > dump me a fava repl script with a readme explaining it on examples/fava-repl/showcase/<slug>/ where slug is the name that showcases what the thing is / also add a readme on showcase/ that will serve as a list of the scripts with a one-liner of what they are / ideally I'd be able to run scripts with something like cargo run -p fava-repl ./examples/fava-repl/showcase/<slug>/<slug>.fava
 
+On the module scripts (2026-11-04; session id and exact UTC time unavailable), the user wrote:
+
+> shouldn't scripts be .fava instead of .txt ?
+
+and, in the same session:
+
+> move the module scripts into showcase/ too
+
+The agent answered yes to the first. Every REPL script is a `.fava` file and lives under
+`showcase/<slug>/<slug>.fava`.
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

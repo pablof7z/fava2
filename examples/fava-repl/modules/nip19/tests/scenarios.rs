@@ -81,7 +81,7 @@ fn text(value: &Value) -> String {
 /// What the REPL printed is what `fava-nip19` reads back: the text it wrote decodes, in the
 /// library, to the event's own fields.
 pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) {
-    let run = checked_in(binary, "events.txt", script);
+    let run = checked_in(binary, "nip19-events", script);
     let bob = PublicKey::from_hex(&text(
         &result_after(&run.stdout, "$bob = $bob_signer.public_key()")["pubkey"],
     ))
@@ -173,7 +173,7 @@ pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) 
 /// Published NIP-19 text decodes to the documented fields, and bad text fails with the
 /// library's message.
 pub fn published_text_decodes_and_bad_text_fails(binary: &Path, script: &str) {
-    let run = checked_in(binary, "decode.txt", script);
+    let run = checked_in(binary, "nip19-decode", script);
     let profile = result_after(
         &run.stdout,
         "$profile = decode(\"nprofile1qqsrhuxx8l9ex335q7he0f09aej04zpazpl0ne2cgukyawd24mayt8gpp4mhxue69uhhytnc9e3k7mgpz4mhxue69uhkg6nzv9ejuumpv34kytnrdaksjlyr9p\")",

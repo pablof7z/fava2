@@ -16,7 +16,7 @@ and install the outbox and fallback routers with no relay (`OutboxRouter::new($f
 RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile publication-progress --relay-bin "$RELAY" -- \
   tools/cargow run -p fava-repl -- -c /dev/null --var accept={accept} --var refuse={refuse} --var indexer={indexer} \
-  < examples/fava-repl/modules/publication_progress/scripts/progress.txt
+  < examples/fava-repl/showcase/publication-progress/publication-progress.fava
 ```
 
 ## Post and watch it land

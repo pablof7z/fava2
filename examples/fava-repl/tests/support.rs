@@ -26,11 +26,14 @@ pub fn binary() -> PathBuf {
     }
 }
 
-/// The text of `modules/<showcase>/scripts/<name>`.
-pub fn script(showcase: &str, name: &str) -> String {
-    let path = repository_file(&format!(
-        "examples/fava-repl/modules/{showcase}/scripts/{name}"
-    ));
+/// The path of the showcase script `showcase/<slug>/<slug>.fava`.
+pub fn script_path(slug: &str) -> PathBuf {
+    repository_file(&format!("examples/fava-repl/showcase/{slug}/{slug}.fava"))
+}
+
+/// The text of the showcase script `showcase/<slug>/<slug>.fava`.
+pub fn script(slug: &str) -> String {
+    let path = script_path(slug);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
@@ -131,20 +134,20 @@ pub fn assert_script(run: &Run, name: &str, script: &str) {
     assert!(run.stderr.is_empty(), "{}", run.stderr);
 }
 
-/// Runs a showcase's script with no relay and checks it.
-pub fn checked_in(showcase: &str, name: &str) -> Run {
-    let script = script(showcase, name);
+/// Runs a showcase script with no relay and checks it.
+pub fn checked_in(slug: &str) -> Run {
+    let script = script(slug);
     let run = run(&script);
-    assert_script(&run, name, &script);
+    assert_script(&run, slug, &script);
     run
 }
 
-/// Runs a showcase's script under the shared launcher's fixture `profile`, binding each of `vars`
+/// Runs a showcase script under the shared launcher's fixture `profile`, binding each of `vars`
 /// (`name=text`) with `--var`, and checks it. The launcher fills the `{name}` placeholders of a
 /// var with the address of the profile's fixture of that name, so the run is
 /// `run-supervised.py --profile P --relay-bin R -- fava-repl --var relay={relay}`.
-pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&str]) -> Run {
-    let script = script(showcase, name);
+pub fn against_the_fixture(profile: &str, slug: &str, vars: &[&str]) -> Run {
+    let script = script(slug);
     let mut command = Command::new("python3");
     command
         .arg(fixture_file("run-supervised.py"))
@@ -159,7 +162,7 @@ pub fn against_the_fixture(profile: &str, showcase: &str, name: &str, vars: &[&s
     }
     command.env("TMPDIR", temporary());
     let run = finish(command, &script);
-    assert_script(&run, name, &script);
+    assert_script(&run, slug, &script);
     run
 }
 

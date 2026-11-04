@@ -6,10 +6,10 @@ end to end against real relays, and its showcases show what an app writes to do 
 
 ```sh
 tools/cargow run -p fava-repl                          # a person types, after the init file
-tools/cargow run -p fava-repl < some-script.txt        # a script runs, after the init file
+tools/cargow run -p fava-repl < some-script.fava       # a script runs, after the init file
 tools/cargow run -p fava-repl -- -c work.fava          # run this init file instead of the default one
-tools/cargow run -p fava-repl -- -c /dev/null < some-script.txt   # run no init file: the script builds its own $fava
-tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.txt   # $indexer is "wss://purplepag.es"
+tools/cargow run -p fava-repl -- -c /dev/null < some-script.fava   # run no init file: the script builds its own $fava
+tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
 tools/cargow run -p fava-repl -- ./examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava   # run a file, then stay at the prompt
 ```
 
@@ -65,8 +65,8 @@ scripts build their own `$fava` in their opening lines, so they run with `-c /de
 ## Showcases
 
 Each directory under [`modules/`](modules/) is one thing an app does: the code that gives it to the
-REPL (if it needs any), a README that tells it in runnable lines, and its scripts, each a Cargo and
-Bazel test against real local relays. The crates' own READMEs are the reference for each method.
+REPL (if it needs any), a README that tells it in runnable lines, and its scripts in
+[`showcase/`](showcase/), each a Cargo and Bazel test against real local relays. The crates' own READMEs are the reference for each method.
 
 | Showcase | What an app does |
 | --- | --- |
@@ -77,7 +77,7 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
 | [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). Queries composed by hand with `flat_map`: the follows written out, and the groups whose admins the user follows. |
 | [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; a `Subscription` is drawn as a card. |
-| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`traffic-folding.txt`](modules/relays/scripts/traffic-folding.txt) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
+| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`relays-traffic-folding`](showcase/relays-traffic-folding/) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
 `fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are

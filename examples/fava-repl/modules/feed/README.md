@@ -15,17 +15,17 @@ RELAY=...   # the ordinary relay executable (docs/testing.md)
 LAUNCH="python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin $RELAY"
 $LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var fallback={fallback} --var cache=/tmp/feed.db \
-  < examples/fava-repl/modules/feed/scripts/feed.txt
+  < examples/fava-repl/showcase/feed-load-older/feed-load-older.fava
 $LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var cache=/tmp/following.db \
-  < examples/fava-repl/modules/feed/scripts/following.txt
+  < examples/fava-repl/showcase/feed-following/feed-following.fava
 $LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} \
-  < examples/fava-repl/modules/feed/scripts/composition.txt
+  < examples/fava-repl/showcase/feed-composition/feed-composition.fava
 $LAUNCH --profile feed -- tools/cargow run -p fava-repl -- -c /dev/null \
   --var relay={relay} --var fallback={fallback} --var offline={offline} --var closing={closing} \
   --var reversed={reversed} --var capped={capped} --var cache=/tmp/relays.db \
-  < examples/fava-repl/modules/feed/scripts/relays.txt
+  < examples/fava-repl/showcase/feed-relay-cases/feed-relay-cases.fava
 ```
 
 ## Merge two relays
@@ -53,7 +53,7 @@ wait!($feed.event_count == 6)
 assert_eq!($feed.events.4.id, $b11.id)
 ```
 
-A live arrival joins the head of the list. `scripts/feed.txt` runs this against the fixture's two
+A live arrival joins the head of the list. [`feed-load-older`](../../showcase/feed-load-older/) runs this against the fixture's two
 relays.
 
 ## Where each relay stands
@@ -69,7 +69,7 @@ $feed.load_older(1)
 wait!($feed.relays.0.pages == 1)
 ```
 
-`scripts/relays.txt` runs the `feed` fixture profile, which adds an unreachable relay and three
+[`feed-relay-cases`](../../showcase/feed-relay-cases/) runs the `feed` fixture profile, which adds an unreachable relay and three
 scripted relays that misbehave. It shows the feed filling while one relay is offline, a relay that
 sends `CLOSED` (row `closed`, message `rate-limited: slow down`), a relay that sends events oldest
 first (pages repeat, nothing is skipped), a relay that caps `limit` below the page, and a relay
@@ -78,7 +78,7 @@ reaching the end of its history (row `ended`, no cursor).
 ## Notes from the people you follow
 
 A signed-in user's "Following" feed: kind 1 notes from the people the user follows, which follows
-changes as the user follows and unfollows. `scripts/following.txt` runs these lines against the
+changes as the user follows and unfollows. [`feed-following`](../../showcase/feed-following/) runs these lines against the
 ordinary fixture's relay; for your own relays, install an `AppRouter` for them in your init file (the shipped
 one does) so the contact list and the notes are asked there. Bob and Carol each have a note on `$relay`, and
 Alice signs in with her nsec:
@@ -132,7 +132,7 @@ and what arrives afterwards (`$fava.subscribe($notes).skip_cache().only_on_relay
 
 `follows` is a subscription of kind-3 lists with a mapping on it. Write the mapping by naming a Rust
 function, not a closure: `flat_map(public_keys)` turns each list's `p` rows into the set, and
-the set goes into any filter field of its type. `scripts/composition.txt` runs these lines:
+the set goes into any filter field of its type. [`feed-composition`](../../showcase/feed-composition/) runs these lines:
 
 ```text
 $lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })

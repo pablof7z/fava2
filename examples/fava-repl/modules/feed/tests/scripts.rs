@@ -6,8 +6,7 @@ fn feed_script_runs_against_the_ordinary_fixture() {
     let cache = support::cache_var("feed");
     support::against_the_fixture(
         "ordinary",
-        "feed",
-        "feed.txt",
+        "feed-load-older",
         &["relay={relay}", "fallback={fallback}", &cache],
     );
 }
@@ -17,8 +16,7 @@ fn relays_script_runs_against_the_feed_fixture() {
     let cache = support::cache_var("feed-relays");
     support::against_the_fixture(
         "feed",
-        "feed",
-        "relays.txt",
+        "feed-relay-cases",
         &[
             "relay={relay}",
             "fallback={fallback}",
@@ -33,21 +31,16 @@ fn relays_script_runs_against_the_feed_fixture() {
 
 #[test]
 fn composition_script_runs_against_the_ordinary_fixture() {
-    support::against_the_fixture("ordinary", "feed", "composition.txt", &["relay={relay}"]);
+    support::against_the_fixture("ordinary", "feed-composition", &["relay={relay}"]);
 }
 
 #[test]
 fn lists_script_runs_against_the_ordinary_fixture() {
-    support::against_the_fixture("ordinary", "feed", "lists.txt", &["relay={relay}"]);
+    support::against_the_fixture("ordinary", "feed-lists", &["relay={relay}"]);
 }
 
 #[test]
 fn following_script_runs_against_the_ordinary_fixture() {
     let cache = support::cache_var("feed-following");
-    support::against_the_fixture(
-        "ordinary",
-        "feed",
-        "following.txt",
-        &["relay={relay}", &cache],
-    );
+    support::against_the_fixture("ordinary", "feed-following", &["relay={relay}", &cache]);
 }

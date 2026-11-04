@@ -1223,7 +1223,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
         fava-feed's page pin.
       - The REPL's `$scope` scripts and `/scope apply --relay` (e2e A26) move to chained setters
         and `AppRelays`, including `modules/fava.rs` and
-        `replaceable_update/scripts/update.txt` with its README.
+        `showcase/replaceable-update` with its README.
       - READMEs are migrated: about 300 mechanical edits.
       - After 2, 8 and 9. It lands as one change, because either half alone leaves two doors.
 

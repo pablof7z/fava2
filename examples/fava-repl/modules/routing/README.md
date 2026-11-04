@@ -25,7 +25,7 @@ RELAY=...   # the ordinary relay executable (docs/testing.md)
 python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
   tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var indexer={indexer} \
   --var fallback={fallback} --var cache=/tmp/routing.db \
-  < examples/fava-repl/modules/routing/scripts/routing.txt
+  < examples/fava-repl/showcase/routing/routing.fava
 ```
 
 The launcher gives `$relay` (an ordinary relay), `$indexer` (where relay lists are looked up) and

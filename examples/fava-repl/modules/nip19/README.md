@@ -9,7 +9,7 @@ The lines are [`fava-repl`](../../README.md)'s language; the formats and the `Ni
 in [`fava-nip19`'s README](../../../../crates/fava-nip19/README.md).
 
 ```sh
-tools/cargow run -p fava-repl < examples/fava-repl/modules/nip19/scripts/events.txt
+tools/cargow run -p fava-repl < examples/fava-repl/showcase/nip19-events/nip19-events.fava
 ```
 
 ## Share a profile
@@ -60,7 +60,7 @@ $parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply
 assert_eq!(decode($parent).Nevent.id, $note.id)
 ```
 
-`scripts/events.txt` checks that every link decodes back to the fields it came from, and its test
+[`nip19-events`](../../showcase/nip19-events/) checks that every link decodes back to the fields it came from, and its test
 decodes them again with `fava-nip19` outside the REPL.
 
 ## Open a pasted link
@@ -75,5 +75,5 @@ $bad = decode("npub1notvalid")
 assert_eq!($bad.message, "NIP-19 text has invalid Bech32 encoding or checksum")
 ```
 
-`scripts/decode.txt` also opens the published `npub`, a deprecated `nrelay`, and text with a
+[`nip19-decode`](../../showcase/nip19-decode/) also opens the published `npub`, a deprecated `nrelay`, and text with a
 prefix NIP-19 does not define.
