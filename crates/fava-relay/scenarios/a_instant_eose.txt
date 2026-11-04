@@ -1,0 +1,40 @@
+t+5   relay1 REQ fava-2 {"#e":[1,3,10],"kinds":[1]}
+t+5   relay2 REQ fava-2 {"#e":[1,2,3,10],"kinds":[1]}
+t+6   relay3 REQ fava-2 {"#e":[1,2,3],"kinds":[1]}
+t+15  relay1 REQ fava-3 {"#e":[4],"kinds":[1]}
+t+15  relay2 REQ fava-3 {"#e":[4],"kinds":[1]}
+t+15  relay3 REQ fava-3 {"#e":[4],"kinds":[1]}
+
+all placed, before any deadline (t+4)
+  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
+  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
+  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
+
+after the batches are written (t+8)
+  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
+  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
+  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
+
+after sub3 and sub2 expand (t+14)
+  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
+  relay1 fava-3 {"#e":[4],"kinds":[1]} held by ["sub3"]
+  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
+  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
+  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
+
+after sub1 removes 1 (t+19)
+  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub1", "sub3"]
+  relay1 fava-3 {"#e":[4],"kinds":[1]} held by ["sub3"]
+  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
+  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
+  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
+
+after sub1 is dropped (t+30)
+  relay1 fava-2 {"#e":[1,3,10],"kinds":[1]} held by ["sub3"]
+  relay1 fava-3 {"#e":[4],"kinds":[1]} held by ["sub3"]
+  relay2 fava-2 {"#e":[1,2,3,10],"kinds":[1]} held by ["sub2", "sub3"]
+  relay2 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay3 fava-2 {"#e":[1,2,3],"kinds":[1]} held by ["sub2", "sub3"]
+  relay3 fava-3 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]

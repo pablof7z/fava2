@@ -1468,9 +1468,9 @@ The length is chosen once, at setup (A62).
   then we can just close sub2; create a new subscription with the full filter ([a,b,c,d]) with
   limit:0 -- when it eoses, then we close sub1?", quoted in Requested; the mechanism around it is
   the agent's).** When a groupable relay subscription gets its `EOSE`, it is compared, oldest
-  first, with every other groupable, held, unclosed one that has its `EOSE` on the current
-  connection and is referenced by one `Req` that also references it. A fold acts for that one
-  `Req` (A61); each subscription whose filter equals the union so far or differs
+  first, with every other groupable, unclosed one that has its `EOSE` on the current connection
+  and whose only holder is the same `Req` (A61): a subscription two or more `Req`s reference is
+  never a fold's input and stays as it is. Each whose filter equals the union so far or differs
   from it only in the values of one set field (A7's join rule) joins. If the union is the filter
   of one of them, that one keeps it, and the `Req` lets go of the others. Otherwise
   a new relay subscription is opened under a new id with the union as its filter, written at once
@@ -1526,11 +1526,17 @@ The length is chosen once, at setup (A62).
 - A60. **Fold and the rest of the REQ model (2026-11-04 agent decisions).**
   1. Only subscriptions with their `EOSE` fold: closing one still backfilling would cut its
      backfill. Whichever `EOSE` comes last triggers it.
-  2. Only subscriptions that one `Req` references fold, and only for that `Req` (A61): lookups
-     opened by separate `Req`s and released once answered would otherwise resend every value
-     looked up so far on each fold. Because the new REQ is the `Req`'s alone and the `Req` drops
-     its references to the old ones, each later addition folds that `Req`'s own REQ with its next
-     backfill, so the REQ count of a growing `Req` stays bounded.
+  2. Only subscriptions that exactly one `Req` references fold, and only for that `Req` (A61):
+     lookups opened by separate `Req`s and released once answered would otherwise resend every
+     value looked up so far on each fold, and a fold would copy other `Req`s' values into this
+     `Req`'s new REQ. The REQs a `Req` shares are fixed from when it was placed; its own REQs
+     (backfills, earlier folds) fold into one, and each later addition folds that REQ with its
+     next backfill. A `Req` that only ever shares (every backfill covered by, or shared with,
+     another `Req`) never folds. Two cases leave more REQs than a fold would: a REQ a backfill
+     shares with another `Req` stays beside the `Req`'s own (the scenario in
+     `crates/fava-relay/scenarios/b_delayed_backfill.txt`: three REQs on relay3), and a fold
+     opportunity that appears because the other holder let go waits for the next `EOSE` of a
+     subscription that can take part (`a_late_eose.txt`).
   3. A fold changes no `Req`'s progress and runs no `on_eose`. A late joiner's queued `on_eose`
      (A46) runs when every subscription the `Req` holds now has `eose` on the connection it joined
      on, so a fold in between does not cancel it. The `Req` keeps that connection until the first
@@ -1564,29 +1570,37 @@ The length is chosen once, at setup (A62).
   on relay1 with "#e":[1,2] should NOT merge with "#e":[3]", quoted in Requested).** His
   2026-09-14 "I don't want post-EOSE fucking merge" means this: subscriptions that were grouped
   into one REQ in the debounce window are not later merged with another `Req`'s demand. It does
-  not forbid the fold (A57 to A60), which is consistent with it: a fold acts for the one `Req`
-  that grew, and never for another. It applies to relay subscriptions that `Req` references
-  together, because its own filter grew (`set_filters`) or was only partly covered when it
-  opened (A8). The new REQ is referenced by that `Req` alone. At its `EOSE` only that `Req`'s
-  references to the old REQs move; an old REQ is `CLOSE`d when no `Req` references it any more,
-  otherwise it keeps serving its other `Req`s unchanged, and no other `Req` is moved. The code
-  keeps the one `Req` on the new subscription (`Request::fold_for`) and starts a fold per
-  `Req` that references the subscription whose `EOSE` came (`start_fold`, `complete_fold` in
+  not forbid the fold (A57 to A60), which is consistent with it: a fold only combines REQs
+  whose sole holder is the `Req` that grew, so it never copies another `Req`'s values into a new
+  REQ and never moves another `Req`. A REQ two or more `Req`s reference is never a fold's input
+  (an agent decision, 2026-11-04: the first version moved shared REQs' holders and wrote a REQ
+  with values its `Req` never asked for). The new REQ is referenced by
+  that `Req` alone; at its `EOSE` the `Req`'s references to the old REQs move and each old REQ,
+  held by nobody else, is `CLOSE`d. The code keeps the one `Req` on the new subscription
+  (`Request::fold_for`; `foldable`, `start_fold`, `complete_fold` in
   `crates/fava-relay/src/requests.rs`).
 
   Covering stays the ordinary rule (A8): a `Req` placed later is covered by whatever open REQs
-  cover it, the fold's new REQ included once it has its `EOSE`, because covering writes nothing
-  and widens no REQ. A61 forbids widening a written REQ for another `Req`'s demand, not a `Req`
-  referencing a REQ that already holds all it asks for. Cost, accepted: two `Req`s that each
-  reference the same pair of REQs fold separately, so each ends with its own REQ for the same
-  union.
+  cover it, a fold's new REQ included once it has its `EOSE`, because covering writes nothing
+  and widens no REQ. That makes the REQ shared, and a shared REQ is no longer a fold's input.
+  A61 forbids widening a written REQ for another `Req`'s demand, not a `Req` referencing a REQ
+  that already holds all it asks for.
+
+  Consequence, accepted: a REQ of a sole holder can carry values that holder no longer asks for
+  (those of a `Req` that let go), and a fold copies them (`a_late_eose.txt`: relay1 folds
+  `[1,3,10]` and `[4]` into `[1,3,4,10]` for sub3 alone after sub1 left). A written REQ is never
+  narrowed (A53).
 
   ```text
   Req1 #e:[1]  Req2 #e:[2]   debounce   REQ a {#e:[1,2]}   (held by Req1, Req2)
   Req3 #e:[3]                           REQ b {#e:[3]}     (Req3 alone: a and b never merge)
-  Req1 grows to #e:[1,4]:    REQ c {#e:[4]} EOSE; REQ d {#e:[1,2,4]} limit:1 EOSE
-                             Req1 moves to d; Req2 stays on a, which stays open
+  Req1 grows to #e:[1,4]:    REQ c {#e:[4]} EOSE           (a is shared: no fold; Req1 holds a, c)
+  Req1 grows to #e:[1,4,5]:  REQ e {#e:[5]} EOSE; REQ f {#e:[4,5]} limit:1 EOSE
+                             Req1 moves to f, c and e close; Req2 stays on a
   ```
+
+  The full frame logs and holders tables of three timed scenarios with three relays are in
+  `crates/fava-relay/scenarios/` (asserted by `crates/fava-relay/src/relay.rs`).
 
 - A62. **The debounce length is a setup value (2026-11-04, the user's "provided at fava builder or
   something", quoted in Requested).** A6's 5 ms is `fava_relay::DEFAULT_REQ_DEBOUNCE`, defined

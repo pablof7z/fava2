@@ -4059,7 +4059,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fold_moves_only_the_req_that_grew_and_closes_nothing_another_req_holds() {
+    async fn a_fold_never_takes_in_a_req_another_req_holds() {
         let (relay, _keeper, mut writes, incoming) = open_relay().await;
         let req1 = relay.request(vec![notes_tagging(&[1])], Default::default());
         let (a, _) = next_req(&mut writes).await;
@@ -4077,14 +4077,10 @@ mod tests {
         assert_eq!(held_by(&relay, &b), Some(2));
         answer_eose(&incoming, &b).await;
 
-        let (c, filters) = next_req(&mut writes).await;
-        assert_eq!(filters, vec![notes_tagging(&[1, 2]).limit(1)]);
-        answer_eose(&incoming, &c).await;
-        // Only Req1 moved; Req2 and Req3 stay where they were, and nothing is closed.
+        // Both of Req1's REQs are shared, so nothing folds: no new REQ, nothing closed.
         nothing_written(&mut writes).await;
-        assert_eq!(held_by(&relay, &a), Some(1));
-        assert_eq!(held_by(&relay, &b), Some(1));
-        assert_eq!(held_by(&relay, &c), Some(1));
+        assert_eq!(held_by(&relay, &a), Some(2));
+        assert_eq!(held_by(&relay, &b), Some(2));
         drop((req1, req2, req3));
     }
 
@@ -4103,14 +4099,23 @@ mod tests {
         let (b, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[3])]);
         answer_eose(&incoming, &b).await;
-        let (c, _) = next_req(&mut writes).await;
-        answer_eose(&incoming, &c).await;
-
-        // Req1 left `b` for `c`; Req2 is still on the REQ it was written with, which stays open.
-        assert_eq!(next_close(&mut writes).await, b);
+        // `b` stays apart from the shared `a`: no fold, Req2 untouched.
         nothing_written(&mut writes).await;
-        assert_eq!(held_by(&relay, &a), Some(1));
-        assert_eq!(held_by(&relay, &c), Some(1));
+        assert_eq!(held_by(&relay, &a), Some(2));
+        assert_eq!(held_by(&relay, &b), Some(1));
+
+        // A later backfill folds with `b`, Req1's own REQ, and never with `a`.
+        req1.set_filters(vec![notes_tagging(&[1, 3, 5])]);
+        let (e, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[5])]);
+        answer_eose(&incoming, &e).await;
+        let (f, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[3, 5]).limit(1)]);
+        answer_eose(&incoming, &f).await;
+        assert_eq!(next_two_closes(&mut writes).await, vec![b, e]);
+        nothing_written(&mut writes).await;
+        assert_eq!(held_by(&relay, &a), Some(2));
+        assert_eq!(held_by(&relay, &f), Some(1));
         assert!(req2.progress().snapshot().eose);
         drop((req1, req2));
     }
@@ -4128,11 +4133,7 @@ mod tests {
         answer_eose(&incoming, &three).await;
         next_two_closes(&mut writes).await;
 
-        // The folded REQ was written with limit 1, but a Req for part of it is covered...
-        let part = relay.request(vec![notes_tagging(&[2, 3])], Default::default());
-        idle_without_writes(&mut writes).await;
-        assert_eq!(held_by(&relay, &three), Some(2));
-        // ...and the next addition folds with it again, for `list` alone.
+        // The folded REQ was written with limit 1, and the next addition folds with it again.
         list.set_filters(vec![notes_tagging(&[1, 2, 3, 4, 5])]);
         let (four, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[5])]);
@@ -4140,11 +4141,8 @@ mod tests {
         let (five, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4, 5]).limit(1)]);
         answer_eose(&incoming, &five).await;
-        assert_eq!(next_close(&mut writes).await, four);
-        nothing_written(&mut writes).await;
-        assert_eq!(held_by(&relay, &three), Some(1));
+        assert_eq!(next_two_closes(&mut writes).await, vec![three, four]);
         assert_eq!(held_by(&relay, &five), Some(1));
-        drop(part);
     }
 
     #[tokio::test]
@@ -4318,5 +4316,296 @@ mod tests {
         assert_eq!(next_two_closes(&mut writes).await, vec![one, two]);
         assert_eq!(held_by(&relay, &four), Some(1));
         assert!(list.progress().snapshot().eose);
+    }
+
+    /// The `#e` filters as the relay sees them, with event `n` written as `n`.
+    fn show(filters: &[FilterSnapshot]) -> String {
+        let text = crate::encode(&ClientMessage::Req {
+            subscription_id: "x".to_owned(),
+            filters: filters.to_vec(),
+        })
+        .unwrap();
+        let mut text = text
+            .strip_prefix("[\"REQ\",\"x\",")
+            .and_then(|text| text.strip_suffix(']'))
+            .unwrap()
+            .to_owned();
+        for n in 1..=10u8 {
+            text = text.replace(
+                &format!("\"{}\"", format!("{n:02x}").repeat(32)),
+                &n.to_string(),
+            );
+        }
+        text
+    }
+
+    const RELAY_NAMES: [&str; 3] = ["relay1", "relay2", "relay3"];
+    /// What the scenario relays do with the `EOSE` of a `REQ`.
+    const ANSWER_ALL: u8 = 0;
+    const WITHHOLD_ALL: u8 = 1;
+    const WITHHOLD_RELAY3_BACKFILL_4: u8 = 2;
+
+    /// Three relays on the tokio test clock that log every frame written, with the `EOSE` answered
+    /// at once unless `mode` says to withhold it.
+    struct Scenario {
+        start: tokio::time::Instant,
+        log: Arc<Mutex<Vec<String>>>,
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        held: Arc<Mutex<Vec<(usize, String)>>>,
+        relays: Vec<Relay>,
+        answers: Vec<mpsc::Sender<Result<RelayMessage, TransportError>>>,
+        _keepers: Vec<Req>,
+    }
+
+    impl Scenario {
+        async fn new() -> Self {
+            let mut open = Vec::new();
+            for _ in RELAY_NAMES {
+                open.push(open_relay().await);
+            }
+            // Opening the connections took the keepers' debounce; the clock starts here.
+            let start = tokio::time::Instant::now();
+            let log: Arc<Mutex<Vec<String>>> = Arc::default();
+            let mode = Arc::new(std::sync::atomic::AtomicU8::new(ANSWER_ALL));
+            let held: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+            let (mut relays, mut answers, mut keepers) = (Vec::new(), Vec::new(), Vec::new());
+            for (index, (name, (relay, keeper, mut writes, incoming))) in
+                RELAY_NAMES.into_iter().zip(open).enumerate()
+            {
+                let (log, mode, held) = (Arc::clone(&log), Arc::clone(&mode), Arc::clone(&held));
+                let answer = incoming.clone();
+                tokio::spawn(async move {
+                    while let Some(message) = writes.recv().await {
+                        let at = start.elapsed().as_millis();
+                        match message {
+                            ClientMessage::Req {
+                                subscription_id,
+                                filters,
+                            } => {
+                                let text = show(&filters);
+                                log.lock()
+                                    .unwrap()
+                                    .push(format!("t+{at:<3} {name} REQ {subscription_id} {text}"));
+                                let withheld = match mode.load(Ordering::Relaxed) {
+                                    WITHHOLD_ALL => true,
+                                    WITHHOLD_RELAY3_BACKFILL_4 => {
+                                        index == 2 && filters == vec![notes_tagging(&[4])]
+                                    }
+                                    _ => false,
+                                };
+                                if withheld {
+                                    held.lock().unwrap().push((index, subscription_id));
+                                } else {
+                                    answer_eose(&answer, &subscription_id).await;
+                                }
+                            }
+                            ClientMessage::Close { subscription_id } => log
+                                .lock()
+                                .unwrap()
+                                .push(format!("t+{at:<3} {name} CLOSE {subscription_id}")),
+                            _ => {}
+                        }
+                    }
+                });
+                keepers.push(keeper);
+                answers.push(incoming);
+                relays.push(relay);
+            }
+            Self {
+                start,
+                log,
+                mode,
+                held,
+                relays,
+                answers,
+                _keepers: keepers,
+            }
+        }
+
+        async fn at(&self, ms: u64) {
+            tokio::time::sleep_until(self.start + tokio::time::Duration::from_millis(ms)).await;
+        }
+
+        /// Answers every withheld `EOSE` now and stops withholding.
+        async fn release(&self) {
+            self.mode.store(ANSWER_ALL, Ordering::Relaxed);
+            let held: Vec<(usize, String)> = self.held.lock().unwrap().drain(..).collect();
+            for (index, id) in held {
+                answer_eose(&self.answers[index], &id).await;
+            }
+        }
+
+        /// Who holds each REQ on each relay, by the subscription names in `reqs`.
+        fn snapshot(&self, reqs: &BTreeMap<(&str, usize), Req>, label: &str) -> String {
+            let mut out = format!("{label} (t+{})\n", self.start.elapsed().as_millis());
+            for (index, relay) in self.relays.iter().enumerate() {
+                let requests = relay.0.requests.lock().unwrap();
+                for (id, request) in &requests.subscriptions {
+                    let holders: Vec<&str> = reqs
+                        .iter()
+                        .filter(|((_, on), req)| {
+                            *on == index && request.holders.contains(&req.demand)
+                        })
+                        .map(|((sub, _), _)| *sub)
+                        .collect();
+                    if holders.is_empty() && request.replaces.is_empty() {
+                        continue;
+                    }
+                    let note = if request.replaces.is_empty() {
+                        ""
+                    } else {
+                        " (fold, no holders until its EOSE)"
+                    };
+                    out.push_str(&format!(
+                        "  {} {} {} held by {:?}{note}\n",
+                        RELAY_NAMES[index],
+                        wire_id(*id),
+                        show(&request.filters),
+                        holders
+                    ));
+                }
+            }
+            out
+        }
+
+        /// The frames written so far, then the tables.
+        fn report(&self, tables: &[String]) -> String {
+            let report = format!(
+                "{}\n\n{}",
+                self.log.lock().unwrap().join("\n"),
+                tables.join("\n")
+            );
+            println!("{report}");
+            report
+        }
+    }
+
+    /// Each Req is named by its subscription and the relay index.
+    type Reqs = BTreeMap<(&'static str, usize), Req>;
+
+    fn place(scenario: &Scenario, reqs: &mut Reqs, sub: &'static str, on: &[usize], tagged: &[u8]) {
+        for index in on {
+            reqs.insert(
+                (sub, *index),
+                scenario.relays[*index].request(vec![notes_tagging(tagged)], Default::default()),
+            );
+        }
+    }
+
+    fn change(reqs: &Reqs, sub: &'static str, on: &[usize], tagged: &[u8]) {
+        for index in on {
+            reqs[&(sub, *index)].set_filters(vec![notes_tagging(tagged)]);
+        }
+    }
+
+    /// Scenario B: three subscriptions placed, grown, changed and dropped over half a second, with
+    /// relay3 answering one backfill late. Time is the tokio test clock, so the milliseconds are
+    /// exact.
+    #[tokio::test(start_paused = true)]
+    async fn three_subscriptions_on_three_relays_over_half_a_second() {
+        let scenario = Scenario::new().await;
+        let mut reqs: Reqs = BTreeMap::new();
+        let mut tables: Vec<String> = Vec::new();
+
+        scenario.at(0).await;
+        place(&scenario, &mut reqs, "sub1", &[0, 1], &[1, 10]);
+        // Inside relay2's debounce window for sub1.
+        scenario.at(2).await;
+        place(&scenario, &mut reqs, "sub2", &[1, 2], &[1, 2]);
+        scenario.at(60).await;
+        tables.push(scenario.snapshot(&reqs, "after sub1 and sub2 are placed"));
+
+        scenario.at(100).await;
+        place(&scenario, &mut reqs, "sub3", &[0, 1, 2], &[1, 3]);
+        scenario.at(150).await;
+        tables.push(scenario.snapshot(&reqs, "after sub3 is placed"));
+
+        // sub3 grows; relay3 answers the [4] backfill late.
+        scenario.at(200).await;
+        scenario
+            .mode
+            .store(WITHHOLD_RELAY3_BACKFILL_4, Ordering::Relaxed);
+        change(&reqs, "sub3", &[0, 1, 2], &[1, 3, 4]);
+        scenario.at(250).await;
+        tables.push(scenario.snapshot(
+            &reqs,
+            "after sub3 grows (relay3 has not answered its backfill)",
+        ));
+
+        // sub2 moves to [2,4] while relay3's fold is pending.
+        scenario.at(300).await;
+        change(&reqs, "sub2", &[1, 2], &[2, 4]);
+        scenario.at(330).await;
+        tables.push(scenario.snapshot(&reqs, "after sub2 changes (relay3 still waiting)"));
+
+        scenario.at(350).await;
+        scenario.release().await;
+        scenario.at(380).await;
+        tables.push(scenario.snapshot(&reqs, "after relay3's backfill EOSE"));
+
+        scenario.at(400).await;
+        change(&reqs, "sub1", &[0, 1], &[10]);
+        scenario.at(450).await;
+        tables.push(scenario.snapshot(&reqs, "after sub1 removes 1"));
+
+        scenario.at(500).await;
+        reqs.retain(|(sub, _), _| *sub != "sub1");
+        scenario.at(550).await;
+        tables.push(scenario.snapshot(&reqs, "after sub1 is dropped"));
+
+        let report = scenario.report(&tables);
+        assert_eq!(report, include_str!("../scenarios/b_delayed_backfill.txt"));
+    }
+
+    /// Scenario A: close changes on overlapping relay sets, with every `EOSE` answered at once.
+    #[tokio::test(start_paused = true)]
+    async fn close_changes_on_overlapping_relays_with_instant_eose() {
+        let report = scenario_a(ANSWER_ALL).await;
+        assert_eq!(report, include_str!("../scenarios/a_instant_eose.txt"));
+    }
+
+    /// Scenario A with no `EOSE` until t+100.
+    #[tokio::test(start_paused = true)]
+    async fn close_changes_on_overlapping_relays_with_no_eose_before_t100() {
+        let report = scenario_a(WITHHOLD_ALL).await;
+        assert_eq!(report, include_str!("../scenarios/a_late_eose.txt"));
+    }
+
+    async fn scenario_a(mode: u8) -> String {
+        let scenario = Scenario::new().await;
+        scenario.mode.store(mode, Ordering::Relaxed);
+        let mut reqs: Reqs = BTreeMap::new();
+        let mut tables: Vec<String> = Vec::new();
+        scenario.at(0).await;
+        place(&scenario, &mut reqs, "sub1", &[0, 1], &[1, 10]);
+        scenario.at(1).await;
+        place(&scenario, &mut reqs, "sub2", &[1, 2], &[1, 2]);
+        scenario.at(2).await;
+        place(&scenario, &mut reqs, "sub3", &[0, 1, 2], &[3]);
+        scenario.at(4).await;
+        tables.push(scenario.snapshot(&reqs, "all placed, before any deadline"));
+        scenario.at(8).await;
+        tables.push(scenario.snapshot(&reqs, "after the batches are written"));
+        scenario.at(10).await;
+        change(&reqs, "sub3", &[0, 1, 2], &[3, 4]);
+        scenario.at(11).await;
+        change(&reqs, "sub2", &[1, 2], &[2, 4]);
+        scenario.at(14).await;
+        tables.push(scenario.snapshot(&reqs, "after sub3 and sub2 expand"));
+        scenario.at(15).await;
+        change(&reqs, "sub1", &[0, 1], &[10]);
+        scenario.at(19).await;
+        tables.push(scenario.snapshot(&reqs, "after sub1 removes 1"));
+        scenario.at(20).await;
+        reqs.retain(|(sub, _), _| *sub != "sub1");
+        scenario.at(30).await;
+        tables.push(scenario.snapshot(&reqs, "after sub1 is dropped"));
+        if mode == WITHHOLD_ALL {
+            scenario.at(100).await;
+            scenario.release().await;
+            scenario.at(110).await;
+            tables.push(scenario.snapshot(&reqs, "after every EOSE arrives at t+100"));
+        }
+        scenario.report(&tables)
     }
 }

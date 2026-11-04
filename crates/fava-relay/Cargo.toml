@@ -14,5 +14,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 fava-test-support.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

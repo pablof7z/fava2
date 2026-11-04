@@ -395,12 +395,13 @@ impl Requests {
             .any(|subscription| subscription.replaces.contains(&id))
     }
 
-    /// Whether the subscription can take part in a fold (A57): groupable, referenced, not
-    /// closed, one filter, and with its `EOSE` on the current connection.
+    /// Whether the subscription can take part in a fold (A57): groupable, referenced by exactly
+    /// one `Req` (a shared one is never folded, A61), not closed, one filter, and with its
+    /// `EOSE` on the current connection.
     fn foldable(&self, id: u64) -> bool {
         self.subscriptions.get(&id).is_some_and(|subscription| {
             !subscription.exclusive
-                && !subscription.holders.is_empty()
+                && subscription.holders.len() == 1
                 && subscription.filters.len() == 1
                 && subscription.progress.state == ReqState::Active
                 && subscription.progress.eose
@@ -467,27 +468,17 @@ impl Requests {
         started
     }
 
-    /// Looks, for each demand that references `id`, for the subscriptions that demand also
-    /// references and `id` can fold with, and starts the fold for it (A61).
+    /// Looks for the other subscriptions that only `id`'s sole `Req` references and `id` can fold
+    /// with, and starts the fold: a new subscription for their union, written at once, that
+    /// takes that `Req`'s references from them once it has its `EOSE` (A61).
     fn start_fold(&mut self, id: u64, excluded: &BTreeSet<u64>) -> bool {
         if excluded.contains(&id) || !self.foldable(id) {
             return false;
         }
-        let demands: Vec<u64> = self.subscriptions[&id].holders.iter().copied().collect();
-        let mut started = false;
-        for demand in demands {
-            started |= self.start_fold_for(id, demand, excluded);
-        }
-        started
-    }
-
-    /// Starts the fold of `id` with the other subscriptions `demand` references: a new
-    /// subscription for their union, written at once, that takes `demand`'s references from them
-    /// once it has its `EOSE`. No other demand moves.
-    fn start_fold_for(&mut self, id: u64, demand: u64, excluded: &BTreeSet<u64>) -> bool {
-        if !self.foldable(id) || !self.subscriptions[&id].holders.contains(&demand) {
-            return false;
-        }
+        let demand = *self.subscriptions[&id]
+            .holders
+            .first()
+            .expect("a foldable subscription has one holder");
         let mut union = self.subscriptions[&id].filters[0].clone();
         let mut members = vec![id];
         for (other, subscription) in &self.subscriptions {
