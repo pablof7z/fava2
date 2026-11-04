@@ -41,6 +41,9 @@ pub(crate) struct Request {
     /// keep their holders and their filters until this one has its `EOSE`. It has no holders
     /// itself and nothing covers with it. Empty for every other subscription.
     pub(crate) replaces: BTreeSet<u64>,
+    /// While this is a fold's new subscription: the one demand the fold acts for (A61). At the
+    /// fold's `EOSE` only that demand's references to `replaces` move here.
+    pub(crate) fold_for: Option<u64>,
     /// Opened for a demand that is not groupable: nothing joins or covers with it (A47).
     pub(crate) exclusive: bool,
     /// The relay's answer on the current connection.
@@ -180,6 +183,7 @@ impl Requests {
                 sent_on: 0,
                 written: false,
                 replaces: BTreeSet::new(),
+                fold_for: None,
                 exclusive,
                 progress: ReqProgress::default(),
                 holders: BTreeSet::new(),
@@ -281,8 +285,9 @@ impl Requests {
         }
     }
 
-    /// A fold whose subscriptions all lost their holders has nothing left to replace: its new
-    /// subscription becomes an ordinary one without holders, so it is dropped or `CLOSE`d.
+    /// A fold whose demand no longer references any of its subscriptions has nothing left to
+    /// replace: its new subscription becomes an ordinary one without holders, so it is dropped or
+    /// `CLOSE`d.
     fn reap_folds(&mut self) -> bool {
         let dead: Vec<u64> = self
             .subscriptions
@@ -290,19 +295,19 @@ impl Requests {
             .filter(|(_, subscription)| {
                 !subscription.replaces.is_empty()
                     && !subscription.replaces.iter().any(|source| {
-                        self.subscriptions
-                            .get(source)
-                            .is_some_and(|source| !source.holders.is_empty())
+                        self.subscriptions.get(source).is_some_and(|source| {
+                            subscription
+                                .fold_for
+                                .is_some_and(|demand| source.holders.contains(&demand))
+                        })
                     })
             })
             .map(|(id, _)| *id)
             .collect();
         for id in &dead {
-            self.subscriptions
-                .get_mut(id)
-                .expect("listed subscription")
-                .replaces
-                .clear();
+            let subscription = self.subscriptions.get_mut(id).expect("listed subscription");
+            subscription.replaces.clear();
+            subscription.fold_for = None;
         }
         !dead.is_empty()
     }
@@ -415,37 +420,41 @@ impl Requests {
             return !closed && self.start_fold(id, &BTreeSet::new());
         }
         let sources = std::mem::take(&mut subscription.replaces);
+        let demand = subscription.fold_for.take();
         if closed {
             // Refused: the sources were never closed and keep serving. They are not tried again
             // now, which would be refused again; the next `EOSE` that finds them tries them (A60).
             // The refused subscription has no holders and is `CLOSE`d.
             self.refold(&sources);
         } else {
-            self.complete_fold(id, sources);
+            if let Some(demand) = demand {
+                self.complete_fold(id, demand, sources);
+            }
             self.refold(&BTreeSet::new());
         }
         true
     }
 
-    /// The new subscription `id` of a fold has its `EOSE`: the sources give it their holders and
-    /// are `CLOSE`d on the next pass.
-    fn complete_fold(&mut self, id: u64, sources: BTreeSet<u64>) {
-        let mut moved = BTreeSet::new();
+    /// The new subscription `id` of the fold for `demand` has its `EOSE`: the demand's references
+    /// to the sources move to it (A61). A source nobody else references is `CLOSE`d on the next
+    /// pass; one another demand references keeps serving it unchanged.
+    fn complete_fold(&mut self, id: u64, demand: u64, sources: BTreeSet<u64>) {
+        let mut moved = false;
         for source in sources {
             if let Some(source) = self.subscriptions.get_mut(&source)
                 && !matches!(source.progress.state, ReqState::Closed(_))
             {
-                moved.extend(std::mem::take(&mut source.holders));
+                moved |= source.holders.remove(&demand);
             }
         }
-        self.subscriptions
-            .get_mut(&id)
-            .expect("completed subscription")
-            .holders
-            .extend(moved.iter().copied());
-        for demand in moved {
-            self.refresh(demand);
+        if moved {
+            self.subscriptions
+                .get_mut(&id)
+                .expect("completed subscription")
+                .holders
+                .insert(demand);
         }
+        self.refresh(demand);
     }
 
     /// Tries to start a fold from every subscription except the `excluded`.
@@ -458,21 +467,34 @@ impl Requests {
         started
     }
 
-    /// Looks for subscriptions of the same demands that `id` can fold with and starts the fold:
-    /// a new subscription for their union, written at once, that replaces them once it has its
-    /// `EOSE`.
+    /// Looks, for each demand that references `id`, for the subscriptions that demand also
+    /// references and `id` can fold with, and starts the fold for it (A61).
     fn start_fold(&mut self, id: u64, excluded: &BTreeSet<u64>) -> bool {
         if excluded.contains(&id) || !self.foldable(id) {
             return false;
         }
+        let demands: Vec<u64> = self.subscriptions[&id].holders.iter().copied().collect();
+        let mut started = false;
+        for demand in demands {
+            started |= self.start_fold_for(id, demand, excluded);
+        }
+        started
+    }
+
+    /// Starts the fold of `id` with the other subscriptions `demand` references: a new
+    /// subscription for their union, written at once, that takes `demand`'s references from them
+    /// once it has its `EOSE`. No other demand moves.
+    fn start_fold_for(&mut self, id: u64, demand: u64, excluded: &BTreeSet<u64>) -> bool {
+        if !self.foldable(id) || !self.subscriptions[&id].holders.contains(&demand) {
+            return false;
+        }
         let mut union = self.subscriptions[&id].filters[0].clone();
-        let holders = &self.subscriptions[&id].holders;
         let mut members = vec![id];
         for (other, subscription) in &self.subscriptions {
             if *other != id
                 && !excluded.contains(other)
                 && self.foldable(*other)
-                && !subscription.holders.is_disjoint(holders)
+                && subscription.holders.contains(&demand)
                 && absorb(&mut union, &subscription.filters[0])
             {
                 members.push(*other);
@@ -482,21 +504,18 @@ impl Requests {
             return false;
         }
         members.sort_unstable();
-        // A member that is already the union keeps it; the others only give it their holders.
+        // A member that is already the union keeps it; the demand only lets go of the others.
         if let Some(survivor) = members
             .iter()
             .copied()
             .find(|member| self.subscriptions[member].filters[0] == union)
         {
             for member in members.into_iter().filter(|member| *member != survivor) {
-                let moved = std::mem::take(
-                    &mut self.subscriptions.get_mut(&member).expect("member").holders,
-                );
                 self.subscriptions
-                    .get_mut(&survivor)
-                    .expect("survivor")
+                    .get_mut(&member)
+                    .expect("member")
                     .holders
-                    .extend(moved);
+                    .remove(&demand);
             }
             return true;
         }
@@ -512,6 +531,7 @@ impl Requests {
                 // Written at once, not after the debounce.
                 written: true,
                 replaces: members.into_iter().collect(),
+                fold_for: Some(demand),
                 exclusive: false,
                 progress: ReqProgress::default(),
                 holders: BTreeSet::new(),

@@ -4049,11 +4049,70 @@ mod tests {
         nothing_written(&mut writes).await;
         assert_eq!(held_by(&relay, &one), Some(2));
         assert_eq!(held_by(&relay, &three), Some(0));
-        // It moves with the others.
+        // The fold is for `list` alone: `part` stays on the old REQ, which is not closed (A61).
         answer_eose(&incoming, &three).await;
-        assert_eq!(next_two_closes(&mut writes).await.len(), 2);
-        assert_eq!(held_by(&relay, &three), Some(2));
+        assert_eq!(next_close(&mut writes).await, two);
+        nothing_written(&mut writes).await;
+        assert_eq!(held_by(&relay, &one), Some(1));
+        assert_eq!(held_by(&relay, &three), Some(1));
         drop(part);
+    }
+
+    #[tokio::test]
+    async fn a_fold_moves_only_the_req_that_grew_and_closes_nothing_another_req_holds() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let req1 = relay.request(vec![notes_tagging(&[1])], Default::default());
+        let (a, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &a).await;
+        // Req2 is covered by `a`.
+        let req2 = relay.request(vec![notes_tagging(&[1])], Default::default());
+        idle_without_writes(&mut writes).await;
+        assert_eq!(held_by(&relay, &a), Some(2));
+        // Req1 grows: its backfill `b` is covered for Req3.
+        req1.set_filters(vec![notes_tagging(&[1, 2])]);
+        let (b, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[2])]);
+        let req3 = relay.request(vec![notes_tagging(&[2])], Default::default());
+        idle_without_writes(&mut writes).await;
+        assert_eq!(held_by(&relay, &b), Some(2));
+        answer_eose(&incoming, &b).await;
+
+        let (c, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 2]).limit(1)]);
+        answer_eose(&incoming, &c).await;
+        // Only Req1 moved; Req2 and Req3 stay where they were, and nothing is closed.
+        nothing_written(&mut writes).await;
+        assert_eq!(held_by(&relay, &a), Some(1));
+        assert_eq!(held_by(&relay, &b), Some(1));
+        assert_eq!(held_by(&relay, &c), Some(1));
+        drop((req1, req2, req3));
+    }
+
+    #[tokio::test]
+    async fn a_req_batched_with_another_stays_on_their_req_when_the_other_grows() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        // Two Reqs in one debounce window are written as one REQ.
+        let req1 = relay.request(vec![notes_tagging(&[1])], Default::default());
+        let req2 = relay.request(vec![notes_tagging(&[2])], Default::default());
+        let (a, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 2])]);
+        answer_eose(&incoming, &a).await;
+        assert_eq!(held_by(&relay, &a), Some(2));
+
+        req1.set_filters(vec![notes_tagging(&[1, 3])]);
+        let (b, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[3])]);
+        answer_eose(&incoming, &b).await;
+        let (c, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &c).await;
+
+        // Req1 left `b` for `c`; Req2 is still on the REQ it was written with, which stays open.
+        assert_eq!(next_close(&mut writes).await, b);
+        nothing_written(&mut writes).await;
+        assert_eq!(held_by(&relay, &a), Some(1));
+        assert_eq!(held_by(&relay, &c), Some(1));
+        assert!(req2.progress().snapshot().eose);
+        drop((req1, req2));
     }
 
     #[tokio::test]
@@ -4073,7 +4132,7 @@ mod tests {
         let part = relay.request(vec![notes_tagging(&[2, 3])], Default::default());
         idle_without_writes(&mut writes).await;
         assert_eq!(held_by(&relay, &three), Some(2));
-        // ...and the next addition folds with it again.
+        // ...and the next addition folds with it again, for `list` alone.
         list.set_filters(vec![notes_tagging(&[1, 2, 3, 4, 5])]);
         let (four, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[5])]);
@@ -4081,8 +4140,10 @@ mod tests {
         let (five, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4, 5]).limit(1)]);
         answer_eose(&incoming, &five).await;
-        assert_eq!(next_two_closes(&mut writes).await, vec![three, four]);
-        assert_eq!(held_by(&relay, &five), Some(2));
+        assert_eq!(next_close(&mut writes).await, four);
+        nothing_written(&mut writes).await;
+        assert_eq!(held_by(&relay, &three), Some(1));
+        assert_eq!(held_by(&relay, &five), Some(1));
         drop(part);
     }
 
