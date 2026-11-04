@@ -286,13 +286,26 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold
   with no observers. The id and signature check alone took 2.3 s for the 1000 events, so it is
   most of the full path until the observers carry fifty keys each.
 
-  **Hot spot: `mapped` over these lists.** `flat_map` over 1000 lists (1,000,000 keys, 99,994
-  distinct) took 4.8 s for the mapping function alone; delivered as one backfill change, 9.5 s;
-  delivered as 1000 live changes, 51 s, with a median of 2.7 ms per change at the end of the run.
-  Every change rebuilds the whole value set from the counts (`counts.keys().cloned().collect()`),
-  compares it with the last one written, then `Live::map(BTreeSet::clone)` copies it again, so a
-  change costs the size of the set, not the size of the change: the 1000 live changes cost
-  about 46 s beyond the mapping, against 4.7 s as one change. Nothing was fixed. Second, smaller
+  **Hot spot: `mapped` over these lists, fixed.** Before, every change rebuilt the whole value set
+  from the counts (`counts.keys().cloned().collect()`), compared it with the last one written, then
+  `Live::map(BTreeSet::clone)` copied it again, so a change cost the size of the set, not the size
+  of the change. Now `mapped` keeps the counts and a `flipped` set of the values that entered or
+  left since the last announcement (a value that left and came back in one change cancels out).
+  A change costs the values it moves; it bumps a unit `Value` only when `flipped` is not empty, so
+  a republished identical list wakes nobody. The output is `Live::derived` from that unit value
+  and copies the key set when a reader reads (one copy per read after a change; changes nobody
+  reads in between cost no copy). Readers still get an `Arc<BTreeSet<V>>` snapshot, so the public
+  type is unchanged; the price is one set copy per read, not per change.
+
+  | `flat_map` over 1000 lists (1,000,000 keys, 99,994 distinct) | before | after |
+  |---|---|---|
+  | mapping function alone | 4.8 s | 4.0 s |
+  | one backfill change | 9.5 s | 8.5 s |
+  | 1000 live changes, total | 51 s | 6.8 s |
+  | 1000 live changes, p50 per change | 2.7 ms (end of run) | 388 us |
+
+  Both runs had a host load of about 400. The 1000-change total is now the mapping function
+  (about 4 s) plus about 2.8 s of counting 1,000,000 keys. Second, smaller
   spot: with 1000 observers of fifty keys each, a kind 3 finds 393 candidates, and each runs
   `matches` over its fifty values: 1.3 ms of the 4.2 ms.
   Rerun: `tools/cargow test -p fava-observations --release match_cost -- --ignored --nocapture
