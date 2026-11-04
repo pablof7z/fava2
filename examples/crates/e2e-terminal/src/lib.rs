@@ -36,6 +36,7 @@ pub struct Terminal {
     /// The last bytes of output, in case a cursor-showing sequence is split across two chunks.
     tail: Vec<u8>,
     cursor_shows: usize,
+    cursor_queries: usize,
 }
 
 fn size(rows: u16, columns: u16) -> PtySize {
@@ -103,7 +104,15 @@ impl Terminal {
             held: Vec::new(),
             tail: Vec::new(),
             cursor_shows: 0,
+            cursor_queries: 0,
         }
+    }
+
+    /// How many times the program has asked where the cursor is, and been answered, so far. A
+    /// program asks after a window resize it follows, so a test waits for this to grow to know
+    /// the program saw the resize.
+    pub fn cursor_queries(&self) -> usize {
+        self.cursor_queries
     }
 
     /// How many times the program has shown the cursor so far, counting only output read by a
@@ -194,6 +203,7 @@ impl Terminal {
             // A terminal answers with 1-based row and column.
             let (row, column) = self.screen.screen().cursor_position();
             let answer = format!("\x1b[{};{}R", row + 1, column + 1);
+            self.cursor_queries += 1;
             self.writer.write_all(answer.as_bytes()).expect("answer");
             self.writer.flush().expect("answer");
             rest = &rest[at + CURSOR_REQUEST.len()..];

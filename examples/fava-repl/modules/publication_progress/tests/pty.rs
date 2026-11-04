@@ -51,8 +51,11 @@ fn enter(terminal: &mut Terminal, text: &str) {
 /// Binds `$name` to the list of `relays` a publish sends to only.
 fn scope(terminal: &mut Terminal, name: &str, relays: &[&str]) {
     let relays: Vec<String> = relays.iter().map(|relay| format!("\"{relay}\"")).collect();
-    enter(terminal, &format!("${name} = [{}]", relays.join(", ")));
-    terminal.settle(Duration::from_millis(300));
+    let line = format!("${name} = [{}]", relays.join(", "));
+    enter(terminal, &line);
+    wait_until(terminal, |screen| {
+        screen.contains(&format!("fava> {line}")) && prompt_line(screen) == "fava>"
+    });
 }
 
 /// Publishes `content` as `$k` to the relays `$scope` lists and binds `$name` to the live
@@ -98,6 +101,42 @@ fn wait_until(terminal: &mut Terminal, wanted: impl Fn(&str) -> bool) {
         "the screen never satisfied the wait:\n{}",
         terminal.screen()
     );
+}
+
+/// Resizes the window and waits until the program followed it: it asked where the cursor is, as
+/// it does after a resize, and drew a whole frame after that. The screen the resize left behind
+/// can already look whole, so the screen alone does not tell.
+fn follow_resize(terminal: &mut Terminal, rows: u16, columns: u16, whole: impl Fn(&str) -> bool) {
+    // crossterm loses the answer to a cursor query when a resize signal arrives with it, and the
+    // program ends. The program asks whenever its card changes height, so the window is resized
+    // only after three frames drawn without a query.
+    loop {
+        let (queries, frames) = (terminal.cursor_queries(), terminal.cursor_shows());
+        wait_terminal(terminal, |terminal| {
+            terminal.cursor_queries() != queries || terminal.cursor_shows() >= frames + 3
+        });
+        if terminal.cursor_queries() == queries {
+            break;
+        }
+    }
+    let asked = terminal.cursor_queries();
+    terminal.resize(rows, columns);
+    wait_terminal(terminal, |terminal| terminal.cursor_queries() > asked);
+    let frames = terminal.cursor_shows();
+    wait_terminal(terminal, |terminal| {
+        terminal.cursor_shows() > frames && whole(&terminal.screen())
+    });
+}
+
+/// Waits until `wanted` holds of the terminal.
+fn wait_terminal(terminal: &mut Terminal, wanted: impl Fn(&Terminal) -> bool) {
+    for _ in 0..200 {
+        if wanted(terminal) {
+            return;
+        }
+        terminal.settle(Duration::from_millis(50));
+    }
+    panic!("the terminal never reached the wait:\n{}", terminal.screen());
 }
 
 fn stop(name: &str) -> String {
@@ -320,8 +359,21 @@ pub fn summaries_stay_inline_and_scroll_with_the_output(binary: &Path) {
     // The first card ends: its summary appears above the cards, between blank rows, and the
     // second card stays below it.
     enter(&mut terminal, &stop("one"));
+    // The summary is framed by blank rows and the second card is redrawn under it. The screen
+    // drops trailing blank rows, so a frame that has the summary last does not satisfy this.
     wait_until(&mut terminal, |screen| {
-        screen.contains("$one: stopped") && !screen.contains("“first”")
+        let lines: Vec<&str> = screen.lines().collect();
+        let Some(summary) = lines.iter().position(|line| line.contains("$one: stopped")) else {
+            return false;
+        };
+        summary > 0
+            && lines[summary - 1].trim().is_empty()
+            && lines.get(summary + 1).is_some_and(|line| line.trim().is_empty())
+            && lines
+                .iter()
+                .skip(summary)
+                .any(|line| line.contains("“second”"))
+            && !screen.contains("“first”")
     });
     let screen = terminal.screen();
     println!("--- the first card ended\n{screen}");
@@ -627,27 +679,30 @@ pub fn a_card_works_on_the_last_rows_and_through_a_resize(binary: &Path) {
     let mut terminal = start(binary);
     scope(&mut terminal, "s", &[UNREACHABLE]);
     enter(&mut terminal, "help!()");
-    terminal.wait_for("continues on the next line");
-    terminal.settle(Duration::from_millis(300));
+    wait_until(&mut terminal, |screen| {
+        screen.contains("continues on the next line") && prompt_line(screen) == "fava>"
+    });
     publish_expanded(&mut terminal, "p", "s", "hello");
-    terminal.resize(ROWS - 20, COLUMNS - 30);
-    terminal.settle(Duration::from_millis(500));
-    assert!(
-        terminal.screen().contains("“hello”"),
-        "{}",
-        terminal.screen()
-    );
-    terminal.resize(ROWS, COLUMNS);
-    terminal.settle(Duration::from_millis(500));
+    // The card is whole when its last row is the bar's hint.
+    let drawn = |screen: &str| {
+        screen.contains("“hello”")
+            && screen.contains("0 of 1 relays answered")
+            && last_line(screen).contains(BAR_HINT)
+    };
+    wait_until(&mut terminal, drawn);
+    follow_resize(&mut terminal, ROWS - 20, COLUMNS - 30, drawn);
+    follow_resize(&mut terminal, ROWS, COLUMNS, drawn);
     enter(&mut terminal, &stop("p"));
-    terminal.wait_for("$p: stopped");
-    terminal.settle(Duration::from_millis(600));
+    wait_until(&mut terminal, |screen| {
+        screen.contains("$p: stopped") && !spinning(screen) && last_line(screen).starts_with("fava>")
+    });
     let history = history(&mut terminal);
     assert!(history.contains("$p: stopped"), "{history}");
-    assert!(!spinning(&terminal.screen()), "{}", terminal.screen());
     enter(&mut terminal, "assert_eq!($p.record.stopped, true)");
-    terminal.wait_for("fava> assert_eq!($p.record.stopped, true)");
-    terminal.settle(Duration::from_millis(300));
+    wait_until(&mut terminal, |screen| {
+        screen.contains("fava> assert_eq!($p.record.stopped, true)")
+            && prompt_line(screen) == "fava>"
+    });
     assert!(
         !terminal.screen().contains("error:"),
         "{}",
