@@ -37,16 +37,14 @@ $ordinary_note = seed($ordinary_signer, $relay, EventBuilder::new().kind(1).set_
 $empty_note = seed($empty_signer, $fallback, EventBuilder::new().kind(1).set_content("routing empty discovery").created_at(1700000002))
 $relay_list = seed($ordinary_signer, $indexer, EventBuilder::new().kind(10002).created_at(1700000003).tag(["r", $relay, "write"]))
 
-# With an accepted relay list on the indexer: the read opens asking the fallback alone, since
-# fava-router-outbox knows no list yet and fava-router-fallback does not wait for discovery.
-# Then fava-router-outbox adds the listed relay and the fallback stays, because routes only grow.
-# The note was seen on the ordinary relay only.
+# With an accepted relay list on the indexer, fava-router-outbox learns it from the indexer and
+# routes the read to the listed relay. The read may open asking the fallback first, since
+# fava-router-fallback does not wait for discovery, and then keeps it, because routes only grow;
+# or the list may arrive before the first route is computed and the fallback is never asked. How
+# soon the list arrives depends on the machine, so only what holds either way is asserted: the
+# note comes from the ordinary relay only.
 $first = $fava.subscribe({ authors: $ordinary, kinds: 1 }).start()
-assert_eq!($first.requests().count, 1)
-assert_eq!($first.requests().0.relay, $fallback)
-wait!($first.requests().count == 2)
 wait!($first.event_count == 1)
-wait!($first.heard.eose.count == 2)
 assert_eq!($first.events.0.id, $ordinary_note.id)
 assert_eq!($fava.relays().relay($relay).subscriptions().count, 1)
 assert_eq!(occurrences($event_cache, $ordinary_note.id), [$relay])

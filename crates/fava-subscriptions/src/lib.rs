@@ -477,6 +477,10 @@ impl FavaSubscriptions {
             task: Mutex::new(None),
         });
         let demands = Arc::clone(&owner.demands);
+        // The cursor comes before the first refresh: a route that picks more relays while that
+        // refresh reads it must still wake the task. A cursor made after would count that pick
+        // as already seen.
+        let mut route_changes = route.as_ref().map(|route| route.live().changes());
         refresh(
             &current,
             &scope,
@@ -485,7 +489,6 @@ impl FavaSubscriptions {
             &demands,
             staleness,
         );
-        let mut route_changes = route.as_ref().map(|route| route.live().changes());
         let routing = self.routing.clone();
         let relay_for = Arc::clone(&self.relay_for);
         let retained = Arc::clone(&demands);
