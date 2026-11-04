@@ -736,22 +736,22 @@ stands (A40).
   | Pinned, 3 relays: first list, 1000 keys | 3 | 3 (1000 keys each) | 0 | 201,126 | 17 ms / 7 ms |
   | Pinned: one added | 3 | 6 (3 of 1 key, 3 of 1001 keys with `limit: 1`) | 6 | 201,792 | 25 to 36 ms / not measured |
   | Pinned: one removed | 0 | 0 | 0 | 0 | none written |
-  | Outbox, 20 write relays, 2 per key: first list | 20 | 24 to 40 (five runs; a relay gets its keys in two or three pieces, folded only if the previous route's `Req` is gone) | 0 | 135,008 to 135,680 | 16 s to 19 s under load / not measured |
-  | Outbox: one added | 6 to 20 (its two write relays, and each relay whose previous route's `Req` let go and whose pieces then fold) | 8 to 22 (1 key on 2 relays; the rest whole-list folds with `limit: 1`) | 12 to 40 | 40,946 to 135,978 | 2.0 s to 2.5 s under load / not measured |
+  | Outbox, 20 write relays, 2 per key: first list | 20 | 50 to 60 (three runs; each relay: two pieces of the 100 keys, then the whole 100 with `limit: 1`, where both pieces were written) | 30 to 40 | 237,290 to 271,440 | 15 s to 17 s under load / not measured |
+  | Outbox: one added | 2 (its two write relays) | 4 (1 key, then 101 keys with `limit: 1`, per relay) | 4 | 13,928 | 1.3 s to 2.1 s under load / not measured |
   | Outbox: one removed | 0 | 0 | 0 | 0 | none written |
 
   The note relays in the measurement answer every `REQ` with `EOSE`, which the fold needs: without
   it the rows are the earlier ones (3 REQs, 327 bytes for a pinned add). The fold costs the whole
   list per relay for an added key (201,792 bytes against 327; 2 CLOSEs per relay instead of the
   1 that rewriting one REQ under its own id needed), the price of one REQ per relay that A57
-  records. Since relays A61 a fold combines only REQs the folding `Req` holds alone and writes
-  the filter that `Req` asks for now, and a fold is also tried when a `Req` becomes the sole
-  holder of its REQs. The outbox first list is written once, in pieces (135,000 bytes, no
-  CLOSE); a relay's pieces fold when the previous route's `Req` on it goes, which in this
-  measurement happens at the next change, so an added key now also folds the pieces on every
-  relay that still had them (6 to 20 relays, run to run). The sum of the two steps is lower
-  than before (about 176,000 to 271,000 bytes against 285,000 to 299,000), the added step alone
-  is dearer (up to 135,978 bytes against 13,928). The debug
+  records; the outbox first list is written more than without the fold (237,290 to 271,440
+  bytes against about 135,000) because each relay's pieces fold into a new REQ. Since relays
+  A61 a fold combines only REQs the folding `Req` holds alone and writes the whole filter that
+  `Req` asks for now. The routed `Req` on each relay carries one filter per routing pass (7 or 8
+  on the first list, each a subset of the next); the fold joins them into one filter (relays
+  A57). Before it did, a `Req` with more than one filter never folded: the first list left two
+  REQs on most relays, and the added key folded them on every relay whose route had shrunk back
+  to one filter (8 to 22 REQs, 40,946 to 135,978 bytes, run to run). The debug
   timings were taken with the host at a load average of about 350, so they compare with neither
   the earlier column nor each other (the earlier 740 to 810 ms became 18 s with the fold turned
   off, on the same host, in an earlier run). Release was not re-measured.
@@ -766,9 +766,8 @@ stands (A40).
   and 254 bytes, then 2 REQs and 218 bytes). Cause, found 2026-11-04: `OutboxRouter` evicted a
   relay list at 1000 entries although the replaced route still named it, and the test follows
   1001 keys; the new route lacked that key's relays (A45). `OutboxRouter` now evicts only lists no
-  open route names. The test asserts, on the added step, one one-key REQ on each of the two
-  write relays and, on every relay, two CLOSEs per whole-list fold (the number of relays that
-  fold varies), and nothing written on the removed step. Rerun with
+  open route names, and the test asserts exact counts: on the added step 4 note REQs and 4 CLOSEs
+  (the fold of A57, on the two write relays only), and nothing written on the removed step. Rerun with
   `cargo test -p fava --test list_change_cost -- --nocapture` (add `--release` for the release
   column); it asserts the REQ counts of the pinned rows and the outbox rows. The
   outbox rows use `fava_router_outbox::OutboxRouter`, an indexer relay that answers kind-10002

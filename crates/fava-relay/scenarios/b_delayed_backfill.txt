@@ -7,15 +7,13 @@ t+105 relay3 REQ fava-3 {"#e":[3],"kinds":[1]}
 t+205 relay1 REQ fava-4 {"#e":[4],"kinds":[1]}
 t+205 relay2 REQ fava-4 {"#e":[4],"kinds":[1]}
 t+205 relay3 REQ fava-4 {"#e":[4],"kinds":[1]}
-t+205 relay1 REQ fava-5 {"#e":[3,4],"kinds":[1],"limit":1}
-t+205 relay2 REQ fava-5 {"#e":[3,4],"kinds":[1],"limit":1}
+t+205 relay1 REQ fava-5 {"#e":[1,3,4],"kinds":[1],"limit":1}
+t+205 relay2 REQ fava-5 {"#e":[1,3,4],"kinds":[1],"limit":1}
 t+205 relay1 CLOSE fava-3
 t+205 relay1 CLOSE fava-4
 t+205 relay2 CLOSE fava-3
 t+205 relay2 CLOSE fava-4
-t+500 relay1 REQ fava-6 {"#e":[1,3,4],"kinds":[1],"limit":1}
 t+500 relay1 CLOSE fava-2
-t+500 relay1 CLOSE fava-5
 
 after sub1 and sub2 are placed (t+60)
   relay1 fava-2 {"#e":[1,10],"kinds":[1]} held by ["sub1"]
@@ -32,44 +30,44 @@ after sub3 is placed (t+150)
 
 after sub3 grows (relay3 has not answered its backfill) (t+250)
   relay1 fava-2 {"#e":[1,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay1 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub3"]
+  relay1 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
   relay2 fava-2 {"#e":[1,2,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay2 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub3"]
+  relay2 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
   relay3 fava-2 {"#e":[1,2],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-3 {"#e":[3],"kinds":[1]} held by ["sub3"]
   relay3 fava-4 {"#e":[4],"kinds":[1]} held by ["sub3"]
 
 after sub2 changes (relay3 still waiting) (t+330)
   relay1 fava-2 {"#e":[1,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay1 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub3"]
+  relay1 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
   relay2 fava-2 {"#e":[1,2,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay2 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay2 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-2 {"#e":[1,2],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-3 {"#e":[3],"kinds":[1]} held by ["sub3"]
   relay3 fava-4 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
 
 after relay3's backfill EOSE (t+380)
   relay1 fava-2 {"#e":[1,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay1 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub3"]
+  relay1 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
   relay2 fava-2 {"#e":[1,2,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay2 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay2 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-2 {"#e":[1,2],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-3 {"#e":[3],"kinds":[1]} held by ["sub3"]
   relay3 fava-4 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
 
 after sub1 removes 1 (t+450)
   relay1 fava-2 {"#e":[1,10],"kinds":[1]} held by ["sub1", "sub3"]
-  relay1 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub3"]
+  relay1 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
   relay2 fava-2 {"#e":[1,2,10],"kinds":[1]} held by ["sub1", "sub2", "sub3"]
-  relay2 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay2 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-2 {"#e":[1,2],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-3 {"#e":[3],"kinds":[1]} held by ["sub3"]
   relay3 fava-4 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]
 
 after sub1 is dropped (t+550)
-  relay1 fava-6 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
+  relay1 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub3"]
   relay2 fava-2 {"#e":[1,2,10],"kinds":[1]} held by ["sub2", "sub3"]
-  relay2 fava-5 {"#e":[3,4],"kinds":[1]} held by ["sub2", "sub3"]
+  relay2 fava-5 {"#e":[1,3,4],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-2 {"#e":[1,2],"kinds":[1]} held by ["sub2", "sub3"]
   relay3 fava-3 {"#e":[3],"kinds":[1]} held by ["sub3"]
   relay3 fava-4 {"#e":[4],"kinds":[1]} held by ["sub2", "sub3"]

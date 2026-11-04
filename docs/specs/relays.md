@@ -1471,18 +1471,24 @@ The length is chosen once, at setup (A62).
   and when a `Req` becomes the sole holder of a subscription (another `Req` let go of it or was
   dropped). It starts for a `Req` that is the only holder of two or more groupable, unclosed
   subscriptions that have their `EOSE` on the current connection (A61): a subscription two or
-  more `Req`s reference is never a fold's input and stays as it is. The fold's filter is the
-  filter that `Req` asks for now, less what its other (shared) subscriptions cover; it is never
-  the union of the folded subscriptions' filters, so a value the `Req` no longer asks for is not
-  carried over. A fold starts only when it replaces at least two subscriptions with one, and
-  only for a `Req` with one filter. If one of them already has that filter, it keeps it, and the
-  `Req` lets go of the others. Otherwise
+  more `Req`s reference is never a fold's input and stays as it is. It waits while a
+  subscription only that `Req` references has no `EOSE` yet: that `EOSE` folds it in with the
+  rest, so one change costs one fold. The fold's filter is the whole filter that `Req` asks for
+  now, the user's "full filter", with the `Req`'s filters joined into one as grouping joins
+  them (A7); it is never the union of the folded subscriptions' filters, so a value the `Req`
+  no longer asks for is not carried over. A `Req` whose filters do not join into one does not
+  fold. A fold starts only when it replaces at least two subscriptions with one, and not when
+  the `Req`'s other subscriptions already cover all it asks for. If one of them already has
+  that filter, it keeps it, and the `Req` lets go of the others. Otherwise
   a new relay subscription is opened under a new id with that filter, written at once
   (not after the debounce) with `limit: 1` (A58). It has no holders and covers nothing. Every
   joined subscription keeps its filter and its `Req`s, and is `CLOSE`d by nobody, until the new
   one's `EOSE`; then only that `Req`'s references to them move to the new one, and each old one
   is `CLOSE`d when no `Req` references it any more (one another `Req` references keeps serving
-  it unchanged). No `REQ` is ever written again under an id the relay holds, so the 2026-09-14 ruling
+  it unchanged). If the `Req` changed during the fold so that the new one and its other
+  subscriptions no longer serve all it asks for (a value it dropped and asks for again, which
+  only an old one still carries), nothing moves: the new one is `CLOSE`d and the old ones fold
+  again with what the `Req` asks for then. No `REQ` is ever written again under an id the relay holds, so the 2026-09-14 ruling
   "a sent REQ is never replaced" stands (A7). Until the `EOSE`, the joined subscriptions still
   cover new filters and none joins another fold. When a fold ends (its `EOSE`, its `CLOSED`, or
   all its joined subscriptions losing their holders), every subscription that waited behind it
@@ -1539,8 +1545,8 @@ The length is chosen once, at setup (A62).
      another `Req`) never folds. Two cases leave more REQs than a fold would: a REQ a backfill
      shares with another `Req` stays beside the `Req`'s own (the scenario in
      `crates/fava-relay/scenarios/b_delayed_backfill.txt`: three REQs on relay3), and a fold
-     opportunity that appears because the other holder let go waits for the next `EOSE` of a
-     subscription that can take part (`a_late_eose.txt`).
+     opportunity that appears because the other holder let go waits until the REQs have their
+     `EOSE` (`a_late_eose.txt`).
   3. A fold changes no `Req`'s progress and runs no `on_eose`. A late joiner's queued `on_eose`
      (A46) runs when every subscription the `Req` holds now has `eose` on the connection it joined
      on, so a fold in between does not cancel it. The `Req` keeps that connection until the first
@@ -1550,7 +1556,9 @@ The length is chosen once, at setup (A62).
   4. A `CLOSED` answer to the new REQ ends the fold: the joined subscriptions were never closed
      and keep their `Req`s and filters, and serve as before; the new REQ has no holders and is
      `CLOSE`d. The joined ones are not tried again at once, which the relay would refuse again;
-     the next `EOSE` of a subscription that can fold with them starts a fold that includes them.
+     the next `EOSE` of a subscription their `Req` holds starts a fold that includes them; an
+     `EOSE` for another `Req` does not, so a relay that refuses a large filter is not sent it
+     again on every other `Req`'s `EOSE`.
      Cost, not guarded: on a relay that refuses large filters each later addition is refused too.
   5. A fold whose `Req` no longer references any of its joined subscriptions (it ended or moved
      away from them) has nothing to replace: its new REQ is `CLOSE`d, or never written. When it
@@ -1563,7 +1571,11 @@ The length is chosen once, at setup (A62).
      keeps it), and a `limit` on any `REQ` that is not a fold's new one.
   8. A written subscription is never narrowed (A53): a removed value stays in the joined
      subscriptions until a fold replaces them. The fold's new REQ carries only what the `Req`
-     asks for at the time the fold starts (A61). A `Req` with more than one filter does not fold.
+     asks for at the time the fold starts (A61), checked again at its `EOSE` (A57). A `Req`
+     whose filters do not join into one does not fold: routed `Req`s carry one filter per routing
+     pass, each a subset of the next, which join (fava A37); a `Req` with two shapes (kind 1 by
+     some authors and kind 7 tagging some events) keeps one REQ per backfill, which the cap
+     problem still has.
   9. The new REQ carries the whole filter: for a 1000-key list about 67 KB per relay per added
      key, which is what fava A37 measured before covering. This is the cost of folding on every
      addition, an agent decision pending his confirmation; the alternatives are folding only near
@@ -1581,7 +1593,7 @@ The length is chosen once, at setup (A62).
   with values its `Req` never asked for). The new REQ is referenced by
   that `Req` alone; at its `EOSE` the `Req`'s references to the old REQs move and each old REQ,
   held by nobody else, is `CLOSE`d. The code keeps the one `Req` on the new subscription
-  (`Request::fold_for`; `foldable`, `start_fold`, `complete_fold` in
+  (`Request::fold_for`; `foldable`, `start_folds`, `complete_fold` in
   `crates/fava-relay/src/requests.rs`).
 
   Covering stays the ordinary rule (A8): a `Req` placed later is covered by whatever open REQs
@@ -1590,19 +1602,23 @@ The length is chosen once, at setup (A62).
   A61 forbids widening a written REQ for another `Req`'s demand, not a `Req` referencing a REQ
   that already holds all it asks for.
 
-  A fold writes the filter its `Req` asks for now (less what its shared REQs cover), not the
-  union of the REQs it folds, so values left in an old REQ by a `Req` that let go are not copied
-  (`a_late_eose.txt`: relay1 folds `[1,3,10]` and `[4]` into `[3,4]` for sub3 alone after sub1
-  left). It starts only when it replaces at least two REQs with one. It is tried on every
-  `EOSE` and whenever a `Req` becomes the sole holder of its REQs (`a_instant_eose.txt`: relay1
-  folds sub3's two REQs when sub1 is dropped at t+20). A `CLOSED` answer to a fold's new REQ
-  excludes its sources until the next `EOSE` of another subscription (A60.4).
+  A fold writes the whole filter its `Req` asks for now, not the union of the REQs it folds, so
+  values left in an old REQ by a `Req` that let go are not copied (`a_late_eose.txt`: relay1
+  folds `[1,3,10]` and `[4]` into `[3,4]` for sub3 alone after sub1 left). Values a shared REQ
+  also carries are written again (`b_delayed_backfill.txt`: relay1's `[1,3,4]` beside the shared
+  `[1,10]`): nothing the `Req` asks for then depends on another `Req` keeping a REQ open, and
+  when the other `Req` lets go, the shared REQ simply closes (relay1 at t+500) instead of
+  folding the whole list again. It starts only when it replaces at least two REQs with one. It
+  is tried on every `EOSE` and whenever a `Req` becomes the sole holder of its REQs
+  (`a_instant_eose.txt`: relay1 folds sub3's two REQs when sub1 is dropped at t+20). A `CLOSED`
+  answer to a fold's new REQ excludes its sources until the next `EOSE` of a REQ their `Req`
+  holds (A60.4).
 
   ```text
   Req1 #e:[1]  Req2 #e:[2]   debounce   REQ a {#e:[1,2]}   (held by Req1, Req2)
   Req3 #e:[3]                           REQ b {#e:[3]}     (Req3 alone: a and b never merge)
   Req1 grows to #e:[1,4]:    REQ c {#e:[4]} EOSE           (a is shared: no fold; Req1 holds a, c)
-  Req1 grows to #e:[1,4,5]:  REQ e {#e:[5]} EOSE; REQ f {#e:[4,5]} limit:1 EOSE
+  Req1 grows to #e:[1,4,5]:  REQ e {#e:[5]} EOSE; REQ f {#e:[1,4,5]} limit:1 EOSE
                              Req1 moves to f, c and e close; Req2 stays on a
   ```
 

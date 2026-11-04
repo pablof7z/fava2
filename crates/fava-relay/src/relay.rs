@@ -3558,7 +3558,9 @@ mod tests {
         drop((first, second, third));
     }
 
-    #[tokio::test]
+    // The debounce is on the tokio test clock: yielding does not advance it, however slow the
+    // machine is.
+    #[tokio::test(start_paused = true)]
     async fn a_new_subscription_waits_for_its_deadline_before_it_is_written() {
         let (relay, _keeper, mut writes, _incoming) = open_relay().await;
         let _a = relay.request(notes_by(&[1]), Default::default());
@@ -4106,13 +4108,14 @@ mod tests {
         assert_eq!(held_by(&relay, &a), Some(2));
         assert_eq!(held_by(&relay, &b), Some(1));
 
-        // A later backfill folds with `b`, Req1's own REQ, and never with `a`.
+        // A later backfill folds with `b`, Req1's own REQ, and never with `a`. The new REQ is
+        // Req1's whole filter, 1 included, so nothing it asks for depends on `a` staying open.
         req1.set_filters(vec![notes_tagging(&[1, 3, 5])]);
         let (e, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[5])]);
         answer_eose(&incoming, &e).await;
         let (f, filters) = next_req(&mut writes).await;
-        assert_eq!(filters, vec![notes_tagging(&[3, 5]).limit(1)]);
+        assert_eq!(filters, vec![notes_tagging(&[1, 3, 5]).limit(1)]);
         answer_eose(&incoming, &f).await;
         assert_eq!(next_two_closes(&mut writes).await, vec![b, e]);
         nothing_written(&mut writes).await;
@@ -4136,6 +4139,51 @@ mod tests {
         answer_eose(&incoming, &b).await;
         let (c, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[1, 3]).limit(1)]);
+        answer_eose(&incoming, &c).await;
+        assert_eq!(next_two_closes(&mut writes).await, vec![a, b]);
+    }
+
+    #[tokio::test]
+    async fn a_value_asked_for_again_during_a_fold_keeps_its_req() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let req = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
+        let (a, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &a).await;
+        // 3 is dropped; `a` still carries it.
+        req.set_filters(vec![notes_tagging(&[1, 2])]);
+        req.set_filters(vec![notes_tagging(&[1, 2, 4])]);
+        let (b, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &b).await;
+        let (c, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 4]).limit(1)]);
+        // 3 is asked for again before `c` answers: `a` covers it, so nothing is written.
+        req.set_filters(vec![notes_tagging(&[1, 2, 3, 4])]);
+        idle_without_writes(&mut writes).await;
+
+        // `c` lacks 3: closing `a` on its EOSE would leave 3 on no REQ. The fold is dropped and
+        // tried again with what the Req asks for now.
+        answer_eose(&incoming, &c).await;
+        let (d, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4]).limit(1)]);
+        assert_eq!(next_close(&mut writes).await, c);
+        assert_eq!(held_by(&relay, &a), Some(1));
+        answer_eose(&incoming, &d).await;
+        assert_eq!(next_two_closes(&mut writes).await, vec![a, b]);
+        assert_eq!(held_by(&relay, &d), Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_req_whose_filters_join_into_one_folds() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        // A routed Req: one filter per routing pass, each a subset of the next.
+        let req = relay.request(vec![notes_tagging(&[1, 2])], Default::default());
+        let (a, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &a).await;
+        req.set_filters(vec![notes_tagging(&[1, 2]), notes_tagging(&[1, 2, 3])]);
+        let (b, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &b).await;
+        let (c, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3]).limit(1)]);
         answer_eose(&incoming, &c).await;
         assert_eq!(next_two_closes(&mut writes).await, vec![a, b]);
     }
@@ -4231,7 +4279,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_backfill_that_waited_behind_a_fold_folds_when_the_fold_ends() {
+    async fn a_fold_waits_for_every_backfill_of_its_req() {
         let (relay, _keeper, mut writes, incoming) = open_relay().await;
         let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
         let (one, _) = next_req(&mut writes).await;
@@ -4241,21 +4289,22 @@ mod tests {
         // A second backfill, written before the first has its EOSE.
         list.set_filters(vec![notes_tagging(&[1, 2, 3, 4, 5])]);
         let (three, _) = next_req(&mut writes).await;
+        // two has no EOSE yet: folding one and three now would write the whole list twice.
         answer_eose(&incoming, &three).await;
-        // three folds with one only (two has no EOSE): the new REQ is four.
-        let (four, filters) = next_req(&mut writes).await;
-        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 5]).limit(1)]);
-        // two gets its EOSE while one and three are in that fold: nothing yet.
-        answer_eose(&incoming, &two).await;
         idle_without_writes(&mut writes).await;
-        // The fold ends: one and three close, and two, which waited, folds with the new REQ.
-        answer_eose(&incoming, &four).await;
-        let (five, filters) = next_req(&mut writes).await;
+        // The last EOSE folds all three into one new REQ.
+        answer_eose(&incoming, &two).await;
+        let (four, filters) = next_req(&mut writes).await;
         assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4, 5]).limit(1)]);
-        assert_eq!(next_two_closes(&mut writes).await, vec![one, three]);
-        answer_eose(&incoming, &five).await;
-        assert_eq!(next_two_closes(&mut writes).await, vec![two, four]);
-        assert_eq!(held_by(&relay, &five), Some(1));
+        answer_eose(&incoming, &four).await;
+        let mut closed = vec![
+            next_close(&mut writes).await,
+            next_close(&mut writes).await,
+            next_close(&mut writes).await,
+        ];
+        closed.sort_by_key(|id| parse_id(id));
+        assert_eq!(closed, vec![one, two, three]);
+        assert_eq!(held_by(&relay, &four), Some(1));
     }
 
     #[tokio::test]
@@ -4294,17 +4343,23 @@ mod tests {
         let (three, _) = next_req(&mut writes).await;
         opened(&three);
         answer_eose(&incoming, &three).await;
+        answer_eose(&incoming, &two).await;
         let (four, _) = next_req(&mut writes).await;
         opened(&four);
         answer_eose(&incoming, &four).await;
-        next_two_closes(&mut writes).await;
-        answer_eose(&incoming, &two).await;
+        for _ in 0..3 {
+            next_close(&mut writes).await;
+        }
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4, 5, 6])]);
         let (five, _) = next_req(&mut writes).await;
         opened(&five);
         answer_eose(&incoming, &five).await;
+        let (six, _) = next_req(&mut writes).await;
+        opened(&six);
+        answer_eose(&incoming, &six).await;
         next_two_closes(&mut writes).await;
-        // Five distinct ids for five REQs: every fold was a new one.
-        assert_eq!(parse_id(&five), Some(parse_id(&one).unwrap() + 4));
+        // Six distinct ids for six REQs: every fold was a new one.
+        assert_eq!(parse_id(&six), Some(parse_id(&one).unwrap() + 5));
     }
 
     #[tokio::test]
