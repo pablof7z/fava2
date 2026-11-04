@@ -123,8 +123,8 @@ fn enter(terminal: &mut Terminal, text: &str) {
 /// Fills the window with output so the viewport sits on its last rows.
 fn fill_window(terminal: &mut Terminal) {
     enter(terminal, "help!()");
-    // The last module help lists.
-    terminal.wait_for("  e2e_support");
+    // The last module help lists: the registry keeps modules sorted by name.
+    terminal.wait_for("  fava_transport_websocket");
     terminal.settle(Duration::from_millis(300));
 }
 

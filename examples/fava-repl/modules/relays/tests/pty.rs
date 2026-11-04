@@ -97,12 +97,14 @@ fn traffic_card(screen: &str) -> String {
         .join("\n")
 }
 
+/// The card with its screen wrapping removed: a 160-column row cuts long raw events mid-token.
+fn traffic_text(screen: &str) -> String {
+    traffic_card(screen).replace('\n', "")
+}
+
 fn wait_for_traffic(terminal: &mut Terminal, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !traffic_card(&terminal.screen())
-        .replace('\n', "")
-        .contains(text)
-    {
+    while !traffic_text(&terminal.screen()).contains(text) {
         assert!(
             Instant::now() < deadline,
             "the traffic card never showed {text:?}:\n{}",
@@ -175,7 +177,7 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     terminal.send("\r");
     terminal.wait_for("Traffic log · 17 observations");
     wait_for_traffic(&mut terminal, "LONG-END");
-    assert!(!traffic_card(&terminal.screen()).contains("LONG-BEGIN"));
+    assert!(!traffic_text(&terminal.screen()).contains("LONG-BEGIN"));
 
     terminal.send(ALT_DOWN);
     terminal.wait_for("x remove");
@@ -183,19 +185,19 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
     terminal.wait_for("$traffic");
     terminal.send("\x1b[5~"); // PageUp, handled by the selected widget.
     wait_for_traffic(&mut terminal, "LONG-MIDDLE");
-    assert!(traffic_card(&terminal.screen()).contains("LONG-MIDDLE"));
-    assert!(!traffic_card(&terminal.screen()).contains("LONG-END"));
+    assert!(traffic_text(&terminal.screen()).contains("LONG-MIDDLE"));
+    assert!(!traffic_text(&terminal.screen()).contains("LONG-END"));
     println!(
         "--- a page inside the oversized raw event\n{}",
         terminal.screen()
     );
     terminal.send("\x1b[H"); // Home.
     wait_for_traffic(&mut terminal, "0001 →");
-    assert!(traffic_card(&terminal.screen()).contains("0001 →"));
+    assert!(traffic_text(&terminal.screen()).contains("0001 →"));
     wait_for_traffic(&mut terminal, "LONG-BEGIN");
     terminal.send("\x1b[F"); // End resumes following the latest.
     wait_for_traffic(&mut terminal, "LONG-END");
-    assert!(traffic_card(&terminal.screen()).contains("LONG-END"));
+    assert!(traffic_text(&terminal.screen()).contains("LONG-END"));
     terminal.send(ESC);
     terminal.wait_for("⌥↓ status bar");
     enter(&mut terminal, "/hide $traffic");
