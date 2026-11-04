@@ -4696,7 +4696,7 @@ mod tests {
         /// `Requests` recorded as it made them, and the frames on the wire. The holders of a
         /// REQ come from the holder changes `Requests` recorded.
         fn report(&self) -> String {
-            use crate::requests::trace::Decision;
+            use crate::requests::trace::{Decision, Why};
             use std::collections::BTreeSet;
 
             enum Item<'a> {
@@ -4957,6 +4957,52 @@ mod tests {
                                         format!(
                                             "fold for {sub} moves nothing: {sub} changed meanwhile"
                                         ),
+                                        String::new(),
+                                        String::new(),
+                                    );
+                                }
+                            }
+                            Decision::FoldPutOff { demand, id, why } => {
+                                if let Some(name) = sub(relay, *demand) {
+                                    let reasons: Vec<String> = why
+                                        .iter()
+                                        .map(|why| match why {
+                                            Why::Backfill(id) => format!(
+                                                "{} waits for its EOSE (backfill pending)",
+                                                wire_id(*id)
+                                            ),
+                                            Why::Shared { id, with } => format!(
+                                                "{} is shared with {}",
+                                                wire_id(*id),
+                                                with.iter()
+                                                    .filter_map(|other| sub(relay, *other))
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ")
+                                            ),
+                                            Why::Running(id) => format!(
+                                                "{} is already being replaced by a fold",
+                                                wire_id(*id)
+                                            ),
+                                            Why::Refused(id) => format!(
+                                                "the fold REQ for {} was refused: waits for another EOSE",
+                                                wire_id(*id)
+                                            ),
+                                            Why::SeveralFilters(id) => {
+                                                format!("{} has several filters", wire_id(*id))
+                                            }
+                                            Why::Unjoinable => {
+                                                "its filters cannot be joined into one".to_owned()
+                                            }
+                                            Why::Served => {
+                                                "its other REQs already serve all it asks for"
+                                                    .to_owned()
+                                            }
+                                        })
+                                        .collect();
+                                    row(
+                                        "fava-relay",
+                                        at(*id),
+                                        format!("no fold for {name}: {}", reasons.join("; ")),
                                         String::new(),
                                         String::new(),
                                     );

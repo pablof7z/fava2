@@ -107,6 +107,10 @@ pub(crate) struct Requests {
     /// What this decided, for the scenario tables.
     #[cfg(test)]
     pub(crate) trace: Vec<trace::Entry>,
+    /// Why each demand's last fold check did not start a fold, so that an unchanged answer is not
+    /// recorded again.
+    #[cfg(test)]
+    put_off: BTreeMap<u64, BTreeSet<trace::Why>>,
 }
 
 impl Requests {
@@ -120,7 +124,24 @@ impl Requests {
             next: 1,
             #[cfg(test)]
             trace: Vec::new(),
+            #[cfg(test)]
+            put_off: BTreeMap::new(),
         }
+    }
+
+    /// Records that `demand`'s fold check started no fold, unless it is for the reasons it was last
+    /// put off for.
+    #[cfg(test)]
+    fn note_put_off(&mut self, demand: u64, id: u64, why: BTreeSet<trace::Why>) {
+        if self.put_off.get(&demand) == Some(&why) {
+            return;
+        }
+        self.note(trace::Decision::FoldPutOff {
+            demand,
+            id,
+            why: why.clone(),
+        });
+        self.put_off.insert(demand, why);
     }
 
     #[cfg(test)]
@@ -634,25 +655,93 @@ impl Requests {
     fn start_folds(&mut self) -> bool {
         let mut sole: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let mut waiting = BTreeSet::new();
+        // What keeps each demand from folding, and how many REQs each holds.
+        #[cfg(test)]
+        let mut why: BTreeMap<u64, BTreeSet<trace::Why>> = BTreeMap::new();
+        #[cfg(test)]
+        let mut held: BTreeMap<u64, usize> = BTreeMap::new();
         for (id, subscription) in &self.subscriptions {
+            #[cfg(test)]
+            if !subscription.exclusive
+                && !matches!(subscription.progress.state, ReqState::Closed(_))
+            {
+                for holder in &subscription.holders {
+                    *held.entry(*holder).or_default() += 1;
+                    if subscription.holders.len() > 1 {
+                        why.entry(*holder).or_default().insert(trace::Why::Shared {
+                            id: *id,
+                            with: subscription
+                                .holders
+                                .iter()
+                                .copied()
+                                .filter(|other| other != holder)
+                                .collect(),
+                        });
+                    }
+                }
+            }
             let [demand] = subscription.holders.iter().copied().collect::<Vec<_>>()[..] else {
                 continue;
             };
             if self.foldable(*id) {
                 if !self.refused.contains(id) {
                     sole.entry(demand).or_default().push(*id);
+                } else {
+                    #[cfg(test)]
+                    why.entry(demand)
+                        .or_default()
+                        .insert(trace::Why::Refused(*id));
                 }
             } else if !subscription.exclusive
                 && !subscription.progress.eose
                 && !matches!(subscription.progress.state, ReqState::Closed(_))
             {
                 waiting.insert(demand);
+                #[cfg(test)]
+                why.entry(demand)
+                    .or_default()
+                    .insert(trace::Why::Backfill(*id));
+            } else if !subscription.exclusive && self.in_fold(*id) {
+                #[cfg(test)]
+                why.entry(demand)
+                    .or_default()
+                    .insert(trace::Why::Running(*id));
+            } else if !subscription.exclusive
+                && subscription.progress.eose
+                && subscription.filters.len() > 1
+            {
+                #[cfg(test)]
+                why.entry(demand)
+                    .or_default()
+                    .insert(trace::Why::SeveralFilters(*id));
             }
+        }
+        #[cfg(test)]
+        {
+            self.put_off
+                .retain(|demand, _| held.get(demand) >= Some(&2));
         }
         let mut started = false;
         for (demand, members) in sole {
             if members.len() >= 2 && !waiting.contains(&demand) {
-                started |= self.start_fold_for(demand, members);
+                let begun = self.start_fold_for(demand, members);
+                started |= begun;
+                #[cfg(test)]
+                {
+                    if begun {
+                        self.put_off.remove(&demand);
+                    }
+                    why.remove(&demand);
+                }
+            }
+        }
+        // The rest held several REQs and did not fold.
+        #[cfg(test)]
+        for (demand, why) in why {
+            if let Some(id) = why.iter().filter_map(trace::Why::id).min()
+                && held.get(&demand) >= Some(&2)
+            {
+                self.note_put_off(demand, id, why);
             }
         }
         started
@@ -668,12 +757,16 @@ impl Requests {
             .get(&demand)
             .and_then(|held| one_filter(&held.filters))
         else {
+            #[cfg(test)]
+            self.note_put_off(demand, members[0], [trace::Why::Unjoinable].into());
             return false;
         };
         // The others already serve all of it: the members are not needed, and letting go of
         // them is `place`'s business.
         let others = self.filters_held(demand, |id| !members.contains(&id));
         if covered(&asked, &others) {
+            #[cfg(test)]
+            self.note_put_off(demand, members[0], [trace::Why::Served].into());
             return false;
         }
         // A member that already is the filter keeps it; the demand only lets go of the others.
@@ -888,5 +981,45 @@ pub(crate) mod trace {
             id: u64,
             sources: BTreeSet<u64>,
         },
+        /// The demand holds several relay subscriptions and no fold started, for these reasons.
+        /// `id` is the lowest subscription among them.
+        FoldPutOff {
+            demand: u64,
+            id: u64,
+            why: BTreeSet<Why>,
+        },
+    }
+
+    /// A reason a fold did not start.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) enum Why {
+        /// Subscription `id` has not answered `EOSE`: its backfill is pending.
+        Backfill(u64),
+        /// Subscription `id` is also referenced by the demands `with`, and a shared one is never
+        /// folded.
+        Shared { id: u64, with: BTreeSet<u64> },
+        /// Subscription `id` is already being replaced by a fold.
+        Running(u64),
+        /// A fold's REQ replacing subscription `id` was refused; it waits for another `EOSE`.
+        Refused(u64),
+        /// Subscription `id` has several filters.
+        SeveralFilters(u64),
+        /// The demand's filters cannot be joined into one.
+        Unjoinable,
+        /// The demand's other subscriptions already serve all it asks for.
+        Served,
+    }
+    impl Why {
+        /// The subscription this is about, if one.
+        pub(crate) fn id(&self) -> Option<u64> {
+            match self {
+                Self::Backfill(id)
+                | Self::Running(id)
+                | Self::Refused(id)
+                | Self::SeveralFilters(id)
+                | Self::Shared { id, .. } => Some(*id),
+                Self::Unjoinable | Self::Served => None,
+            }
+        }
     }
 }
