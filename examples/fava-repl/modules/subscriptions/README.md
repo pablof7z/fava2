@@ -120,5 +120,5 @@ on relay A (the check follows `wait!`, so the relay had finished answering), a N
 removing a held event, `close()`, `stop()`, `limit` as backfill only, and `drop`. Not covered:
 NIP-40 expiry, and `ids` keeping a replaced event.
 
-`fixture::seed` puts an event on a relay through a second `Fava` that shares no cache with the
-session, so a read starts from data the session never saw.
+`cmd!("nak event ..")` puts an event on a relay through a client that shares no cache with the
+session, so a read starts from data the session never saw. `nak` must be on `PATH`.

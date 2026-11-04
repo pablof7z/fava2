@@ -562,6 +562,7 @@ impl Engine {
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         match call {
+            Macro::Cmd { binding, text } => self.cmd(binding, &text, line, reader).await,
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
@@ -599,6 +600,8 @@ impl Engine {
   assert!(expr)                          fails unless expr is `true`; `assert!(a == b)` also works
   wait!(a == b)                          waits for the comparison, evaluating it again on each change
                                          of a live value it read; fails at the 30 s deadline
+  $x = cmd!(\"nak event ..\")              runs the text with `sh -c`; binds its output, JSON if it
+                                         parses as JSON and text otherwise; fails on a non-zero exit
   help!([path | $x])                     lists modules, an item's functions or a value's methods
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
@@ -754,11 +757,70 @@ Modules:",
             ),
             Err(failure) => return Err(CommandError::new(failure.message())),
         };
-        let mut note = if binding.is_none() && by_value_chain {
+        let note = if binding.is_none() && by_value_chain {
             self.hint(&expr, &value, source)
         } else {
             None
         };
+        let named = matches!(expr, Expr::Var(_));
+        self.settle(binding, value, carried, note, named, line, reader)
+    }
+
+    /// `[ $name = ] cmd!(text)` (A110): runs the text with `sh -c`, and binds or prints its
+    /// output, which is JSON when it parses as such and text otherwise.
+    async fn cmd(
+        &mut self,
+        binding: Option<String>,
+        text: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        let Value::Text(command) = self.value_of(text, line, reader).await? else {
+            return Err(CommandError::new("`cmd!` takes a string"));
+        };
+        let output = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|error| CommandError::new(format!("`cmd!` cannot start `sh`: {error}")))?;
+        if !output.status.success() {
+            return Err(CommandError::new(format!(
+                "`cmd!` {}: {}",
+                match output.status.code() {
+                    Some(code) => format!("exited with status {code}"),
+                    None => "was ended by a signal".to_owned(),
+                },
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            )));
+        }
+        let stdout = String::from_utf8(output.stdout)
+            .map_err(|_| CommandError::new("`cmd!` printed output that is not UTF-8"))?;
+        let stdout = stdout.trim_end();
+        let value = match serde_json::from_str(stdout) {
+            Ok(json) => Value::from_json(json),
+            Err(_) => Value::Text(stdout.to_owned()),
+        };
+        self.settle(binding, value, Vec::new(), None, false, line, reader)
+    }
+
+    /// Binds a statement's value, or only prints it, and draws its widget (A89).
+    #[allow(clippy::too_many_arguments)]
+    fn settle(
+        &mut self,
+        binding: Option<String>,
+        value: Value,
+        carried: Vec<String>,
+        note: Option<String>,
+        named: bool,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        let mut note = note;
         let shown = value.to_json(true);
         if let Some(name) = &binding {
             // The name no longer holds what its widget was shown for.
@@ -768,7 +830,7 @@ Modules:",
         }
         // A value held by a variable gets a chip on the status bar (A89); a value held by none
         // gets no widget. A bare variable prints its value; `/show` brings its widget back.
-        let interactive = reader.interactive() && !matches!(expr, Expr::Var(_));
+        let interactive = reader.interactive() && !named;
         if interactive
             && binding.is_none()
             && self

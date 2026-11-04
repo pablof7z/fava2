@@ -14,7 +14,7 @@ $on_b = [$fallback]
 
 # An event published before the subscription, by a client that shares no cache with this session,
 # so the only way for the subscription to hold it is the relay's backfill.
-$early = seed($author_signer, $relay, EventBuilder::new().kind(1).set_content("published before").created_at(1700000001))
+$early = cmd!("nak event --sec ${author_signer.private_key} -k 1 -c 'published before' --ts 1700000001 ${relay}")
 
 # The subscription backfills it. It holds exactly one event once relay A has sent EOSE: `heard.eose`
 # lists the relays that did, and `heard.events_seen` counts the EVENT frames it saw.
@@ -29,7 +29,7 @@ assert_eq!($sub.events.0.content, "published before")
 
 # A live arrival: published to relay A by the other client after the subscription opened, so only
 # the relay's push can bring it. Events read newest first.
-$live = seed($author_signer, $relay, EventBuilder::new().kind(1).set_content("arrived live").created_at(1700000002))
+$live = cmd!("nak event --sec ${author_signer.private_key} -k 1 -c 'arrived live' --ts 1700000002 ${relay}")
 wait!($sub.event_count == 2)
 assert_eq!($sub.events.0.id, $live.id)
 assert_eq!($sub.events.1.id, $early.id)
@@ -43,7 +43,7 @@ assert_eq!($sub_b.event_count, 0)
 
 # An event only on relay B arrives live in the subscription exclusive to B, and the one exclusive
 # to A, which had its EOSE long before, does not take it in.
-$only_b = seed($author_signer, $fallback, EventBuilder::new().kind(1).set_content("only on B").created_at(1700000003))
+$only_b = cmd!("nak event --sec ${author_signer.private_key} -k 1 -c 'only on B' --ts 1700000003 ${fallback}")
 wait!($sub_b.event_count == 1)
 assert_eq!($sub_b.events.0.id, $only_b.id)
 assert_eq!($sub.event_count, 2)
@@ -89,13 +89,13 @@ drop($sub_b)
 # a later live note is added beyond the limit.
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
-$first = seed($writer_signer, $relay, EventBuilder::new().kind(1).set_content("first").created_at(1700000011))
-$second = seed($writer_signer, $relay, EventBuilder::new().kind(1).set_content("second").created_at(1700000012))
+$first = cmd!("nak event --sec ${writer_signer.private_key} -k 1 -c 'first' --ts 1700000011 ${relay}")
+$second = cmd!("nak event --sec ${writer_signer.private_key} -k 1 -c 'second' --ts 1700000012 ${relay}")
 $limited = $fava.subscribe({ authors: $writer, kinds: 1, limit: 1 }).only_on_relays($on_a).start()
 wait!($limited.heard.eose == [$relay])
 wait!($limited.event_count == 1)
 assert_eq!($limited.events.0.id, $second.id)
-$third = seed($writer_signer, $relay, EventBuilder::new().kind(1).set_content("third").created_at(1700000013))
+$third = cmd!("nak event --sec ${writer_signer.private_key} -k 1 -c 'third' --ts 1700000013 ${relay}")
 wait!($limited.event_count == 2)
 assert_eq!($limited.events.0.id, $third.id)
 assert_eq!($limited.events.1.id, $second.id)

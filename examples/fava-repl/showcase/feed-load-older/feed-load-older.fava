@@ -10,12 +10,12 @@ $on_a = [$relay]
 $on_b = [$fallback]
 
 # Relay A holds the notes at 10, 12 and 14; relay B those at 11, 13 and 15.
-$a10 = seed($signer, $relay, EventBuilder::new().kind(1).set_content("a10").created_at(1700000010))
-$b11 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b11").created_at(1700000011))
-$a12 = seed($signer, $relay, EventBuilder::new().kind(1).set_content("a12").created_at(1700000012))
-$b13 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b13").created_at(1700000013))
-$a14 = seed($signer, $relay, EventBuilder::new().kind(1).set_content("a14").created_at(1700000014))
-$b15 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b15").created_at(1700000015))
+$a10 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'a10' --ts 1700000010 ${relay}")
+$b11 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b11' --ts 1700000011 ${fallback}")
+$a12 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'a12' --ts 1700000012 ${relay}")
+$b13 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b13' --ts 1700000013 ${fallback}")
+$a14 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'a14' --ts 1700000014 ${relay}")
+$b15 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b15' --ts 1700000015 ${fallback}")
 
 # Each source reads the two newest notes of the author from its own relay set. The feed merges
 # them, newest first.
@@ -35,6 +35,6 @@ assert_eq!($feed.events.4.id, $b11.id)
 assert_eq!($feed.events.5.id, $a10.id)
 
 # A live arrival on relay B joins the head of the list.
-$b16 = seed($signer, $fallback, EventBuilder::new().kind(1).set_content("b16").created_at(1700000016))
+$b16 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b16' --ts 1700000016 ${fallback}")
 wait!($feed.event_count == 7)
 assert_eq!($feed.events.0.id, $b16.id)

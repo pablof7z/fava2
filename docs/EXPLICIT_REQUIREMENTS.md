@@ -3926,6 +3926,17 @@ unavailable), the user wrote:
 
 Both are removed; the REPL carries no relay-provenance reads.
 
+On `fixture::seed`, the helper that signs an event and puts it on a relay for the showcase scripts
+(2026-11-04; session id and exact UTC time unavailable), the user wrote. This changes the earlier
+agreement above that an app's helpers (`seed`) become a module the app mounts:
+
+> delete it
+>
+> if a script wants to create an event in this way it should use a macro like cmd!("....") and inside the command it can use `nak event ....` or any nak command to do whatever it wants
+
+`seed` and the `fixture` module are deleted. The recorded design is A110 in
+[e2e-apps](specs/e2e-apps.md).
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

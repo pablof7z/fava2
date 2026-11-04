@@ -77,8 +77,8 @@ REPL (if it needs any), a README that tells it in runnable lines, and its script
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
 `fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are
-what every showcase uses. `modules/fixture` is what the scripts need that fava does not give:
-`seed`. It has no README.
+what every showcase uses. A script that needs an event on a relay publishes it with `cmd!` and
+`nak event ..` (see [Macros](#macros)).
 
 NIP-29 groups, interactive AUTH and the group-dependent composed feed remain desired capabilities
 whose implementations are absent, so no showcase claims them (`docs/specs/e2e-apps.md`).
@@ -193,12 +193,13 @@ one by its Rust name and type (`kind: u16`), and fails in a script.
 
 `name!(..)` is the REPL's own, as Rust's `assert_eq!` and `println!` are Rust's. A macro takes its
 arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
-always available. A macro is a statement of its own: it is not bound (`$x = assert!(..)`
-fails), chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails). No fava
-operation is a macro, and no statement starts with `/`.
+always available. A macro is a statement of its own: only `cmd!` is bound (`$x = assert!(..)`
+fails), none is chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails).
+No fava operation is a macro, and no statement starts with `/`.
 
 | Macro | Effect |
 | --- | --- |
+| `cmd!("..")`, `$x = cmd!("..")` | Runs the string with `sh -c` (stdin closed; the REPL's environment and directory) and gives its standard output, trimmed at the end: JSON when the whole output parses as JSON, text otherwise. The string interpolates `${..}` as every string does, without shell quoting. A non-zero exit ends the script, even under `$e = cmd!(..)`, with `` `cmd!` exited with status N: <stderr> ``; the stderr of a run that succeeds is dropped. A statement that runs past the 30 s deadline kills the process. A script that needs an event on a relay writes `$note = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'hi' ${relay}")`; nak prints the signed event as JSON, so `$note.id` is its id. nak is the host's, found on `PATH`; it exits 0 when a relay rejects the event, so assert what the relay should now show. |
 | `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
 | `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
 | `wait!(a == b)`, `wait!(a != b)` | Evaluates the comparison as `assert!` does. While it fails, waits for a change of any live value the evaluation read (a `Live`, or a subscription's `events`) and evaluates again. Fails when every live value it waits on has closed, when the evaluation read none (`nothing in this line can change`), or at the 30 s deadline, showing the last value it found. |
@@ -374,7 +375,7 @@ whose last holder closes its REQs, names the value the screen holds instead (`Wi
 
 ## A module of the REPL's own
 
-A function that is not fava's (`routing`, `fixture`) is a module built
+A function that is not fava's (`routing`) is a module built
 with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
@@ -411,7 +412,6 @@ is from.
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
 | `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from, with `FavaRelayPools::builder(transport)` |
-| `fixture` | `seed` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
 bare or after `Path::`. The prompt shows the current account (shortened

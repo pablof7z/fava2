@@ -58,8 +58,9 @@ assert_eq!($first.events.0.id, $ordinary_note.id)
 ```
 
 An author with no relay list anywhere is covered by the fallback alone. The script puts its notes
-and the relay list on the relays with `fixture::seed`, through a client that shares no cache with
-the session, because fava-router-outbox reads relay lists from the session's cache.
+and the relay list on the relays with `cmd!("nak event ..")` (`nak` must be on `PATH`), a client that
+shares no cache with the session, because fava-router-outbox reads relay lists from the session's
+cache.
 
 Until fava-router-outbox has an indexer, an author it knows no list for stays unresolved, so a
 routed publication never finishes routing; `publication_progress` gives it one.

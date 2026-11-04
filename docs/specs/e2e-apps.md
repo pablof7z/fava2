@@ -1026,7 +1026,15 @@ exact UTC time unavailable), the user wrote:
 
 > I dont want the repl to have a ton of extra shit like that
 
-Recorded as A109.
+Recorded as A109. On `fixture::seed`, the helper that signs an event and puts it on a relay for the
+scripts (2026-11-04; session id and exact UTC time unavailable), the user wrote, changing the
+earlier agreement that an app's helpers become a module:
+
+> delete it
+>
+> if a script wants to create an event in this way it should use a macro like cmd!("....") and inside the command it can use `nak event ....` or any nak command to do whatever it wants
+
+Recorded as A110.
 
 ## Assumptions
 
@@ -1037,6 +1045,38 @@ Recorded as A109.
   Only a statement's own resulting value is run: a builder passed as an argument or held in a
   list is not. Rust's `QueryBuilder` is unchanged; the rule lives in the REPL engine
   (`examples/fava-repl/src/engine.rs`, `expression`). The showcase scripts keep `.get()`.
+- A110. **`cmd!` runs a shell command; `fixture::seed` and the `fixture` module are deleted
+  (2026-11-04; the user's words are under "Requested" above).** The REPL has one macro whose
+  result is bound: `[ $name = ] cmd!(text)`. Agent decisions, each an assumption:
+  - **Argument.** One expression that evaluates to text; any other value is a REPL error. The
+    string interpolates `${..}` as every string does (`${signer.private_key}` is hex,
+    `${note.id}` is an id). Interpolated values are not shell-escaped; a script quotes with `'..'`.
+  - **Process.** `sh -c <text>` with stdin closed, stdout and stderr captured, the REPL's
+    environment and working directory, and the process killed when the statement's 30 s deadline
+    drops it (`kill_on_drop`; a compound command can leave grandchildren, and no process-group
+    machinery is added).
+  - **Value.** Stdout, trimmed at the end, must be UTF-8. When the whole text parses as JSON the
+    value is that JSON, otherwise it is text. Bound, it binds; unbound, it prints as an expression
+    line does. `nak event` prints the signed event as one JSON line, so `$note.id` is the id and
+    `wait!($feed.events == [$note])` compares as JSON (A48).
+  - **Failure.** A spawn error or a non-zero exit is the REPL's own error and ends the script,
+    even under `$e =` (A49): `` `cmd!` exited with status N: <stderr> ``. The stderr of a run that
+    succeeds is dropped, so a script's stderr stays empty. nak exits 0 when a relay rejects the
+    event, so a rejection shows at the script's next assertion; no check of nak's text is added.
+  - **nak.** The host's `nak`, found on `PATH` as `python3` is. The user named it as a test tool
+    ("using `nak` to also prove using an existing nsec"); the repo pins no copy. nak publishes and
+    waits for each relay's OK before it exits, so the relay has answered when `cmd!` returns.
+    Without `-c` nak's content is its default text, so a script writes `-c ''` for none.
+  - **Grammar.** `statement = comment / [ binding ] macro / [ binding ] expr`; only `cmd` takes
+    a binding, and binding another macro is a parse error naming `cmd!`. A `cmd!` is not chained
+    or passed. It is a macro because the user said so and because it is the REPL's own, not a
+    fava call (A67).
+  - **Deleted.** `examples/fava-repl/modules/fixture/` (`seed`) and its mount. A script that
+    needs an event on a relay writes
+    `$note = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'hi' --ts 1700000010 ${relay}")`;
+    `tag_event($a)` becomes `-e ${a.id}`. No JSON-to-`Event` conversion exists or is needed.
+  - **Consequence.** `fixture::seed` built its own `Fava` with a client sharing nothing with the
+    session; nak is that client. The tokio `process` feature is enabled for `fava-repl`.
 - A109. **`fixture::occurrences` and `$feed.seen_on` are deleted as redundant (2026-11-04;
   built; the user's words are under "Requested" above).** Each event in `routing` and
   `feed-relay-cases` is seeded on exactly one relay, so its appearing in a subscription or feed
@@ -1223,9 +1263,9 @@ Recorded as A109.
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / macro / [ binding ] expr
+  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! takes a binding, A110
   comment    = "#" { any character up to the end of the line }
-  macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71
+  macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
@@ -1266,8 +1306,8 @@ Recorded as A109.
   compared with another (`assert!($a == $b)`, `wait!($sub.event_count == 2)`), or as a bare
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
-  a statement: it is not bound, chained, passed or a method, so `$x = assert!(..)` and
-  `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
+  a statement: it is not chained, passed or a method, and only `cmd!` is bound (A110), so
+  `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
   whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
   `"wss://a"`. The one bare path is a function named and not called, passed to `flat_map`
@@ -1409,8 +1449,8 @@ Recorded as A109.
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and a macro is never bound (`$x = assert_eq!(..)` does not parse). A failing line without
-  `$x =` ends the script. Successes carry no `error` field.
+  and only `cmd!` is bound (`$x = assert_eq!(..)` does not parse, A110); a `cmd!` that fails ends
+  the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
 - A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
 - A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
@@ -1424,8 +1464,8 @@ Recorded as A109.
   every module.
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
   `$x = ` binding, a statement is one of three forms:
-  - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!` and `help!`
-    (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`
+  - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!`, `help!`
+    (A71) and `cmd!`, the one macro that is bound (A110). A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up
@@ -1525,7 +1565,8 @@ Recorded as A109.
   job (`wait!` evaluates its condition again on every change, `assert_eq!` sees both sides). The
   macros are always available, as Rust's standard macros are, and are a statement of
   their own (A11). They are the REPL's own and no fava operation: `assert_eq!`, `assert_ne!` and
-  `assert!` take Rust's names, `wait!` and `help!` exist only here. The slash built-ins are not in
+  `assert!` take Rust's names, `wait!` and `help!` exist only here, and `cmd!` (A110) runs a shell
+  command. The slash built-ins are not in
   this language; the terminal's `/show` and `/hide` are not statements (A85).
   - `assert_eq!(a, b)` and `assert_ne!(a, b)`, `assert!(a == b)`, `assert!(a != b)` and
     `assert!(a)` (A48).
@@ -1750,7 +1791,7 @@ Recorded as A109.
   | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5; deleted, A109) |
   | `/router list`; `/router outbox add R` | `$outbox_router.relays()`, `$fallback_router.relays()`; `$outbox_router.add(R)` |
-  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `$fava.subscribe(Filter::new().kinds(1).authors(follows($fava, K))).only_on_relays([R]).start()`, `wait!` on its events (A75 item 4, A95, A96) |
+  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `cmd!("nak event ..")` (A110); `$fava.subscribe(Filter::new().kinds(1).authors(follows($fava, K))).only_on_relays([R]).start()`, `wait!` on its events (A75 item 4, A95, A96) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..).start()`; `wait!` on its events, then `$sub.requests()` for the relays asked |
   | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoSigner` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
@@ -1764,7 +1805,7 @@ Recorded as A109.
      edits are deleted.
   2. `relay-query-routing-explorer` (landed): `subscribe`, `Subscription`, `Live`, `drop` and
      `wait!` (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module
-     (`seed`, `sent`, `query`, `outbox`, `fallback`; `occurrences` was deleted by A109). `/subscribe`, `/wait`,
+     (`seed`, `sent`, `query`, `outbox`, `fallback`; `occurrences` was deleted by A109, `seed` by A110). `/subscribe`, `/wait`,
      `/close`, `/relay` and `/router` are deleted, with `Native::Once`, which existed to test
      moves until `Subscription` did. See A79 for how it was built.
   3. `account`, with its module's `follow` (landed, A81).
@@ -1843,8 +1884,8 @@ Recorded as A109.
     `AppObject`, which is how the `feed` module returns its `Feed`. The first cut kept
     the session's `Fava`, the routers and the event cache in statics, because a function received
     only its call; A80 replaces that.
-  - `seed(signer, relay, draft)` takes the signing key and the draft as values and returns the
-    signed event; `sent(relay, filters)` was a cache read of A75 item 5 (deleted, A109).
+  - `seed(signer, relay, draft)` took the signing key and the draft as values and returned the
+    signed event (deleted, A110); `sent(relay, filters)` was a cache read of A75 item 5 (deleted, A109).
   - A `wait!` that finds the comparison false and no `Live` read fails at once with `nothing in
     this line can change`, and the 30 s deadline error ends with the last value it found.
 - A80. **An app module function got the session (2026-10-28 design; deleted 2026-11-03, A100).**
@@ -2172,7 +2213,7 @@ Recorded as A109.
   were are showcases.
   - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava.rs`,
     `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one directory per
-    showcase; and `fixture/`. A showcase directory holds the binding that gives the REPL its
+    showcase. A showcase directory holds the binding that gives the REPL its
     feature (`mod.rs`, when it has one), a `README.md` that tells what an app does with it in
     runnable lines (A7), its scripts in `showcase/` (A107), and `tests/`, its Cargo and Bazel tests.
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
@@ -2201,9 +2242,9 @@ Recorded as A109.
   - **The REPL's own functions live with their showcase.** `query` (the explorer's) and `follow`
     (the account app's) were `subscriptions::query` and `account::follow`; both are deleted now
     that fava has a reactive follows filter (A75 item 4, A95, A96).
-  - **`fixture`.** The scripts' test helpers that are not fava's: `seed` (an event put on a relay
-    through a client that shares nothing with the session; `occurrences`, the relays the
-    session's cache saw an event on, was deleted by A109). It has no README. The explorer's `sent(relay, filters)` is
+  - **`fixture` (deleted 2026-11-04, A110).** It held `seed` (an event put on a relay through a
+    client that shares nothing with the session; `occurrences` was deleted by A109); a script now
+    publishes with `cmd!("nak event ..")`. The explorer's `sent(relay, filters)` is
     gone: it was fava's own subscribe on an exclusive relay, a wait for EOSE and `occurrences`,
     which a script writes as those lines (one way to do a thing), and with it the engine's
     `subscribe_on`, `wait_for_events` and `Call::filters`, which only it used.
@@ -2367,7 +2408,7 @@ Recorded as A109.
   The old script's fixed ∪ settable ∪ followed union is not kept: no REPL line sets a `Live`, and
   adding a settable value to the REPL for it would be the bespoke function again. The relay
   named on the subscription (`only_on_relays`) replaces the fallback-router entry. The
-  `/query open ..`, `/query author ..`, `/query wait ..` mapping row now reads `seed(..)` and
+  `/query open ..`, `/query author ..`, `/query wait ..` mapping row now reads `seed(..)` (since A110, `cmd!`) and
   the `feed-following` lines.
 - A97. **A filter is a casual object literal on the REPL (2026-11-03; the user's words are in the
   ledger; supersedes A95's `Filter` plus strict-JSON forms).** The bare `{ ... }` literal is the
@@ -2486,7 +2527,7 @@ Recorded as A109.
     `Clone`, so they are cloned where a call takes them (A69). The pool builder and the prepared
     routers (`PreparedRouter`) are not `Clone`: they are moved by A69's rule, including inside the
     router array (**superseded 2026-11-04: `Routers` is no longer a REPL value**). Two `Fava`s can
-    share an event cache; `fixture::seed` builds a second `Fava`.
+    share an event cache (`fixture::seed` built a second `Fava`; deleted, A110).
   - **Installed routers (superseded 2026-11-04).** The `ReplFava` record of an install binding
     and the install error are gone with `FavaRouting::install` in the REPL.
     `$fava.router("AppRouter")` binds `Fava::router::<R>()`, which returns an `Option`: a router

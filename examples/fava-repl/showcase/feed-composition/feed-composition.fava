@@ -13,8 +13,8 @@ $carol = $carol_signer.public_key()
 
 # Notes from the people Alice follows: the kind-3 lists' `p` rows are the authors. This is what
 # `follows($fava, $fava.current_pubkey())` is, written out.
-$bob_note = seed($bob_signer, $relay, EventBuilder::new().kind(1).set_content("bob: good morning").created_at(1700000010))
-$carol_note = seed($carol_signer, $relay, EventBuilder::new().kind(1).set_content("carol: hello").created_at(1700000011))
+$bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'bob: good morning' --ts 1700000010 ${relay}")
+$carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'carol: hello' --ts 1700000011 ${relay}")
 $list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
 $list_published = $fava.publish($list).only_on_relays([$relay]).start()
 $lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })
@@ -28,11 +28,11 @@ wait!($listed.live == [$bob])
 
 # Groups: kind 39001 lists a group's admins in `p` rows and names the group in its `d` row. The
 # groups whose admins Alice follows are the ones whose kind 39000 metadata she reads.
-$g1 = seed($bob_signer, $relay, EventBuilder::new().kind(39001).tag(["d", "g1"]).tag_pubkey($bob).created_at(1700000020))
-$g2 = seed($carol_signer, $relay, EventBuilder::new().kind(39001).tag(["d", "g2"]).tag_pubkey($carol).created_at(1700000021))
-$meta1 = seed($bob_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g1"]).set_content("group one").created_at(1700000022))
-$meta2 = seed($carol_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g2"]).set_content("group two").created_at(1700000023))
-$meta3 = seed($carol_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g3"]).set_content("group three").created_at(1700000024))
+$g1 = cmd!("nak event --sec ${bob_signer.private_key} -k 39001 -d g1 -p ${bob} --ts 1700000020 -c '' ${relay}")
+$g2 = cmd!("nak event --sec ${carol_signer.private_key} -k 39001 -d g2 -p ${carol} --ts 1700000021 -c '' ${relay}")
+$meta1 = cmd!("nak event --sec ${bob_signer.private_key} -k 39000 -d g1 -c 'group one' --ts 1700000022 ${relay}")
+$meta2 = cmd!("nak event --sec ${carol_signer.private_key} -k 39000 -d g2 -c 'group two' --ts 1700000023 ${relay}")
+$meta3 = cmd!("nak event --sec ${carol_signer.private_key} -k 39000 -d g3 -c 'group three' --ts 1700000024 ${relay}")
 $admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
 $group_ids = $admins.flat_map(identifier)
 $groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
@@ -48,9 +48,9 @@ assert_eq!($groups.events.1.id, $meta1.id)
 
 # Counted and ordered: two reposts of Bob's note and one of Carol's, the most reposted first. Each
 # entry holds the value and how many events named it, and the newest and oldest `created_at`.
-$r1 = seed($alice_signer, $relay, EventBuilder::new().kind(6).tag(["e", $bob_note.id]).created_at(1700000030))
-$r2 = seed($carol_signer, $relay, EventBuilder::new().kind(6).tag(["e", $bob_note.id]).created_at(1700000031))
-$r3 = seed($bob_signer, $relay, EventBuilder::new().kind(6).tag(["e", $carol_note.id]).created_at(1700000032))
+$r1 = cmd!("nak event --sec ${alice_signer.private_key} -k 6 -c '' -e ${bob_note.id} --ts 1700000030 ${relay}")
+$r2 = cmd!("nak event --sec ${carol_signer.private_key} -k 6 -c '' -e ${bob_note.id} --ts 1700000031 ${relay}")
+$r3 = cmd!("nak event --sec ${bob_signer.private_key} -k 6 -c '' -e ${carol_note.id} --ts 1700000032 ${relay}")
 $reposted = $fava.subscribe({ kinds: 6 }).only_on_relays([$relay]).flat_map(event_ids).sorted(By::Count).start()
 wait!($reposted.live.count == 2)
 assert_eq!($reposted.live.0.value, $bob_note.id)

@@ -8,7 +8,8 @@ lists come from the indexer, then `fava-router-fallback`. The story is told in
 
 The script reads the ordinary relay, an indexer holding relay lists and a fallback relay
 (`$relay`, `$indexer`, `$fallback`), plus `$cache`, a SQLite file. The test harness starts the
-relays and passes them with `--var`. Run it through the harness:
+relays and passes them with `--var`. The script puts its events on the relays with `nak event`, so
+`nak` must be on `PATH`. Run it through the harness:
 
 ```sh
 tools/cargow test -p fava-repl --test routing routing_script_runs_against_the_ordinary_fixture

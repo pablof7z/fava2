@@ -26,12 +26,12 @@ $ordinary = $ordinary_signer.public_key()
 $empty_signer = LocalSigner::generate()
 $empty = $empty_signer.public_key()
 
-# Seed through another client, so the session's cache knows neither the notes nor the relay list
-# and only what the routed reads fetch reaches it: a note on the ordinary relay, that author's
-# relay list on the indexer, and another author's note on the fallback with no list anywhere.
-$ordinary_note = seed($ordinary_signer, $relay, EventBuilder::new().kind(1).set_content("routing ordinary").created_at(1700000001))
-$empty_note = seed($empty_signer, $fallback, EventBuilder::new().kind(1).set_content("routing empty discovery").created_at(1700000002))
-$relay_list = seed($ordinary_signer, $indexer, EventBuilder::new().kind(10002).created_at(1700000003).tag(["r", $relay, "write"]))
+# Publish through nak, a client of its own, so the session's cache knows neither the notes nor the
+# relay list and only what the routed reads fetch reaches it: a note on the ordinary relay, that
+# author's relay list on the indexer, and another author's note on the fallback with no list anywhere.
+$ordinary_note = cmd!("nak event --sec ${ordinary_signer.private_key} -k 1 -c 'routing ordinary' --ts 1700000001 ${relay}")
+$empty_note = cmd!("nak event --sec ${empty_signer.private_key} -k 1 -c 'routing empty discovery' --ts 1700000002 ${fallback}")
+$relay_list = cmd!("nak event --sec ${ordinary_signer.private_key} -k 10002 -c '' -t 'r=${relay};write' --ts 1700000003 ${indexer}")
 
 # With an accepted relay list on the indexer, fava-router-outbox learns it from the indexer and
 # routes the read to the listed relay. The read may open asking the fallback first, since

@@ -124,7 +124,7 @@ fn enter(terminal: &mut Terminal, text: &str) {
 fn fill_window(terminal: &mut Terminal) {
     enter(terminal, "help!()");
     // The last module help lists.
-    terminal.wait_for("  fixture");
+    terminal.wait_for("  e2e_support");
     terminal.settle(Duration::from_millis(300));
 }
 

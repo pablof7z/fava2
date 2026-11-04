@@ -10,7 +10,7 @@ $bob = LocalSigner::generate().public_key()
 $on_a = [$relay]
 
 # Alice's profile is on relay A, put there by a client that shares no cache with this session.
-$profile = seed($alice_signer, $relay, EventBuilder::new().kind(0).set_content("alice").created_at(1700000001))
+$profile = cmd!("nak event --sec ${alice_signer.private_key} -k 0 -c 'alice' --ts 1700000001 ${relay}")
 
 # A plain subscription asks relay A. A relay's check is recorded when its REQ, having received
 # EOSE, is released, so close() it.

@@ -125,16 +125,21 @@ pub(crate) struct Statement {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
-    /// `name!(args)`.
+    /// `[ $name = ] name!(args)`; only `cmd!` takes a binding.
     Macro(Macro),
     /// `[ $name = ] expr`.
     Expr { binding: Option<String>, expr: Expr },
 }
 
-/// A macro with its arguments, unevaluated. A macro is a statement of its own: it is not bound,
-/// chained or passed.
+/// A macro with its arguments, unevaluated. A macro is a statement of its own: it is not chained
+/// or passed, and only `cmd!` is bound.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Macro {
+    /// `[ $name = ] cmd!(text)`: runs `text` with `sh -c` and gives its output (A110).
+    Cmd {
+        binding: Option<String>,
+        text: Expr,
+    },
     /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
     Assert(Comparison),
     /// `assert!(expr)`: the value is `true`.
@@ -334,7 +339,7 @@ fn statement(input: &mut Input<'_>) -> ModalResult<Option<Kind>> {
         *input = "";
         return Ok(None);
     }
-    let kind = alt((macro_call, expression_statement)).parse_next(input)?;
+    let kind = alt((bound_macro_call, expression_statement)).parse_next(input)?;
     gap(input)?;
     terminated_by_end(input, "the end of the statement")?;
     Ok(Some(kind))
@@ -354,15 +359,18 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     Ok(bound.to_owned())
 }
 
-/// `macro = name "!" "(" [ marg { "," marg } [ "," ] ] ")"`. The name says what the macro is and
-/// how many arguments, and of what shape, it takes; the arguments are not evaluated here.
-fn macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
+/// `macro_statement = [ binding ] macro`. Only `cmd!` takes the binding.
+fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
+    let binding = opt(binding).parse_next(input)?;
     let macro_name = terminated(name, '!').parse_next(input)?;
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help"
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd"
     ) {
         return label("unknown macro; `help!()` lists them");
+    }
+    if binding.is_some() && macro_name != "cmd" {
+        return label("only `cmd!` can be bound: `$x = cmd!(\"..\")`");
     }
     gap(input)?;
     alt(('('.void(), |_: &mut Input<'_>| {
@@ -370,12 +378,21 @@ fn macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     }))
     .parse_next(input)?;
     let args = list(input, ')', "`,` or `)`", macro_argument)?;
-    shape(macro_name, args).map(Kind::Macro)
+    shape(macro_name, args, binding).map(Kind::Macro)
 }
 
 /// Checks the arguments against the macro's shape.
-fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
+fn shape(
+    macro_name: &str,
+    mut args: Vec<MacroArg>,
+    binding: Option<String>,
+) -> ModalResult<Macro> {
     match (macro_name, args.len()) {
+        ("cmd", 1) => match args.pop() {
+            Some(MacroArg::Expr(text)) => Ok(Macro::Cmd { binding, text }),
+            _ => label("`cmd!` takes a string: `cmd!(\"nak event ..\")`"),
+        },
+        ("cmd", _) => label("`cmd!` takes one string: `cmd!(\"nak event ..\")`"),
         ("assert_eq" | "assert_ne", 2) => {
             let (Some(MacroArg::Expr(right)), Some(MacroArg::Expr(left))) =
                 (args.pop(), args.pop())
@@ -947,6 +964,19 @@ mod tests {
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
         assert!(parse("unknown!({})").is_err());
+        assert!(matches!(
+            kind("cmd!(\"echo hi\")"),
+            Kind::Macro(Macro::Cmd { binding: None, .. })
+        ));
+        let Kind::Macro(Macro::Cmd { binding, .. }) = kind("$x = cmd!(\"echo ${a.id}\")") else {
+            panic!()
+        };
+        assert_eq!(binding.as_deref(), Some("x"));
+        // Only `cmd!` is bound, and it takes exactly one argument.
+        assert!(parse("$x = assert_eq!(1, 1)").is_err());
+        assert!(parse("$x = help!()").is_err());
+        assert!(parse("cmd!()").is_err());
+        assert!(parse("cmd!(\"a\", \"b\")").is_err());
         let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.event_count == 1)") else {
             panic!()
         };

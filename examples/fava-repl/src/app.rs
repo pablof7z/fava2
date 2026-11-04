@@ -360,6 +360,33 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn cmd_binds_json_output_and_text_output() {
+        let outcome = script(&[
+            "$x = cmd!(\"printf '{\\\"a\\\":1}'\")",
+            "assert_eq!($x.a, 1)",
+            "$t = cmd!(\"printf hi\")",
+            "assert_eq!($t, \"hi\")",
+            "$y = \"q\"",
+            "$u = cmd!(\"echo ${y}\")",
+            "assert_eq!($u, \"q\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_failing_cmd_ends_the_script_even_when_bound_to_an_error() {
+        let outcome = script(&["$e = cmd!(\"echo boom >&2; exit 3\")", "assert_eq!(1, 1)"]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("`cmd!` exited with status 3: boom"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.out.contains("assert_eq"), "{}", outcome.out);
+    }
+
+    #[tokio::test]
     async fn a_by_value_method_prints_the_new_value_and_leaves_the_variable() {
         let outcome = script(&[
             "$d = EventBuilder::new()",

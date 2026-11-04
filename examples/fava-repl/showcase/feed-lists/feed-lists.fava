@@ -17,11 +17,11 @@ $dave = $dave_signer.public_key()
 $erin = LocalSigner::generate().public_key()
 
 # Alice follows Carol and Dave and mutes Dave; Bob follows Dave and Erin and mutes Erin.
-$alice_list = seed($alice_signer, $relay, EventBuilder::new().kind(3).tag_pubkey($carol).tag_pubkey($dave).created_at(1700000001))
-$pablo_list = seed($pablo_signer, $relay, EventBuilder::new().kind(3).tag_pubkey($carol).created_at(1700000002))
-$bob_list = seed($bob_signer, $relay, EventBuilder::new().kind(3).tag_pubkey($dave).tag_pubkey($erin).created_at(1700000003))
-$alice_mutes = seed($alice_signer, $relay, EventBuilder::new().kind(10000).tag_pubkey($dave).created_at(1700000004))
-$bob_mutes = seed($bob_signer, $relay, EventBuilder::new().kind(10000).tag_pubkey($erin).created_at(1700000005))
+$alice_list = cmd!("nak event --sec ${alice_signer.private_key} -k 3 -c '' -p ${carol} -p ${dave} --ts 1700000001 ${relay}")
+$pablo_list = cmd!("nak event --sec ${pablo_signer.private_key} -k 3 -c '' -p ${carol} --ts 1700000002 ${relay}")
+$bob_list = cmd!("nak event --sec ${bob_signer.private_key} -k 3 -c '' -p ${dave} -p ${erin} --ts 1700000003 ${relay}")
+$alice_mutes = cmd!("nak event --sec ${alice_signer.private_key} -k 10000 -c '' -p ${dave} --ts 1700000004 ${relay}")
+$bob_mutes = cmd!("nak event --sec ${bob_signer.private_key} -k 10000 -c '' -p ${erin} --ts 1700000005 ${relay}")
 
 # The logged-in key and a fixed one in one list.
 $fava.log_in($alice_signer)
@@ -48,8 +48,8 @@ wait!($muted_follows.live == [$dave])
 # A list mixes a fixed key and a query, in `without` as in a field.
 $rest = $follows.without([$carol, $mutes]).start()
 wait!($rest.live == [])
-$pablo_note = seed($pablo_signer, $relay, EventBuilder::new().kind(1).set_content("pablo: hi").created_at(1700000010))
-$carol_note = seed($carol_signer, $relay, EventBuilder::new().kind(1).set_content("carol: hello").created_at(1700000011))
-$dave_note = seed($dave_signer, $relay, EventBuilder::new().kind(1).set_content("dave: hey").created_at(1700000012))
+$pablo_note = cmd!("nak event --sec ${pablo_signer.private_key} -k 1 -c 'pablo: hi' --ts 1700000010 ${relay}")
+$carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'carol: hello' --ts 1700000011 ${relay}")
+$dave_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'dave: hey' --ts 1700000012 ${relay}")
 $notes = $fava.subscribe({ kinds: 1, authors: [$pablo, $follows.without($mutes)] }).only_on_relays([$relay]).start()
 wait!($notes.events == [$carol_note, $pablo_note])

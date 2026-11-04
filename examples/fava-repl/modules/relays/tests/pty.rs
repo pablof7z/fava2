@@ -170,7 +170,7 @@ pub fn traffic_is_a_live_widget_with_complete_navigable_history(
         "x".repeat(7_500)
     );
     terminal.send(&format!(
-        "\x1b[200~$long_note = seed($writer, $relay, EventBuilder::new().kind(1).tag_event($a).set_content(\"{body}\").created_at(1700000012))\x1b[201~"
+        "\x1b[200~$long_note = cmd!(\"nak event --sec ${{writer.private_key}} -k 1 -e ${{a.id}} -c '{body}' --ts 1700000012 ${{relay}}\")\x1b[201~"
     ));
     terminal.send("\r");
     terminal.wait_for("Traffic log · 17 observations");

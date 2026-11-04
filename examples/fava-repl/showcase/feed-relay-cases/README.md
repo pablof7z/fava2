@@ -8,7 +8,8 @@ reaches the end of its history. The story is told in [`feed`](../../modules/feed
 
 The script needs the `feed` fixture profile: two ordinary relays, an offline address and three
 scripted relays, passed with `--var relay`, `fallback`, `offline`, `closing`, `reversed` and
-`capped`, plus `$cache`, a SQLite file. The test harness starts them. Run it through the harness:
+`capped`, plus `$cache`, a SQLite file. The test harness starts them. The script puts its events on
+the relays with `nak event`, so `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
 tools/cargow test -p fava-repl --test feed relays_script_runs_against_the_feed_fixture

@@ -9,7 +9,7 @@ use crate::module::{Function, Registry};
 use crate::value::Value;
 
 /// The macros, which a statement may start with.
-const MACROS: [&str; 4] = ["assert_eq!(", "assert_ne!(", "assert!(", "help!("];
+const MACROS: [&str; 5] = ["assert_eq!(", "assert_ne!(", "assert!(", "cmd!(", "help!("];
 
 /// Completes the word before the cursor.
 pub(crate) struct LanguageCompleter {

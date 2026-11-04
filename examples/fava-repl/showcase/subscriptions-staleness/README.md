@@ -7,7 +7,8 @@ recently is asked again. The story is told in
 ## Run
 
 The script reads `$relay`, the ordinary fixture's relay, and `$cache`, a SQLite file for the event
-cache. The test harness starts the relay and passes both with `--var`. Run it through the harness:
+cache. The test harness starts the relay and passes both with `--var`. The script puts its event on
+the relay with `nak event`, so `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
 tools/cargow test -p fava-repl --test subscriptions staleness_script_runs_against_the_ordinary_fixture

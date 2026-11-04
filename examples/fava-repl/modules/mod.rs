@@ -1,12 +1,11 @@
 //! The modules a session mounts (`docs/specs/e2e-apps.md`, A72, A86): the bindings of fava's
 //! crates, each a forward per function or method that converts the arguments (A70), calls the
-//! item and renders the result (A68), and the REPL's own `routing` and `fixture` modules. No fava
-//! crate knows the REPL.
+//! item and renders the result (A68), and the REPL's own `routing` module. No fava crate knows the
+//! REPL.
 //!
 //! `fava`, `fava_primitives` and `fava_live` are what every showcase uses, and `card` is the
-//! drawing the live cards share. Every other directory but `fixture`
-//! is a showcase: the binding that gives the REPL a feature, a README that tells what an app does
-//! with it, and its scripts. `fixture` holds the scripts' test helpers and has no README.
+//! drawing the live cards share. Every other directory is a showcase: the binding that gives the
+//! REPL a feature, a README that tells what an app does with it, and its scripts.
 
 mod account;
 mod assembly;
@@ -14,7 +13,6 @@ mod card;
 mod event_builder;
 mod fava;
 mod feed;
-mod fixture;
 mod live;
 mod nip19;
 mod primitives;
@@ -69,7 +67,6 @@ pub(crate) fn all() -> Vec<Module> {
         fava_event_store_sqlite(),
         fava_transport_websocket(),
         e2e_support(),
-        fixture::fixture(),
     ]
 }
 
