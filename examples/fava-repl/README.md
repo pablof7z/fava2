@@ -378,8 +378,8 @@ whose last holder closes its REQs, names the value the screen holds instead (`Wi
 A function that is not fava's (`routing`) is a module built
 with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
-and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
-`call.builder(2)?`). The session has no state a function can reach: a function that needs the
+and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.event(1)?`,
+`call.public_key(2)?`). The session has no state a function can reach: a function that needs the
 `Fava` or the event cache takes it as an argument. A value of a
 type the module defines is an `AppObject`, whose methods are its `TypeBinding`;
 `modules/feed/mod.rs`'s `FeedObject` is the example, and `modules/assembly.rs` defines the values
