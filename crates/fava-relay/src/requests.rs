@@ -26,13 +26,28 @@ pub(crate) fn parse_id(id: &str) -> Option<u64> {
     id.strip_prefix("fava-")?.parse().ok()
 }
 
+/// A fold of relay subscriptions in progress, kept on the one that survives it (A57): it is
+/// written again under its own id as `union` with `limit: 1`, and once that has its `EOSE` it
+/// takes the union and the `others` are closed.
+pub(crate) struct Fold {
+    pub(crate) union: FilterSnapshot,
+    pub(crate) others: BTreeSet<u64>,
+    /// The replacement is written on the current connection.
+    pub(crate) sent: bool,
+}
+
 /// One relay subscription: `fava-<n>`, one `REQ` message.
 pub(crate) struct Request {
+    /// The logical filters: what grouping compares, what a reconnect writes and what
+    /// [`crate::Relay::subscriptions`] publishes. Never carries a fold's `limit` (A59).
     pub(crate) filters: Vec<FilterSnapshot>,
     /// The connection it was written on; 0 while it is not on the current one.
     pub(crate) sent_on: u64,
-    /// Written at least once, on any connection. From then on nothing is merged into it.
+    /// Written at least once, on any connection. From then on no pending filter is merged into
+    /// it; only a fold with its `EOSE` rewrites it (A57).
     pub(crate) written: bool,
+    /// The fold this subscription survives, if one is in progress.
+    pub(crate) fold: Option<Fold>,
     /// Opened for a demand that is not groupable: nothing joins or covers with it (A47).
     pub(crate) exclusive: bool,
     /// The relay's answer on the current connection.
@@ -48,9 +63,21 @@ pub(crate) struct Demand {
     pub(crate) hooks: Arc<ReqOptions>,
 }
 
-/// What a demand joined that already had its `EOSE`, to be told through `settled`: each held
-/// subscription and the connection it was written on.
-pub(crate) type Late = Vec<(u64, u64)>;
+/// What a demand joined that already had its `EOSE`, to be told through `settled`: the connection
+/// every subscription it holds had its `EOSE` on.
+pub(crate) type Late = u64;
+
+/// How many values the filter names in all its set fields.
+fn value_count(filter: &FilterSnapshot) -> usize {
+    filter.ids.as_ref().map_or(0, BTreeSet::len)
+        + filter.authors.as_ref().map_or(0, BTreeSet::len)
+        + filter.kinds.as_ref().map_or(0, BTreeSet::len)
+        + filter
+            .generic_tags
+            .values()
+            .map(BTreeSet::len)
+            .sum::<usize>()
+}
 
 pub(crate) struct Requests {
     /// By number, so that the oldest comes first.
@@ -136,6 +163,10 @@ impl Requests {
         let Some(subscription) = self.subscriptions.get_mut(&id) else {
             return Vec::new();
         };
+        if matches!(progress.state, ReqState::Closed(_)) {
+            // A refused replacement drops its union; the others were never closed (A60).
+            subscription.fold = None;
+        }
         subscription.progress = progress;
         let holders: Vec<u64> = subscription.holders.iter().copied().collect();
         holders
@@ -166,6 +197,7 @@ impl Requests {
                 filters,
                 sent_on: 0,
                 written: false,
+                fold: None,
                 exclusive,
                 progress: ReqProgress::default(),
                 holders: BTreeSet::new(),
@@ -304,12 +336,155 @@ impl Requests {
         self.tidy();
         self.refresh(demand);
         let eose = self.demands[&demand].progress.snapshot().eose;
-        (tell && eose && holds != before).then(|| {
-            holds
-                .iter()
-                .map(|id| (*id, self.subscriptions[id].sent_on))
-                .collect()
+        if !(tell && eose && holds != before) {
+            return None;
+        }
+        // Every subscription it holds has its `EOSE`, so all were written on this connection.
+        holds.iter().next().map(|id| self.subscriptions[id].sent_on)
+    }
+
+    /// Whether `demand` still has the `filters` it was placed with and every subscription it holds
+    /// has its `EOSE` on `connection` (A46, A60).
+    pub(crate) fn still_answered(
+        &self,
+        demand: u64,
+        filters: &[FilterSnapshot],
+        connection: u64,
+    ) -> bool {
+        self.demands
+            .get(&demand)
+            .is_some_and(|held| held.filters == filters)
+            && self
+                .subscriptions
+                .values()
+                .filter(|subscription| subscription.holders.contains(&demand))
+                .all(|subscription| {
+                    subscription.sent_on == connection && subscription.progress.eose
+                })
+    }
+
+    /// Whether `id` is in a fold: it survives one or is to be closed by one.
+    fn in_fold(&self, id: u64) -> bool {
+        self.subscriptions.iter().any(|(survivor, subscription)| {
+            subscription
+                .fold
+                .as_ref()
+                .is_some_and(|fold| *survivor == id || fold.others.contains(&id))
         })
+    }
+
+    /// Whether the subscription can take part in a fold (A57): groupable, referenced, not
+    /// closed, one filter, and with its `EOSE` on the current connection.
+    fn foldable(&self, id: u64) -> bool {
+        self.subscriptions.get(&id).is_some_and(|subscription| {
+            !subscription.exclusive
+                && !subscription.holders.is_empty()
+                && subscription.filters.len() == 1
+                && subscription.progress.state == ReqState::Active
+                && subscription.progress.eose
+                && !self.in_fold(id)
+        })
+    }
+
+    /// Applies an `EOSE` of subscription `id` to the folds (A57): it completes the fold `id`
+    /// survives when this is its replacement's, then looks for partners to fold with. Returns
+    /// whether anything changed that the relay task must act on.
+    pub(crate) fn fold(&mut self, id: u64) -> bool {
+        let completed = self.complete_fold(id);
+        self.start_fold(id) || completed
+    }
+
+    /// The replacement of `id` has its `EOSE`: `id` takes the union and the others give it their
+    /// holders, to be closed on the next pass.
+    fn complete_fold(&mut self, id: u64) -> bool {
+        let Some(subscription) = self.subscriptions.get_mut(&id) else {
+            return false;
+        };
+        if !subscription.fold.as_ref().is_some_and(|fold| fold.sent) {
+            return false;
+        }
+        let fold = subscription.fold.take().expect("sent fold");
+        subscription.filters = vec![fold.union];
+        let mut moved = BTreeSet::new();
+        for other in fold.others {
+            if let Some(other) = self.subscriptions.get_mut(&other)
+                && !matches!(other.progress.state, ReqState::Closed(_))
+            {
+                moved.extend(std::mem::take(&mut other.holders));
+            }
+        }
+        self.subscriptions
+            .get_mut(&id)
+            .expect("surviving subscription")
+            .holders
+            .extend(moved);
+        true
+    }
+
+    /// Looks for subscriptions of the same demands that `id` can fold with and starts the fold.
+    fn start_fold(&mut self, id: u64) -> bool {
+        if !self.foldable(id) {
+            return false;
+        }
+        let mut union = self.subscriptions[&id].filters[0].clone();
+        let holders = &self.subscriptions[&id].holders;
+        let mut members = vec![id];
+        for (other, subscription) in &self.subscriptions {
+            if *other != id
+                && self.foldable(*other)
+                && !subscription.holders.is_disjoint(holders)
+                && absorb(&mut union, &subscription.filters[0])
+            {
+                members.push(*other);
+            }
+        }
+        if members.len() == 1 {
+            return false;
+        }
+        members.sort_unstable();
+        // A member that is already the union keeps it; the others only give it their holders.
+        if let Some(survivor) = members
+            .iter()
+            .copied()
+            .find(|member| self.subscriptions[member].filters[0] == union)
+        {
+            for member in members.into_iter().filter(|member| *member != survivor) {
+                let moved = std::mem::take(
+                    &mut self.subscriptions.get_mut(&member).expect("member").holders,
+                );
+                self.subscriptions
+                    .get_mut(&survivor)
+                    .expect("survivor")
+                    .holders
+                    .extend(moved);
+            }
+            return true;
+        }
+        // The one with the fewest values is rewritten (the newest of equals), so the ones with
+        // the old values are never touched until the union is in place.
+        let survivor = members
+            .iter()
+            .copied()
+            .min_by_key(|member| {
+                (
+                    value_count(&self.subscriptions[member].filters[0]),
+                    std::cmp::Reverse(*member),
+                )
+            })
+            .expect("members");
+        let others = members
+            .into_iter()
+            .filter(|member| *member != survivor)
+            .collect();
+        self.subscriptions
+            .get_mut(&survivor)
+            .expect("survivor")
+            .fold = Some(Fold {
+            union,
+            others,
+            sent: false,
+        });
+        true
     }
 
     /// The demand ended: it no longer references anything.
@@ -358,6 +533,9 @@ impl Requests {
         }
         for subscription in self.subscriptions.values_mut() {
             subscription.sent_on = 0;
+            // An unfinished fold is dropped: each member is written again and folds after its
+            // `EOSE` (A60).
+            subscription.fold = None;
             subscription.progress = ReqProgress::default();
         }
         let demands: Vec<u64> = self.demands.keys().copied().collect();

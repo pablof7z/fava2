@@ -38,8 +38,9 @@ type Log = Arc<Mutex<Vec<(Instant, RelayUrl, ClientMessage)>>>;
 type Incoming = Arc<Mutex<BTreeMap<RelayUrl, mpsc::Sender<Result<RelayMessage, TransportError>>>>>;
 type RelayLists = Arc<BTreeMap<PublicKey, Event>>;
 
-/// Accepts every connection and records every message written, per relay. The indexer answers
-/// every kind-10002 lookup with the relay lists it was given.
+/// Accepts every connection and records every message written, per relay. Every relay answers
+/// every `REQ` with `EOSE`, which lets a growing filter fold back into one REQ (relays A57); the
+/// indexer also answers every kind-10002 lookup with the relay lists it was given.
 #[derive(Clone)]
 struct Recording {
     log: Log,
@@ -51,34 +52,35 @@ struct Recording {
 struct Writer {
     url: RelayUrl,
     log: Log,
-    answers: Option<(
-        mpsc::Sender<Result<RelayMessage, TransportError>>,
-        RelayLists,
-    )>,
+    reply: mpsc::Sender<Result<RelayMessage, TransportError>>,
+    /// The relay lists the indexer answers with; `None` on every other relay.
+    lists: Option<RelayLists>,
 }
 
 impl TransportWriter for Writer {
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-        if let (
-            Some((reply, lists)),
-            ClientMessage::Req {
-                subscription_id,
-                filters,
-            },
-        ) = (&self.answers, &message)
+        if let ClientMessage::Req {
+            subscription_id,
+            filters,
+        } = &message
         {
-            let found: Vec<Event> = filters
+            let found: Vec<Event> = self
+                .lists
                 .iter()
-                .filter(|filter| {
-                    filter
-                        .kinds
-                        .as_ref()
-                        .is_some_and(|kinds| kinds.contains(&Kind::RELAY_LIST))
+                .flat_map(|lists| {
+                    filters
+                        .iter()
+                        .filter(|filter| {
+                            filter
+                                .kinds
+                                .as_ref()
+                                .is_some_and(|kinds| kinds.contains(&Kind::RELAY_LIST))
+                        })
+                        .flat_map(|filter| filter.authors.iter().flatten())
+                        .filter_map(|author| lists.get(author).cloned())
                 })
-                .flat_map(|filter| filter.authors.iter().flatten())
-                .filter_map(|author| lists.get(author).cloned())
                 .collect();
-            let (reply, subscription_id) = (reply.clone(), subscription_id.clone());
+            let (reply, subscription_id) = (self.reply.clone(), subscription_id.clone());
             tokio::spawn(async move {
                 for event in found {
                     let _ = reply
@@ -106,11 +108,12 @@ impl Transport for Recording {
             .lock()
             .unwrap()
             .insert(url.clone(), sender.clone());
-        let answers = (url == self.indexer).then(|| (sender, Arc::clone(&self.lists)));
+        let lists = (url == self.indexer).then(|| Arc::clone(&self.lists));
         let writer = Arc::new(Writer {
             url,
             log: Arc::clone(&self.log),
-            answers,
+            reply: sender,
+            lists,
         });
         Box::pin(async move { Ok(TransportSession { writer, incoming }) })
     }
@@ -385,7 +388,8 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
         .only_on_relays(pinned.clone())
         .start();
     let keys = follow_keys();
-    // Per relay one REQ of N authors, then one of 1 author; nothing for the removal.
+    // Per relay one REQ of N authors, then one of 1 author; nothing for the removal. The wait for
+    // the fold that follows is the quiet second `measure` ends on.
     let expected = [N * pinned.len(), pinned.len(), 0];
     run_steps(
         &transport,
@@ -394,19 +398,21 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
         &keys,
         expected,
         |name, cost| {
-            // The first list opens the first REQ of the demand; a key added is asked for alone, as
-            // one small REQ per relay; a key removed is still covered, so nothing is written.
-            let (authors, reqs): (usize, usize) = match name {
-                "first list, 1000 keys" => (N, 1),
-                "one follow added" => (1, 1),
-                _ => (0, 0),
+            // The first list opens the first REQ of the demand. A key added is asked for alone by
+            // a small REQ, which the relay answers with `EOSE`; that REQ is then written again
+            // under its own id with the whole list and `limit: 1`, and once that has its `EOSE`
+            // the old REQ is closed (relays A57): two REQs and one CLOSE per relay. A key removed
+            // is still covered, so nothing is written.
+            let (authors, closes): (Vec<usize>, usize) = match name {
+                "first list, 1000 keys" => (vec![N], 0),
+                "one follow added" => (vec![1, N + 1], 1),
+                _ => (vec![], 0),
             };
             for url in &pinned {
                 let got = cost.note_reqs.get(url).cloned().unwrap_or_default();
-                assert_eq!(got.len(), reqs, "{name}: {url:?}");
-                assert!(got.iter().all(|count| *count == authors), "{name}: {url:?}");
+                assert_eq!(got, authors, "{name}: {url:?}");
+                assert_eq!(cost.closes.get(url).copied().unwrap_or(0), closes, "{name}");
             }
-            assert_eq!(cost.closed(), 0, "{name}");
         },
     )
     .await;
@@ -469,21 +475,28 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
             match name {
                 // Every key reaches both of its write relays.
                 "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
-                // The added key's two write relays are asked, for that key alone.
+                // The added key's two write relays are asked, for that key alone; each then
+                // folds it into its open REQ (relays A57): the whole list of that relay with
+                // `limit: 1`, and one CLOSE of the REQ it replaced. No other relay is written to.
                 "one follow added" => {
-                    assert_eq!(cost.reqs(), 2, "{name}: {cost:?}");
+                    assert_eq!(cost.reqs(), 4, "{name}: {cost:?}");
+                    assert_eq!(cost.closed(), 2, "{name}: {:?}", cost.closes);
                     for relay in [write_relay(N), write_relay(N * 7 + 3)] {
-                        assert_eq!(cost.note_reqs.get(&relay), Some(&vec![1]), "{name}");
+                        let asked = &cost.note_reqs[&relay];
+                        assert_eq!(asked.len(), 2, "{name}: {relay:?}");
+                        assert_eq!(asked[0], 1, "{name}: {relay:?}");
+                        assert!(asked[1] > 1, "{name}: {relay:?}");
+                        assert_eq!(cost.closes.get(&relay), Some(&1), "{name}");
                     }
                 }
+                // The removal leaves `OutboxRouter` with every list an open route names, so
+                // nothing is closed and nothing is written.
+                "one follow removed" => {
+                    assert_eq!(cost.reqs(), 0, "{name}: {cost:?}");
+                    assert_eq!(cost.closed(), 0, "{name}: {:?}", cost.closes);
+                    assert_eq!(cost.bytes, 0, "{name}: {cost:?}");
+                }
                 _ => {}
-            }
-            // `OutboxRouter` keeps the lists of every key an open route names, even past its 1000
-            // lists, so the 1001st key evicts nothing a route still needs: no CLOSE at all.
-            assert_eq!(cost.closed(), 0, "{name}: {:?}", cost.closes);
-            if name == "one follow removed" {
-                assert_eq!(cost.reqs(), 0, "{name}: {cost:?}");
-                assert_eq!(cost.bytes, 0, "{name}: {cost:?}");
             }
         },
     )

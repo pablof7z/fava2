@@ -167,8 +167,9 @@ pub enum ReqState {
 pub struct RelaySubscription {
     /// The subscription id written in the `REQ` message.
     pub id: String,
-    /// The filters this REQ asks for. They are what the wire carries: a [`Req`] referencing it
-    /// may ask for less, or for more with another REQ beside this one.
+    /// The filters this REQ asks for: what grouping compares. A REQ that was folded was last
+    /// written with them plus `limit: 1`. A [`Req`] referencing it may ask for less, or for more
+    /// with another REQ beside this one.
     pub filters: Vec<FilterSnapshot>,
     /// How many retained [`Req`]s reference this REQ. It is 0 while the `CLOSE`
     /// is not yet written.
@@ -197,7 +198,7 @@ impl Req {
     /// Plans this demand again for `filters`, regardless of the current state: what the
     /// relay subscriptions already on the relay cover is referenced, and only the rest is
     /// written. It references what the new filters need before it lets go of what they no longer
-    /// need, so a relay subscription it still shares is neither closed nor rewritten. A relay
+    /// need, so a relay subscription it still shares is not closed. A relay
     /// subscription already written is never narrowed: a smaller filter that is still covered
     /// writes nothing. The only no-op is calling this with filters that already equal what this
     /// `Req` currently has. See [`Relay::request`]'s example, which refilters one shared
@@ -656,8 +657,11 @@ impl Relay {
     /// this demand.
     ///
     /// Wire subscriptions that wait to be written (about 5 ms from the first one) are combined
-    /// when their filters are equal or differ in the values of one field. A subscription already
-    /// written is never merged, narrowed or replaced. A new filter is compared with every wire
+    /// when their filters are equal or differ in the values of one field. Nothing joins a
+    /// subscription already written, and none is narrowed; once two of the same `Req` that differ
+    /// in the values of one field both have their `EOSE`, the one with fewer values is written
+    /// again under its own id as their union with `limit: 1`, and the other is closed after
+    /// that has its `EOSE`. A new filter is compared with every wire
     /// subscription on the relay: this `Req` references the ones that cover all or part of it,
     /// and only what none of them covers is written. Nothing is written when the open
     /// subscriptions cover everything. A wire subscription is closed when its last `Req` lets go
@@ -1017,13 +1021,14 @@ fn place_demand(
     hooks: Arc<ReqOptions>,
     filters: Vec<FilterSnapshot>,
 ) {
+    let placed = filters.clone();
     let late: Option<Late> = {
         let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
         let late = requests.place(demand, progress, Arc::clone(&hooks), filters);
         publish_subscriptions(inner, &requests);
         late
     };
-    if let Some(held) = late {
+    if let Some(connection) = late {
         let inner_for_task = Arc::clone(inner);
         (inner.input.settled)(Box::new(move || {
             let still_held = {
@@ -1031,14 +1036,11 @@ fn place_demand(
                     .requests
                     .lock()
                     .expect("relay requests lock poisoned");
-                // The demand must still hold exactly these subscriptions: a `set_filters` that
-                // added an uncovered value has made its `eose` false again.
-                requests.held(demand) == held.iter().map(|(id, _)| *id).collect()
-                    && held.iter().all(|(id, joined_on)| {
-                        requests.subscriptions.get(id).is_some_and(|request| {
-                            request.sent_on == *joined_on && request.progress.eose
-                        })
-                    })
+                // The demand must still have these filters and every subscription it holds must
+                // still have its `EOSE` on that connection: a `set_filters` that added an
+                // uncovered value has made its `eose` false again, while a fold in between
+                // changes which subscriptions it holds but not that (A60).
+                requests.still_answered(demand, &placed, connection)
             };
             if still_held && let Some(on_eose) = &hooks.on_eose {
                 on_eose();
@@ -1319,27 +1321,35 @@ async fn write_pending(
             .iter_mut()
             .filter_map(|(id, request)| {
                 if request.holders.is_empty() {
-                    due.then_some((*id, None))
+                    due.then_some((*id, None, false))
                 } else if request.sent_on != connection
                     && !matches!(request.progress.state, ReqState::Closed(_))
                     && (request.written || due)
                 {
                     request.sent_on = connection;
                     request.written = true;
-                    Some((*id, Some(request.filters.clone())))
+                    Some((*id, Some(request.filters.clone()), false))
+                } else if request.sent_on == connection
+                    && let Some(fold) = request.fold.as_mut().filter(|fold| !fold.sent)
+                {
+                    // The replacement of a fold: the union asking for one stored event, since
+                    // the relays read all answer `EOSE` to that (A58). The logical filter and
+                    // the progress stay as they are (A59).
+                    fold.sent = true;
+                    Some((*id, Some(vec![fold.union.clone().limit(1)]), true))
                 } else {
                     None
                 }
             })
             .collect::<Vec<_>>();
-        writes.sort_by_key(|(id, filters)| (filters.is_none(), *id));
+        writes.sort_by_key(|(id, filters, _)| (filters.is_none(), *id));
         if due {
             requests.flush_at = None;
         }
         publish_subscriptions(inner, &requests);
         writes
     };
-    for (id, filters) in requests {
+    for (id, filters, replacement) in requests {
         let closing = filters.is_none();
         let subscription_id = wire_id(id);
         let message = match filters {
@@ -1358,7 +1368,8 @@ async fn write_pending(
             // Nothing can reference a subscription between its snapshot and its `CLOSE`: it was
             // written already, so no demand joins it.
             requests.subscriptions.remove(&id);
-        } else if !request.holders.is_empty()
+        } else if !replacement
+            && !request.holders.is_empty()
             && !matches!(request.progress.state, ReqState::Closed(_))
         {
             requests.set_wire_progress(
@@ -1402,6 +1413,7 @@ fn receive_progress(
                 }
                 let holders: Vec<u64> = request.holders.iter().copied().collect();
                 let turned = requests.set_wire_progress(id, progress.clone());
+                let folded = progress.eose && requests.fold(id);
                 // `CLOSED` tells every holder of the relay subscription; `EOSE` tells the
                 // demands that now have it from all the relay subscriptions they hold (A55).
                 let told = if matches!(progress.state, ReqState::Closed(_)) {
@@ -1415,6 +1427,9 @@ fn receive_progress(
                     .map(|demand| Arc::clone(&demand.hooks))
                     .collect();
                 publish_subscriptions(&inner, &requests);
+                if folded {
+                    inner.wake.notify.notify_one();
+                }
                 hooks
             };
             match &progress.state {
@@ -3388,12 +3403,26 @@ mod tests {
     async fn next_req(
         writes: &mut mpsc::UnboundedReceiver<ClientMessage>,
     ) -> (String, Vec<FilterSnapshot>) {
-        match writes.recv().await {
+        let written = tokio::time::timeout(std::time::Duration::from_secs(5), writes.recv())
+            .await
+            .expect("no message was written");
+        match written {
             Some(ClientMessage::Req {
                 subscription_id,
                 filters,
             }) => (subscription_id, filters),
             other => panic!("expected REQ, got {other:?}"),
+        }
+    }
+
+    /// The next message written, which must be a `CLOSE`: its subscription id.
+    async fn next_close(writes: &mut mpsc::UnboundedReceiver<ClientMessage>) -> String {
+        let written = tokio::time::timeout(std::time::Duration::from_secs(5), writes.recv())
+            .await
+            .expect("no message was written");
+        match written {
+            Some(ClientMessage::Close { subscription_id }) => subscription_id,
+            other => panic!("expected CLOSE, got {other:?}"),
         }
     }
 
@@ -3789,5 +3818,145 @@ mod tests {
         }
         assert_eq!(*heard.lock().unwrap(), 1);
         drop(narrow);
+    }
+
+    fn id(n: u8) -> fava_primitives::EventId {
+        fava_primitives::EventId::from_byte_array([n; 32])
+    }
+
+    /// Notes that tag any of the events numbered `tagged` (`#e`).
+    fn notes_tagging(tagged: &[u8]) -> FilterSnapshot {
+        FilterSnapshot::new()
+            .kind(Kind::TEXT_NOTE)
+            .events(tagged.iter().map(|n| id(*n)))
+    }
+
+    async fn answer_eose(incoming: &mpsc::Sender<Result<RelayMessage, TransportError>>, id: &str) {
+        incoming
+            .send(Ok(RelayMessage::Eose {
+                subscription_id: id.to_owned(),
+            }))
+            .await
+            .unwrap();
+    }
+
+    /// Nothing is written once the relay task has run as far as it can.
+    async fn idle_without_writes(writes: &mut mpsc::UnboundedReceiver<ClientMessage>) {
+        let_the_relay_task_run().await;
+        assert!(writes.try_recv().is_err(), "nothing should be written yet");
+    }
+
+    #[tokio::test]
+    async fn values_added_while_open_end_as_one_req_after_the_fold() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
+        let (one, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &one).await;
+
+        // d is backfilled by its own REQ, as before.
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4])]);
+        let (two, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[4])]);
+        idle_without_writes(&mut writes).await;
+        answer_eose(&incoming, &two).await;
+
+        // Its EOSE replaces it, under its own id, by the whole filter asking for one stored event.
+        let (replaced, filters) = next_req(&mut writes).await;
+        assert_eq!(replaced, two);
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4]).limit(1)]);
+        // The old REQ stays until the replacement has its EOSE.
+        idle_without_writes(&mut writes).await;
+        assert_eq!(held_by(&relay, &one), Some(1));
+        answer_eose(&incoming, &two).await;
+        assert_eq!(next_close(&mut writes).await, one);
+        // One REQ of the list is left, and it keeps the filter without the wire's limit.
+        let listed = relay.subscriptions().snapshot();
+        let left = listed.iter().find(|sub| sub.id == two).unwrap();
+        assert_eq!(left.filters, vec![notes_tagging(&[1, 2, 3, 4])]);
+        assert_eq!(left.holders, 1);
+        assert!(left.progress.eose);
+
+        // Grouping ignores the limit the wire carried: a Req for part of it is covered, and the
+        // next addition folds into the same REQ.
+        let part = relay.request(vec![notes_tagging(&[2, 3])], Default::default());
+        idle_without_writes(&mut writes).await;
+        assert_eq!(held_by(&relay, &two), Some(2));
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4, 5])]);
+        let (three, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[5])]);
+        answer_eose(&incoming, &three).await;
+        let (replaced, filters) = next_req(&mut writes).await;
+        assert_eq!(replaced, three);
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4, 5]).limit(1)]);
+        answer_eose(&incoming, &three).await;
+        assert_eq!(next_close(&mut writes).await, two);
+        // The covered Req moved to the REQ that now has its values.
+        assert_eq!(held_by(&relay, &three), Some(2));
+        drop(part);
+    }
+
+    #[tokio::test]
+    async fn a_backfilling_req_never_joins_a_fold() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
+        let (one, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &one).await;
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4])]);
+        let (two, _) = next_req(&mut writes).await;
+        // Before the first backfill answers, another value is added.
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4, 5])]);
+        let (three, filters) = next_req(&mut writes).await;
+        assert_eq!(filters, vec![notes_tagging(&[5])]);
+
+        // Only the second backfill has its EOSE: it folds with the open REQ, not with the first.
+        answer_eose(&incoming, &three).await;
+        let (replaced, filters) = next_req(&mut writes).await;
+        assert_eq!(replaced, three);
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 5]).limit(1)]);
+        answer_eose(&incoming, &three).await;
+        assert_eq!(next_close(&mut writes).await, one);
+        assert_eq!(
+            held_by(&relay, &two),
+            Some(1),
+            "the first backfill is untouched"
+        );
+
+        // Its EOSE then folds the smaller of the two into the other.
+        answer_eose(&incoming, &two).await;
+        let (replaced, filters) = next_req(&mut writes).await;
+        assert_eq!(replaced, two);
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4, 5]).limit(1)]);
+        answer_eose(&incoming, &two).await;
+        assert_eq!(next_close(&mut writes).await, three);
+        assert_eq!(held_by(&relay, &two), Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_closed_replacement_drops_only_the_new_values() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
+        let (one, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &one).await;
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4])]);
+        let (two, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &two).await;
+        let (replaced, _) = next_req(&mut writes).await;
+        assert_eq!(replaced, two);
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id: two.clone(),
+                message: "error: too many values".to_owned(),
+            }))
+            .await
+            .unwrap();
+        idle_without_writes(&mut writes).await;
+        let listed = relay.subscriptions().snapshot();
+        let old = listed.iter().find(|sub| sub.id == one).unwrap();
+        assert_eq!(old.filters, vec![notes_tagging(&[1, 2, 3])]);
+        assert_eq!(old.holders, 1);
+        assert_eq!(old.progress.state, ReqState::Active);
+        let refused = listed.iter().find(|sub| sub.id == two).unwrap();
+        assert_eq!(refused.filters, vec![notes_tagging(&[4])]);
+        assert!(matches!(refused.progress.state, ReqState::Closed(_)));
     }
 }

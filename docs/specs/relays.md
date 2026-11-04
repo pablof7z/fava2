@@ -698,6 +698,39 @@ Superseded on 2026-10-22, when the user said “complete delete the event counti
 
 2026-09-14 12:08, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Reacting to an agent's report that the relay specification promised the number of open REQs "SHALL NOT grow".
 
+An idea of the user's, not yet settled, that would change the 2026-09-14 12:03 ruling above for one case, a relay subscription that has its `EOSE` (A57 to A60):
+
+> can't we backfill with the new REQ, once it EOSE's we replace it with a full REQ (replace = same ID) but including the full original filter with a limit of 0 (the super small race condition where we might miss an event from the new followed pubkey is acceptable) and once that subscription EOSEs we close the original?
+>
+> i.e.
+>
+> liveIds = < a live set of ids Im interested in >, starts with [ a, b, c ]
+> sub = fava.subscribe({kinds:[1], "#e": liveIds})
+> runs as: REQ id1 { kinds:[1], "#e": [a, b, c] }
+>
+> liveIds gets added "d"
+>
+> runs as: REQ id2 { kinds:[1], "#e": [d] }
+>
+> sends us a bunch of events, and then EOSE.
+>
+> on EOSE we send
+>
+> REQ id2 { kinds:[1], "#e": [a, b, c, d], limit: 0 } // id2 = we repeat the same ID which causes the replacement of the subscription id2
+> once we receive EOSE (which would be immediate since we ask to receive 0 stored events), we close id1.
+>
+> or perhaps even simpler would be to, once "d" is added to the filter we can:
+>
+> 1. replace REQ id1 { kinds:[1], "#e":[a,b,c,d], limit: 0 } (i.e. we add "d" to the filter)
+> 2. start id2 with kinds:[1] "#e":[d] to backfill it
+> 3. once id2 EOSEs we close it
+>
+> the fact that we executed on the relay adding a `limit` shouldn't be factored in when finding subscriptions we can group on, otherwise after adding "d", if we add "e" to the "#e" filter we could evaluate that subscription's filter as not possible to group with (because { kinds:[1], authors:[a], limit: 0 } and { kinds:[1], authors:[b] } cannot be merged together)
+>
+> I'm using "#e" in the example instead of "authors" to make sure that the functionality is not encoded in anything related to "follow" since the issue is not about follows or `author` filter specifically; it's about adding any new item to an array
+
+2026-11-04, Claude Code session; exact UTC message time unavailable. Answering that at a relay's REQ cap each follow added leaves one more small REQ open (A32).
+
 > …
 > If there’s a REQ for a,b that has not been fucking executed and one for a,b,c comes in then a,b + a,b,c = a,b,c!!!! So the fucking req would execute as a single fucking req
 > …
@@ -1050,8 +1083,9 @@ blocks (A49).
   it or differs only in the values of one set field (`ids`, `authors`, `kinds`, or one
   single-letter tag); the values are unioned. A filter with `limit` joins only an equal filter.
   Anything else becomes another pending relay subscription. Each relay subscription is written as
-  its own `REQ` message under its own id. Once written, a relay subscription is never
-  merged, narrowed, widened or replaced.
+  its own `REQ` message under its own id. Once written, a relay subscription is never merged
+  into, narrowed or widened while it lacks its `EOSE`; one that has it can be replaced by a fold
+  (A57).
 - A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
   pending. One covers all of it when every field it constrains (`ids`, `authors`, `kinds`, each
   single-letter tag) is constrained by the new filter to a subset of its values, so `kinds:[1]`
@@ -1167,12 +1201,11 @@ blocks (A49).
   its limit).
 - A32. Open: what a relay does at its subscription limit (NIP-11 `max_subscriptions`, or refusals
   as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
-  whole filter as one REQ and close older ones. Neither is built. Recommendation: hold them
-  pending, since the second replaces sent REQs. With covering, every follow added while the app
-  runs opens one more small REQ that stays open as long as the feed does, and a new `Req` with
-  two uncovered filters opens two (A7), so about 20 follows added in a session reach a 20-REQ cap.
-  This does not block covering: a relay at its cap answers the next REQ with `CLOSED`, and the
-  relay keeps that behaviour.
+  whole filter as one REQ and close older ones. Neither is built. A growing filter no longer adds
+  a REQ per change: each addition folds back into one REQ once its backfill has its `EOSE`
+  (A57). Additions faster than the relay's `EOSE` still open one REQ per backfill while they run,
+  and a new `Req` with two uncovered filters opens two (A7). A relay at its cap answers the next
+  REQ with `CLOSED`, and the relay keeps that behaviour.
 - A34. A relay's networking and its query execution are distinct modules inside `fava-relay`
   (`relay.rs` for the connection, sends, auth and document; `requests.rs` and `cover.rs` for query
   execution), as the user expected: "I would expect the same to hold here" (2026-08-19 09:22).
@@ -1314,13 +1347,14 @@ blocks (A49).
   the `Req`'s own included, references what it needs and only then lets go of the rest, so a
   subscription it keeps is not closed. A written subscription is never narrowed: a smaller filter
   that the subscriptions it holds still cover writes nothing, and a subscription is `CLOSE`d only
-  when its last holder lets go. The cost is bandwidth until then:
+  when its last holder lets go or a fold replaces it (A57). The cost is bandwidth until then:
 
   ```text
   follows {a..z}   -> REQ fava-1 authors:[a..z]          holds {fava-1}
   add c2           -> REQ fava-7 authors:[c2]            holds {fava-1, fava-7}
   remove m         -> nothing (fava-1 takes [a..z]-m, fava-7 covers [c2] whole)
-  remove c2        -> CLOSE fava-7                       holds {fava-1}
+  fava-7 EOSE      -> REQ fava-7 authors:[a..z, c2] limit:1   (A57)
+  fava-7 EOSE      -> CLOSE fava-1                       holds {fava-7}
   ```
 - A54. **No routing change here (2026-11-03 agent decision).** `fava-routing` accumulates the
   filters it picks per relay and `fava-subscriptions` opens a fresh route on every change; the
@@ -1352,6 +1386,73 @@ blocks (A49).
                                          kinds:[1] authors:[a,b] REQ covers this one on `relay` */ })
       .start();
   ```
+- A57. **A backfilled REQ folds into the open one (2026-11-04, the user's proposal, quoted in
+  Requested; mechanism the agent's; `limit: 1` (A58) and folding on every addition are agent
+  decisions pending his confirmation).** When a groupable relay subscription gets its `EOSE`, it
+  is compared, oldest first, with every other groupable, held, unclosed one that has its `EOSE` on
+  the current connection and shares a `Req` with it; each whose filter equals the union so far or
+  differs from it only in the values of one set field (A7's join rule) joins. If the union is the
+  filter of one of them, that one keeps it, the others give it their `Req`s and are `CLOSE`d.
+  Otherwise the one with the fewest values is written again under its own id as the union with
+  `limit: 1`; every one keeps its filter and its `Req`s until that `REQ`'s `EOSE`, then it takes
+  the union, the others give it their `Req`s and are `CLOSE`d. Until then all of them still cover
+  new filters with the filters the relay has installed, and none joins another fold; completing a
+  fold looks for partners again. The rule is about filters, not fields or follows: the user's
+  example uses `#e` "to make sure that the functionality is not encoded in anything related to
+  "follow"".
+
+  ```text
+  REQ fava-1 {kinds:[1], #e:[a,b,c]}                         EOSE
+  add d:  REQ fava-2 {kinds:[1], #e:[d]}                     EOSE
+          REQ fava-2 {kinds:[1], #e:[a,b,c,d], limit:1}      EOSE
+          CLOSE fava-1
+  ```
+
+- A58. **Which REQ is replaced, its `limit`, and when the old one closes (2026-11-04 agent
+  decision, pending his confirmation; relay behaviour read from source, not run).** The one with
+  the fewest values is replaced, whichever `EOSE` came last (in the user's first variant, the
+  backfill): a same-id replacement on khatru's newest release drops events between removing and
+  adding its listener, and keeping the largest one open and untouched confines that gap to the
+  backfilled values, the race the user accepted ("the super small race condition where we might
+  miss an event from the new followed pubkey is acceptable"). khatru handles each message in its
+  own goroutine, so a `CLOSE` written after a `REQ` can run first; it sends `EOSE` only after the
+  listener is added, so the old REQ is closed on the replacement's `EOSE`. strfry sends `EOSE`
+  before installing the listener but handles a later `CLOSE` through the same per-connection
+  pipeline and replays from its last event, so it loses nothing either. nostr-rs-relay 0.8.12
+  sends no `EOSE` for a REQ whose filters are all `limit: 0`, so the replacement asks for
+  `limit: 1`: at most one stored event, and an `EOSE` from all three relays read. This departs
+  from the user's `limit: 0`.
+
+- A59. **Grouping uses the logical filter (2026-11-04, the user's "the fact that we executed on the
+  relay adding a `limit` shouldn't be factored in when finding subscriptions we can group on").** A
+  relay subscription keeps the filter it was asked for or folded to; the replacement's `limit` is
+  added only to that message. Covering (A8), joining (A7), folding (A57) and
+  `Relay::subscriptions()` (A39) use the kept filter.
+
+- A60. **Fold and the rest of the REQ model (2026-11-04 agent decisions).**
+  1. Only subscriptions with their `EOSE` fold: closing one still backfilling would cut its
+     backfill. Whichever `EOSE` comes last triggers it.
+  2. Only subscriptions that share a `Req` fold: lookups opened by separate `Req`s and released once
+     answered would otherwise resend every value looked up so far on each fold.
+  3. A fold changes no `Req`'s progress and runs no `on_eose`. A late joiner's queued `on_eose`
+     (A46) checks that the `Req`'s filters are unchanged and every subscription it holds now has
+     `eose` on that connection, so a fold in between does not cancel it.
+  4. A `CLOSED` answer to the replacement drops the fold and its union: the others were not closed
+     and keep their `Req`s; the replaced subscription is `Closed` like any other (A48) with its own
+     filter, which a reconnect writes again.
+  5. A reconnect writes each subscription's kept filter with no `limit` (A5) and drops unfinished
+     folds; its merge stays equal filters only (A48), so a refused union is never rewritten.
+  6. Never written: a replacement equal to the subscription's kept filter, a `REQ` identical to the
+     last one under that id (nostr-rs-relay ignores it without `EOSE`), and a replacement `limit`
+     on a first write or a reconnect.
+  7. An app filter with its own `limit` folds only with an equal one (A7), and a written
+     subscription is still never narrowed (A53): a removed value stays in the folded REQ until it
+     closes.
+  8. A replacement carries the whole filter: for a 1000-key list about 67 KB per relay per added
+     key, which is what fava A37 measured before covering. This is the cost of folding on every
+     addition, an agent decision pending his confirmation; the alternatives are folding only near
+     a relay's subscription cap, and folding the backfills into each other while the base REQ
+     stays.
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1417,9 +1518,11 @@ the request's callbacks and whether it may share a `REQ`. The relay decides what
   is not added to them.
 - **After sending.** A new REQ is compared with the relay subscriptions already on the relay;
   it references those that cover part of it, and only what is not covered is sent (A8).
-- **Never replaced.** A relay subscription, once written, keeps its id and filters until its
-  last REQ drops and it is `CLOSE`d (A7, A9). It is written again, unchanged, on a new
-  connection or after AUTH (A5, A20).
+- **Folded, never narrowed.** A relay subscription keeps its id until its last REQ drops and it
+  is `CLOSE`d (A9). Once it and another of the same `Req` that differs from it in one set field
+  both have their `EOSE`, the smaller is rewritten under its own id as their union with
+  `limit: 1`, and the other is `CLOSE`d after that rewrite's `EOSE` (A57). A reconnect writes each
+  one again with no `limit` (A5, A60).
 
 A REQ yields no events: what the relay sends goes to `FavaEvents::accept` with the relay as its
 source, and everything that shows events reads them from [fava-events](events.md) (A12). The REQ

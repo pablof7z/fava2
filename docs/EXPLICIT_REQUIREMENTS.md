@@ -883,6 +883,47 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   cache (2026-09-09). A subscription closes when its last taker leaves (2026-09-09). A fallback REQ
   is not closed when a better route appears (see fava-routing). Promising that the number of open REQs
   "SHALL NOT grow" is absurd (2026-09-14).
+- Idea (2026-11-04), answering that at a relay's REQ cap each follow added leaves one more small
+  REQ open; the user proposed, not yet settled, and it would change "After sending" above:
+
+  > can't we backfill with the new REQ, once it EOSE's we replace it with a full REQ (replace =
+  > same ID) but including the full original filter with a limit of 0 (the super small race
+  > condition where we might miss an event from the new followed pubkey is acceptable) and once
+  > that subscription EOSEs we close the original?
+  >
+  > i.e.
+  >
+  > liveIds = < a live set of ids Im interested in >, starts with [ a, b, c ]
+  > sub = fava.subscribe({kinds:[1], "#e": liveIds})
+  > runs as: REQ id1 { kinds:[1], "#e": [a, b, c] }
+  >
+  > liveIds gets added "d"
+  >
+  > runs as: REQ id2 { kinds:[1], "#e": [d] }
+  >
+  > sends us a bunch of events, and then EOSE.
+  >
+  > on EOSE we send
+  >
+  > REQ id2 { kinds:[1], "#e": [a, b, c, d], limit: 0 } // id2 = we repeat the same ID which causes
+  > the replacement of the subscription id2
+  > once we receive EOSE (which would be immediate since we ask to receive 0 stored events), we
+  > close id1.
+  >
+  > or perhaps even simpler would be to, once "d" is added to the filter we can:
+  >
+  > 1. replace REQ id1 { kinds:[1], "#e":[a,b,c,d], limit: 0 } (i.e. we add "d" to the filter)
+  > 2. start id2 with kinds:[1] "#e":[d] to backfill it
+  > 3. once id2 EOSEs we close it
+  >
+  > the fact that we executed on the relay adding a `limit` shouldn't be factored in when finding
+  > subscriptions we can group on, otherwise after adding "d", if we add "e" to the "#e" filter we
+  > could evaluate that subscription's filter as not possible to group with (because { kinds:[1],
+  > authors:[a], limit: 0 } and { kinds:[1], authors:[b] } cannot be merged together)
+  >
+  > I'm using "#e" in the example instead of "authors" to make sure that the functionality is not
+  > encoded in anything related to "follow" since the issue is not about follows or `author` filter
+  > specifically; it's about adding any new item to an array
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
 - Subscription ids: with "no strong preference either way", the user thought the one that knows all
