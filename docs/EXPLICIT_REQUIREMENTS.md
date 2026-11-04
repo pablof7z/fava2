@@ -3819,6 +3819,11 @@ deliverable in the same session:
 
 The requested deliverable is a new scenario script, with the ordinary REPL entrypoint kept.
 
+The user then required the traffic display to use the REPL's widget system and remove the
+unnecessary implementation (2026-11-04, same session; exact UTC message time unavailable):
+
+> make it properly, a widget, no bullshit, no hacks, clean up the bullshit you added for no reason
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

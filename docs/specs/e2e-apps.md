@@ -998,23 +998,38 @@ times unavailable. The library callback and unmonitored cost constraints are quo
 2026-11-04, same session; exact UTC message times unavailable. The user rejected a shell
 launcher and asked for a new scenario script, keeping the ordinary REPL entrypoint.
 
+> make it properly, a widget, no bullshit, no hacks, clean up the bullshit you added for no reason
+
+2026-11-04, same session; exact UTC message time unavailable. The traffic display uses the
+existing widget lifecycle (A105).
+
 ## Assumptions
 
-- A105. **The REPL records raw connection callbacks (2026-11-04, approved agent design).**
+- A105. **The REPL records raw connection callbacks and draws a traffic widget (2026-11-04).**
   `modules/relays/scripts/traffic-folding.txt` is the dedicated complete demonstration, from
-  setup through growth and callback removal. It runs through the existing stdin-script workflow
-  with an existing relay URL supplied as `$relay`, or its numbered sections can be entered in
-  an open REPL. The ordinary local fixture runs this same file for verification. There is one
-  scenario file and no separate launcher or split setup script.
+  setup through the growth and callback-removal statements a person enters at the prompt.
+  The existing terminal `-c` init-file workflow runs its setup with a relay URL supplied as
+  `$relay`, executes `/show $traffic`, and leaves capture and the initial request active.
+  The file also documents the growth and stop statements for the person to enter while watching
+  the card. A terminal run against the ordinary local fixture exercises the same file. There is
+  one scenario file and no separate launcher or split setup script.
   The relay showcase binds the active connection accessor and its `on_traffic` operation.
   As with `SubscribeBuilder::start`, the REPL supplies its own collector where Rust takes a
-  callback. The collector retains complete raw observations in callback order, numbers and
-  prints them through the console, and exposes the retained entries to assertions. It never
-  reconstructs traffic from relay subscription snapshots, sorts timestamps, filters message
-  types, deduplicates messages or drops entries when drawing falls behind. Capture starts after
-  installation on the existing connection; detachment is awaited before claiming capture has
-  stopped. Only the REPL owns this history. The relay showcase's local demonstration grows one
-  retained `Req`'s `#e` filter through the public `Req::set_filters`, showing incremental backfill followed by a fresh
+  callback. The collector appends complete raw observations in callback order, assigns their
+  capture numbers and notifies its change signal. `TrafficMonitor` supplies its own `Widget`
+  and change notifications through the existing type binding. Binding it creates a status-bar
+  chip; normal chip selection or `/show $traffic` expands its card, and `/hide $traffic`
+  collapses it. The card wraps complete message text; PageUp/PageDown browse its history, Home
+  reaches the beginning, and End resumes following new observations. Its browsing state belongs
+  to the traffic widget. A generic widget key hook routes input only to the selected expanded
+  widget through `Widget::key`, whose default leaves a key unhandled. Each widget handles its
+  own view state. Every observation remains in the REPL's retained history when redraws
+  coalesce, and `$traffic.entries` exposes that history to assertions. Rendering uses the
+  existing widget lifecycle; the callback only appends and notifies.
+  Capture starts after installation on the existing connection;
+  detachment is awaited before claiming capture has stopped. Only the REPL owns this history.
+  The relay showcase's local demonstration grows one retained `Req`'s `#e` filter through the
+  public `Req::set_filters`, showing incremental backfill followed by a fresh
   union REQ with `limit:1`, its EOSE and both older CLOSEs ([relays](relays.md) A57–A60).
   It uses the ordinary local relay and thin bindings of `Relay::request`, `ReqOptions::default`,
   `Req::progress` and `Req::set_filters`. The request is moved like the Rust `Req`; app objects
@@ -2525,7 +2540,7 @@ Each is a directory of `examples/fava-repl/modules/` with its binding, README, s
 | `feed` | One `Feed` over subscriptions on several relays, merged newest first, extended by `load_older`, each relay's paging state (offline, `CLOSED`, oldest first, a capped `limit`, the end of history), the relays each event was seen on, and the card with `l` and `n` (`fava-feed`, A92). |
 | `replaceable_update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing (A82). |
 | `subscriptions` | Scopes and subscriptions: backfill, live arrival, EOSE, exclusive-relay admission, NIP-09 deletion, `close`, `stop`, `limit`, signed relay readback and live author/follow inputs (A74). |
-| `relays` | The relay pool, each relay's REQs, holders and EOSE, and NIP-11, drawn as cards at a terminal (A86). |
+| `relays` | The relay pool, each relay's REQs, holders and EOSE, NIP-11, and retained raw connection traffic, drawn as cards at a terminal (A86, A105). |
 | `routing` | Incremental fava-router-outbox/fava-router-fallback routing configured from the REPL through `$fava.router(..)` (A74). |
 
 The desired NIP-29, interactive AUTH and group-dependent composed-feed examples require absent

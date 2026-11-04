@@ -69,7 +69,7 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
 | [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). Queries composed by hand with `flat_map`: the follows written out, and the groups whose admins the user follows. |
 | [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; a `Subscription` is drawn as a card. |
-| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic. [`traffic-folding.txt`](modules/relays/scripts/traffic-folding.txt) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
+| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`traffic-folding.txt`](modules/relays/scripts/traffic-folding.txt) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
 `fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are
@@ -251,6 +251,7 @@ fava>
 | subscription | `◐ ↓37` | `◐◓◑◒` waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○` no relay requests; events collected |
 | relay | `● damus.io ⇄2` | `●` connected, `◌` connecting, `✕` retrying after a failed attempt, `○` disconnected; host; REQs on the wire |
 | relay pool | `● 3 ◌ 1 ✕ 1 ○ 2` | relays by connection state: connected (green), connecting (amber), retrying (red), disconnected (dim); a state with no relay is left out; `no relays` when the pool is empty. The shipped `init.fava` binds `$pool`, so it is always on the bar |
+| traffic | `⇅14` | captured observations; open the card to inspect their ordered raw text |
 
 Option+Down moves into the bar (iTerm2 works with defaults; Terminal.app needs Settings > Profiles
 > Keyboard > "Use Option as Meta key"). There ←/→ move between chips (the focused one shows its
@@ -289,6 +290,16 @@ its own chip and card: the connection and each REQ with its id, state, EOSE, hol
 and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected card switches tabs;
 expanding the card fetches the document). Neither ends, so each
 stays on the bar until you remove it; `x hide` on a card collapses it to its chip.
+
+Raw traffic uses the same widget controls. On an existing connection,
+`$traffic = $connection.on_traffic()` creates a chip with its captured count. `/show $traffic`
+expands the live traffic card; `/hide $traffic` collapses it. The card keeps access to complete
+wrapped messages and earlier observations while capture continues. Select the expanded widget
+to browse with PageUp/PageDown, reach the beginning with Home, or follow arrivals with End.
+`$traffic.entries` reads the entire ordered history; `$traffic.stop()` awaits callback removal
+and leaves the card and history available.
+The [relay showcase](modules/relays/README.md#watch-raw-traffic-and-a-growing-filter) walks through
+the complete scenario.
 
 A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped on the spot, as in
 a script, and says so (`dropped: assign it to keep it open`); bind it to keep it open:
@@ -347,12 +358,13 @@ A widget belongs to a value type: the type's binding supplies it with
 bar, its height, its drawing with `ratatui`, its selectable rows and their `Action` lines,
 whether it is over, whether it ends when dropped, its summary, and optionally `tabs` that `Tab`
 switches between).
+A widget with local navigation handles keys through `Widget::key`; the screen forwards input
+to the selected expanded widget. Its view state belongs to the widget.
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
-The cards are `fava_publications`' widget for `PublicationState`, `fava_relay_pools`' for
-`RelayMap`, `fava_relay`'s for `Relay` and `fava`'s for `Subscription`. A type whose value owns a
-resource the card must not keep open, as a `Subscription` closes its REQs when its last holder
-drops, names the value the screen holds instead (`Widget::kept`).
+`PublicationState`, `RelayMap`, `Relay`, `Subscription` and `TrafficMonitor` each bind their own
+card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
+whose last holder closes its REQs, names the value the screen holds instead (`Widget::kept`).
 
 ## A module of the REPL's own
 

@@ -1,5 +1,5 @@
+# Interactive traffic widget: use this file as the terminal's -c init, or enter its statements.
 # Supply $relay as an existing relay URL, e.g. --var relay=ws://127.0.0.1:7777.
-# These are ordinary REPL statements: run this file on stdin or enter them step by step.
 
 # 1. Create a client and stored notes about two targets, A and B.
 $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
@@ -17,26 +17,17 @@ $bootstrap = $r.request([{ kinds: 0 }], ReqOptions::default())
 wait!($bootstrap.progress().eose == true)
 $connection = $r.transport()
 $traffic = $connection.on_traffic()
+/show $traffic
 
-# 3. Ask for A. Watch its REQ, stored EVENT, and EOSE print immediately.
+# 3. Ask for A. Its REQ, stored EVENT and EOSE appear in the live widget.
 $req = $r.request([{ kinds: 1, #e: [$a.id] }], ReqOptions::default())
 wait!($req.progress().eose == true)
 
-# 4. Add B to the same request. Watch B's backfill REQ/EVENT/EOSE, a fresh union
-# REQ with limit:1, its EOSE, then CLOSEs for the two older REQs.
-$req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
-wait!($req.progress().eose == true)
-wait!($r.subscriptions().count == 2)
-
-# 5. Stop the callback; the socket and requests remain open. Show the capture count.
-$traffic.stop()
-assert_eq!($r.connection(), "Connected")
-assert_eq!($r.subscriptions().count, 2)
-$traffic
-# Optional history inspection in an open REPL: $traffic.entries
-
-# 6. Release the request. Moving it must not leave a hidden holder under the old name.
-$moved_req = $req
-assert_eq!($moved_req.progress().eose, true)
-drop($moved_req)
-wait!($r.subscriptions().count == 1)
+# At the prompt, add B and watch backfill, a fresh union REQ with limit:1, then older CLOSEs:
+# $req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
+# wait!($r.subscriptions().count == 2)
+# Select the expanded traffic chip (Option+Down, then Left/Right); PgUp/PgDn scroll,
+# Home reaches the first record, and End follows the latest. Full messages wrap across pages.
+# /hide $traffic and /show $traffic use the normal widget controls without stopping capture.
+# $traffic.stop() stops capture while retaining the widget and complete history.
+# $traffic.entries reads the retained structured history explicitly, when needed.

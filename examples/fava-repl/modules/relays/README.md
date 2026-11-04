@@ -44,20 +44,28 @@ fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/qu
 
 ## Watch raw traffic and a growing filter
 
-[`scripts/traffic-folding.txt`](scripts/traffic-folding.txt) is one complete REPL script: setup,
-initial request, filter growth, and callback stop. Supply an existing relay URL as `$relay`.
-From the repository root, run it through the REPL's ordinary stdin workflow:
+[`scripts/traffic-folding.txt`](scripts/traffic-folding.txt) prepares a live traffic inspection
+session. Supply an existing relay URL as `$relay` and run it at a terminal through the ordinary
+init-file option:
 
 ```sh
-tools/cargow run -p fava-repl -- -c /dev/null --var relay=ws://127.0.0.1:7777 < examples/fava-repl/modules/relays/scripts/traffic-folding.txt
+tools/cargow run -p fava-repl -- -c examples/fava-repl/modules/relays/scripts/traffic-folding.txt --var relay=ws://127.0.0.1:7777
 ```
 
-The relay at that URL must already be running. To walk through it in an open REPL, first enter
-`$relay = "ws://127.0.0.1:7777"`, then execute the file's numbered sections as ordinary statements.
+The relay at that URL must already be running. The script leaves you at the prompt with the
+traffic card open and capture active. Its comments give the next statements to enter. You can
+also enter the setup statements in an open REPL after setting `$relay`.
 
 The script creates two target events, A and B, and stored notes tagging each one. It connects,
 attaches the traffic callback to that existing socket, and asks for `{ kinds:1, #e:[$a.id] }`.
-Section 4 adds B to the same request:
+The script opens the traffic widget with the normal terminal instruction:
+
+```text
+/show $traffic
+```
+
+Its chip counts captured observations. The card updates while you type. Add B to the same
+request at the prompt:
 
 ```text
 $req.set_filters([{ kinds: 1, #e: [$a.id, $b.id] }])
@@ -69,14 +77,17 @@ its EOSE, and CLOSEs for both earlier REQs. The union has a new ID; neither earl
 rewritten. This changes the same public `Req` with `set_filters` and demonstrates grouping on
 an ordinary array field.
 
-Each printed row has a capture number, relay URL and a mark: `→` is a write attempt, `←` is
-incoming text, `✓` is local write completion, and `✕` is write failure. Incoming text is captured
-before decoding. The number records this connection's callback order; it is not a measurement
-of physical packet order or proof of relay receipt. A slow terminal can lag, while the REPL
-retains every entry in the same order. `$traffic.entries` reads the complete history, including
-the exact raw message strings.
+Each observation has a capture number and relay URL, with the raw incoming text or outgoing
+write attempt and its local completion or failure. Incoming text is captured before decoding.
+The number orders this connection's local callback observations. `Sent` means local write
+completion; relay acceptance arrives as its own message. The card wraps full messages. Select
+the expanded traffic widget and use PageUp/PageDown to browse earlier observations, Home to
+reach the beginning, and End to follow new arrivals again. The REPL retains every entry in the
+same order while the display catches up.
+`$traffic.entries` reads the complete history, including the exact raw message strings.
 
-Stop the callback while keeping the socket and subscriptions open:
+Collapse the card to its chip with `/hide $traffic`. Stop the callback while keeping the socket
+and subscriptions open:
 
 ```text
 $traffic.stop()
@@ -102,8 +113,8 @@ replaces it. Call `$traffic.stop()` explicitly to remove the current callback. D
 variable alone does not uninstall it; the connection retains the callback until removal,
 replacement or disconnect. A reconnect creates a different connection to attach to.
 
-The same `scripts/traffic-folding.txt` runs against the ordinary local test fixture. Its check
-reads the live raw messages and compares their printed sequence with the retained capture count.
+The same `scripts/traffic-folding.txt` is exercised at a terminal against the ordinary local
+test fixture, including changing the filter while the card is visible.
 
 ## Relay cards
 
