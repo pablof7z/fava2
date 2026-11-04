@@ -4,7 +4,7 @@
 # It needs the public internet for the two real relays; the unreachable one needs nothing.
 
 # A client with its own in-memory cache. Nothing connects until something asks a relay for events.
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
 
 # The chip. It stays on the status bar for the whole run; the pool is empty, so it reads `no relays`.
 $pool = $fava.relays().relays()
