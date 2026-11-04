@@ -865,6 +865,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-delivery-bench"
+version = "0.1.0"
+dependencies = [
+ "fava-event-builder",
+ "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-event-store-sqlite",
+ "fava-events",
+ "fava-live",
+ "fava-observations",
+ "fava-primitives",
+ "fava-test-support",
+ "tokio",
+]
+
+[[package]]
 name = "fava-event-builder"
 version = "0.1.0"
 dependencies = [

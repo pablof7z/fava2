@@ -1,0 +1,20 @@
+[package]
+name = "fava-delivery-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fava-primitives.workspace = true
+fava-event-model.workspace = true
+fava-events.workspace = true
+fava-live.workspace = true
+fava-observations.workspace = true
+fava-event-store.workspace = true
+fava-event-store-sqlite.workspace = true
+fava-event-store-memory.workspace = true
+fava-event-builder.workspace = true
+fava-test-support.workspace = true
+tokio.workspace = true

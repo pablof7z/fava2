@@ -37,6 +37,7 @@ the Cargo test that runs its script. Each module's test is also a Bazel target.
 | [`relays-traffic-folding`](relays-traffic-folding/) | Incremental backfill and REQ consolidation in the live traffic widget. Needs a relay address in `--var relay`. |
 | [`replaceable-update`](replaceable-update/) | A late edit does not overwrite a newer replaceable list. Needs the test harness's relay. |
 | [`routing`](routing/) | A read with no relay named, sent where the outbox and fallback routers choose. Needs the test harness's relays. |
+| [`subscriptions-multiplexing`](subscriptions-multiplexing/) | Four overlapping subscriptions on one `$fava`: each holds what its filter matches, the relay holds three REQs. Needs the test harness's relay. |
 | [`subscriptions-req-debounce`](subscriptions-req-debounce/) | The REQ debounce wait. Needs the test harness's relay. |
 | [`subscriptions-staleness`](subscriptions-staleness/) | Recent relay checks and `.accepted_staleness(..)`. Needs the test harness's relay. |
 | [`subscriptions-subscribe`](subscriptions-subscribe/) | Backfill, live arrival, EOSE, admission, deletion, `close`, `stop`, `limit`. Needs the test harness's relays. |

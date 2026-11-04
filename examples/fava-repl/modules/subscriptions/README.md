@@ -62,6 +62,14 @@ $sub.heard.eose
 
 [`subscriptions-req-debounce`](../../showcase/subscriptions-req-debounce/) runs it with a 5 second wait.
 
+## Many subscriptions, few REQs
+
+Subscriptions with different and overlapping filters can be open at once; each reads only the
+events its filter matches, and the relay is sent fewer REQs than there are subscriptions
+(`$fava.relays().relays().snapshot().0.subscriptions` lists them, with their `holders`).
+[`subscriptions-multiplexing`](../../showcase/subscriptions-multiplexing/) opens four, backfills and
+pushes live events to them, and counts the REQs on the relay.
+
 ## Skip relays checked recently
 
 `.accepted_staleness(seconds)` on the `subscribe` builder sets the age a check may have. A relay

@@ -136,10 +136,7 @@ pub(crate) enum Kind {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Macro {
     /// `[ $name = ] cmd!(text)`: runs `text` with `sh -c` and gives its output (A110).
-    Cmd {
-        binding: Option<String>,
-        text: Expr,
-    },
+    Cmd { binding: Option<String>, text: Expr },
     /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
     Assert(Comparison),
     /// `assert!(expr)`: the value is `true`.
@@ -382,11 +379,7 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
 }
 
 /// Checks the arguments against the macro's shape.
-fn shape(
-    macro_name: &str,
-    mut args: Vec<MacroArg>,
-    binding: Option<String>,
-) -> ModalResult<Macro> {
+fn shape(macro_name: &str, mut args: Vec<MacroArg>, binding: Option<String>) -> ModalResult<Macro> {
     match (macro_name, args.len()) {
         ("cmd", 1) => match args.pop() {
             Some(MacroArg::Expr(text)) => Ok(Macro::Cmd { binding, text }),
