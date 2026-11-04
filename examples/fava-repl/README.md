@@ -10,7 +10,15 @@ tools/cargow run -p fava-repl < some-script.txt        # a script runs, after th
 tools/cargow run -p fava-repl -- -c work.fava          # run this init file instead of the default one
 tools/cargow run -p fava-repl -- -c /dev/null < some-script.txt   # run no init file: the script builds its own $fava
 tools/cargow run -p fava-repl -- --var indexer=wss://purplepag.es < script.txt   # $indexer is "wss://purplepag.es"
+tools/cargow run -p fava-repl -- ./examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava   # run a file, then stay at the prompt
 ```
+
+`fava-repl <file>` makes that file the session's input in place of standard input, after the init
+file. At a terminal its statements run as if typed (echoed after the prompt, widgets and chips
+drawn), the first failing one stops the file, and you are left at the prompt. When standard output
+is not a terminal it runs exactly as the file piped on standard input would. Cargo needs `--`
+before the path, or it reads the path as its own argument. The runnable files are in
+[`showcase/`](showcase/).
 
 ## The init file
 

@@ -101,6 +101,13 @@ pub fn run_with_init(init: &std::path::Path, script: &str) -> Run {
     finish(command, script)
 }
 
+/// Runs the file `path` on the binary with no init file, giving standard input `stdin`.
+pub fn run_file(path: &std::path::Path, stdin: &str) -> Run {
+    let mut command = Command::new(binary());
+    command.args(NO_INIT).arg(path);
+    finish(command, stdin)
+}
+
 /// Requires success, every statement echoed, no comment echoed and nothing on stderr.
 pub fn assert_script(run: &Run, name: &str, script: &str) {
     assert_eq!(

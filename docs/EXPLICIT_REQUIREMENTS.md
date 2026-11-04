@@ -3871,6 +3871,11 @@ unnecessary implementation (2026-11-04, same session; exact UTC message time una
 
 > make it properly, a widget, no bullshit, no hacks, clean up the bullshit you added for no reason
 
+On a showcase script for the relay pool's connection states and running it (2026-11-04; session
+id and exact UTC time unavailable), the user wrote:
+
+> dump me a fava repl script with a readme explaining it on examples/fava-repl/showcase/<slug>/ where slug is the name that showcases what the thing is / also add a readme on showcase/ that will serve as a list of the scripts with a one-liner of what they are / ideally I'd be able to run scripts with something like cargo run -p fava-repl ./examples/fava-repl/showcase/<slug>/<slug>.fava
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

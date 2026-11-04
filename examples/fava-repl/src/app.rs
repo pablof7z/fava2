@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use crate::complete::LanguageCompleter;
-use crate::console::{Console, Script, serve_input};
+use crate::console::{Console, Input, Script, is_statement, serve_input};
 use crate::engine::Bindings;
 use crate::module::{Module, Registry};
 use crate::run::{Init, drive, execute};
@@ -25,9 +25,12 @@ pub trait App: 'static {
 /// The init file a person gets when they have none: `examples/fava-repl/init.fava`.
 const DEFAULT_INIT: &str = include_str!("../init.fava");
 
-const USAGE: &str = "usage: fava-repl [-c <init>] [--var <name>=<text>]...
+const USAGE: &str = "usage: fava-repl [-c <init>] [--var <name>=<text>]... [<file>]
 
-Reads fava calls from a terminal, or runs standard input as a script.
+Reads fava calls from a terminal, or runs standard input as a script. With a <file>, that file is
+the session's input: at a terminal its statements run as if typed (echoed, widgets drawn) and
+leave you at the prompt; with output that is not a terminal it runs as a script, as if piped.
+With cargo, put `--` before the file: cargo run -p fava-repl -- <file>.
 
 Before the first input it runs an init file, which builds $fava (and anything else the session
 starts with) in the same language: $XDG_CONFIG_HOME/fava-repl/init.fava, else
@@ -50,6 +53,8 @@ fn default_init_path() -> Option<PathBuf> {
 #[derive(Debug)]
 struct Launch {
     init: Init,
+    /// The file named on the command line: the session's input in place of standard input.
+    file: Option<Init>,
     vars: Vec<(String, String)>,
 }
 
@@ -67,6 +72,7 @@ fn read_init(path: &Path) -> Result<Init, String> {
 fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
     let mut config: Option<PathBuf> = None;
     let mut vars: Vec<(String, String)> = Vec::new();
+    let mut file: Option<Init> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-c" => {
@@ -89,7 +95,13 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
                 vars.push((name.to_owned(), text.to_owned()));
             }
             "-h" | "--help" => return Err(String::new()),
-            _ => return Err(format!("unexpected argument `{arg}`")),
+            _ if arg.starts_with('-') => return Err(format!("unexpected argument `{arg}`")),
+            _ => {
+                if file.is_some() {
+                    return Err(format!("only one file can be run, and `{arg}` is another"));
+                }
+                file = Some(read_init(Path::new(&arg))?);
+            }
         }
     }
     let init = match config {
@@ -102,15 +114,26 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
             },
         },
     };
-    Ok(Launch { init, vars })
+    Ok(Launch { init, file, vars })
+}
+
+/// The statements of a file, as a script splits them: a statement may span lines, and blank lines
+/// and comments are left out.
+fn statements(text: &str) -> Vec<String> {
+    let mut script = Script::new(io::Cursor::new(text.to_owned()), syntax::unfinished);
+    std::iter::from_fn(|| Input::line(&mut script))
+        .filter(|text| is_statement(text))
+        .collect()
 }
 
 /// Runs the REPL on standard input and returns the exit status.
 ///
 /// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
 /// the run stops at the first failure. The init file runs first and shows nothing unless it fails.
+/// A file named on the command line is the input in place of standard input (A106): at a terminal
+/// its statements run as typed lines and the session stays at the prompt; otherwise it is a script.
 pub fn run<A: App>() -> ExitCode {
-    let Launch { init, vars } = match launch(std::env::args().skip(1)) {
+    let Launch { init, file, vars } = match launch(std::env::args().skip(1)) {
         Ok(launch) => launch,
         Err(message) if message.is_empty() => {
             println!("{USAGE}");
@@ -125,13 +148,18 @@ pub fn run<A: App>() -> ExitCode {
     for (name, text) in vars {
         bindings.bind(&name, Value::Text(text));
     }
-    let interactive = io::stdin().is_terminal();
+    let interactive = io::stdin().is_terminal() && (file.is_none() || io::stdout().is_terminal());
     execute(async {
         let (console, asks) = Console::new(interactive);
         let screen = if interactive {
             let registry = Arc::new(Registry::new(A::modules()));
             let completer = LanguageCompleter::new(registry, bindings.clone());
-            Some(tokio::spawn(screen::serve(asks, completer)))
+            let queued = file.map(|file| statements(&file.text)).unwrap_or_default();
+            Some(tokio::spawn(screen::serve(asks, completer, queued)))
+        } else if let Some(file) = file {
+            let script = Script::new(io::Cursor::new(file.text), syntax::unfinished);
+            std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
+            None
         } else {
             let script = Script::new(io::BufReader::new(io::stdin()), syntax::unfinished);
             std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
@@ -1211,7 +1239,18 @@ pub(crate) mod tests {
         assert!(command_line(&["-c", "/dev/null", "--var", "a=1", "--var", "a=2"]).is_err());
         let error = command_line(&["-c", "/dev/null", "-c", "/dev/null"]).unwrap_err();
         assert!(error.contains("is given twice"), "{error}");
-        // Nothing but `-c` and `--var` configures the session.
+        // A path is the file the session runs; it has to exist, and there is one.
+        let launched = command_line(&["-c", "/dev/null", "/dev/null"]).unwrap();
+        assert_eq!(launched.file.unwrap().file, "/dev/null");
+        let error = command_line(&["/nowhere/session.fava"]).unwrap_err();
+        assert!(error.starts_with("/nowhere/session.fava: "), "{error}");
+        let error = command_line(&["/dev/null", "/dev/null"]).unwrap_err();
+        assert!(error.contains("only one file"), "{error}");
+        assert_eq!(
+            statements("# c\n\n$a = f({\n  1})\n$b = 2\n"),
+            ["$a = f({\n  1})", "$b = 2"]
+        );
+        // Nothing but `-c`, `--var` and a file configures the session.
         let error = command_line(&["--bogus", "x"]).unwrap_err();
         assert!(error.contains("unexpected argument"), "{error}");
     }

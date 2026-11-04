@@ -1003,7 +1003,32 @@ launcher and asked for a new scenario script, keeping the ordinary REPL entrypoi
 2026-11-04, same session; exact UTC message time unavailable. The traffic display uses the
 existing widget lifecycle (A105).
 
+> dump me a fava repl script with a readme explaining it on examples/fava-repl/showcase/<slug>/ where slug is the name that showcases what the thing is / also add a readme on showcase/ that will serve as a list of the scripts with a one-liner of what they are / ideally I'd be able to run scripts with something like cargo run -p fava-repl ./examples/fava-repl/showcase/<slug>/<slug>.fava
+
+2026-11-04; session id and exact UTC time unavailable. Recorded as A106.
+
 ## Assumptions
+
+- A106. **`fava-repl <file>` runs a file as the session's input, and `showcase/` holds runnable
+  scripts (2026-11-04; built; the user's words are under "Requested" above).** The user asked
+  for `examples/fava-repl/showcase/<slug>/<slug>.fava` with a README each, a
+  `showcase/README.md` listing them, and "ideally" `cargo run -p fava-repl <path>`.
+  - **The file.** One positional argument, after the init file has run (A98). At a terminal
+    (standard input and standard output both terminals) its statements, split as a script splits
+    them (a statement may span lines; blank lines and comments are skipped), answer the prompt one
+    after another as typed lines: echoed after the prompt, kept in the history, widgets and chips
+    drawn. The first failing statement stops the rest, and the session stays at the prompt.
+    When standard output is not a terminal, the file runs exactly as the same text piped on
+    standard input would (echo `> line`, JSON results, exit 1 at the first failure), and standard
+    input is not read. A file that cannot be read is a usage error (exit 2). A second file is a
+    usage error. No flag (agent decision: the user named none).
+  - **Cargo.** Cargo reads a path before `--` as its own argument, so the command is
+    `cargo run -p fava-repl -- <path>` (agent finding; the READMEs say so).
+  - **Showcase scripts.** Each builds its own `$fava`, so it runs with the default init file or
+    `-c /dev/null`. `relay-pool-states` drives the pool through every `Relay::connection()` state
+    ([Relays](relays.md) A51) with real public relays and `ws://127.0.0.1:9`, with `$pool` bound
+    for its chip (A101). It is not run by a test, because it needs the public internet; the file
+    argument's behaviour is tested offline.
 
 - A105. **The REPL records raw connection callbacks and draws a traffic widget (2026-11-04).**
   `modules/relays/scripts/traffic-folding.txt` is the dedicated complete demonstration, from
@@ -2606,7 +2631,8 @@ with `tools/cargow run -p fava-repl` (without relay fixtures: no `--var` names a
 the fixture relays, a person runs the binary under the launcher, for example
 `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin <relay> -- tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay}`
 (profile `publication-progress` for that showcase), with the script on standard input to replay it;
-the scripts build their own `$fava`, so they run with no init file (A100).
+the scripts build their own `$fava`, so they run with no init file (A100). A file path as the
+last argument is the session's input in place of standard input (A106).
 Automated Cargo/Bazel runners pass `-c /dev/null` and fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands
 are described in [Testing](../testing.md).

@@ -552,11 +552,18 @@ struct Screen {
     ended: Vec<Line<'static>>,
     /// Keys and pastes that arrived while no question was open.
     typeahead: VecDeque<Event>,
+    /// Statements of a file named on the command line: each answers the next line question as if
+    /// typed, until one fails.
+    queued: VecDeque<String>,
     _raw: RawMode,
 }
 
 impl Screen {
-    fn new(completer: LanguageCompleter, wakes: mpsc::UnboundedSender<Wake>) -> io::Result<Self> {
+    fn new(
+        completer: LanguageCompleter,
+        wakes: mpsc::UnboundedSender<Wake>,
+        queued: VecDeque<String>,
+    ) -> io::Result<Self> {
         let raw = RawMode::enter()?;
         let terminal = make(1)?;
         let size = terminal.size()?;
@@ -576,6 +583,7 @@ impl Screen {
             ends_blank: false,
             ended: Vec::new(),
             typeahead: VecDeque::new(),
+            queued,
             _raw: raw,
         })
     }
@@ -772,6 +780,9 @@ impl Screen {
                         Some(draft) => entry.with_text(&draft),
                         None => entry,
                     });
+                    if let Some(next) = self.queued.pop_front() {
+                        self.submit(&next);
+                    }
                 }
             }
             Ask::Answer { name, reply } => {
@@ -808,6 +819,8 @@ impl Screen {
                 .map(|line| Line::from(line.to_owned()))
                 .collect(),
             Printed::Error { message, .. } | Printed::InitError(message) => {
+                // A file stops at its first failure, as a script does.
+                self.queued.clear();
                 let red = Style::new().fg(Color::Red);
                 let mut lines = Vec::new();
                 for (index, line) in message.split('\n').enumerate() {
@@ -1193,9 +1206,10 @@ fn make(height: u16) -> io::Result<Term> {
 pub(crate) async fn serve(
     mut asks: mpsc::UnboundedReceiver<Ask>,
     completer: LanguageCompleter,
+    queued: Vec<String>,
 ) -> io::Result<()> {
     let (wakes, mut woken) = mpsc::unbounded_channel();
-    let mut screen = Screen::new(completer, wakes)?;
+    let mut screen = Screen::new(completer, wakes, queued.into())?;
     let mut input = Input::spawn();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

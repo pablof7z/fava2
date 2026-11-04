@@ -1,0 +1,43 @@
+# relay-pool-states: the relay pool walks through every connection state, and the status bar chip
+# counts them: connected `●`, connecting `◌`, retrying `✕`, disconnected `○`.
+# Run: cargo run -p fava-repl -- ./examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava
+# It needs the public internet for the two real relays; the unreachable one needs nothing.
+
+# A client with its own in-memory cache. Nothing connects until something asks a relay for events.
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), WebSocketTransport::new())
+
+# The chip. It stays on the status bar for the whole run; the pool is empty, so it reads `no relays`.
+$pool = $fava.relays().relays()
+
+# Asking a relay for events makes it a member of the pool and opens its connection: the chip shows
+# it connecting (`◌ 1`), then connected (`● 1`) once the socket is open.
+$primal = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.primal.net"]).start()
+wait!($fava.relays().relay("wss://relay.primal.net").connection() == "Connected")
+
+# A second public relay joins: `● 2`.
+$damus = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.damus.io"]).start()
+wait!($fava.relays().relay("wss://relay.damus.io").connection() == "Connected")
+
+# Nothing listens on port 9 of this machine, so the connection fails and the relay waits to try
+# again: `✕ 1` (red) next to `● 2`. It stays there, retrying, for as long as someone wants its events.
+$dead = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["ws://127.0.0.1:9"]).start()
+wait!($fava.relays().relay("ws://127.0.0.1:9").connection() == "Retrying")
+
+# The reason it fails is on the relay.
+$fava.relays().relay("ws://127.0.0.1:9").connect_error()
+
+# Dropping a subscription ends its work. With no one left wanting events from relay.primal.net the
+# connection closes and the relay rests as `Disconnected`: `○ 1` (dim) joins the chip.
+drop($primal)
+wait!($fava.relays().relay("wss://relay.primal.net").connection() == "Disconnected")
+
+# The same for the unreachable relay: nothing wants it, so it stops retrying and rests too.
+drop($dead)
+wait!($fava.relays().relay("ws://127.0.0.1:9").connection() == "Disconnected")
+
+# Wanting a rested relay again reconnects it: `◌` then `●`.
+$primal = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.primal.net"]).start()
+wait!($fava.relays().relay("wss://relay.primal.net").connection() == "Connected")
+
+# The pool as data: one entry per relay with its state.
+$fava.relays().relays().snapshot()

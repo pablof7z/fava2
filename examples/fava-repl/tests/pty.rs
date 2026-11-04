@@ -88,6 +88,32 @@ pub fn a_failing_init_file_leaves_the_prompt(binary: &Path) {
     terminal.wait_for("`$c` is not bound");
 }
 
+/// A file named on the command line runs as typed lines (echoed, results drawn) and leaves the
+/// prompt; a failing statement stops the file.
+pub fn a_file_argument_runs_as_typed_lines_at_a_terminal(binary: &Path) {
+    let text = format!(
+        "# the session\n{}\n$x = 7\n$x\n$b = $nobody\n$c = 3\n",
+        super::support::ASSEMBLE_FAVA
+    );
+    let file = super::support::init_file("file-at-terminal", &text);
+    let mut terminal = Terminal::spawn(
+        binary,
+        &["-c", "/dev/null", file.to_str().unwrap()],
+        &[],
+        ROWS,
+        COLUMNS,
+    );
+    terminal.wait_for("`$nobody` is not bound");
+    terminal.wait_for_last_row("fava>");
+    let screen = terminal.screen();
+    assert!(screen.contains("fava> $x = 7"), "{screen}");
+    assert!(!screen.contains("# the session"), "{screen}");
+    assert!(!screen.contains("$c = 3"), "{screen}");
+    // The session goes on at the prompt, with what the file built.
+    enter(&mut terminal, "$x");
+    terminal.wait_for("7");
+}
+
 /// Types a line and presses Enter.
 fn enter(terminal: &mut Terminal, text: &str) {
     terminal.send(text);

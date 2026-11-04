@@ -124,7 +124,10 @@ fn wait_terminal(terminal: &mut Terminal, wanted: impl Fn(&Terminal) -> bool) {
         }
         terminal.settle(Duration::from_millis(50));
     }
-    panic!("the terminal never reached the wait:\n{}", terminal.screen());
+    panic!(
+        "the terminal never reached the wait:\n{}",
+        terminal.screen()
+    );
 }
 
 fn stop(name: &str) -> String {
@@ -356,7 +359,9 @@ pub fn summaries_stay_inline_and_scroll_with_the_output(binary: &Path) {
         };
         summary > 0
             && lines[summary - 1].trim().is_empty()
-            && lines.get(summary + 1).is_some_and(|line| line.trim().is_empty())
+            && lines
+                .get(summary + 1)
+                .is_some_and(|line| line.trim().is_empty())
             && lines
                 .iter()
                 .skip(summary)
