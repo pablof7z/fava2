@@ -20,6 +20,9 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The program's request for the cursor position.
 const CURSOR_REQUEST: &[u8] = b"\x1b[6n";
+/// The program showing the cursor, which a program that keeps it on screen does when it ends a
+/// frame.
+const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 
 /// A program running on a pseudo-terminal.
 pub struct Terminal {
@@ -30,6 +33,9 @@ pub struct Terminal {
     screen: vt100::Parser,
     /// The start of a cursor request that a chunk of output ended in the middle of.
     held: Vec<u8>,
+    /// The last bytes of output, in case a cursor-showing sequence is split across two chunks.
+    tail: Vec<u8>,
+    cursor_shows: usize,
 }
 
 fn size(rows: u16, columns: u16) -> PtySize {
@@ -95,7 +101,16 @@ impl Terminal {
             output,
             screen: vt100::Parser::new(nonzero(rows), nonzero(columns), 1000),
             held: Vec::new(),
+            tail: Vec::new(),
+            cursor_shows: 0,
         }
+    }
+
+    /// How many times the program has shown the cursor so far, counting only output read by a
+    /// wait. A program that draws a frame with a cursor shows it once per frame, so the
+    /// difference between two readings is the number of frames drawn in between.
+    pub fn cursor_shows(&self) -> usize {
+        self.cursor_shows
     }
 
     /// Types `text`, as a terminal sends it: Enter is `\r`, Up is `\x1b[A`.
@@ -157,6 +172,17 @@ impl Terminal {
     }
 
     fn absorb(&mut self, chunk: &[u8]) {
+        let seen = self.tail.len();
+        let mut stream = std::mem::take(&mut self.tail);
+        stream.extend_from_slice(chunk);
+        // A match counts when it ends in this chunk; the tail only completes one begun before.
+        self.cursor_shows += stream
+            .windows(SHOW_CURSOR.len())
+            .enumerate()
+            .filter(|(at, window)| at + SHOW_CURSOR.len() > seen && *window == SHOW_CURSOR)
+            .count();
+        let keep = stream.len().min(SHOW_CURSOR.len() - 1);
+        self.tail = stream[stream.len() - keep..].to_vec();
         let mut bytes = std::mem::take(&mut self.held);
         bytes.extend_from_slice(chunk);
         let mut rest = bytes.as_slice();

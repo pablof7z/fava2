@@ -282,6 +282,25 @@ pub fn a_paste_with_line_breaks_does_not_submit(binary: &Path) {
     assert!(rows[rows.len() - 1].starts_with("      $q = 2"), "{screen}");
 }
 
+/// Keys that arrive together are applied together and drawn once: a long line typed on a
+/// loaded host would otherwise cost one frame per key, and the terminal falls behind the typing.
+pub fn keys_that_arrive_together_are_drawn_once(binary: &Path) {
+    const KEYS: usize = 200;
+    let mut terminal = start(binary);
+    terminal.settle(Duration::from_millis(300));
+    let before = terminal.cursor_shows();
+    // The same words in one write, so that the program reads them in one go.
+    terminal.send(&"abcdefghij".repeat(KEYS / 10));
+    terminal.wait_for(&"abcdefghij".repeat(KEYS / 10));
+    terminal.settle(Duration::from_millis(300));
+    let frames = terminal.cursor_shows() - before;
+    assert!(
+        frames < KEYS / 10,
+        "{KEYS} keys written together took {frames} frames:\n{}",
+        terminal.screen()
+    );
+}
+
 pub fn a_missing_argument_is_asked_for(binary: &Path) {
     let mut terminal = start(binary);
     enter(&mut terminal, "fava_signer_local::LocalSigner::try_from()");

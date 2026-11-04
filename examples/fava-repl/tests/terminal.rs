@@ -110,6 +110,11 @@ fn a_failing_init_file_leaves_the_prompt() {
 }
 
 #[test]
+fn keys_that_arrive_together_are_drawn_once() {
+    pty::keys_that_arrive_together_are_drawn_once(&binary());
+}
+
+#[test]
 fn control_d_ends_the_session() {
     pty::control_d_ends_the_session(&binary());
 }
