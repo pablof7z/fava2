@@ -112,7 +112,6 @@ async fn five_observers_all_match() {
     let (_, sets) = observer_sets()
         .into_iter()
         .find(|(name, _)| *name == "5_observers")
-        .map(|(name, sets)| (name, sets))
         .unwrap();
     let bob = TestAccount::new("bob");
     let event = EventBuilder::new()
