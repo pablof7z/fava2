@@ -45,3 +45,8 @@ fn a_card_works_on_the_last_rows_and_through_a_resize() {
 fn a_card_can_be_hidden_and_shown_again() {
     pty::a_card_can_be_hidden_and_shown_again(&binary());
 }
+
+#[test]
+fn a_resize_that_arrives_with_a_cursor_answer_does_not_end_the_program() {
+    pty::a_resize_that_arrives_with_a_cursor_answer_does_not_end_the_program(&binary());
+}

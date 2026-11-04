@@ -25,5 +25,6 @@ mod widget;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    screen::claim_window_resizes();
     app::run::<bindings::Repl>()
 }

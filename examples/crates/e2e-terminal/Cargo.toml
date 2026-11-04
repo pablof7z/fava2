@@ -7,5 +7,6 @@ license.workspace = true
 publish = false
 
 [dependencies]
+libc.workspace = true
 portable-pty.workspace = true
 vt100.workspace = true

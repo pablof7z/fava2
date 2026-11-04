@@ -107,18 +107,6 @@ fn wait_until(terminal: &mut Terminal, wanted: impl Fn(&str) -> bool) {
 /// it does after a resize, and drew a whole frame after that. The screen the resize left behind
 /// can already look whole, so the screen alone does not tell.
 fn follow_resize(terminal: &mut Terminal, rows: u16, columns: u16, whole: impl Fn(&str) -> bool) {
-    // crossterm loses the answer to a cursor query when a resize signal arrives with it, and the
-    // program ends. The program asks whenever its card changes height, so the window is resized
-    // only after three frames drawn without a query.
-    loop {
-        let (queries, frames) = (terminal.cursor_queries(), terminal.cursor_shows());
-        wait_terminal(terminal, |terminal| {
-            terminal.cursor_queries() != queries || terminal.cursor_shows() >= frames + 3
-        });
-        if terminal.cursor_queries() == queries {
-            break;
-        }
-    }
     let asked = terminal.cursor_queries();
     terminal.resize(rows, columns);
     wait_terminal(terminal, |terminal| terminal.cursor_queries() > asked);
@@ -693,8 +681,17 @@ pub fn a_card_works_on_the_last_rows_and_through_a_resize(binary: &Path) {
     follow_resize(&mut terminal, ROWS - 20, COLUMNS - 30, drawn);
     follow_resize(&mut terminal, ROWS, COLUMNS, drawn);
     enter(&mut terminal, &stop("p"));
+    // A resize leaves the bar rows drawn before it above the viewport, spinner included, so only
+    // the rows from the summary down show whether the chip still spins.
     wait_until(&mut terminal, |screen| {
-        screen.contains("$p: stopped") && !spinning(screen) && last_line(screen).starts_with("fava>")
+        let from_summary = screen
+            .lines()
+            .skip_while(|line| !line.contains("$p: stopped"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        screen.contains("$p: stopped")
+            && !spinning(&from_summary)
+            && last_line(screen).starts_with("fava>")
     });
     let history = history(&mut terminal);
     assert!(history.contains("$p: stopped"), "{history}");
@@ -708,6 +705,40 @@ pub fn a_card_works_on_the_last_rows_and_through_a_resize(binary: &Path) {
         "{}",
         terminal.screen()
     );
+}
+
+/// A window resize that reaches the program together with the answer to its cursor query, as it
+/// does when the program is slow to read its input, does not end it.
+pub fn a_resize_that_arrives_with_a_cursor_answer_does_not_end_the_program(binary: &Path) {
+    let mut terminal = start(binary);
+    scope(&mut terminal, "s", &[UNREACHABLE]);
+    publish(&mut terminal, "p", "s", "hello");
+    terminal.settle(Duration::from_millis(300));
+    // Expanding and collapsing the card change the viewport's height, so the program asks where
+    // the cursor is each time.
+    for round in 0..15 {
+        let (rows, columns) = if round % 2 == 0 {
+            (ROWS - 20, COLUMNS - 30)
+        } else {
+            (ROWS, COLUMNS)
+        };
+        terminal.resize_with_next_cursor_answer(rows, columns);
+        enter(&mut terminal, "/show $p");
+        wait_until(&mut terminal, |screen| {
+            screen.contains("“hello”") && screen.contains(BAR_HINT)
+        });
+        terminal.resize_with_next_cursor_answer(rows, columns);
+        enter(&mut terminal, "/hide $p");
+        wait_until(&mut terminal, |screen| {
+            !screen.contains("“hello”") && spinning(screen)
+        });
+    }
+    enter(&mut terminal, "/show $p");
+    wait_until(&mut terminal, |screen| screen.contains("“hello”"));
+    enter(&mut terminal, &stop("p"));
+    wait_until(&mut terminal, |screen| {
+        screen.contains("$p: stopped") && last_line(screen).starts_with("fava>")
+    });
 }
 
 /// `/show $p` expands a chip's card and `/hide $p` collapses it, printing nothing; a card that

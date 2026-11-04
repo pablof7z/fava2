@@ -88,8 +88,36 @@ impl Drop for RawMode {
     }
 }
 
-/// Keys and resizes from the terminal. One thread reads them, a short poll at a time, and lets
-/// go of the terminal's input between polls so [`pausing`](Self::pausing) can take it.
+/// The signal the terminal sends when its window changes size.
+fn resize_signal() -> libc::sigset_t {
+    let mut signals = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` initialises the set `sigaddset` then adds to.
+    unsafe {
+        libc::sigemptyset(signals.as_mut_ptr());
+        libc::sigaddset(signals.as_mut_ptr(), libc::SIGWINCH);
+        signals.assume_init()
+    }
+}
+
+/// Keeps window resizes from crossterm, so that a query for the cursor position always gets its
+/// answer. Called before any other thread starts, so that every thread blocks the signal; the
+/// reader of [`Input`] then takes each resize with `sigwait` and reports it.
+///
+/// crossterm reads the answer to a query on the terminal's input with the resize signal's pipe
+/// in the same poll. When both are ready at once, it returns the resize and drops the readiness
+/// of the input, which is edge triggered, so the answer is never read and the query fails after
+/// 2 s ("The cursor position could not be read within a normal duration").
+pub(crate) fn claim_window_resizes() {
+    let signals = resize_signal();
+    // SAFETY: `signals` is a set made by `resize_signal`; the old mask is not wanted.
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, std::ptr::null_mut());
+    }
+}
+
+/// Keys and resizes from the terminal. One thread reads the keys, a short poll at a time, and
+/// lets go of the terminal's input between polls so [`pausing`](Self::pausing) can take it;
+/// another waits for the resize signal ([`claim_window_resizes`]).
 struct Input {
     events: mpsc::UnboundedReceiver<io::Result<Event>>,
     paused: Arc<AtomicBool>,
@@ -102,6 +130,21 @@ impl Input {
         let paused = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(Mutex::new(()));
         let (reading_paused, reading_gate) = (Arc::clone(&paused), Arc::clone(&gate));
+        let resizes = events.clone();
+        std::thread::spawn(move || {
+            let signals = resize_signal();
+            loop {
+                let mut received = 0;
+                // SAFETY: `signals` is a set made by `resize_signal`; `received` is written.
+                if unsafe { libc::sigwait(&raw const signals, &raw mut received) } != 0 {
+                    return;
+                }
+                let (columns, rows) = crossterm::terminal::size().unwrap_or((0, 0));
+                if resizes.send(Ok(Event::Resize(columns, rows))).is_err() {
+                    return;
+                }
+            }
+        });
         std::thread::spawn(move || {
             loop {
                 while reading_paused.load(Ordering::SeqCst) {
