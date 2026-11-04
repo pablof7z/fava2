@@ -252,7 +252,38 @@ accepted it. A18.
 subscription whose filter field is another subscription's mapped, live result; the second puts the
 mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold of an observation's events to values is `mapped`, here (A19).
 
+### A nicer surface for composed subscriptions
+
+> the thing `reposted` has, what type is that; would that type have any way of telling us stuff like "event id x was tagged x times in the events I've seen", or "ids were tagged in this order" -- this would allow someone to decide how to sort the `feed` event, such that we could sort the resulting events by "most tagged" or "most recently tagged", etc etc
+
+> 1. I need more explanation about what you are proposing for the "tally" 2. an agent is removing `Kind` type; I want just .kinds(6) or kinds(KIND_TEXT_NOTE) 3. I think we should keep the dsl like fava.subscribe(...).flat_map(event_ids) or .flat_map(authors) 4. perhaps a way to do the "tally" thing would be to have other functions besides flat_map like .sorted_flat_map(tagged_events, "chronollogical") or .sorted_flat_map(hashtags, "count")
+
+> these proposal lgtm
+
+2026-11-04, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is
+unavailable. The first asks what the mapped result is and whether it can say how often and in what
+order values were named; the second answers an agent's proposal of a tally (point 4 is an idea,
+"perhaps"); the third approves the agent's answer, `.flat_map(f).sorted(By::Count|Newest|Oldest)`.
+*Adjacent*: the fold from an observation's events to values is `mapped`, here (A22). The whole
+exchange, with the ledger's other words, is in
+[fava](fava.md#a-nicer-surface-for-composed-subscriptions).
+
 ## Assumptions
+
+- A22. **`mapped` also says how often and when each value was named (2026-11-04, the user's words
+  above, [fava](fava.md) A47).** `mapped(f)` returns a `Mapped { on_change, values, seen }`:
+  `values` is the set of A19, and `seen` is a `Live<BTreeMap<V, Seen>>` of what the selected events
+  say about each value. `Seen { events, newest, oldest }`: how many selected events name the value
+  (an event that names it twice counts once, so `f`'s values are de-duplicated per event), and the
+  `created_at` of the newest and of the oldest of them held now. `By` is `Count`, `Newest` or
+  `Oldest`; `By::order(&seen)` lists the entries most events first, newest first or oldest first,
+  ties going to the value's own order. The fold keeps each event's `created_at` beside its values
+  (8 bytes per event) and sets a second version on every change that adds or removes an event, so
+  `values` still wakes its readers only when the set changes. `seen` is derived: one pass over the
+  held (event, value) pairs when it is read after a change, O(pairs log values), and nothing for a
+  query nobody reads. Removing an event needs no bookkeeping: the next read finds the newest and
+  oldest among the events still held. Not built: a per-value index of times kept current on every
+  change (about 40 bytes per pair), which would remove the pass; the pass costs nothing until read.
 
 - A21. **What a kind 3 with 1000 `p` tags costs, measured (2026-11-04, agent measurement).** Asked
   by Pablo 2026-09-15 (ledger 1187^914-921): matching an event against many observers, and a web of
@@ -327,7 +358,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold
 
 - A19. **`mapped` folds an observation to values; `observe` and `query` take one-instant filters
   (2026-11-03, [fava](fava.md) A31, A32).** `fava_observations::mapped(f)` returns an `on_change`
-  callback and a `Live<BTreeSet<V>>`: the values `f` gives for the selected events, `f` running once
+  callback and a `Live<BTreeSet<V>>` (and A22's `seen`): the values `f` gives for the selected events, `f` running once
   per selected event, a value staying while at least one selected event gives it. A replacement
   removes the old event's values and adds the new one's in one change, and the set is written only
   when it differs from the last one written, so a republished list wakes nobody. It is a projection

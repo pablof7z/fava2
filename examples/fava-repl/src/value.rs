@@ -22,7 +22,7 @@ use serde_json::{Map, Number, json};
 
 use crate::bindings::Ending;
 use crate::collect::{Conversation, Heard, Subscribing};
-use crate::query::{Mapping, Query, Started};
+use crate::query::{Mapping, Query, Sorted, Started};
 
 /// A variable's value.
 #[derive(Clone)]
@@ -246,8 +246,12 @@ pub enum Native {
     LiveQuery(Query),
     /// `fava::ValueSubscription`: a started `LiveQuery`. Not `Clone`: it is moved.
     ValueSubscription(Started),
-    /// A Rust function by name (`Tags::public_keys`), which `flat_map` takes.
+    /// `fava::SortedQuery`: a `LiveQuery` with an order, for `.start()`.
+    SortedQuery(Sorted),
+    /// A Rust function by name (`public_keys`), which `flat_map` takes.
     Mapping(Mapping),
+    /// A `fava::By` variant (`By::Count`), which `sorted` takes.
+    Order(fava::By),
     Live(LiveView),
     RelayPools(FavaRelayPools),
     /// What `FavaRelayPools::relays` holds.
@@ -280,7 +284,9 @@ impl Native {
             Self::Subscription(_) => "Subscription",
             Self::LiveQuery(_) => "LiveQuery",
             Self::ValueSubscription(_) => "ValueSubscription",
+            Self::SortedQuery(_) => "SortedQuery",
             Self::Mapping(_) => "Function",
+            Self::Order(_) => "By",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
             Self::RelayMap(_) => "RelayMap",
@@ -378,7 +384,9 @@ impl Native {
             }),
             Self::Filter(filter) => json!([fava::snapshot(filter)]),
             Self::LiveQuery(_) => json!("LiveQuery"),
+            Self::SortedQuery(_) => json!("SortedQuery"),
             Self::Mapping(_) => json!("fn"),
+            Self::Order(by) => json!(format!("{by:?}")),
             Self::ValueSubscription(started) => json!({
                 "live": started.view().read().to_json(false),
             }),

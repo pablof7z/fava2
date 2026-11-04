@@ -103,8 +103,9 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
   `{ authors: [$alice] }`). An object key is a name (`kinds`), `#` and a letter (`#e`) or a
   quoted string. There are no other bare words: text is a quoted string, so a relay is
-  `"wss://a"`. The one bare path is a function named, not called, as an argument, which `flat_map` takes
-  (`Tags::public_keys`); there is no closure syntax.
+  `"wss://a"`. The bare paths are a function named, not called, as an argument, which `flat_map`
+  takes (`public_keys`), and a unit variant of `By`, which `sorted` takes (`By::Count`); there is
+  no closure syntax.
 - **Struct literals.** `Path { field: expr, .. }` builds a struct or a struct-like enum variant as
   Rust writes it: `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. Every field is
   written (an `Option` takes `null`), in any order, and each converts by its Rust type like an
@@ -392,10 +393,10 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`new`, `builder`, `routing`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `FavaBuilder` (`req_debounce` in seconds, fractions allowed; `build`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`), `ValueSubscription` (`live`, `requests`, `close`, `stop`), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`new`, `builder`, `routing`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `FavaBuilder` (`req_debounce` in seconds, fractions allowed; `build`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `requests`, `close`, `stop`; a sorted one's `live` is a list of `{ value, events, newest, oldest }`), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
-| `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), `Tags` (`public_keys`, `event_ids`, `identifier`: functions to name, not call, for `flat_map`) |
+| `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), and the functions `ids`, `authors`, `event_ids`, `public_keys`, `identifier` (to name, not call, for `flat_map`) |
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |

@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use crate::console::Console;
 use crate::error::CommandError;
-use crate::module::{Call, Failure, Function, Receiver, Registry};
+use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
 use crate::run::Reply;
 use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Template};
 use crate::value::{LiveView, Native, Value};
@@ -219,14 +219,17 @@ impl Engine {
                 }
                 Expr::Path(path) => {
                     let function = self.registry.function(path).map_err(Failure::repl)?;
-                    let mapping = function.mapping.ok_or_else(|| {
+                    let named = function.named.clone().ok_or_else(|| {
                         Failure::repl(format!(
-                            "`{}` is a function, called `{}`; only a function that maps an event to values is named without `(`",
+                            "`{}` is a function, called `{}`; only a function that maps an event to values, or a `By` variant, is named without `(`",
                             path.join("::"),
                             function.signature
                         ))
                     })?;
-                    Ok(Evaluated::of(Value::Native(Native::Mapping(mapping))))
+                    Ok(Evaluated::of(Value::Native(match named {
+                        Named::Mapping(mapping) => Native::Mapping(mapping),
+                        Named::Order(by) => Native::Order(by),
+                    })))
                 }
                 Expr::Call { path, args } => {
                     if path.as_slice() == ["drop"] {

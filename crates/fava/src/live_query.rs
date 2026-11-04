@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_live::{Input, Live};
+use fava_observations::{By, Seen};
 use fava_primitives::{Event, RelayUrl};
 use fava_subscriptions::RelayRequest;
 
@@ -113,16 +114,19 @@ impl SubscribeBuilder {
     ///
     /// ```no_run
     /// # use fava::{Fava, Filter};
-    /// # use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE};
+    /// # use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE, public_keys};
     /// # fn demo(fava: Fava) {
     /// let notes = fava
     ///     .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(
     ///         fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(fava.current_pubkey()))
-    ///             .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
+    ///             .flat_map(public_keys),
     ///     ))
     ///     .start();
     /// # }
     /// ```
+    ///
+    /// `fava_primitives` names the common mappings as functions: `ids`, `authors`, `event_ids`,
+    /// `public_keys`, `coordinates`, `hashtags` and `identifier`.
     pub fn flat_map<V, I>(self, f: impl Fn(&Event) -> I + Send + Sync + 'static) -> LiveQuery<V>
     where
         V: Ord + Clone + Send + Sync + 'static,
@@ -138,7 +142,11 @@ impl SubscribeBuilder {
             let mut builder = self.clone();
             builder.settings = effective.settings.clone();
             builder.skip_cache = effective.skip_cache;
-            let (on_change, values) = fava_observations::mapped({
+            let fava_observations::Mapped {
+                on_change,
+                values,
+                seen,
+            } = fava_observations::mapped({
                 let f = Arc::clone(&f);
                 move |event| f(event)
             });
@@ -147,6 +155,7 @@ impl SubscribeBuilder {
                 piece: Piece {
                     values: values.keep_alive(Arc::clone(&subscription)),
                     current: subscription.current(),
+                    seen: Some(seen.keep_alive(Arc::clone(&subscription))),
                     query: None,
                 },
                 subscriptions: vec![subscription],
@@ -264,19 +273,84 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
     pub fn start(self) -> ValueSubscription<V> {
         let nested = NestedQueries::new(Config::default());
         let values = nested.values(&self);
-        ValueSubscription { values, nested }
+        ValueSubscription {
+            set: values.clone(),
+            values,
+            nested,
+        }
+    }
+
+    /// This query with its values in `by` order, for [`start`](SortedQuery::start): most events
+    /// name them first (`By::Count`), newest named first (`By::Newest`), or first named first
+    /// (`By::Oldest`). On a `without` or `intersect`, the order comes from the facts of the
+    /// first part.
+    ///
+    /// ```no_run
+    /// # use fava::{By, Fava, Filter};
+    /// # use fava_primitives::event_ids;
+    /// # fn demo(fava: Fava) {
+    /// let reposted = fava
+    ///     .subscribe(Filter::new().kinds(6))
+    ///     .flat_map(event_ids)
+    ///     .sorted(By::Count)
+    ///     .start();
+    /// for (id, seen) in reposted.live().snapshot().iter() {
+    ///     println!("{id}: reposted by {} events", seen.events);
+    /// }
+    /// # }
+    /// ```
+    pub fn sorted(self, by: By) -> SortedQuery<V> {
+        SortedQuery { query: self, by }
     }
 }
 
-/// A query started to read its set, from [`LiveQuery::start`].
-pub struct ValueSubscription<V> {
-    values: Live<BTreeSet<V>>,
+/// A query whose started result is a list in an order: [`LiveQuery::sorted`].
+pub struct SortedQuery<V> {
+    query: LiveQuery<V>,
+    by: By,
+}
+
+impl<V: Ord + Clone + Send + Sync + 'static> SortedQuery<V> {
+    /// Starts the query to read its values in order, each with what the events that name it say:
+    /// [`Seen`]. The list is live and changes with every event added or removed that names a
+    /// value. [`ValueSubscription::set`] is the set, which changes only when the set does: the
+    /// one to put in a filter field.
+    pub fn start(self) -> ValueSubscription<V, Vec<(V, Seen)>> {
+        let nested = NestedQueries::new(Config::default());
+        let piece = nested.started(&self.query);
+        let by = self.by;
+        let values = match piece.seen {
+            Some(seen) => seen.map(move |seen| by.order(seen)),
+            None => Live::fixed(Vec::new()),
+        };
+        ValueSubscription {
+            values,
+            set: piece.values,
+            nested,
+        }
+    }
+}
+
+/// A query started to read what it gives: its set from [`LiveQuery::start`], or its list in
+/// order from [`SortedQuery::start`].
+pub struct ValueSubscription<V, T = BTreeSet<V>> {
+    values: Live<T>,
+    set: Live<BTreeSet<V>>,
     nested: Arc<NestedQueries>,
 }
 
-impl<V: Ord + Clone + Send + Sync + 'static> ValueSubscription<V> {
-    /// The set, live. Keeping it keeps the query open.
-    pub fn live(&self) -> Live<BTreeSet<V>> {
+impl<V: Ord + Clone + Send + Sync + 'static> ValueSubscription<V, Vec<(V, Seen)>> {
+    /// The set of values, live: it changes only when the set does, so it is the one to put in a
+    /// filter field. Keeping it keeps the query open.
+    pub fn set(&self) -> Live<BTreeSet<V>> {
+        self.set.clone()
+    }
+}
+
+impl<V: Ord + Clone + Send + Sync + 'static, T: Send + Sync + 'static> ValueSubscription<V, T> {
+    /// What the query gives, live: the set, or for a sorted query the list in order. Keeping it
+    /// keeps the query open.
+    pub fn live(&self) -> Live<T> {
         self.values.clone()
     }
 

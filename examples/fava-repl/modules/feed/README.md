@@ -131,23 +131,26 @@ and what arrives afterwards (`$fava.subscribe($notes).skip_cache().only_on_relay
 ## Compose the queries yourself
 
 `follows` is a subscription of kind-3 lists with a mapping on it. Write the mapping by naming a Rust
-function, not a closure: `flat_map(Tags::public_keys)` turns each list's `p` rows into the set, and
+function, not a closure: `flat_map(public_keys)` turns each list's `p` rows into the set, and
 the set goes into any filter field of its type. `scripts/composition.txt` runs these lines:
 
 ```text
 $lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })
-$following = $lists.flat_map(Tags::public_keys)
+$following = $lists.flat_map(public_keys)
 $notes = $fava.subscribe({ kinds: 1, authors: $following }).only_on_relays([$relay]).start()
 ```
 
-`Tags::public_keys` gives keys (`authors`, `#p`), `Tags::event_ids` event ids (`ids`, `#e`),
-`Tags::identifier` the `d` value (`#d`), and `followed_keys` is `fava_follows`' reading of a contact
-list. A query nests in another: the groups whose administrators (kind 39001 `p` rows) the user
+`public_keys` gives keys (`authors`, `#p`), `event_ids` event ids (`ids`, `#e`), `identifier` the
+`d` value (`#d`), `ids` the events' own ids, `authors` their authors, and `followed_keys` is
+`fava_follows`' reading of a contact list. `.sorted(By::Count)` (or `By::Newest`, `By::Oldest`)
+before `.start()` reads the values as a list in that order, each entry
+`{ value, events, newest, oldest }`: `$fava.subscribe({ kinds: 6 }).flat_map(event_ids).sorted(By::Count).start()`
+lists the most reposted notes first. A query nests in another: the groups whose administrators (kind 39001 `p` rows) the user
 follows, read through their `d` rows as kind 39000 metadata:
 
 ```text
 $admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
-$group_ids = $admins.flat_map(Tags::identifier)
+$group_ids = $admins.flat_map(identifier)
 $groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
 ```
 

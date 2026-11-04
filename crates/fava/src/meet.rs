@@ -8,16 +8,20 @@
 //! current, and otherwise keeps its last whole value. A read of one input that can change reads it
 //! directly, because nothing meets there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fava_live::{Input, Live};
+use fava_observations::Seen;
 
 /// A set and whether it is current.
 pub(crate) struct Piece<V> {
     pub(crate) values: Live<BTreeSet<V>>,
     /// Whether `values` reflects every input under it at this instant.
     pub(crate) current: Live<bool>,
+    /// What the events that name each of `values` say about it, for a sorted read: a query's own,
+    /// or its first part's through a `without` or `intersect`. `None` for a plain or live set.
+    pub(crate) seen: Option<Live<BTreeMap<V, Seen>>>,
     /// The identity of the started query this is, so one query held twice counts as one input.
     /// `None` for a plain or live set, each of which is its own input.
     pub(crate) query: Option<(usize, usize)>,
@@ -28,6 +32,7 @@ impl<V> Clone for Piece<V> {
         Self {
             values: self.values.clone(),
             current: self.current.clone(),
+            seen: self.seen.clone(),
             query: self.query,
         }
     }
@@ -66,6 +71,7 @@ impl<V: Ord + Send + Sync + 'static> Piece<V> {
         Self {
             values,
             current: Live::fixed(true),
+            seen: None,
             query: None,
         }
     }
@@ -180,33 +186,52 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
     let mut all = vec![first];
     all.extend(fold_closed(rest));
     let current = all_current(&all);
-    let values = gated(
-        inputs(&all),
-        {
-            let all = all.clone();
-            move || moving(&all).count()
-        },
-        {
-            let current = current.clone();
-            move || *current.snapshot()
-        },
-        {
-            let all = Arc::new(all);
-            move || {
-                let (first, rest) = all.split_first().expect("a meeting point has a first part");
-                let others = union_of(
-                    &rest
-                        .iter()
-                        .map(|piece| piece.values.clone())
-                        .collect::<Vec<_>>(),
-                );
-                op(&first.values.snapshot(), &others)
-            }
-        },
-    );
+    let first_seen = all[0].seen.clone();
+    let all = Arc::new(all);
+    let combined = {
+        let all = Arc::clone(&all);
+        Arc::new(move || {
+            let (first, rest) = all.split_first().expect("a meeting point has a first part");
+            let others = union_of(
+                &rest
+                    .iter()
+                    .map(|piece| piece.values.clone())
+                    .collect::<Vec<_>>(),
+            );
+            op(&first.values.snapshot(), &others)
+        })
+    };
+    let moving_now = {
+        let all = Arc::clone(&all);
+        move || moving(&all).count()
+    };
+    let is_whole = {
+        let current = current.clone();
+        move || *current.snapshot()
+    };
+    let values = gated(inputs(&all), moving_now.clone(), is_whole.clone(), {
+        let combined = Arc::clone(&combined);
+        move || combined()
+    });
+    // The receiver's facts about the values that remain, held and released with the set: only a
+    // sorted read builds on this, and the derived read computes nothing until it is read.
+    let seen = first_seen.map(|first_seen| {
+        let mut seen_inputs = inputs(&all);
+        seen_inputs.push(Input::from(&first_seen));
+        gated(seen_inputs, moving_now, is_whole, move || {
+            let kept = combined();
+            first_seen
+                .snapshot()
+                .iter()
+                .filter(|(value, _)| kept.contains(*value))
+                .map(|(value, seen)| (value.clone(), *seen))
+                .collect::<BTreeMap<V, Seen>>()
+        })
+    });
     Piece {
         values,
         current,
+        seen,
         query: None,
     }
 }
@@ -233,6 +258,7 @@ mod tests {
             Piece {
                 values: self.values.live(),
                 current: self.current.live(),
+                seen: None,
                 query: None,
             }
         }

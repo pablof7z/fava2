@@ -360,11 +360,19 @@ where
 /// A Rust function by name, as `flat_map` takes it.
 pub(crate) fn mapping(value: &Value) -> Converted<crate::query::Mapping> {
     match value {
-        Value::Native(Native::Mapping(mapping)) => Ok(*mapping),
+        Value::Native(Native::Mapping(mapping)) => Ok(mapping.clone()),
         other => expected(
-            "a function named, not called (`Tags::public_keys`, `Tags::event_ids`, `Tags::identifier`, `followed_keys`)",
+            "a function named, not called (`public_keys`, `event_ids`, `identifier`, `ids`, `authors`, `followed_keys`)",
             other,
         ),
+    }
+}
+
+/// A `By` variant, as `sorted` takes it.
+pub(crate) fn order(value: &Value) -> Converted<fava::By> {
+    match value {
+        Value::Native(Native::Order(by)) => Ok(*by),
+        other => expected("`By::Count`, `By::Newest` or `By::Oldest`", other),
     }
 }
 

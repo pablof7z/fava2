@@ -136,9 +136,9 @@ fn p_tags_with_an_npub_value_name_no_public_key() {
         "p",
         "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg",
     ]);
-    let tags = Tags::from_list(vec![npub, hex, tag(&["p"])]);
+    let note = event(KIND_TEXT_NOTE, 1, [npub, hex, tag(&["p"])]);
 
-    assert_eq!(tags.public_keys().collect::<Vec<_>>(), vec![author()]);
+    assert_eq!(public_keys(&note), vec![author()]);
 }
 
 // Kinds.
@@ -325,18 +325,28 @@ fn a_d_tag_without_a_value_or_a_bad_expiration_reads_as_absent() {
 #[test]
 fn tags_extract_only_well_formed_references() {
     let id = EventId::from_hex(&"cd".repeat(32)).unwrap();
-    let tags = Tags::from_list(vec![
-        tag(&["e", &id.to_hex(), "wss://hint.example"]),
-        tag(&["e", "not hex"]),
-        tag(&["p", AUTHOR_HEX, "wss://hint.example"]),
-        tag(&["P", AUTHOR_HEX]),
-        tag(&["t", "one"]),
-        tag(&["t", "two"]),
-    ]);
+    let note = event(
+        KIND_TEXT_NOTE,
+        1,
+        [
+            tag(&["e", &id.to_hex(), "wss://hint.example"]),
+            tag(&["e", "not hex"]),
+            tag(&["p", AUTHOR_HEX, "wss://hint.example"]),
+            tag(&["P", AUTHOR_HEX]),
+            tag(&["t", "one"]),
+            tag(&["t", "two"]),
+            tag(&["d", "first"]),
+            tag(&["d", "second"]),
+        ],
+    );
 
-    assert_eq!(tags.event_ids().collect::<Vec<_>>(), vec![id]);
-    assert_eq!(tags.public_keys().collect::<Vec<_>>(), vec![author()]);
-    assert_eq!(tags.hashtags().collect::<Vec<_>>(), vec!["one", "two"]);
+    assert_eq!(event_ids(&note), vec![id]);
+    assert_eq!(public_keys(&note), vec![author()]);
+    assert_eq!(hashtags(&note), vec!["one", "two"]);
+    assert_eq!(identifier(&note), Some("first".to_owned()));
+    assert_eq!(ids(&note), [note.id]);
+    assert_eq!(authors(&note), [author()]);
+    assert_eq!(coordinates(&note), Vec::<Coordinate>::new());
 }
 
 #[test]

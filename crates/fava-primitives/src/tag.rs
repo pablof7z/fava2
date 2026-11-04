@@ -251,13 +251,6 @@ impl Tags {
         tag.content()?.parse().ok()
     }
 
-    /// The public keys of `p` tags whose value is hex.
-    pub fn public_keys(&self) -> impl Iterator<Item = PublicKey> + '_ {
-        self.iter()
-            .filter(|tag| tag.kind() == "p")
-            .filter_map(|tag| PublicKey::from_hex(tag.content()?).ok())
-    }
-
     /// The event ids of `e` tags whose value is hex.
     pub fn event_ids(&self) -> impl Iterator<Item = EventId> + '_ {
         self.iter()
@@ -270,13 +263,6 @@ impl Tags {
         self.iter()
             .filter(|tag| tag.kind() == "a")
             .filter_map(|tag| tag.content()?.parse().ok())
-    }
-
-    /// The values of `t` tags.
-    pub fn hashtags(&self) -> impl Iterator<Item = &str> + '_ {
-        self.iter()
-            .filter(|tag| tag.kind() == "t")
-            .filter_map(Tag::content)
     }
 }
 

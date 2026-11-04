@@ -16,7 +16,7 @@ mod mapped;
 mod routing;
 mod selection;
 pub use items::Items;
-pub use mapped::mapped;
+pub use mapped::{By, Mapped, Seen, mapped};
 use routing::Routing;
 use selection::{Generation, Selection};
 

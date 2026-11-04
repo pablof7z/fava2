@@ -7,22 +7,43 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava::{LiveQuery, RelayRequest, ValueSubscription};
+use fava::{By, LiveQuery, RelayRequest, Seen, ValueSubscription};
 use fava_live::{Changes, Live};
 use fava_primitives::{Event, EventId, PublicKey};
+use serde_json::json;
 
 use crate::value::{LiveView, Native, Value};
 
 /// A Rust function from an event to values, named in a session by its path
-/// (`Tags::public_keys`, `followed_keys`). Each is a plain `fn`, so it runs on the event worker.
-#[derive(Clone, Copy)]
+/// (`public_keys`, `followed_keys`). Each holds a plain `fn`, so it runs on the event worker.
+#[derive(Clone)]
 pub enum Mapping {
     /// Values for a `PublicKey` field (`authors`, `#p`).
-    Keys(fn(&Event) -> Vec<PublicKey>),
+    Keys(Reader<PublicKey>),
     /// Values for an `EventId` field (`ids`, `#e`).
-    Ids(fn(&Event) -> Vec<EventId>),
+    Ids(Reader<EventId>),
     /// Values for a text field (`#d`, `#t`, `#<letter>`).
-    Texts(fn(&Event) -> Vec<String>),
+    Texts(Reader<String>),
+}
+
+/// A function from an event to the values it names.
+pub type Reader<T> = Arc<dyn Fn(&Event) -> Vec<T> + Send + Sync>;
+
+impl Mapping {
+    /// The function `f`, whatever collection of keys it gives.
+    pub fn keys<I: IntoIterator<Item = PublicKey> + 'static>(f: fn(&Event) -> I) -> Self {
+        Self::Keys(Arc::new(move |event| f(event).into_iter().collect()))
+    }
+
+    /// The function `f`, whatever collection of event ids it gives.
+    pub fn ids<I: IntoIterator<Item = EventId> + 'static>(f: fn(&Event) -> I) -> Self {
+        Self::Ids(Arc::new(move |event| f(event).into_iter().collect()))
+    }
+
+    /// The function `f`, whatever collection of text it gives.
+    pub fn texts<I: IntoIterator<Item = String> + 'static>(f: fn(&Event) -> I) -> Self {
+        Self::Texts(Arc::new(move |event| f(event).into_iter().collect()))
+    }
 }
 
 /// A query of one of the value types a session holds.
@@ -51,18 +72,47 @@ impl Query {
             Self::Texts(query) => Started::Texts(Arc::new(query.clone().start())),
         }
     }
+
+    pub(crate) fn sorted(&self, by: By) -> Sorted {
+        Sorted {
+            query: self.clone(),
+            by,
+        }
+    }
 }
 
-/// A started [`Query`].
+/// A [`Query`] with an order: `LiveQuery::sorted`.
+#[derive(Clone)]
+pub struct Sorted {
+    query: Query,
+    by: By,
+}
+
+impl Sorted {
+    pub(crate) fn start(&self) -> Started {
+        let by = self.by;
+        match &self.query {
+            Query::Keys(query) => Started::SortedKeys(Arc::new(query.clone().sorted(by).start())),
+            Query::Ids(query) => Started::SortedIds(Arc::new(query.clone().sorted(by).start())),
+            Query::Texts(query) => Started::SortedTexts(Arc::new(query.clone().sorted(by).start())),
+        }
+    }
+}
+
+/// A started [`Query`], or a started [`Sorted`] one.
 #[derive(Clone)]
 pub enum Started {
     Keys(Arc<ValueSubscription<PublicKey>>),
     Ids(Arc<ValueSubscription<EventId>>),
     Texts(Arc<ValueSubscription<String>>),
+    SortedKeys(Arc<ValueSubscription<PublicKey, Vec<(PublicKey, Seen)>>>),
+    SortedIds(Arc<ValueSubscription<EventId, Vec<(EventId, Seen)>>>),
+    SortedTexts(Arc<ValueSubscription<String, Vec<(String, Seen)>>>),
 }
 
 impl Started {
-    /// The set as a list, live.
+    /// The set as a list, live; for a sorted query the list in order, each entry with its
+    /// `events`, `newest` and `oldest`.
     pub(crate) fn view(&self) -> LiveView {
         match self {
             Self::Keys(started) => {
@@ -70,6 +120,9 @@ impl Started {
             }
             Self::Ids(started) => set_view(started.live(), |id| Value::Text(id.to_hex())),
             Self::Texts(started) => set_view(started.live(), |text| Value::Text(text.clone())),
+            Self::SortedKeys(started) => sorted_view(started.live(), PublicKey::to_hex),
+            Self::SortedIds(started) => sorted_view(started.live(), EventId::to_hex),
+            Self::SortedTexts(started) => sorted_view(started.live(), String::clone),
         }
     }
 
@@ -82,6 +135,9 @@ impl Started {
             Self::Keys(started) => started.requests(),
             Self::Ids(started) => started.requests(),
             Self::Texts(started) => started.requests(),
+            Self::SortedKeys(started) => started.requests(),
+            Self::SortedIds(started) => started.requests(),
+            Self::SortedTexts(started) => started.requests(),
         }
     }
 
@@ -90,6 +146,9 @@ impl Started {
             Self::Keys(started) => started.close(),
             Self::Ids(started) => started.close(),
             Self::Texts(started) => started.close(),
+            Self::SortedKeys(started) => started.close(),
+            Self::SortedIds(started) => started.close(),
+            Self::SortedTexts(started) => started.close(),
         }
     }
 
@@ -98,8 +157,31 @@ impl Started {
             Self::Keys(started) => started.stop(),
             Self::Ids(started) => started.stop(),
             Self::Texts(started) => started.stop(),
+            Self::SortedKeys(started) => started.stop(),
+            Self::SortedIds(started) => started.stop(),
+            Self::SortedTexts(started) => started.stop(),
         }
     }
+}
+
+fn sorted_view<T: Send + Sync + 'static>(
+    list: Live<Vec<(T, Seen)>>,
+    item: impl Fn(&T) -> String + Send + Sync + 'static,
+) -> LiveView {
+    LiveView::new(list, move |list| {
+        Value::List(
+            list.iter()
+                .map(|(value, seen)| {
+                    Value::from_json(json!({
+                        "value": item(value),
+                        "events": seen.events,
+                        "newest": seen.newest.as_secs(),
+                        "oldest": seen.oldest.as_secs(),
+                    }))
+                })
+                .collect(),
+        )
+    })
 }
 
 fn set_view<T: Ord + Send + Sync + 'static>(

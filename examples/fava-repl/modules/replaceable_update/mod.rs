@@ -38,7 +38,7 @@ pub fn fava_follows() -> Module {
             params![("event", "&Event")],
             "pub fn followed_keys(event: &Event) -> Vec<PublicKey>",
             "The keys named by the event's readable `p` rows of a kind-3 contact list; nothing for any other kind. Passed by name to `flat_map`.",
-            Mapping::Keys(followed_keys),
+            Mapping::keys(followed_keys),
         ))
         .with_type(TypeBinding::new(
         "FollowList",

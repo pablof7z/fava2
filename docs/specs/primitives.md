@@ -72,7 +72,35 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
 2026-11-04, Claude Code session; exact id and UTC time unavailable. The second message rejects an
 agent's proposal to keep `Kind` with number conversions. Removes `Kind` (A21).
 
+> we need somethinger nicer than this imo
+
+> the immediate thing would be to have wrappers on common patterns like "extract all 'e' tags, uniq() them".
+
+> 1. I need more explanation about what you are proposing for the "tally" 2. an agent is removing `Kind` type; I want just .kinds(6) or kinds(KIND_TEXT_NOTE) 3. I think we should keep the dsl like fava.subscribe(...).flat_map(event_ids) or .flat_map(authors) 4. perhaps a way to do the "tally" thing would be to have other functions besides flat_map like .sorted_flat_map(tagged_events, "chronollogical") or .sorted_flat_map(hashtags, "count")
+
+> these proposal lgtm
+
+2026-11-04, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is
+unavailable. The first, of a closure that maps reposts to the event ids in their `e` tags; the
+second, his idea of the first step; the third, his answer to an agent's proposal of a tally and
+extractor methods (point 4 is an idea, "perhaps"); the fourth, his answer to an agent's proposal
+of named mapping functions passed to `flat_map`, plain numeric kinds, and a typed
+`By` order. *Adjacent*: this crate owns the events' values and tag readers (A22). The whole
+exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
+
 ## Assumptions
+
+- A22. **Mapping functions (2026-11-04, the user's words above).** The crate exports, at the root,
+  plain functions from `&Event` to the values the event names, in the shape `fava`'s `flat_map`
+  takes: `ids` (the event's own id) and `authors` (its author), each an array of one; `event_ids`
+  (the ids of its `e` tags whose value is hex), `public_keys` (the keys of its `p` tags whose value
+  is hex, whatever the event's kind: `fava_follows::followed_keys` is the read of a contact list),
+  `coordinates` (its `a` tags), `hashtags` (the values of its `t` tags) and `identifier` (the value
+  of its first `d` tag), each an owned `Vec` or `Option`, because a function that returns an
+  iterator borrowing the event does not fit `flat_map`'s bound. `Tags::public_keys` and
+  `Tags::hashtags` are gone: their bodies are the functions. `Tags::event_ids`, `Tags::coordinates`
+  and `Tags::identifier` stay, because `fava-event-model` reads deletion targets through the first
+  two and `Event::coordinate` reads the third.
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
   policy and no private key, and contains no signing code. It depends on no fava crate.
@@ -99,7 +127,7 @@ agent's proposal to keep `Kind` with number conversions. Removes `Kind` (A21).
 - A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts
   (`kind:pubkey:d`), so a `d` tag may contain colons.
 - A8. **Difference from `nostr`: kind 41.** Kind 41 is not replaceable.
-- A9. **Difference from `nostr`: hex only.** `p` tags, `Tags::public_keys`, `PublicKey`'s
+- A9. **Difference from `nostr`: hex only.** `p` tags, `public_keys`, `PublicKey`'s
   `FromStr` and the NIP-11 `self` field take hex public keys only. An app that accepts `npub` as
   input converts it through `fava-nip19` before it reaches core operations.
   `PublicKey` stores 32 bytes; its text, including `Display` and JSON serialization, is hex.

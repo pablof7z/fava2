@@ -33,8 +33,8 @@ $fava.log_in($bob_signer)
 wait!($sub1.events == [$bob_list, $pablo_list])
 
 # The people I follow, the people I mute, and what is left.
-$follows = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).only_on_relays([$relay]).flat_map(Tags::public_keys)
-$mutes = $fava.subscribe({ kinds: 10000, authors: $fava.current_pubkey() }).only_on_relays([$relay]).flat_map(Tags::public_keys)
+$follows = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).only_on_relays([$relay]).flat_map(public_keys)
+$mutes = $fava.subscribe({ kinds: 10000, authors: $fava.current_pubkey() }).only_on_relays([$relay]).flat_map(public_keys)
 $shown = $follows.without($mutes).start()
 $muted_follows = $follows.intersect($mutes).start()
 wait!($shown.live == [$dave])

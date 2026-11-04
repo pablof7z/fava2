@@ -141,17 +141,24 @@ for event in observations.query(&filters, None) {
 
 ## Map the selection to values
 
-`mapped(f)` returns an `on_change` callback and a `Live<BTreeSet<V>>`: the values `f` gives for the
-selected events. `f` runs once per selected event, a value stays while at least one selected event
-gives it, and the set is written only when it differs from the last one. `fava` uses it to turn a
-query's result into the values another filter's field takes.
+`mapped(f)` returns a `Mapped`: an `on_change` callback, a `Live<BTreeSet<V>>` of the values `f`
+gives for the selected events, and `seen`, a `Live<BTreeMap<V, Seen>>` of what the selected events
+say about each value. `f` runs once per selected event, a value stays while at least one selected
+event gives it, and the set is written only when it differs from the last one. `fava` uses it to
+turn a query's result into the values another filter's field takes.
+
+`Seen` holds `events` (how many selected events name the value; one that names it twice counts
+once), `newest` and `oldest` (the `created_at` of the newest and the oldest of them). `seen` changes
+whenever a selected event is added or removed, and is computed only when read. `By::Count`,
+`By::Newest` and `By::Oldest` `order` it as a list; ties go to the value's own order.
 
 ```rust
-# use fava_observations::mapped;
+# use fava_observations::{By, Mapped, mapped};
 # use fava_primitives::Event;
-let (on_change, authors) = mapped(|event: &Event| [event.pubkey]);
-// Pass `on_change` to `observe`; `authors` follows the selected events' authors.
-# let _ = (on_change, authors);
+let Mapped { on_change, values: authors, seen } = mapped(|event: &Event| [event.pubkey]);
+// Pass `on_change` to `observe`; `authors` follows the selected events' authors, and
+// `By::Count.order(&seen.snapshot())` lists them with the most events first.
+# let _ = (on_change, authors, seen);
 ```
 
 ## Close an observation

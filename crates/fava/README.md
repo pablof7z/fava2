@@ -244,14 +244,16 @@ Both are idempotent. Relay-enabled subscriptions require Tokio.
 ## Nested queries
 
 A filter field takes a query's result. `flat_map` turns a subscription into a `LiveQuery`: the
-values a closure gives for the events it selects. Put it in any field of another filter, and the
-subscription that reads that filter starts it, so the inner and the outer follow each other:
+values a function gives for the events it selects (`fava_primitives` names the common ones: `ids`,
+`authors`, `event_ids`, `public_keys`, `coordinates`, `hashtags`, `identifier`). Put it in any field
+of another filter, and the subscription that reads that filter starts it, so the inner and the
+outer follow each other:
 
 ```rust,ignore
 let notes = fava
     .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(
         fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(fava.current_pubkey()))
-            .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
+            .flat_map(public_keys),
     ))
     .only_on_relays([relay])   // the contact lists are asked on `relay` too
     .start();
@@ -286,6 +288,24 @@ least one selected event gives it, and `f` skips whatever it cannot read.
   field starts later (it starts closed).
 - **Reading the set.** `.start()` gives a `ValueSubscription`: `live()` is the set, `requests()`
   its relay demand, `close()` and `stop()` end it.
+- **Ordering the values.** `.sorted(By::Count)` (most events name a value first, "most tagged"),
+  `By::Newest` (named most recently first) or `By::Oldest` (named first first), before `.start()`,
+  makes `live()` a list of `(value, Seen)` in that order. `Seen` holds `events` (how many selected
+  events name the value), `newest` and `oldest` (their `created_at`); removing a naming event moves
+  the numbers and the order. `set()` is the set, which changes only when the set does: put it in a
+  filter field, and order the field's events by the list.
+
+  ```rust,ignore
+  let reposted = fava
+      .subscribe(Filter::new().kinds(6).authors(follows(&fava, me)))
+      .flat_map(event_ids)
+      .sorted(By::Count)
+      .start();
+  let feed = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).ids(reposted.set())).start();
+  for (id, seen) in reposted.live().snapshot().iter() {
+      // seen.events reposts of `id`, last at seen.newest
+  }
+  ```
 - **Queries.** `fava.query(&filter).get()` reads a nested field once with no relay work; it needs a
   Tokio runtime.
 

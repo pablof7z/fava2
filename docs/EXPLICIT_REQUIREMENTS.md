@@ -3057,6 +3057,37 @@ fava-scope).
   > mixed lists: whatever
 
   The tuple stands.
+- A nicer surface for composed subscriptions (Claude Code session
+  `8e21731b-60c2-40e5-b578-f0480060d412`, 2026-11-04; times unavailable). Of a subscription that
+  maps the reposts of the people he follows to the event ids their `e` tags name, written with a
+  closure over `repost.tags.event_ids()` and fed to the `ids` field of a second filter, the user
+  said:
+
+  > we need somethinger nicer than this imo
+
+  and, of how:
+
+  > the immediate thing would be to have wrappers on common patterns like "extract all 'e' tags, uniq() them".
+
+  He asked what the mapped result is and whether it could say how often and in what order values
+  were named, so that an app can sort a feed:
+
+  > the thing `reposted` has, what type is that; would that type have any way of telling us stuff like "event id x was tagged x times in the events I've seen", or "ids were tagged in this order" -- this would allow someone to decide how to sort the `feed` event, such that we could sort the resulting events by "most tagged" or "most recently tagged", etc etc
+
+  An agent proposed a tally of the events' tags, extractor methods and kind constants. He answered
+  (the last bullet's sorted functions are an idea he floated):
+
+  > 1. I need more explanation about what you are proposing for the "tally" 2. an agent is removing `Kind` type; I want just .kinds(6) or kinds(KIND_TEXT_NOTE) 3. I think we should keep the dsl like fava.subscribe(...).flat_map(event_ids) or .flat_map(authors) 4. perhaps a way to do the "tally" thing would be to have other functions besides flat_map like .sorted_flat_map(tagged_events, "chronollogical") or .sorted_flat_map(hashtags, "count")
+
+  An agent then proposed named mapping functions (`event_ids`, `authors`, and the like) passed to
+  `flat_map`, plain numeric kinds, and `.flat_map(f).sorted(By::Count|Newest|Oldest)` with a typed
+  `By` enum in place of a string. The user approved:
+
+  > these proposal lgtm
+
+  The wrappers answer the earlier "wrappers on common patterns"; his point 3 keeps `flat_map` with
+  named functions in place of extractor methods, and his point 2 repeats the plain-number kinds
+  ruling above.
 
 ## fava-feed
 

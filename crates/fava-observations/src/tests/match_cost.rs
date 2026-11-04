@@ -222,7 +222,7 @@ fn full_layer(name: &str, sets: &[Vec<FilterSnapshot>], events: &[Arc<Event>], f
 }
 
 fn lists_of(event: &Event) -> Vec<PublicKey> {
-    event.tags.public_keys().collect()
+    fava_primitives::public_keys(event)
 }
 
 fn mapped_layer(events: &[Arc<Event>]) {
@@ -234,7 +234,11 @@ fn mapped_layer(events: &[Arc<Event>]) {
     );
 
     // One change holding every list, as a backfill delivers them.
-    let (callback, output) = mapped(lists_of);
+    let Mapped {
+        on_change: callback,
+        values: output,
+        ..
+    } = mapped(lists_of);
     let all: Vec<&Arc<Event>> = events.iter().collect();
     let start = Instant::now();
     callback(observed(&all, &[]));
@@ -245,7 +249,11 @@ fn mapped_layer(events: &[Arc<Event>]) {
     );
 
     // One change per list, as live arrivals deliver them.
-    let (callback, output) = mapped(lists_of);
+    let Mapped {
+        on_change: callback,
+        values: output,
+        ..
+    } = mapped(lists_of);
     let mut samples = Vec::new();
     let start = Instant::now();
     for event in events {

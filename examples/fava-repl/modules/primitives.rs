@@ -1,5 +1,7 @@
 //! `fava_primitives`: `PublicKey` and `Event`.
 
+use fava_primitives::{authors, event_ids, identifier, ids, public_keys};
+
 use super::{params, this};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::Mapping;
@@ -8,8 +10,8 @@ use crate::value::Value;
 pub fn fava_primitives() -> Module {
     Module {
         name: "fava_primitives",
-        types: vec![public_key_type(), event_type(), tags_type()],
-        functions: Vec::new(),
+        types: vec![public_key_type(), event_type()],
+        functions: mappings(),
     }
 }
 
@@ -28,35 +30,46 @@ fn public_key_type() -> TypeBinding {
     }
 }
 
-/// `Tags`' kind-agnostic readers, named for `flat_map`: each is applied to the event's tags.
-fn tags_type() -> TypeBinding {
-    TypeBinding {
-        name: "Tags",
-        widget: None,
-        functions: vec![
-            Function::mapping(
-                "public_keys",
-                params![("tags", "&Tags")],
-                "pub fn public_keys(&self) -> impl Iterator<Item = PublicKey> + '_",
-                "The public keys of the event's `p` rows, whatever its kind. Passed by name to `flat_map`: `$fava.subscribe($f).flat_map(Tags::public_keys)`.",
-                Mapping::Keys(|event| event.tags.public_keys().collect()),
-            ),
-            Function::mapping(
-                "event_ids",
-                params![("tags", "&Tags")],
-                "pub fn event_ids(&self) -> impl Iterator<Item = EventId> + '_",
-                "The event ids of the event's `e` rows, whatever its kind. Passed by name to `flat_map`.",
-                Mapping::Ids(|event| event.tags.event_ids().collect()),
-            ),
-            Function::mapping(
-                "identifier",
-                params![("tags", "&Tags")],
-                "pub fn identifier(&self) -> Option<String>",
-                "The value of the event's first `d` row, if it has one. Passed by name to `flat_map`.",
-                Mapping::Texts(|event| event.tags.identifier().into_iter().collect()),
-            ),
-        ],
-    }
+/// The functions from an event to the values it names, for `flat_map`. `coordinates` and
+/// `hashtags` wait for a REPL `Coordinate` value and a borrowed-text field (A41).
+fn mappings() -> Vec<Function> {
+    vec![
+        Function::mapping(
+            "ids",
+            params![("event", "&Event")],
+            "pub fn ids(event: &Event) -> [EventId; 1]",
+            "The event's own id. Passed by name to `flat_map`: `$fava.subscribe($f).flat_map(ids)`.",
+            Mapping::ids(ids),
+        ),
+        Function::mapping(
+            "authors",
+            params![("event", "&Event")],
+            "pub fn authors(event: &Event) -> [PublicKey; 1]",
+            "The event's author. Passed by name to `flat_map`.",
+            Mapping::keys(authors),
+        ),
+        Function::mapping(
+            "event_ids",
+            params![("event", "&Event")],
+            "pub fn event_ids(event: &Event) -> Vec<EventId>",
+            "The event ids of the event's `e` rows, whatever its kind. Passed by name to `flat_map`.",
+            Mapping::ids(event_ids),
+        ),
+        Function::mapping(
+            "public_keys",
+            params![("event", "&Event")],
+            "pub fn public_keys(event: &Event) -> Vec<PublicKey>",
+            "The public keys of the event's `p` rows, whatever its kind. Passed by name to `flat_map`: `$fava.subscribe($f).flat_map(public_keys)`.",
+            Mapping::keys(public_keys),
+        ),
+        Function::mapping(
+            "identifier",
+            params![("event", "&Event")],
+            "pub fn identifier(event: &Event) -> Option<String>",
+            "The value of the event's first `d` row, if it has one. Passed by name to `flat_map`.",
+            Mapping::texts(identifier),
+        ),
+    ]
 }
 
 fn event_type() -> TypeBinding {

@@ -276,7 +276,9 @@ mod tests {
                 "fava::Subscription::",
                 "fava::Filter::",
                 "fava::LiveQuery::",
-                "fava::ValueSubscription::"
+                "fava::ValueSubscription::",
+                "fava::SortedQuery::",
+                "fava::By::"
             ]
         );
         assert_eq!(

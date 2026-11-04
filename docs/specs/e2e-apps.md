@@ -2439,15 +2439,18 @@ existing widget lifecycle (A105).
   call: `$fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).flat_map(followed_keys)`.
   The grammar gains a path with no call as an argument (`Path::function`, `function`; at the start of a statement or after `=` it is still an error), which evaluates to a
   function only where a binding marked it a mapping (`Function::mapping`); naming any other
-  function without `(` is an error that gives its signature. Four are bound: `Tags::public_keys`
-  (`PublicKey`, for `authors` and `#p`), `Tags::event_ids` (`EventId`, for `ids` and `#e`),
-  `Tags::identifier` (text, for `#d` and any `#<letter>`) in `fava_primitives`, and
-  `followed_keys` in `fava_follows`. A `Tags` function is applied to the event's tags. Each is a
-  plain `fn(&Event) -> Vec<_>`, so it runs on the event worker; there is no closure syntax. The
+  function without `(` is an error that gives its signature. Six are bound: `public_keys`
+  (`PublicKey`, for `authors` and `#p`), `authors` (`PublicKey`), `event_ids` (`EventId`, for `ids`
+  and `#e`), `ids` (`EventId`), `identifier` (text, for `#d` and any `#<letter>`) in
+  `fava_primitives`, and `followed_keys` in `fava_follows`. Each is a plain function from `&Event`
+  to a collection, so it runs on the event worker; there is no closure syntax. A path with no
+  call is also a unit variant of `By` (`By::Count`, `By::Newest`, `By::Oldest`), which
+  `LiveQuery.sorted(by)` takes; the sorted query's `start()` reads a list of
+  `{ value, events, newest, oldest }` ([fava](fava.md) A47). The
   result is a `LiveQuery` of the function's value type, which a filter field of that type takes
   and `start()` reads (`.live` is a list of keys, event ids as hex, or text); a query put in a
   field of another type fails at the field, naming it. The chain from a NIP-29 shape:
-  `{ kinds: 39000, "#d": $fava.subscribe({ kinds: 39001, "#p": follows($fava, $me) }).flat_map(Tags::identifier) }`.
+  `{ kinds: 39000, "#d": $fava.subscribe({ kinds: 39001, "#p": follows($fava, $me) }).flat_map(identifier) }`.
   `feed/scripts/composition.txt` runs both against the ordinary fixture.
 - A102. **The REPL binds `LiveQuery` and `ValueSubscription` (2026-11-03; built; the user's two
   messages are under [fava](fava.md) A31).** `follows(fava, authors)` returns a `LiveQuery` of keys,

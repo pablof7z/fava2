@@ -13,6 +13,7 @@ use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_primitives::{
     Event, KIND_CONTACT_LIST, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp,
+    public_keys,
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
@@ -390,7 +391,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
                 .authors(me.public_key()),
         )
         .only_on_relays(pinned.clone())
-        .flat_map(|list: &Event| list.tags.public_keys().collect::<Vec<_>>());
+        .flat_map(public_keys);
     let _notes = fava
         .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows))
         .only_on_relays(pinned.clone())
@@ -467,7 +468,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
                 .authors(me.public_key()),
         )
         .only_on_relays([home.clone()])
-        .flat_map(|list: &Event| list.tags.public_keys().collect::<Vec<_>>());
+        .flat_map(public_keys);
     let _notes = fava
         .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows))
         .start();

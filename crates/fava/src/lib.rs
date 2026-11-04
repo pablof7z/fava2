@@ -8,6 +8,8 @@ mod live_query;
 #[cfg(test)]
 mod live_query_tests;
 mod meet;
+#[cfg(test)]
+mod sorted_query_tests;
 mod values;
 
 use std::collections::BTreeSet;
@@ -19,8 +21,8 @@ use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Input, Live, Value};
+pub use fava_observations::{By, Items, ObservationChange, ObservationChangeCallback, Seen};
 use fava_observations::{FavaObservations, Observation};
-pub use fava_observations::{Items, ObservationChange, ObservationChangeCallback};
 use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
@@ -36,7 +38,7 @@ pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 pub use filter::{Filter, snapshot};
 use live_query::{Config, NestedQueries};
-pub use live_query::{LiveQuery, ValueSubscription};
+pub use live_query::{LiveQuery, SortedQuery, ValueSubscription};
 pub use values::Values;
 
 struct Inner {

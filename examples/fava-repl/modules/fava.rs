@@ -31,6 +31,8 @@ pub fn fava() -> Module {
             filter_type(),
             live_query_type(),
             value_subscription_type(),
+            sorted_query_type(),
+            by_type(),
         ],
         functions: Vec::new(),
     }
@@ -176,16 +178,16 @@ fn subscribe_builder_type() -> TypeBinding {
             Some(Receiver::Value),
             params![("f", "impl Fn(&Event) -> I + Send + Sync + 'static")],
             "pub fn flat_map<V, I>(self, f: impl Fn(&Event) -> I + Send + Sync + 'static) -> LiveQuery<V>",
-            "The subscription's events mapped to a set of values, as a query: each event's values, joined (union) over the events it holds, live. `f` is a Rust function named, not called: `Tags::public_keys`, `Tags::event_ids`, `Tags::identifier` or `followed_keys`. Put the query in a filter field (`authors`, `#p`, `#e`, `#d`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set.",
+            "The subscription's events mapped to a set of values, as a query: each event's values, joined (union) over the events it holds, live. `f` is a Rust function named, not called: `ids`, `authors`, `event_ids`, `public_keys`, `identifier` or `followed_keys`. Put the query in a filter field (`authors`, `#p`, `#e`, `#d`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set.",
             |call| {
                 let mapping = call.convert(0, convert::mapping)?;
                 let builder = this!(call, SubscribeBuilder).builder();
                 Ok(native!(
                     LiveQuery,
                     match mapping {
-                        Mapping::Keys(f) => Query::Keys(builder.flat_map(f)),
-                        Mapping::Ids(f) => Query::Ids(builder.flat_map(f)),
-                        Mapping::Texts(f) => Query::Texts(builder.flat_map(f)),
+                        Mapping::Keys(f) => Query::Keys(builder.flat_map(move |event| f(event))),
+                        Mapping::Ids(f) => Query::Ids(builder.flat_map(move |event| f(event))),
+                        Mapping::Texts(f) => Query::Texts(builder.flat_map(move |event| f(event))),
                     }
                 ))
             },
@@ -271,6 +273,17 @@ fn live_query_type() -> TypeBinding {
                 |call| Ok(native!(ValueSubscription, this!(call, LiveQuery).start())),
             ),
             Function::sync(
+                "sorted",
+                Some(Receiver::Value),
+                params![("by", "By")],
+                "pub fn sorted(self, by: By) -> SortedQuery<V>",
+                "This query with its values in an order, for `.start()`: `By::Count` (named by the most events first), `By::Newest` (named most recently first) or `By::Oldest` (named first first). Started, it shows as a list of `{ value, events, newest, oldest }`.",
+                |call| {
+                    let by = call.convert(0, convert::order)?;
+                    Ok(native!(SortedQuery, this!(call, LiveQuery).sorted(by)))
+                },
+            ),
+            Function::sync(
                 "without",
                 Some(Receiver::Value),
                 params![("other", "impl Values<V>")],
@@ -288,6 +301,47 @@ fn live_query_type() -> TypeBinding {
             ),
         ],
     }
+}
+
+fn sorted_query_type() -> TypeBinding {
+    TypeBinding::new(
+        "SortedQuery",
+        vec![Function::sync(
+            "start",
+            Some(Receiver::Value),
+            params![],
+            "pub fn start(self) -> ValueSubscription<V, Vec<(V, Seen)>>",
+            "Starts the query to read its values in order: `.live` is the list, live, each entry `{ value, events, newest, oldest }`.",
+            |call| Ok(native!(ValueSubscription, this!(call, SortedQuery).start())),
+        )],
+    )
+}
+
+/// The variants of `By`, which `sorted` takes by name.
+fn by_type() -> TypeBinding {
+    TypeBinding::new(
+        "By",
+        vec![
+            Function::order(
+                "Count",
+                "By::Count",
+                "Named by the most events first (\"most tagged\"); an event that names a value twice counts once.",
+                fava::By::Count,
+            ),
+            Function::order(
+                "Newest",
+                "By::Newest",
+                "Named most recently first: by the newest `created_at` among the events that name the value.",
+                fava::By::Newest,
+            ),
+            Function::order(
+                "Oldest",
+                "By::Oldest",
+                "Named first first: by the oldest `created_at` among the events that name the value.",
+                fava::By::Oldest,
+            ),
+        ],
+    )
 }
 
 /// `query.without(other)` or `query.intersect(other)`, `other` converted to the query's value type.

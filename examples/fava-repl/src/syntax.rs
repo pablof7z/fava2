@@ -858,13 +858,23 @@ mod tests {
 
     #[test]
     fn a_path_without_a_call_is_a_function_named_inside_a_call() {
-        let Expr::Method { name, args, .. } = expression("$q.flat_map(Tags::identifier)") else {
+        let Expr::Method { name, args, .. } = expression("$q.flat_map(identifier)") else {
             panic!()
         };
         assert_eq!(name, "flat_map");
-        assert_eq!(args, [Expr::Path(vec!["Tags".into(), "identifier".into()])]);
-        assert!(unfinished("$q.flat_map(Tags::identifier"));
-        assert!(parse("Tags::identifier").is_err());
+        assert_eq!(args, [Expr::Path(vec!["identifier".into()])]);
+        assert!(unfinished("$q.flat_map(identifier"));
+        assert!(parse("identifier").is_err());
+    }
+
+    #[test]
+    fn a_unit_variant_path_is_named_inside_a_call_too() {
+        let Expr::Method { name, args, .. } = expression("$q.sorted(By::Count)") else {
+            panic!()
+        };
+        assert_eq!(name, "sorted");
+        assert_eq!(args, [Expr::Path(vec!["By".into(), "Count".into()])]);
+        assert!(parse("By::Count").is_err());
     }
 
     #[test]

@@ -134,7 +134,7 @@ mod tests {
                 .chain(&module.functions);
             for function in functions {
                 let signature = function.signature;
-                if function.mapping.is_some() {
+                if function.named.is_some() {
                     // Named, not called: its signature is the Rust item's, `&self` included.
                     assert_eq!(function.receiver, None, "{signature}: receiver");
                     continue;

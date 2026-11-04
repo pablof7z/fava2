@@ -18,7 +18,7 @@ fn accept(text: &str, watching: &FilterSnapshot) -> Result<(), Box<dyn std::erro
     if let Some(address) = event.coordinate() {
         println!("replaceable or addressable: {address}"); // e.g. 30023:<pubkey>:my-article
     }
-    let topics: Vec<&str> = event.tags.hashtags().collect();
+    let topics = hashtags(&event);
     if matches_filter(&event, watching) {
         println!("{} matches, topics {topics:?}", event.id);
     }
@@ -54,15 +54,17 @@ fn accept(text: &str, watching: &FilterSnapshot) -> Result<(), Box<dyn std::erro
 
 - **`EventId`, `PublicKey`, `Signature`**: 32, 32 and 64 bytes. Text form is hex, in `Display`,
   `FromStr`, `from_hex`/`to_hex` and serde: parsing accepts either case, output is lowercase. Public
-  keys are hex wherever they appear, including `p` tags and `Tags::public_keys`.
+  keys are hex wherever they appear, including `p` tags and `public_keys`.
 - **Kinds**: a plain `u16`. Constants such as `KIND_TEXT_NOTE` and `KIND_METADATA` name the common
   ones. Replaceable kinds are 0, 3 and 10000 to 19999, ephemeral 20000 to 29999, addressable 30000
   to 39999; `is_replaceable(kind)`, `is_ephemeral(kind)` and `is_addressable(kind)` report the class.
 - **`Timestamp`**: whole seconds since the Unix epoch (`from_secs`, `as_secs`, `now`).
 - **`Tag`, `Tags`**: a `Tag` is a non-empty array of strings whose first element is the name.
   Constructors build the standard tags and custom ones; `Tag::hashtag` lowercases its value. `Tags`
-  reads typed event references, public keys, coordinates, hashtags, the identifier and the
-  expiration.
+  reads typed event references, coordinates, the identifier and the expiration.
+- **Mapping functions**: `ids`, `authors`, `event_ids`, `public_keys`, `coordinates`, `hashtags`
+  and `identifier` each read the values an `Event` names, as `fn(&Event) -> _`, the shape
+  `fava`'s `flat_map` takes: `subscribe(filter).flat_map(event_ids)`.
 - **`RelayUrl`**: a `ws` or `wss` URL. Parsing normalizes scheme, host and default port, so
   equivalent spellings compare, order and hash equal; `as_str()` keeps a trailing slash only if the
   input had one.

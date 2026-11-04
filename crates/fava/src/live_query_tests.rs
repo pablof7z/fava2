@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Event, EventId, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::{
+    Event, EventId, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp, public_keys,
+};
 use fava_test_support::TestAccount;
 
 use crate::live_query::{Config, NestedQueries};
@@ -20,11 +22,6 @@ fn quiet() -> Fava {
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
-}
-
-/// The keys a list names: its `p` rows.
-fn keys(list: &Event) -> Vec<PublicKey> {
-    list.tags.public_keys().collect()
 }
 
 async fn list(author: &TestAccount, at: u64, named: &[PublicKey]) -> Arc<Event> {
@@ -45,7 +42,7 @@ async fn note(author: &TestAccount, at: u64) -> Arc<Event> {
 fn named_by(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
     fava.subscribe(Filter::new().kinds(LIST).authors(authors))
         .use_relays(false)
-        .flat_map(keys)
+        .flat_map(public_keys)
 }
 
 /// The ids of the events an outer subscription holds, kept by its `on_change`.
@@ -252,7 +249,7 @@ async fn nested_queries_run_under_the_outers_relay_settings_unless_they_chain_th
     };
     let list_query = || {
         fava.subscribe(Filter::new().kinds(LIST).authors(owner))
-            .flat_map(keys)
+            .flat_map(public_keys)
     };
     let notes = |query: LiveQuery<PublicKey>| {
         fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(query))
@@ -273,7 +270,7 @@ async fn nested_queries_run_under_the_outers_relay_settings_unless_they_chain_th
     let on_builder = fava
         .subscribe(Filter::new().kinds(LIST).authors(owner))
         .only_on_relays([own_relay.clone()])
-        .flat_map(keys);
+        .flat_map(public_keys);
     let from_builder = notes(on_builder.clone())
         .only_on_relays([outer_relay.clone()])
         .start();
@@ -299,7 +296,7 @@ async fn a_without_with_its_own_settings_runs_its_parts_under_them() {
     let query = |relay: Option<&RelayUrl>| {
         let query = fava
             .subscribe(Filter::new().kinds(LIST).authors(owner))
-            .flat_map(keys);
+            .flat_map(public_keys);
         match relay {
             Some(relay) => query.only_on_relays([relay.clone()]),
             None => query,
@@ -356,7 +353,7 @@ async fn close_and_stop_reach_every_nested_query_and_one_started_later() {
     let relay = relay("relay");
     let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(
         fava.subscribe(Filter::new().kinds(LIST).authors(owner.public_key()))
-            .flat_map(keys),
+            .flat_map(public_keys),
     );
     let outer = fava
         .subscribe(&filter)
@@ -371,7 +368,7 @@ async fn close_and_stop_reach_every_nested_query_and_one_started_later() {
     // A field rebound after close starts its query already closed.
     let later = fava
         .subscribe(Filter::new().kinds(LIST).authors(owner.public_key()))
-        .flat_map(keys);
+        .flat_map(public_keys);
     filter.pubkeys(later);
     wait_until(|| outer.owner.nested.subscriptions().len() == 2).await;
     for subscription in outer.owner.nested.subscriptions() {
@@ -423,7 +420,7 @@ async fn rebinding_a_field_to_a_plain_value_stops_the_query_it_held() {
     let owner = TestAccount::new("lq-ra").public_key();
     let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(
         fava.subscribe(Filter::new().kinds(LIST).authors(owner))
-            .flat_map(keys),
+            .flat_map(public_keys),
     );
     let outer = fava
         .subscribe(&filter)
@@ -443,7 +440,7 @@ async fn rebinding_away_from_a_without_with_settings_stops_its_parts() {
     let owner = TestAccount::new("lq-rb").public_key();
     let part = || {
         fava.subscribe(Filter::new().kinds(LIST).authors(owner))
-            .flat_map(keys)
+            .flat_map(public_keys)
     };
     let filter = Filter::new()
         .kinds(KIND_TEXT_NOTE)
@@ -514,7 +511,7 @@ impl Sampler {
         fava.subscribe(Filter::new().kinds(kind).authors(authors))
             .use_relays(false)
             .on_change(self.on_change())
-            .flat_map(keys)
+            .flat_map(public_keys)
     }
     /// Reads `filter` as an operation does, and samples what it gives from now on.
     fn watch(&self, filter: &Filter) -> (fava_live::Live<Filters>, Arc<NestedQueries>) {
@@ -711,6 +708,7 @@ impl Hand {
                 piece: crate::meet::Piece {
                     values: values.clone(),
                     current: current.clone(),
+                    seen: None,
                     query: None,
                 },
                 subscriptions: Vec::new(),

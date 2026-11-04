@@ -18,7 +18,7 @@ $carol_note = seed($carol_signer, $relay, EventBuilder::new().kind(1).set_conten
 $list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
 $list_published = $fava.publish($list).only_on_relays([$relay]).start()
 $lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })
-$following = $lists.flat_map(Tags::public_keys)
+$following = $lists.flat_map(public_keys)
 $notes = $fava.subscribe({ kinds: 1, authors: $following }).only_on_relays([$relay]).start()
 wait!($notes.events == [$bob_note])
 
@@ -34,7 +34,7 @@ $meta1 = seed($bob_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g1
 $meta2 = seed($carol_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g2"]).set_content("group two").created_at(1700000023))
 $meta3 = seed($carol_signer, $relay, EventBuilder::new().kind(39000).tag(["d", "g3"]).set_content("group three").created_at(1700000024))
 $admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
-$group_ids = $admins.flat_map(Tags::identifier)
+$group_ids = $admins.flat_map(identifier)
 $groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
 wait!($groups.events == [$meta1])
 
@@ -45,3 +45,16 @@ $with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).star
 wait!($groups.event_count == 2)
 assert_eq!($groups.events.0.id, $meta2.id)
 assert_eq!($groups.events.1.id, $meta1.id)
+
+# Counted and ordered: two reposts of Bob's note and one of Carol's, the most reposted first. Each
+# entry holds the value and how many events named it, and the newest and oldest `created_at`.
+$r1 = seed($alice_signer, $relay, EventBuilder::new().kind(6).tag(["e", $bob_note.id]).created_at(1700000030))
+$r2 = seed($carol_signer, $relay, EventBuilder::new().kind(6).tag(["e", $bob_note.id]).created_at(1700000031))
+$r3 = seed($bob_signer, $relay, EventBuilder::new().kind(6).tag(["e", $carol_note.id]).created_at(1700000032))
+$reposted = $fava.subscribe({ kinds: 6 }).only_on_relays([$relay]).flat_map(event_ids).sorted(By::Count).start()
+wait!($reposted.live.count == 2)
+assert_eq!($reposted.live.0.value, $bob_note.id)
+assert_eq!($reposted.live.0.events, 2)
+assert_eq!($reposted.live.0.newest, 1700000031)
+assert_eq!($reposted.live.0.oldest, 1700000030)
+assert_eq!($reposted.live.1.value, $carol_note.id)

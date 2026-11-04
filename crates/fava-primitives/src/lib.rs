@@ -9,6 +9,7 @@ mod filter;
 mod hex;
 mod ids;
 mod kind;
+mod mapping;
 mod relay_url;
 mod tag;
 mod time;
@@ -21,6 +22,7 @@ pub use kind::{
     KIND_COMMENT, KIND_CONTACT_LIST, KIND_EVENT_DELETION, KIND_METADATA, KIND_RELAY_LIST,
     KIND_TEXT_NOTE, is_addressable, is_ephemeral, is_replaceable,
 };
+pub use mapping::{authors, coordinates, event_ids, hashtags, identifier, ids, public_keys};
 pub use relay_url::RelayUrl;
 pub use tag::{SingleLetterTag, Tag, Tags};
 pub use time::Timestamp;

@@ -8,6 +8,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use fava::By;
+
 use crate::console::Console;
 use crate::query::Mapping;
 use crate::value::Value;
@@ -93,9 +95,18 @@ pub struct Function {
     /// A struct or struct-like enum variant, written `Path { field: expr }` (A11): its `params`
     /// are the fields in declaration order.
     pub(crate) record: bool,
-    /// A function a session names without calling it, to pass to `flat_map` (A103).
-    pub(crate) mapping: Option<Mapping>,
+    /// What a session names without calling it, to pass as an argument (A103).
+    pub(crate) named: Option<Named>,
     forward: Forward,
+}
+
+/// What a path names without `(`.
+#[derive(Clone)]
+pub enum Named {
+    /// A function from an event to values, which `flat_map` takes.
+    Mapping(Mapping),
+    /// A unit variant of `By`, which `sorted` takes.
+    Order(By),
 }
 
 impl Function {
@@ -134,7 +145,7 @@ impl Function {
             signature,
             doc,
             record: false,
-            mapping: None,
+            named: None,
             forward: Arc::new(move |call| Box::pin(forward(call))),
         }
     }
@@ -154,7 +165,7 @@ impl Function {
         }
     }
 
-    /// A Rust function from an event to values, which a session names (`Tags::public_keys`) and
+    /// A Rust function from an event to values, which a session names (`public_keys`) and
     /// passes to `flat_map`. `signature` is the item's own; calling it with `(..)` is an error.
     pub fn mapping(
         name: &'static str,
@@ -164,10 +175,23 @@ impl Function {
         apply: Mapping,
     ) -> Self {
         Self {
-            mapping: Some(apply),
+            named: Some(Named::Mapping(apply)),
             ..Self::sync(name, None, params, signature, doc, move |_| {
                 Err(Failure::repl(format!(
                     "`{name}` is passed by name, as in `flat_map({name})`, not called"
+                )))
+            })
+        }
+    }
+
+    /// A unit variant of `By`, which a session names (`By::Count`) and passes to `sorted`.
+    /// `signature` is the variant as Rust writes it; calling it with `(..)` is an error.
+    pub fn order(name: &'static str, signature: &'static str, doc: &'static str, by: By) -> Self {
+        Self {
+            named: Some(Named::Order(by)),
+            ..Self::sync(name, None, &[], signature, doc, move |_| {
+                Err(Failure::repl(format!(
+                    "`By::{name}` is a unit variant, written without `(`"
                 )))
             })
         }

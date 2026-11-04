@@ -549,7 +549,67 @@ Alice to Bob; the answer to A43. "mixed lists: whatever" is 2026-11-04
 00:15:36Z, his answer to whether a mixed list in Rust is a tuple or a `values!` macro: the tuple
 stands (A40).
 
+### A nicer surface for composed subscriptions
+
+> we need somethinger nicer than this imo
+
+2026-11-04, Claude Code session `8e21731b-60c2-40e5-b578-f0480060d412`; the time of day is
+unavailable. Said of a subscription of the reposts of the people he follows, mapped by a closure
+over `repost.tags.event_ids()` to the event ids their `e` tags name, and fed to the `ids` field of a
+second filter.
+
+> the immediate thing would be to have wrappers on common patterns like "extract all 'e' tags, uniq() them".
+
+Same session and day: an idea for what the nicer surface starts with. A value set already holds each
+value once (A31).
+
+> the thing `reposted` has, what type is that; would that type have any way of telling us stuff like "event id x was tagged x times in the events I've seen", or "ids were tagged in this order" -- this would allow someone to decide how to sort the `feed` event, such that we could sort the resulting events by "most tagged" or "most recently tagged", etc etc
+
+Same session and day: a question about what the mapped result is and whether it can say how often
+and in what order values were named. It leads to A47.
+
+> 1. I need more explanation about what you are proposing for the "tally" 2. an agent is removing `Kind` type; I want just .kinds(6) or kinds(KIND_TEXT_NOTE) 3. I think we should keep the dsl like fava.subscribe(...).flat_map(event_ids) or .flat_map(authors) 4. perhaps a way to do the "tally" thing would be to have other functions besides flat_map like .sorted_flat_map(tagged_events, "chronollogical") or .sorted_flat_map(hashtags, "count")
+
+Same session and day, his answer to an agent's proposal of a tally of the events' tags, extractor
+methods on the events and kind constants. Point 2 repeats "A kind is a plain number" above. Point 4
+is an idea ("perhaps"), not settled syntax.
+
+> these proposal lgtm
+
+Same session and day, his answer to an agent's proposal of named mapping functions passed to
+`flat_map`, plain numeric kinds, and `.flat_map(f).sorted(By::Count|Newest|Oldest)` with a typed
+`By` enum in place of a string order (A47). Also in [fava-primitives](primitives.md#requested)
+(A22) and [fava-observations](observations.md#requested) (A22).
+
 ## Assumptions
+
+- A47. **`.flat_map(f).sorted(by)` gives a query whose started result is a list in an order, each
+  entry with numbers (2026-11-04, the user's words above).** `LiveQuery::sorted(by: By) ->
+  SortedQuery<V>`; `SortedQuery::start() -> ValueSubscription<V, Vec<(V, Seen)>>`. `By` is
+  `Count` (most selected events naming a value first, "most tagged"), `Newest` (the value named most
+  recently first, "most recently tagged") or `Oldest` (the value named first first, "ids were
+  tagged in this order"). `Seen` is `{ events, newest, oldest }`: how many selected events name the
+  value, and the `created_at` of the newest and the oldest of them
+  ([fava-observations](observations.md) A22). The entries carry the numbers because his question
+  asks for "event id x was tagged x times in the events I've seen". Times are the naming events'
+  `created_at`, never arrival times, which would differ between runs and devices (his 2026-07-01
+  rule that a reposted event sorts by the repost's `created_at`, in the repo's notes on wanted
+  capabilities); `By::Count` counts events, and an event that names a value twice counts once;
+  ties go to the value's own order. Removing a naming event changes the numbers and so the order.
+  `ValueSubscription<V, T = BTreeSet<V>>` has a second type parameter, the type `live()` gives, so
+  `LiveQuery::start()` and its callers read as before. A started sorted query also has `set()`, its
+  `Live<BTreeSet<V>>`, which changes only when the set does: the one to put in a filter field.
+  `Values` is not implemented for `SortedQuery`, because a field reads a set. The list in a field
+  would wake the field on every naming event, and the set does not. Settings are chained on the
+  builder or the `LiveQuery` before `sorted`. A sorted `without` or `intersect` orders by the first
+  part's facts for the values that remain, held and released with the set under A43. The list
+  and `set()` run under the query's own settings, not the feed's (A34).
+
+- A48. **Mapping functions are plain functions (2026-11-04; [fava-primitives](primitives.md)
+  A22).** `flat_map` is the one way to map events to values and takes any `Fn(&Event) -> I`;
+  `fava-primitives` names the common mappings as functions (`ids`, `authors`, `event_ids`,
+  `public_keys`, `coordinates`, `hashtags`, `identifier`), so `.flat_map(event_ids)` replaces a
+  closure over `Tags::event_ids`. A value set holds each value once, so no mapping de-duplicates.
 
 - A46. **`Fava::builder` sets the relay REQ debounce at setup (2026-11-04; the user's words are
   quoted in [fava-relay](relays.md), Requested, "The debounce length is set at setup").**
@@ -660,11 +720,11 @@ stands (A40).
   share one relay `REQ`; the cost is one more observation and fold each.
 
 - A41. **REPL mappings are Rust functions named, not closures (built; [e2e-apps](e2e-apps.md)
-  A103).** `$fava.subscribe($filter).flat_map(Tags::public_keys)` passes the function by its path.
+  A103).** `$fava.subscribe($filter).flat_map(public_keys)` passes the function by its path.
   Closures are not built: they would need a synchronous evaluator, because REPL evaluation is async
   and non-`Send` while the mapping runs synchronously on the event worker. The named functions are
-  `Tags::public_keys`, `Tags::event_ids`, `Tags::identifier` and `followed_keys`;
-  `Tags::coordinates` and `Tags::hashtags` wait for a REPL `Coordinate` and a borrowed-text field.
+  `ids`, `authors`, `event_ids`, `public_keys`, `identifier` and `followed_keys`;
+  `coordinates` and `hashtags` wait for a REPL `Coordinate` and a borrowed-text field.
 
 - A40. **A field takes a list of parts, and its set is their union; `LiveQuery::without` and
   `LiveQuery::intersect` are difference and intersection (2026-11-04, the user's words in the
@@ -916,7 +976,7 @@ stands (A40).
   let notes = fava
       .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(
           fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(fava.current_pubkey()))
-              .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
+              .flat_map(public_keys),
       ))
       .start();
   ```
@@ -1322,6 +1382,14 @@ let notes = fava
 let visible = follows(&fava, me).without(mutes(&fava, me));   // A40, A43
 let me_and_friends = Filter::new().authors((fava.current_pubkey(), follows(&fava, me)));   // A40
 let following = follows(&fava, me).start();   // `following.live()` is the set, for a screen
+
+let reposted = fava
+    .subscribe(Filter::new().kinds(6).authors(follows(&fava, me)))
+    .flat_map(event_ids)            // a mapping function of fava-primitives (A48)
+    .sorted(By::Count)              // A47
+    .start();
+for (id, seen) in reposted.live().snapshot().iter() { /* seen.events, seen.newest, seen.oldest */ }
+let feed = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).ids(reposted.set())).start();
 ```
 
 `fava` owns it: `Filter`, `Values`, `LiveQuery`, `ValueSubscription` and the per-operation
