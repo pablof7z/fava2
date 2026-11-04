@@ -742,9 +742,7 @@ Modules:",
                     query
                         .get()
                         .iter()
-                        .map(|event| {
-                            Value::Native(Native::Event(Box::new(event.as_ref().clone())))
-                        })
+                        .map(|event| Value::Native(Native::Event(Box::new(event.as_ref().clone()))))
                         .collect(),
                 ),
                 origins,
