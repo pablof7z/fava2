@@ -549,12 +549,15 @@ pub fn a_chip_is_expanded_collapsed_and_removed_from_the_keyboard(binary: &Path)
     enter(&mut terminal, "/show $two");
     terminal.wait_for("“two”");
     enter(&mut terminal, &stop("two"));
-    terminal.settle(Duration::from_millis(400));
-    assert!(
-        terminal.screen().contains("“two”"),
-        "a /show stays on the bar after it is over:\n{}",
-        terminal.screen()
-    );
+    // The line ran once its echo is printed. A card a `/show` put on the bar stays after its
+    // publication is over, so the viewport redraws with it and nothing leaves for the scrollback.
+    wait_until(&mut terminal, |screen| {
+        screen
+            .lines()
+            .any(|line| line == format!("fava> {}", stop("two")))
+            && screen.contains("“two”")
+            && screen.contains(BAR_HINT)
+    });
     assert!(
         !terminal.screen().contains("error:"),
         "{}",
