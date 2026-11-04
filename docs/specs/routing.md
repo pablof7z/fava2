@@ -867,8 +867,13 @@ is unchanged.
   `FallbackRouter` still takes it unless an earlier destination carries the filter whole) are agent
   choices. No design review by the three-library procedure of 2026-09-24 has run for the `#p`
   route; it is the review's candidate.
-- A14. `OutboxRouter`'s map is an `lru` crate cache of 1,000 pubkeys; it evicts the entry least recently
-  read by `routes`, and an evicted pubkey is looked up again by the next route that names it.
+- A14. `OutboxRouter`'s map is an `lru` crate cache of 1,000 pubkeys; past that it evicts the entries
+  least recently read by `routes` that no open route names (their lookup is gone), and an evicted
+  pubkey is looked up again by the next route that names it. (Changed 2026-11-04: it evicted the
+  least recently read entry whatever named it. `fava-subscriptions` opens the new route for a changed
+  filter before it drops the old one, so a filter of 1,001 pubkeys evicted a pubkey the new route
+  needed, the new route lacked that pubkey's relays, and `fava-relay` closed its REQ; fava A45.)
+  Eviction is the router's own state, so this fix is here, not in `fava-routing`.
 - A15. `OutboxRouter` fills the map this way. For pubkeys with no entry it first reads what the event level
   already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
   pubkeys, with the indexers as the exclusive work set and no inherited on-relay admission. Later routes naming those pubkeys join that lookup;

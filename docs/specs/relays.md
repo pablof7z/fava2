@@ -1326,7 +1326,9 @@ blocks (A49).
   filters it picks per relay and `fava-subscriptions` opens a fresh route on every change; the
   relay's covering makes both cost an in-memory replan and no wire bytes, as long as the route
   never loses a key it had: a route that does makes the relay `CLOSE` that key's REQ and open it
-  again (fava A37, A45, owned by `fava-routing` and `fava-subscriptions`). A follow-up can stop
+  again (fava A37, A45). The one cause found, `OutboxRouter` evicting the relay list of a key the
+  replaced route still named, is fixed in the router (routing A14), not here or in
+  `fava-routing`. A follow-up can stop
   re-routing on every change if replan cost shows up in measurement.
 - A55. **Combined progress (2026-11-03 agent decision; built).** A `Req`'s `state` is
   `Closed(message)` if any subscription it references is closed on this connection, else `Pending`

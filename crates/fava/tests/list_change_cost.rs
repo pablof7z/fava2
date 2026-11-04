@@ -471,20 +471,20 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
                 "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
                 // The added key's two write relays are asked, for that key alone.
                 "one follow added" => {
+                    assert_eq!(cost.reqs(), 2, "{name}: {cost:?}");
                     for relay in [write_relay(N), write_relay(N * 7 + 3)] {
                         assert_eq!(cost.note_reqs.get(&relay), Some(&vec![1]), "{name}");
                     }
                 }
                 _ => {}
             }
-            // `OutboxRouter` keeps 1000 relay lists and this test follows 1001 keys, so (the likely
-            // cause, not isolated) one list is evicted and looked up again: the demand briefly lacks
-            // that key, which closes and then reopens a small piece on its two relays. That is one
-            // key's pieces, never a relay's whole REQ.
-            if name != "first list, 1000 keys" {
-                assert!(cost.keys() <= 4 && cost.bytes < 2_000, "{name}: {cost:?}");
+            // `OutboxRouter` keeps the lists of every key an open route names, even past its 1000
+            // lists, so the 1001st key evicts nothing a route still needs: no CLOSE at all.
+            assert_eq!(cost.closed(), 0, "{name}: {:?}", cost.closes);
+            if name == "one follow removed" {
+                assert_eq!(cost.reqs(), 0, "{name}: {cost:?}");
+                assert_eq!(cost.bytes, 0, "{name}: {cost:?}");
             }
-            assert!(cost.closed() <= 2, "{name}: {:?}", cost.closes);
         },
     )
     .await;

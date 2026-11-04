@@ -2,7 +2,6 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, Filter, ObservationChange, Subscription};
@@ -34,14 +33,18 @@ impl OutboxRouter {
     ///
     /// Without indexers an unknown author stays unresolved until [`OutboxRouter::add`] gives one.
     pub fn new(fava: &Fava) -> Self {
+        Self::with_capacity(fava, CAPACITY)
+    }
+
+    /// A router that evicts relay lists no open route names once it holds more than `capacity`.
+    fn with_capacity(fava: &Fava, capacity: usize) -> Self {
         Self {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
                 indexers: Value::new(BTreeSet::new()),
                 author_max_write_relays: Mutex::new(None),
-                entries: Mutex::new(LruCache::new(
-                    NonZeroUsize::new(CAPACITY).expect("outbox capacity is nonzero"),
-                )),
+                capacity,
+                entries: Mutex::new(LruCache::unbounded()),
                 changes: Value::new(0),
             }),
         }
@@ -177,7 +180,7 @@ impl OutboxRouter {
                     let _ = send.send(change);
                 })
                 .start();
-            let evicted = entries.push(
+            entries.push(
                 *key,
                 Entry {
                     state: State::Pending,
@@ -196,13 +199,14 @@ impl OutboxRouter {
             if let Some(entry) = entries.get_mut(key) {
                 entry.held = Some(task);
             }
-            if let Some((_, entry)) = evicted
-                && let Some(held) = entry.held
-            {
-                held.abort();
-            }
         }
+        // Evicts only after every new key is in: a route naming more keys than the capacity
+        // keeps them all.
+        let evicted = evict_unused(&mut entries, self.shared.capacity);
         drop(entries);
+        for held in evicted {
+            held.abort();
+        }
 
         retained.push(lookup);
         self.shared.changed();
@@ -229,8 +233,27 @@ struct Shared {
     fava: Fava,
     indexers: Value<BTreeSet<RelayUrl>>,
     author_max_write_relays: Mutex<Option<usize>>,
+    capacity: usize,
     entries: Mutex<LruCache<PublicKey, Entry>>,
     changes: Value<u64>,
+}
+
+/// Pops the least recently read entries beyond `capacity` that no open route names, and returns
+/// their held tasks. An entry whose lookup is alive is named by an open route: evicting it would
+/// make the next route for the same keys lack their relays, so those stay over capacity.
+fn evict_unused(entries: &mut LruCache<PublicKey, Entry>, capacity: usize) -> Vec<AbortHandle> {
+    let excess = entries.len().saturating_sub(capacity);
+    let evictable: Vec<PublicKey> = entries
+        .iter()
+        .rev()
+        .filter(|(_, entry)| entry.lookup.strong_count() == 0)
+        .take(excess)
+        .map(|(key, _)| *key)
+        .collect();
+    evictable
+        .iter()
+        .filter_map(|key| entries.pop(key)?.held)
+        .collect()
 }
 
 impl Drop for Shared {
@@ -1106,6 +1129,55 @@ mod tests {
         )
         .unwrap();
         (fava, pending)
+    }
+
+    /// The authors a read work's destinations cover.
+    fn covered(work: &dyn RouterWork) -> BTreeSet<PublicKey> {
+        work.routes(&[])
+            .destinations
+            .into_iter()
+            .flat_map(|destination| destination.covers)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_route_naming_more_keys_than_the_capacity_keeps_every_key_for_the_next_route() {
+        let (fava, _pending) = offline_fava();
+        let outbox = OutboxRouter::with_capacity(&fava, 2);
+        let authors: Vec<_> = (0..3)
+            .map(|i| TestAccount::new(&format!("capacity-{i}")))
+            .collect();
+        let keys: Vec<_> = authors.iter().map(TestAccount::public_key).collect();
+        let read = |keys: &[PublicKey]| {
+            RouteRequest::read([FilterSnapshot::new()
+                .kind(Kind::TEXT_NOTE)
+                .authors(keys.iter().copied())])
+        };
+        let before = outbox.open(&read(&keys[..2]));
+        for author in &authors[..2] {
+            let list = relay_list(author, &["one"]).await;
+            outbox
+                .shared
+                .apply(author.public_key(), change(Some(list), None));
+        }
+        assert_eq!(
+            covered(before.as_ref()),
+            keys[..2].iter().copied().collect()
+        );
+
+        // A follow is added: the new route names three keys, one more than the capacity, while
+        // the route it replaces is still open.
+        let after = outbox.open(&read(&keys));
+        let list = relay_list(&authors[2], &["one"]).await;
+        outbox.shared.apply(keys[2], change(Some(list), None));
+        drop(before);
+
+        assert_eq!(covered(after.as_ref()), keys.iter().copied().collect());
+        // Once no route names them, the cache shrinks back to its capacity on the next lookup.
+        drop(after);
+        let other = TestAccount::new("capacity-other").public_key();
+        let _last = outbox.open(&read(&[other]));
+        assert_eq!(outbox.shared.entries.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

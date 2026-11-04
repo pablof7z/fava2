@@ -104,8 +104,10 @@ cache belongs to the `OutboxRouter` instance, not to any one route. Recency is d
 resolving its list, bumps it); the `finished` check below only peeks at an entry and does not bump
 it.
 
-Once the cache is full, capacity eviction removes its least-recently-read entry and releases that
-entry's held subscription. A later route naming the pubkey starts a fresh lookup.
+Past 1,000 entries, capacity eviction removes the least-recently-read entries that no open route
+names and releases their held subscriptions; entries an open route names stay, so the cache can
+exceed 1,000 while a route names more pubkeys than that, and shrinks on the next lookup after the
+route closes. A later route naming an evicted pubkey starts a fresh lookup.
 
 The held subscription consumes added/updated events and removed IDs. Removing its current event
 marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance

@@ -540,16 +540,23 @@ stands (A40).
 
 ## Assumptions
 
-- A45. **A route that briefly lacks a key costs a CLOSE and a REQ (2026-11-04 agent note; owner
-  `fava-routing` and `fava-subscriptions`, not changed here).** A37 saw, in some runs, two relays
-  close a one-key REQ when a key was added and write it again when a key was removed. That
-  happens when a route briefly lacks a key it had: `fava-relay` closes the REQ nothing references
-  and opens it again when the key returns, and until then the relay delivers no live events for
-  that key. So "covering makes re-routing free" (relays A54) holds only while a route never loses
-  a key. `OutboxRouter` evicting a relay list (capacity 1000, A37) is the suspected cause and is
-  not confirmed. Whoever owns routing decides whether a route should keep a key until its list is
-  looked up again. `crates/fava/tests/list_change_cost.rs` exercises `fava-router-outbox` from
-  `fava`; a variant that isolates the router belongs in `fava-router-outbox`.
+- A45. **A route that lacks a key costs a CLOSE and a REQ; cause found and fixed in
+  `fava-router-outbox` (2026-11-04).** A37 saw, in some runs, two relays close a one-key REQ when
+  a key was added and write it again when a key was removed. That happens when a route lacks a key
+  it had: `fava-relay` closes the REQ nothing references and opens it again when the key returns.
+  So "covering makes re-routing free" (relays A54) holds only while a route never loses a key.
+  Cause: `fava-subscriptions` opens the new route for a changed filter before it drops the old
+  one, and `OutboxRouter` evicted its least recently read relay list at 1000 entries whatever
+  still named it. With 1001 followed keys the new route's lookup evicted a key's list, the new
+  route found no relays for that key, and the key left the demand. It cost wire bytes only when
+  that key had a REQ of its own (a piece written when relays were re-picked during the first
+  list), which is why 3 of 11 runs showed it. The router now evicts only entries no open route
+  names (`fava-router-outbox` and routing A14), so a route naming more keys than the capacity
+  keeps all of them. Proof: `a_route_naming_more_keys_than_the_capacity_keeps_every_key_for_the_next_route`
+  (capacity 2, three keys, no network) fails without the change (the new route covers 2 of 3
+  keys) and passes with it. `fava-routing` and `fava-subscriptions` are unchanged: a router that
+  keeps its own state is what makes a fresh route complete; no key is dropped for a missing list
+  by anything else, because a key never resolved has had no relays to lose.
 - A44. **Where the build departs from the design the assumptions below came from (2026-11-03).**
   The code's truth wins.
   - One private `Config` type (settings plus `skip_cache`) is both what an operation passes down and
@@ -723,23 +730,22 @@ stands (A40).
   lookup REQ to the indexer is left out), about 67 bytes per key. The outbox first-list row
   varies per run: relays are re-picked as relay lists resolve, so a relay can receive several
   REQs (a few keys, then the rest) before the set settles. Every key lands on exactly its two
-  write relays (2000 keys in all), against 0.91 to 1.30 MB and 2 to 17 CLOSEs before. In most
-  outbox runs the added and removed rows are as shown. In 2 of 3 release runs, and 1 of 8 debug
-  runs, two relays instead close a one-key piece when the key is added and write it again
-  when a key is removed (2 CLOSEs and 254 bytes, then 2 REQs and 218 bytes). The likely cause,
-  not isolated: `OutboxRouter` keeps 1000 relay lists and the test follows 1001 keys, so one list
-  is evicted and looked up again. Checked 2026-11-04 (debug, host under load 400+): 4 runs with
-  1000 follows and 2 runs with 999 follows all showed 2 note REQs, 0 CLOSEs and 218 bytes on the
-  added step and nothing on the removed step. The symptom did not appear with the original 1001
-  keys either, so the 999-key rerun neither confirms nor rules out the eviction; the cause stays
-  unisolated and its owner is A45. Rerun with
+  write relays (2000 keys in all), against 0.91 to 1.30 MB and 2 to 17 CLOSEs before. Before
+  2026-11-04, in 2 of 3 release runs and 1 of 8 debug runs (3 of 11 in all), two relays instead
+  closed a one-key piece when the key was added and wrote it again when a key was removed (2 CLOSEs
+  and 254 bytes, then 2 REQs and 218 bytes). Cause, found 2026-11-04: `OutboxRouter` evicted a
+  relay list at 1000 entries although the replaced route still named it, and the test follows
+  1001 keys; the new route lacked that key's relays (A45). `OutboxRouter` now evicts only lists no
+  open route names, and the test asserts exact zeros: 0 CLOSEs on both steps, 2 note REQs on the
+  added step, and nothing written on the removed step (passes in 3 of 3 debug runs, host under
+  load 400+). Rerun with
   `cargo test -p fava --test list_change_cost -- --nocapture` (add `--release` for the release
-  column); it asserts the REQ counts of the pinned rows and the bounds of the outbox rows. The
+  column); it asserts the REQ counts of the pinned rows and the outbox rows. The
   outbox rows use `fava_router_outbox::OutboxRouter`, an indexer relay that answers kind-10002
-  lookups and 20 write relays (key `i` writes to `w(i % 20)` and `w((i*7+3) % 20)`). The cause
-  of the old outbox asymmetry (every relay re-sent on an add) is still `fava-routing` and
-  `fava-subscriptions` re-routing on every change; covering makes it cost no bytes while the route
-  keeps every key (relays A54, A45 below).
+  lookups and 20 write relays (key `i` writes to `w(i % 20)` and `w((i*7+3) % 20)`). The old
+  outbox asymmetry (every relay re-sent on an add) came from `fava-routing` and
+  `fava-subscriptions` re-routing on every change; covering makes that cost no bytes while the
+  route keeps every key (relays A54, A45 below).
 
 - A36. **A query field read through a plain snapshot (`fava::snapshot`) is the empty set.** The REPL
   shows filters through that function, so `$filter = { kinds: 1, authors: follows(..) }` displays
