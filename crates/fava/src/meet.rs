@@ -344,6 +344,40 @@ mod tests {
         });
     }
 
+    /// Each value of `values` named by one event at `at`.
+    fn seen_at(values: &[u8], at: u64) -> BTreeMap<u8, Seen> {
+        let at = fava_primitives::Timestamp::from_secs(at);
+        let seen = Seen {
+            events: 1,
+            newest: at,
+            oldest: at,
+        };
+        values.iter().map(|value| (*value, seen)).collect()
+    }
+
+    #[test]
+    fn the_first_parts_facts_are_held_and_released_with_the_set() {
+        let (follows, mutes) = (Part::new(&[1, 2]), Part::new(&[2]));
+        let facts = Value::new(seen_at(&[1, 2], 10));
+        let first = Piece {
+            seen: Some(facts.live()),
+            ..follows.piece()
+        };
+        let shown = operate(first, vec![mutes.piece()], minus);
+        let shown_seen = shown.seen.expect("the first part has facts");
+        assert_eq!(*shown_seen.snapshot(), seen_at(&[1], 10));
+
+        // The follows part reads the new account at once; the mutes part has not yet.
+        follows.move_to(&[3, 2], true);
+        facts.set(seen_at(&[3, 2], 20)).unwrap();
+        mutes.move_to(&[2], false);
+        assert_eq!(*shown_seen.snapshot(), seen_at(&[1], 10));
+
+        // The mutes part reads the new account: the facts move with the set.
+        mutes.move_to(&[3], true);
+        assert_eq!(*shown_seen.snapshot(), seen_at(&[2], 20));
+    }
+
     #[test]
     fn one_input_that_can_change_is_read_directly_even_when_a_part_is_not_current() {
         // The mutes never change, so nothing meets: the set follows the follows part.
