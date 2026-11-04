@@ -39,10 +39,6 @@ assert_eq!($feed.relays.1.cursor, 1700000013)
 assert_eq!($feed.relays.2.head_answered, false)
 assert_eq!($feed.relays.2.cursor, null)
 
-# Each event knows the relays it was seen on.
-assert_eq!($feed.seen_on($a14.id), [$relay])
-assert_eq!($feed.seen_on($b13.id), [$fallback])
-
 # One page per relay. The offline relay is not asked, and the others carry on.
 $feed.load_older(1)
 wait!($feed.relays.0.pages == 1)
@@ -50,7 +46,6 @@ wait!($feed.relays.1.pages == 1)
 wait!($feed.event_count == 6)
 assert_eq!($feed.relays.2.pages, 0)
 assert_eq!($feed.relays.2.status, "not_connected")
-assert_eq!($feed.seen_on($a10.id), [$relay])
 
 # A live arrival is in the list at once. The card counts it as new until it is revealed.
 assert_eq!($feed.pending, 0)
@@ -60,7 +55,6 @@ assert_eq!($feed.events.0.id, $b16.id)
 wait!($feed.pending == 1)
 $feed.reveal()
 assert_eq!($feed.pending, 0)
-assert_eq!($feed.seen_on($b16.id), [$fallback])
 
 # A relay that sends CLOSED: its row says so with the message, and the other relay still fills
 # the feed.

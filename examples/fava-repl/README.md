@@ -82,7 +82,7 @@ REPL (if it needs any), a README that tells it in runnable lines, and its script
 
 `fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are
 what every showcase uses. `modules/fixture` is what the scripts need that fava does not give:
-`seed` and `occurrences`. It has no README.
+`seed`. It has no README.
 
 NIP-29 groups, interactive AUTH and the group-dependent composed feed remain desired capabilities
 whose implementations are absent, so no showcase claims them (`docs/specs/e2e-apps.md`).
@@ -221,8 +221,9 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 `$fava.subscribe(filters)` is Rust's `subscribe(..)` builder, with the relay settings
 `.on_relays([..])`, `.only_on_relays([..])` and `.use_relays(bool)`, `.with_session(..)`,
 `.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
-same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`
-and ends in `.get()`. There is no relay default: a relay is chained on each, or routers choose it,
+same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
+A statement whose value is a query runs it: `$fava.query({ kinds: 1 })` shows the known events and
+`$events = $fava.query($f)` binds them. `.get()` does the same, as in Rust. There is no relay default: a relay is chained on each, or routers choose it,
 and an `AppRouter` installed with `$fava.routing().install($routers)` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
@@ -382,7 +383,7 @@ with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
 `call.builder(2)?`). The session has no state a function can reach: a function that needs the
-`Fava` or the event cache takes it as an argument, as `occurrences(cache, id)` does. A value of a
+`Fava` or the event cache takes it as an argument. A value of a
 type the module defines is an `AppObject`, whose methods are its `TypeBinding`;
 `modules/feed/mod.rs`'s `FeedObject` is the example, and `modules/assembly.rs` defines the values
 `Fava::new` is built from the same way.
@@ -410,12 +411,12 @@ is from.
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
-| `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
+| `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter` and `FallbackRouter` (`new`), `OutboxRouter` (`new($fava)`), and on each `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
 | `fava_routing` | `Routers` (`new`, `with`: the routers run in the order they are added), `FavaRouting` (`install`: once per `Fava`; `$fava.routing()` gives it) |
 | `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from |
-| `fixture` | `seed`, `occurrences(cache, id)` |
+| `fixture` | `seed` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
 bare or after `Path::`. The prompt shows the current account (shortened

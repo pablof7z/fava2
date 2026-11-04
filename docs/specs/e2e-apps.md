@@ -1015,8 +1015,36 @@ On the module scripts (2026-11-04; session id and exact UTC time unavailable), t
 
 Recorded as A107.
 
+An agent proposed that a REPL statement whose value is an unfinished `QueryBuilder` runs it,
+so a query needs no `.get()`; the user agreed (2026-11-04; session id and exact UTC time
+unavailable):
+
+> sure I guess
+
+Recorded as A108. On the REPL's `occurrences` and `$feed.seen_on` (2026-11-04; session id and
+exact UTC time unavailable), the user wrote:
+
+> I dont want the repl to have a ton of extra shit like that
+
+Recorded as A109.
+
 ## Assumptions
 
+- A108. **A statement whose value is an unfinished `QueryBuilder` runs it (2026-11-04; built;
+  the user's "sure I guess" is under "Requested" above).** `$fava.query({ kinds: 1 })` and
+  `$fava.query($f).only_on_relays([$r])` show the events, and `$x = $fava.query($f)` binds them,
+  as a list of events newest first. `.get()` still works, so a REPL line and Rust code match.
+  Only a statement's own resulting value is run: a builder passed as an argument or held in a
+  list is not. Rust's `QueryBuilder` is unchanged; the rule lives in the REPL engine
+  (`examples/fava-repl/src/engine.rs`, `expression`). The showcase scripts keep `.get()`.
+- A109. **`fixture::occurrences` and `$feed.seen_on` are deleted as redundant (2026-11-04;
+  built; the user's words are under "Requested" above).** Each event in `routing` and
+  `feed-relay-cases` is seeded on exactly one relay, so its appearing in a subscription or feed
+  already shows which relay it came from, and `routing` still asserts `requests()` and the
+  relay's `subscriptions()`. Deleted with them: the feed's `on_event_seen` collector (`Seen`),
+  the per-event relays on the feed card, and `event_rows_with`'s aside column. These items do
+  not wait for a relay-information API; they are gone. `modules/feed/seen.rs` is now
+  `held.rs`, holding only the card's held-back state.
 - A107. **Every REPL script is `showcase/<slug>/<slug>.fava` (2026-11-04; built; the user's words
   are under "Requested" above).** The 24 `modules/*/scripts/*.txt` scripts moved to
   `examples/fava-repl/showcase/<slug>/<slug>.fava`, one directory and a README each, listed in
@@ -1632,9 +1660,8 @@ Recorded as A107.
      then: `live_author_filters` builds `authors: []` for a signed-out account, which today reads
      every author ([fava-primitives](primitives.md) A19).
   5. Which relays showed an event: `Scoped` returns no `EventWithRelays`; the explorer's
-     `sent` and `occurrences` read the event cache the app built itself. The relay-information
-     API is undecided ([Boundaries](boundaries.md) A17), so they stay explorer-module
-     functions.
+     `sent` and `occurrences` read the event cache the app built itself. They did not wait for
+     a relay-information API: `sent` and `occurrences` were deleted as redundant (A108, A109).
   6. Resolved 2026-10-28: a private key from text is `LocalSigner::try_from(fava_nip19::decode(nsec)?)`
      or `LocalSigner::try_from(fava_nip49::decrypt(ncryptsec, password)?)`
      ([fava-signer](signer.md) A8). The REPL's `LocalSigner::try_from` binding converts hex,
@@ -1711,7 +1738,7 @@ Recorded as A107.
   | `/follow publish N --relay R [--created-at T]` | `$e = $edit.finalize($signer)`, `$s.publish($e)`; `--created-at T` is `$edit.created_at(T)` before `finalize` (A94) |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
   | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
-  | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
+  | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5; deleted, A109) |
   | `/router list`; `/router outbox add R` | `$outbox_router.relays()`, `$fallback_router.relays()`; `$outbox_router.add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `$fava.subscribe(Filter::new().kinds(1).authors(follows($fava, K))).only_on_relays([R]).start()`, `wait!` on its events (A75 item 4, A95, A96) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..).start()`; `wait!` on its events, then `$sub.requests()` for the relays asked |
@@ -1727,7 +1754,7 @@ Recorded as A107.
      edits are deleted.
   2. `relay-query-routing-explorer` (landed): `subscribe`, `Subscription`, `Live`, `drop` and
      `wait!` (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module
-     (`seed`, `sent`, `occurrences`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`,
+     (`seed`, `sent`, `query`, `outbox`, `fallback`; `occurrences` was deleted by A109). `/subscribe`, `/wait`,
      `/close`, `/relay` and `/router` are deleted, with `Native::Once`, which existed to test
      moves until `Subscription` did. See A79 for how it was built.
   3. `account`, with its module's `follow` (landed, A81).
@@ -1807,15 +1834,14 @@ Recorded as A107.
     the session's `Fava`, the routers and the event cache in statics, because a function received
     only its call; A80 replaces that.
   - `seed(signer, relay, draft)` takes the signing key and the draft as values and returns the
-    signed event; `sent(relay, filters)` and `occurrences(id)` are the cache reads of A75 item 5.
+    signed event; `sent(relay, filters)` was a cache read of A75 item 5 (deleted, A109).
   - A `wait!` that finds the comparison false and no `Live` read fails at once with `nothing in
     this line can change`, and the 30 s deadline error ends with the last value it found.
 - A80. **An app module function got the session (2026-10-28 design; deleted 2026-11-03, A100).**
   The step-2 explorer kept its `Fava`, routers and event cache in statics because a function
   received only its call, so the call carried the session: `Call::fava()`, `Call::event_cache()`
   and `Call::state::<T>()`, filled by `App::configure`. A100 deleted them with the session: a
-  function that needs the `Fava` or the cache takes it as an argument (`occurrences($event_cache,
-  $id)`), and a value an app defines (`AppObject`) carries its own state.
+  function that needs the `Fava` or the cache takes it as an argument, and a value an app defines (`AppObject`) carries its own state.
 
   Interpreted: `Fava` exposes no accessor to its cache, so a function that reads the cache is
   given the one the script built `Fava` with.
@@ -2166,8 +2192,8 @@ Recorded as A107.
     (the account app's) were `subscriptions::query` and `account::follow`; both are deleted now
     that fava has a reactive follows filter (A75 item 4, A95, A96).
   - **`fixture`.** The scripts' test helpers that are not fava's: `seed` (an event put on a relay
-    through a client that shares nothing with the session) and `occurrences` (the relays the
-    session's cache saw an event on). It has no README. The explorer's `sent(relay, filters)` is
+    through a client that shares nothing with the session; `occurrences`, the relays the
+    session's cache saw an event on, was deleted by A109). It has no README. The explorer's `sent(relay, filters)` is
     gone: it was fava's own subscribe on an exclusive relay, a wait for EOSE and `occurrences`,
     which a script writes as those lines (one way to do a thing), and with it the engine's
     `subscribe_on`, `wait_for_events` and `Call::filters`, which only it used.
@@ -2268,9 +2294,8 @@ Recorded as A107.
   in, use common sense", [fava-feed](feed.md) Requested).** Agent decisions:
   - `Feed::new` takes the REPL's `SubscribeBuilder` values (A91), `Source` is deleted
     ([fava-feed](feed.md) A1). The binding turns each into a real `fava::SubscribeBuilder`
-    (`Subscribing::builder`, settings kept, no collector) and adds an `on_event_seen` that records
-    provenance; the feed runs it on its heads and pages ([fava-feed](feed.md) A16), so an event
-    that only a page loaded also names its relays. `$feed.seen_on(id)` reads it.
+    (`Subscribing::builder`, settings kept, no collector). (It also added an `on_event_seen` that
+    recorded provenance for `$feed.seen_on(id)` and the card's per-event relays; deleted, A109.)
   - `$feed.relays` is `Feed::relays()` as rows of `subscription`, `relay`, `head_answered`,
     `pages`, `cursor`, `status` (`not_connected`, `loading`, `ready`, `ended`, `unpaged`,
     `closed`) and `message` (the `CLOSED` text or `null`). The card draws one row per relay under
@@ -2281,8 +2306,8 @@ Recorded as A107.
     than the top are counted (`↑N new` on the chip and the card, field `$feed.pending`) and not
     drawn. `n` runs `$feed.reveal()`, which moves the top to the newest event. Before it settles,
     and for events older than the top (a page), the card follows the list. `$feed.events` never
-    holds anything back. `seen_on` and `reveal` are not `fava-feed` calls: they are the REPL's
-    card state, bound as functions because a card key runs a REPL line (A85).
+    holds anything back. `reveal` is not a `fava-feed` call: it is the REPL's
+    card state, bound as a function because a card key runs a REPL line (A85).
   - Misbehaving relays for scripts are in a profile, `feed`, of the shared launcher
     (`run-supervised.py`): two ordinary relays, the unreachable endpoint
     (`{offline}`, HTTP 503 on connect) and three instances of
@@ -2475,8 +2500,7 @@ Recorded as A107.
     user's init file never reaches them.
   - **Scripts and tests.** Every script under `modules/*/scripts` that uses `$fava` builds it in its
     opening statements (memory cache, or `EventStore::new(SqliteStoreBackend::open($cache))`
-    as `$event_cache`), and installs the routers it uses. `occurrences` takes the cache:
-    `occurrences($event_cache, $id)`. The terminal tests type the statement that builds `$fava` as
+    as `$event_cache`), and installs the routers it uses. The terminal tests type the statement that builds `$fava` as
     their first line. `Terminal::spawn` takes the program's arguments.
 - A103. **A mapping is a Rust function named by its path (2026-11-03; built; replaces the
   deferral in [fava](fava.md) A41).** `SubscribeBuilder.flat_map(f)` takes `f` as a path with no

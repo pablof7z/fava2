@@ -560,7 +560,7 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("filters", "impl Into<Vec<Filter>>")],
                 "pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder",
-                "A QueryBuilder for the known events matching any of filters; `.get()` reads them. A query requests no relay work. Nothing is read before `.get()`.",
+                "A QueryBuilder for the known events matching any of filters; `.get()` reads them, and a statement that ends here reads them too. A query requests no relay work.",
                 |call| {
                     let filters = call.convert(0, convert::filter_list)?;
                     Ok(native!(QueryBuilder, this!(call, Fava).query(filters)))

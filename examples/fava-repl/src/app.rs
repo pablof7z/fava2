@@ -1120,6 +1120,9 @@ pub(crate) mod tests {
             // Relay settings and the session chain on the builders
             "assert_eq!($fava.query({\"kinds\": [1]}).get(), [])",
             "assert_eq!($fava.query({\"kinds\": [1]}).only_on_relays([\"wss://a.example\"]).get(), [])",
+            // A statement that ends in a query runs it (A108)
+            "$known = $fava.query({\"kinds\": [1]}).only_on_relays([\"wss://a.example\"])",
+            "assert_eq!($known, [])",
             "$sub = $fava.subscribe({\"kinds\": [1]}).on_relays([\"wss://a.example\"]).only_on_relays([\"wss://b.example\"]).use_relays(false).with_session($signer).start()",
             "assert_eq!($sub.requests(), [])",
             "$read_only = $fava.subscribe({\"kinds\": [1]}).with_session($pk).use_relays(false).start()",

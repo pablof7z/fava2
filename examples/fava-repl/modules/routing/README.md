@@ -55,7 +55,7 @@ $first.requests().count
 # 1
 wait!($first.requests().count == 2)
 wait!($first.event_count == 1)
-assert_eq!(occurrences($event_cache, $ordinary_note.id), [$relay])
+assert_eq!($first.events.0.id, $ordinary_note.id)
 ```
 
 An author with no relay list anywhere is covered by the fallback alone. The script puts its notes

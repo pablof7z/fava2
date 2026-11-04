@@ -1,55 +1,10 @@
-//! What the card remembers beyond the feed: the relays each event was seen on, from the callbacks
-//! the REPL puts on the feed's subscriptions, and which events the card holds back as new.
+//! What the card remembers beyond the feed: which events it holds back as new.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use fava_feed::{RelayPaging, RelayStatus};
-use fava_live::{Changes, Value};
-use fava_primitives::{Event, EventId, RelayUrl, Timestamp};
-
-/// The relays each event was seen on: every verified event the feed's requests received, heads
-/// and pages alike, repeats included. A hook on the builder records it (`on_event_seen`).
-pub(super) struct Seen {
-    relays: Mutex<BTreeMap<EventId, BTreeSet<RelayUrl>>>,
-    revision: Value<u64>,
-}
-
-impl Seen {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            relays: Mutex::default(),
-            revision: Value::new(0),
-        })
-    }
-
-    pub(super) fn record(&self, id: EventId, relay: &RelayUrl) {
-        let added = self
-            .relays
-            .lock()
-            .expect("feed provenance poisoned")
-            .entry(id)
-            .or_default()
-            .insert(relay.clone());
-        if added {
-            let _ = self.revision.set(self.revision.snapshot().wrapping_add(1));
-        }
-    }
-
-    pub(super) fn of(&self, id: &EventId) -> Vec<RelayUrl> {
-        self.relays
-            .lock()
-            .expect("feed provenance poisoned")
-            .get(id)
-            .map(|relays| relays.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    pub(super) fn changes(&self) -> Changes {
-        self.revision.live().changes()
-    }
-}
+use fava_primitives::{Event, EventId, Timestamp};
 
 /// Where the card's top was when the person last looked: events newer than it are held back.
 #[derive(Default)]

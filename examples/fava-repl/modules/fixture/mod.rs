@@ -1,6 +1,5 @@
 //! `fixture`: what the scripts need that is not fava's to give. `seed` puts an event on a relay
-//! through a client that shares nothing with the session; `occurrences` reads where an event
-//! cache saw an event. Nothing here is a showcase.
+//! through a client that shares nothing with the session. Nothing here is a showcase.
 
 use std::sync::Arc;
 
@@ -8,11 +7,10 @@ use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Signer};
 use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
+use fava_primitives::{Event, RelayUrl};
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
 
-use super::assembly::EventCacheObject;
 use super::params;
 use crate::module::{Failure, Function, Module};
 use crate::value::{Native, Value};
@@ -54,23 +52,6 @@ pub(super) fn fixture() -> Module {
                     .map_err(Failure::Call)
             },
         ))
-        .function(Function::sync(
-            "occurrences",
-            None,
-            params![("cache", "&EventStore"), ("id", "EventId")],
-            "pub fn occurrences(cache: &EventStore, id: EventId) -> Vec<RelayUrl>",
-            "The relays this event cache saw the event on, as the cache retains them.",
-            |call| {
-                let cache = call.app_arg::<EventCacheObject>(0, "EventStore")?;
-                let id = call.event_id(1)?;
-                Ok(Value::List(
-                    occurrences_of(&cache.0, id)
-                        .into_iter()
-                        .map(Value::Text)
-                        .collect(),
-                ))
-            },
-        ))
 }
 
 /// Signs `draft` as `signer` and publishes it to `relay` through `seeder`, then returns the
@@ -107,15 +88,6 @@ async fn seed(
             .map_err(|error| format!("{error:?}"))?;
     }
     Ok(event)
-}
-
-/// The relays a cache saw an event on.
-fn occurrences_of(cache: &Arc<dyn EventCache>, id: EventId) -> Vec<String> {
-    cache
-        .query(&[FilterSnapshot::new().id(id)], None)
-        .first()
-        .map(|held| held.relays.iter().map(ToString::to_string).collect())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

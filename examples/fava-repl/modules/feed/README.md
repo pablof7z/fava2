@@ -162,14 +162,12 @@ Following another administrator adds that group to `$groups`. `.start()` on `$fo
 ## See it
 
 At a terminal a bound `Feed::new` line is a chip on the status bar, `≡ ↓N` for the events held;
-`/show $feed` expands it to a card. The card lists the events newest first, each with the relays
-it was seen on, and a row per relay under the list: its subscription, status, whether its first
-request answered, the pages loaded and where the next page starts.
+`/show $feed` expands it to a card. The card lists the events newest first and a row per relay
+under the list: its subscription, status, whether its first request answered, the pages loaded and
+where the next page starts.
 
 A note that arrives live does not move the card: the chip reads `≡ ↓N ↑M new`, the card counts
 `↑M new` above the list, and `n` (`$feed.reveal()`) shows them. The list `$feed.events` is always
 current; only the card holds arrivals back. The card's other keys: `l` runs `$feed.load_older(20)`
-and `x` hides it. `$feed.seen_on($id)` reads the relays an event was seen on; the REPL collects
-them with an `on_event_seen` it adds to each builder, which the feed runs on its heads and pages
-alike. `seen_on` and `reveal` are the REPL's own and are not `fava-feed` calls.
+and `x` hides it. `reveal` is the REPL's own and is not a `fava-feed` call.
 [`fava-repl`](../../README.md) describes the widgets.
