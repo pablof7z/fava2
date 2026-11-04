@@ -13,87 +13,6 @@ use tokio::time::Instant;
 use crate::cover::{Cover, absorb, covers, subtract};
 use crate::relay::{ReqOptions, ReqProgress, ReqState};
 
-/// The decisions `Requests` made, in the order it made them: what the scenario tables print, so
-/// that they show the code's own decisions. Compiled for tests only.
-#[cfg(test)]
-pub(crate) mod trace {
-    use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use fava_primitives::FilterSnapshot;
-    use tokio::time::Instant;
-
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    /// The next place in the one order that decisions, wire frames and app actions share.
-    pub(crate) fn next_sequence() -> u64 {
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    }
-
-    pub(crate) struct Entry {
-        pub(crate) sequence: u64,
-        pub(crate) at: Instant,
-        pub(crate) decision: Decision,
-    }
-
-    pub(crate) enum Decision {
-        /// A new relay subscription for what nothing covers or joins.
-        Opened {
-            demand: u64,
-            id: u64,
-            filter: Vec<FilterSnapshot>,
-        },
-        /// The filter joined relay subscription `id`, still waiting for its first write.
-        Joined {
-            demand: u64,
-            id: u64,
-            merged: FilterSnapshot,
-        },
-        /// Open relay subscription `id` serves part of what the demand asks for. With `all`, that
-        /// completes it and `filter` is what it asked for: nothing is written. Otherwise `filter`
-        /// is what is still to be served.
-        Covered {
-            demand: u64,
-            id: u64,
-            filter: FilterSnapshot,
-            all: bool,
-        },
-        /// The demands that reference `id` changed.
-        Held {
-            id: u64,
-            gained: BTreeSet<u64>,
-            lost: BTreeSet<u64>,
-            holders: BTreeSet<u64>,
-        },
-        FoldStarted {
-            demand: u64,
-            id: u64,
-            members: Vec<u64>,
-            filter: FilterSnapshot,
-        },
-        /// A member already was the whole filter: the demand only let go of the others.
-        FoldKept {
-            demand: u64,
-            survivor: u64,
-            dropped: Vec<u64>,
-        },
-        FoldCompleted {
-            demand: u64,
-            id: u64,
-            sources: BTreeSet<u64>,
-        },
-        /// The demand changed during the fold, so nothing moved.
-        FoldAbandoned {
-            demand: u64,
-            id: u64,
-        },
-        FoldRefused {
-            id: u64,
-            sources: BTreeSet<u64>,
-        },
-    }
-}
-
 /// How long new relay subscriptions wait for others to join them before they are written, unless
 /// [`Relay::with_req_debounce`](crate::Relay::with_req_debounce) sets another (A6, A62).
 pub const DEFAULT_REQ_DEBOUNCE: Duration = Duration::from_millis(5);
@@ -888,5 +807,86 @@ impl Requests {
             self.refresh(demand);
         }
         self.tidy();
+    }
+}
+
+/// The decisions `Requests` made, in the order it made them: what the scenario tables print, so
+/// that they show the code's own decisions. Compiled for tests only.
+#[cfg(test)]
+pub(crate) mod trace {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use fava_primitives::FilterSnapshot;
+    use tokio::time::Instant;
+
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    /// The next place in the one order that decisions, wire frames and app actions share.
+    pub(crate) fn next_sequence() -> u64 {
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) struct Entry {
+        pub(crate) sequence: u64,
+        pub(crate) at: Instant,
+        pub(crate) decision: Decision,
+    }
+
+    pub(crate) enum Decision {
+        /// A new relay subscription for what nothing covers or joins.
+        Opened {
+            demand: u64,
+            id: u64,
+            filter: Vec<FilterSnapshot>,
+        },
+        /// The filter joined relay subscription `id`, still waiting for its first write.
+        Joined {
+            demand: u64,
+            id: u64,
+            merged: FilterSnapshot,
+        },
+        /// Open relay subscription `id` serves part of what the demand asks for. With `all`, that
+        /// completes it and `filter` is what it asked for: nothing is written. Otherwise `filter`
+        /// is what is still to be served.
+        Covered {
+            demand: u64,
+            id: u64,
+            filter: FilterSnapshot,
+            all: bool,
+        },
+        /// The demands that reference `id` changed.
+        Held {
+            id: u64,
+            gained: BTreeSet<u64>,
+            lost: BTreeSet<u64>,
+            holders: BTreeSet<u64>,
+        },
+        FoldStarted {
+            demand: u64,
+            id: u64,
+            members: Vec<u64>,
+            filter: FilterSnapshot,
+        },
+        /// A member already was the whole filter: the demand only let go of the others.
+        FoldKept {
+            demand: u64,
+            survivor: u64,
+            dropped: Vec<u64>,
+        },
+        FoldCompleted {
+            demand: u64,
+            id: u64,
+            sources: BTreeSet<u64>,
+        },
+        /// The demand changed during the fold, so nothing moved.
+        FoldAbandoned {
+            demand: u64,
+            id: u64,
+        },
+        FoldRefused {
+            id: u64,
+            sources: BTreeSet<u64>,
+        },
     }
 }
