@@ -980,6 +980,15 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > sub3: on relay1 kinds:[1], "#e": [3]
   >
   > what I said is that subscription on relay1 with "#e":[1,2] should NOT merge with "#e":[3]; once sub1 and sub2's where grouped in a single REQ, we don't try to merge them with sub3's demand.
+
+  Then (2026-11-04), on a fold writing the `Req`'s whole filter, values another `Req`'s REQ also
+  carries included. He was given: sub1 `[1,2]` writes REQ X; sub2 `[2,3]` shares X for 2 and
+  writes REQ Y `[3]`; sub2 grows to `[2,3,4]` and folds into W `[2,3,4]`; a new event tagging 2
+  then arrives on X and on W and is merged on arrival. The alternative, subtracting what shared
+  REQs cover, avoids the duplicate but leaves sub2 on X with sub1's leftovers and needs a second
+  full fold later. He answered:
+
+  > yeah, that's fine; it's such a corner case that it doesn't make sense to try to work around it at the cost of extra machinery and performance...
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
 - Subscription ids: with "no strong preference either way", the user thought the one that knows all

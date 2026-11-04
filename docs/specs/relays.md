@@ -1608,7 +1608,11 @@ The length is chosen once, at setup (A62).
   also carries are written again (`b_delayed_backfill.txt`: relay1's `[1,3,4]` beside the shared
   `[1,10]`): nothing the `Req` asks for then depends on another `Req` keeping a REQ open, and
   when the other `Req` lets go, the shared REQ simply closes (relay1 at t+500) instead of
-  folding the whole list again. It starts only when it replaces at least two REQs with one. It
+  folding the whole list again. An event that matches both arrives on both REQs and is merged on
+  arrival; the user accepted that duplicate traffic over subtracting what shared REQs cover:
+  "yeah, that's fine; it's such a corner case that it doesn't make sense to try to work around it
+  at the cost of extra machinery and performance..." (2026-11-04, ledger, the 2026-11-04 REQ-fold
+  entry). It starts only when it replaces at least two REQs with one. It
   is tried on every `EOSE` and whenever a `Req` becomes the sole holder of its REQs
   (`a_instant_eose.txt`: relay1 folds sub3's two REQs when sub1 is dropped at t+20). A `CLOSED`
   answer to a fold's new REQ excludes its sources until the next `EOSE` of a REQ their `Req`
