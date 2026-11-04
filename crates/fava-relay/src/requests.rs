@@ -61,6 +61,8 @@ pub(crate) struct Demand {
     pub(crate) filters: Vec<FilterSnapshot>,
     pub(crate) progress: Value<ReqProgress>,
     pub(crate) hooks: Arc<ReqOptions>,
+    /// The connection on which a join that already had its `EOSE` is still to be told (A46).
+    pub(crate) late: Option<u64>,
 }
 
 /// What a demand joined that already had its `EOSE`, to be told through `settled`: the connection
@@ -325,12 +327,14 @@ impl Requests {
             }
         }
         let tell = hooks.on_eose.is_some();
+        let late = self.demands.get(&demand).and_then(|held| held.late);
         self.demands.insert(
             demand,
             Demand {
                 filters,
                 progress,
                 hooks,
+                late,
             },
         );
         self.tidy();
@@ -340,20 +344,23 @@ impl Requests {
             return None;
         }
         // Every subscription it holds has its `EOSE`, so all were written on this connection.
-        holds.iter().next().map(|id| self.subscriptions[id].sent_on)
+        let connection = holds
+            .iter()
+            .next()
+            .map(|id| self.subscriptions[id].sent_on)?;
+        self.demands.get_mut(&demand).expect("placed demand").late = Some(connection);
+        Some(connection)
     }
 
-    /// Whether `demand` still has the `filters` it was placed with and every subscription it holds
-    /// has its `EOSE` on `connection` (A46, A60).
-    pub(crate) fn still_answered(
-        &self,
-        demand: u64,
-        filters: &[FilterSnapshot],
-        connection: u64,
-    ) -> bool {
-        self.demands
-            .get(&demand)
-            .is_some_and(|held| held.filters == filters)
+    /// Whether `demand` is to be told the late join it was placed with on `connection`: the first
+    /// settle task to ask takes it, and only when every subscription the demand holds now has its
+    /// `EOSE` on that connection. A `set_filters` that added an uncovered value has made that
+    /// false; one that only narrowed, or a fold in between, has not (A46, A60).
+    pub(crate) fn take_late(&mut self, demand: u64, connection: u64) -> bool {
+        let Some(held) = self.demands.get_mut(&demand) else {
+            return false;
+        };
+        held.late.take() == Some(connection)
             && self
                 .subscriptions
                 .values()

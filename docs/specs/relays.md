@@ -1278,8 +1278,8 @@ blocks (A49).
   EOSE immediately"; implemented).** A groupable `Req` whose relay subscriptions all already read
   `eose` on the current connection after `request` or `set_filters` planned it (A55) has its
   `on_eose` queued through `settled`, after the lock is released.
-  The task carries the connection each subscription was written on and, when it runs, checks that
-  each still has `eose` on it and still holds the demand; otherwise it does nothing. The
+  The task carries the connection the subscriptions were written on and, when it runs, checks that
+  every subscription the demand holds now has `eose` on it (A60); otherwise it does nothing. The
   joiner sees only the frames that arrive after it joined. A subscription the relay closed is
   never joined: an equal request opens a subscription of its own.
 - A47. **Not groupable (2026-11-02, the user's `groupable(false)`; implemented).** A `Req` with
@@ -1435,8 +1435,11 @@ blocks (A49).
   2. Only subscriptions that share a `Req` fold: lookups opened by separate `Req`s and released once
      answered would otherwise resend every value looked up so far on each fold.
   3. A fold changes no `Req`'s progress and runs no `on_eose`. A late joiner's queued `on_eose`
-     (A46) checks that the `Req`'s filters are unchanged and every subscription it holds now has
-     `eose` on that connection, so a fold in between does not cancel it.
+     (A46) runs when every subscription the `Req` holds now has `eose` on the connection it joined
+     on, so a fold in between does not cancel it. The `Req` keeps that connection until the first
+     queued task takes it, so a `set_filters` before the task runs neither cancels it (a narrowing
+     queues no task of its own) nor tells it twice (a move to other answered subscriptions
+     queues a second task, which finds nothing to take).
   4. A `CLOSED` answer to the replacement drops the fold and its union: the others were not closed
      and keep their `Req`s; the replaced subscription is `Closed` like any other (A48) with its own
      filter, which a reconnect writes again.

@@ -1021,7 +1021,6 @@ fn place_demand(
     hooks: Arc<ReqOptions>,
     filters: Vec<FilterSnapshot>,
 ) {
-    let placed = filters.clone();
     let late: Option<Late> = {
         let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
         let late = requests.place(demand, progress, Arc::clone(&hooks), filters);
@@ -1031,17 +1030,11 @@ fn place_demand(
     if let Some(connection) = late {
         let inner_for_task = Arc::clone(inner);
         (inner.input.settled)(Box::new(move || {
-            let still_held = {
-                let requests = inner_for_task
-                    .requests
-                    .lock()
-                    .expect("relay requests lock poisoned");
-                // The demand must still have these filters and every subscription it holds must
-                // still have its `EOSE` on that connection: a `set_filters` that added an
-                // uncovered value has made its `eose` false again, while a fold in between
-                // changes which subscriptions it holds but not that (A60).
-                requests.still_answered(demand, &placed, connection)
-            };
+            let still_held = inner_for_task
+                .requests
+                .lock()
+                .expect("relay requests lock poisoned")
+                .take_late(demand, connection);
             if still_held && let Some(on_eose) = &hooks.on_eose {
                 on_eose();
             }
@@ -3653,6 +3646,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_joiner_that_narrows_before_it_settles_is_told_eose() {
+        let session = held_session().await;
+        send_message(
+            &session,
+            RelayMessage::Eose {
+                subscription_id: session.subscription_id.clone(),
+            },
+        )
+        .await;
+        run_next(&session.held).await;
+        let (heard, hooks) = listening();
+        let late = session.relay.request(notes_by(&[1, 2]), hooks);
+        assert!(late.progress().snapshot().eose);
+        // Before its settle task runs, the joiner narrows to what the same subscription covers.
+        late.set_filters(notes_by(&[1]));
+        assert!(late.progress().snapshot().eose);
+        run_next(&session.held).await;
+        assert_eq!(*heard.lock().unwrap(), ["eose"]);
+        assert!(session.held.lock().unwrap().is_empty(), "told once");
+    }
+
+    #[tokio::test]
+    async fn a_late_joiner_that_joins_another_answered_subscription_is_told_eose_once() {
+        let mut session = held_session().await;
+        send_message(
+            &session,
+            RelayMessage::Eose {
+                subscription_id: session.subscription_id.clone(),
+            },
+        )
+        .await;
+        run_next(&session.held).await;
+        let metadata = FilterSnapshot::new().kind(Kind::METADATA);
+        let other = session
+            .relay
+            .request(vec![metadata.clone()], Default::default());
+        let (other_id, _) = next_req(&mut session.writes).await;
+        send_message(
+            &session,
+            RelayMessage::Eose {
+                subscription_id: other_id,
+            },
+        )
+        .await;
+        run_next(&session.held).await;
+        let (heard, hooks) = listening();
+        let notes = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+        let late = session.relay.request(vec![notes.clone()], hooks);
+        // Before its settle task runs, the joiner also takes the other answered subscription.
+        late.set_filters(vec![notes, metadata]);
+        assert!(late.progress().snapshot().eose);
+        run_next(&session.held).await;
+        run_next(&session.held).await;
+        assert_eq!(*heard.lock().unwrap(), ["eose"]);
+        drop(other);
+    }
+
+    #[tokio::test]
     async fn a_sent_request_is_never_widened_or_narrowed() {
         let (relay, _keeper, mut writes, _incoming) = open_relay().await;
         let x = relay.request(notes_by(&[1, 2]), Default::default());
@@ -3958,5 +4009,56 @@ mod tests {
         let refused = listed.iter().find(|sub| sub.id == two).unwrap();
         assert_eq!(refused.filters, vec![notes_tagging(&[4])]);
         assert!(matches!(refused.progress.state, ReqState::Closed(_)));
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_drops_an_unfinished_fold_and_folds_again() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
+        let (mut writes, incoming, connection) = session();
+        assert!(requested.recv().await.unwrap().send(connection).is_ok());
+        let (one, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &one).await;
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4])]);
+        let (two, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &two).await;
+        let (replaced, filters) = next_req(&mut writes).await;
+        assert_eq!(replaced, two);
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4]).limit(1)]);
+
+        // The connection ends before the replacement's EOSE.
+        drop(incoming);
+        let (mut writes, incoming, connection) = session();
+        assert!(requested.recv().await.unwrap().send(connection).is_ok());
+        // Each is written again with its own filter and no limit; nothing is closed.
+        let mut rewritten = vec![next_req(&mut writes).await, next_req(&mut writes).await];
+        rewritten.sort_by_key(|(id, _)| parse_id(id));
+        assert_eq!(
+            rewritten,
+            vec![
+                (one.clone(), vec![notes_tagging(&[1, 2, 3])]),
+                (two.clone(), vec![notes_tagging(&[4])]),
+            ]
+        );
+        idle_without_writes(&mut writes).await;
+        assert_eq!(held_by(&relay, &one), Some(1));
+        assert_eq!(held_by(&relay, &two), Some(1));
+
+        // Once both have their EOSE on the new connection, they fold again.
+        answer_eose(&incoming, &one).await;
+        idle_without_writes(&mut writes).await;
+        answer_eose(&incoming, &two).await;
+        let (replaced, filters) = next_req(&mut writes).await;
+        assert_eq!(replaced, two);
+        assert_eq!(filters, vec![notes_tagging(&[1, 2, 3, 4]).limit(1)]);
+        answer_eose(&incoming, &two).await;
+        assert_eq!(next_close(&mut writes).await, one);
+        assert_eq!(held_by(&relay, &two), Some(1));
+        assert!(list.progress().snapshot().eose);
     }
 }
