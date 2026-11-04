@@ -1506,7 +1506,8 @@ The length is chosen once, at setup (A62).
   ```
 
 - A58. **`limit: 1` and opening the new REQ before closing the old one (2026-11-04 agent
-  refinements of the user's choice; relay behaviour read from source, not run).** The user wrote
+  refinements of the user's choice, both confirmed by him the same day; relay behaviour read
+  from source, not run).** The user wrote
   "close sub2; create a new subscription ... with limit:0 -- when it eoses, then we close sub1".
   Two things differ:
   1. The new REQ asks for `limit: 1`, not `limit: 0`. nostr-rs-relay 0.8.12 sends no `EOSE`
@@ -1579,9 +1580,8 @@ The length is chosen once, at setup (A62).
      problem still has.
   9. The new REQ carries the whole filter: for a 1000-key list about 67 KB per relay per added
      key, which is what fava A37 measured before covering. This is the cost of folding on every
-     addition, an agent decision pending his confirmation; the alternatives are folding only near
-     a relay's subscription cap, and folding the backfills into each other while the base REQ
-     stays.
+     addition, which he confirmed over folding only near a relay's subscription cap
+     (2026-11-04).
 
 - A61. **Separate `Req`s never merge once their REQ is written (2026-11-04, the user's "subscription
   on relay1 with "#e":[1,2] should NOT merge with "#e":[3]", quoted in Requested).** His

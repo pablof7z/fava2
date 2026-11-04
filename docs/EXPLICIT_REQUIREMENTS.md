@@ -990,6 +990,13 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   full fold later. He answered:
 
   > yeah, that's fine; it's such a corner case that it doesn't make sense to try to work around it at the cost of extra machinery and performance...
+
+  Then (2026-11-04), asked three multiple-choice questions on the fold, he picked:
+  - The new REQ uses `limit:1`, not his `limit:0` (nostr-rs-relay 0.8.12 never answers an
+    all-`limit:0` REQ with `EOSE`): "Keep limit:1".
+  - The backfill REQ stays open until the new REQ's `EOSE`, then both old REQs close (khatru may
+    run a `CLOSE` before an earlier `REQ`): "Keep: close both on EOSE".
+  - Fold after every addition, not only near a relay's subscription cap: "Every addition".
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
 - Subscription ids: with "no strong preference either way", the user thought the one that knows all
