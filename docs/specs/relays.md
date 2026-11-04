@@ -1446,7 +1446,7 @@ blocks (A49).
   Cost, accepted by the user: each addition resends the full filter, so adding one follow to 1001
   pubkeys sends a 201 KB REQ; it returns at most one stored event, so nothing already held is
   downloaded again. Avoiding the resend needs a second REQ for the additions. He accepted the
-  resend ("ok, that's fine"; ledger, Relays, the 2026-11-04 REQ-fold entry).
+  resend ("ok, that's fine"; ledger, fava-relay and fava-relay-pools, the 2026-11-04 REQ-fold entry).
 
 - A59. **Grouping uses the logical filter (2026-11-04, the user's "the fact that we executed on the
   relay adding a `limit` shouldn't be factored in when finding subscriptions we can group on").** A
