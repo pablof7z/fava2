@@ -583,7 +583,7 @@
           "FILE:@@//crates/fava-signer/Cargo.toml 9b528fb6add151336b50833cedebf56435aa2c50e385596e843cc23d1432bb46",
           "FILE:@@//crates/fava-signer-local/Cargo.toml 16f2109a81421beeeef61d45b3de47f36d4c6bb5fd5e4b046a84c774f94aed56",
           "FILE:@@//crates/fava-live/Cargo.toml f2ded6c3e12533170564a7db11fbea0ff360b937be37d4466214cbf3d5b1c79e",
-          "FILE:@@//crates/fava-relay/Cargo.toml 30224a607dfaa17ce55ebc5605ec25949c093fa01d7cc2f812ceb5aaf8896b0e",
+          "FILE:@@//crates/fava-relay/Cargo.toml c542680c7b47e5cd459cca5e748358966ada33af84d02d36788a1cefb978975f",
           "FILE:@@//crates/fava-routing/Cargo.toml dede12d320a639e90044d0934799141739607b903dbe078ac226f5571fd4b9ec",
           "FILE:@@//crates/fava-scope/Cargo.toml 227424af34fd2d528cc69129fa6ae55362c16c7a617044ee514ac16cb74e97e0",
           "FILE:@@//crates/fava/Cargo.toml 0af7af5371f2d0d41869dedd0fe19b0a8257a2df25f0a4ba2c31b350b4d6663c",
