@@ -205,8 +205,7 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
 they accept at most 20 open subscriptions. When fava already has 20 open there and needs a 21st: should the 21st
 wait until one closes, or be sent anyway so the relay refuses it and the app sees the refusal? Replacing or merging
 an already-sent request is not an option: he ruled that out ("Once a subscription fucking executed IT IS NOT DUCKING
-REPLACED!!!!", 2026-09-14 12:03), except that on 2026-11-04 he proposed replacing a request that has its EOSE by its
-filter plus the values of a newer request that also has it (relays A57).
+REPLACED!!!!", 2026-09-14 12:03).
 
 ```text
 wait:  REQ #21 shows Pending; written when any of the 20 closes
@@ -216,10 +215,11 @@ send:  REQ #21 sent; relay answers CLOSED "too many subscriptions"; the feed sho
 Recommendation: wait. The limit comes from the relay's NIP-11 document, and the queue is the pending set that already
 exists.
 
-A growing filter no longer adds a REQ per change: each addition folds back into one REQ once its backfill has its EOSE
-(relays A57). Additions faster than the relay's EOSE still open one REQ per backfill while they run, and a new demand
-with two uncovered filters opens two (relays A7). A relay at its cap answers the next REQ with `CLOSED`, and the design
-keeps that behaviour.
+With covering, every follow added while the app runs opens one more small REQ, and a new demand with two uncovered
+filters opens two (relays A7). Each addition folds back into one new REQ once its backfill has its EOSE (relays A57,
+the user's 2026-11-04 choice; no REQ is replaced), so the extra REQs last only until that EOSE: about 20 follows added
+within one round trip reach a 20-REQ cap. This does not block covering: a relay at its cap answers the next REQ with
+`CLOSED`, and the design keeps that behaviour.
 
 **Q2. A relay that never answers a publish.** You post; relay1 and relay2 accept; relay3 is down for weeks. Today
 fava keeps trying forever. You said "give up after a while" (2026-08-18 21:01). After how long, and what does the

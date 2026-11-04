@@ -399,13 +399,13 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
         expected,
         |name, cost| {
             // The first list opens the first REQ of the demand. A key added is asked for alone by
-            // a small REQ, which the relay answers with `EOSE`; that REQ is then written again
-            // under its own id with the whole list and `limit: 1`, and once that has its `EOSE`
-            // the old REQ is closed (relays A57): two REQs and one CLOSE per relay. A key removed
-            // is still covered, so nothing is written.
+            // a small REQ, which the relay answers with `EOSE`; a new REQ under a new id then asks
+            // for the whole list with `limit: 1`, and once that has its `EOSE` both older REQs are
+            // closed (relays A57): two REQs and two CLOSEs per relay. A key removed is still
+            // covered, so nothing is written.
             let (authors, closes): (Vec<usize>, usize) = match name {
                 "first list, 1000 keys" => (vec![N], 0),
-                "one follow added" => (vec![1, N + 1], 1),
+                "one follow added" => (vec![1, N + 1], 2),
                 _ => (vec![], 0),
             };
             for url in &pinned {
@@ -476,17 +476,18 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
                 // Every key reaches both of its write relays.
                 "first list, 1000 keys" => assert!(cost.keys() >= 2 * N, "{name}"),
                 // The added key's two write relays are asked, for that key alone; each then
-                // folds it into its open REQ (relays A57): the whole list of that relay with
-                // `limit: 1`, and one CLOSE of the REQ it replaced. No other relay is written to.
+                // folds it with its open REQ (relays A57): a new REQ with the whole list of that
+                // relay and `limit: 1`, then a CLOSE of each of the two older REQs. No other
+                // relay is written to.
                 "one follow added" => {
                     assert_eq!(cost.reqs(), 4, "{name}: {cost:?}");
-                    assert_eq!(cost.closed(), 2, "{name}: {:?}", cost.closes);
+                    assert_eq!(cost.closed(), 4, "{name}: {:?}", cost.closes);
                     for relay in [write_relay(N), write_relay(N * 7 + 3)] {
                         let asked = &cost.note_reqs[&relay];
                         assert_eq!(asked.len(), 2, "{name}: {relay:?}");
                         assert_eq!(asked[0], 1, "{name}: {relay:?}");
                         assert!(asked[1] > 1, "{name}: {relay:?}");
-                        assert_eq!(cost.closes.get(&relay), Some(&1), "{name}");
+                        assert_eq!(cost.closes.get(&relay), Some(&2), "{name}");
                     }
                 }
                 // The removal leaves `OutboxRouter` with every list an open route names, so

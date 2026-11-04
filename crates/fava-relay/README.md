@@ -36,11 +36,11 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   all or part of it (same `since` and `until`, no `limit` unless equal, every field the open
   filter constrains a subset, at most one field partly), and only the values nothing covers are
   written. Nothing uncovered writes nothing. A subscription is written once per connection and
-  nothing joins or narrows it after that, with one exception: once it and another subscription of
-  the same `Req` that differs in the values of one field both have their `EOSE`, the one with
-  fewer values is written again under its own id as their union with `limit: 1`, and the other
-  is `CLOSE`d after that has its `EOSE`, so a filter that grows ends as one `REQ`. A subscription
-  is `CLOSE`d when its last holder lets go. Each `Req` keeps its own independent `Live<ReqProgress>`, combined from the
+  is never merged, narrowed, widened or replaced after it was written. Once two subscriptions of
+  the same `Req` that differ in the values of one field both have their `EOSE`, a new
+  subscription for their union is written under a new id with `limit: 1`, and when it has its
+  `EOSE` the `Req`s move to it and both are `CLOSE`d, so a filter that grows ends as one `REQ`.
+  A subscription is `CLOSE`d when its last holder lets go. Each `Req` keeps its own independent `Live<ReqProgress>`, combined from the
   subscriptions it references (`Closed` if any is closed, else `Pending` if any is unwritten,
   else `Active`; `eose` when all have theirs) and kept in step as those facts change.
 - `relay.subscriptions()` lists the relay's REQs as `RelaySubscription { id, filters, holders,

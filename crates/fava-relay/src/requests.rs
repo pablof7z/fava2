@@ -26,16 +26,6 @@ pub(crate) fn parse_id(id: &str) -> Option<u64> {
     id.strip_prefix("fava-")?.parse().ok()
 }
 
-/// A fold of relay subscriptions in progress, kept on the one that survives it (A57): it is
-/// written again under its own id as `union` with `limit: 1`, and once that has its `EOSE` it
-/// takes the union and the `others` are closed.
-pub(crate) struct Fold {
-    pub(crate) union: FilterSnapshot,
-    pub(crate) others: BTreeSet<u64>,
-    /// The replacement is written on the current connection.
-    pub(crate) sent: bool,
-}
-
 /// One relay subscription: `fava-<n>`, one `REQ` message.
 pub(crate) struct Request {
     /// The logical filters: what grouping compares, what a reconnect writes and what
@@ -44,10 +34,12 @@ pub(crate) struct Request {
     /// The connection it was written on; 0 while it is not on the current one.
     pub(crate) sent_on: u64,
     /// Written at least once, on any connection. From then on no pending filter is merged into
-    /// it; only a fold with its `EOSE` rewrites it (A57).
+    /// it, and it is never written again under the same id on one connection (A7).
     pub(crate) written: bool,
-    /// The fold this subscription survives, if one is in progress.
-    pub(crate) fold: Option<Fold>,
+    /// While this is a fold's new subscription (A57): the subscriptions it is to replace. They
+    /// keep their holders and their filters until this one has its `EOSE`. It has no holders
+    /// itself and nothing covers with it. Empty for every other subscription.
+    pub(crate) replaces: BTreeSet<u64>,
     /// Opened for a demand that is not groupable: nothing joins or covers with it (A47).
     pub(crate) exclusive: bool,
     /// The relay's answer on the current connection.
@@ -68,18 +60,6 @@ pub(crate) struct Demand {
 /// What a demand joined that already had its `EOSE`, to be told through `settled`: the connection
 /// every subscription it holds had its `EOSE` on.
 pub(crate) type Late = u64;
-
-/// How many values the filter names in all its set fields.
-fn value_count(filter: &FilterSnapshot) -> usize {
-    filter.ids.as_ref().map_or(0, BTreeSet::len)
-        + filter.authors.as_ref().map_or(0, BTreeSet::len)
-        + filter.kinds.as_ref().map_or(0, BTreeSet::len)
-        + filter
-            .generic_tags
-            .values()
-            .map(BTreeSet::len)
-            .sum::<usize>()
-}
 
 pub(crate) struct Requests {
     /// By number, so that the oldest comes first.
@@ -165,10 +145,6 @@ impl Requests {
         let Some(subscription) = self.subscriptions.get_mut(&id) else {
             return Vec::new();
         };
-        if matches!(progress.state, ReqState::Closed(_)) {
-            // A refused replacement drops its union; the others were never closed (A60).
-            subscription.fold = None;
-        }
         subscription.progress = progress;
         let holders: Vec<u64> = subscription.holders.iter().copied().collect();
         holders
@@ -199,7 +175,7 @@ impl Requests {
                 filters,
                 sent_on: 0,
                 written: false,
-                fold: None,
+                replaces: BTreeSet::new(),
                 exclusive,
                 progress: ReqProgress::default(),
                 holders: BTreeSet::new(),
@@ -282,8 +258,11 @@ impl Requests {
     /// Drops what nobody references and needs no `CLOSE`, and ends the debounce when nothing
     /// waits for it.
     fn tidy(&mut self) {
+        let reaped = self.reap_folds();
         self.subscriptions.retain(|_, subscription| {
-            !subscription.holders.is_empty() || subscription.sent_on != 0
+            !subscription.holders.is_empty()
+                || subscription.sent_on != 0
+                || !subscription.replaces.is_empty()
         });
         if self
             .subscriptions
@@ -292,6 +271,36 @@ impl Requests {
         {
             self.flush_at = None;
         }
+        if reaped {
+            // Subscriptions that waited behind that fold get their attempt (A60).
+            self.refold(&BTreeSet::new());
+        }
+    }
+
+    /// A fold whose subscriptions all lost their holders has nothing left to replace: its new
+    /// subscription becomes an ordinary one without holders, so it is dropped or `CLOSE`d.
+    fn reap_folds(&mut self) -> bool {
+        let dead: Vec<u64> = self
+            .subscriptions
+            .iter()
+            .filter(|(_, subscription)| {
+                !subscription.replaces.is_empty()
+                    && !subscription.replaces.iter().any(|source| {
+                        self.subscriptions
+                            .get(source)
+                            .is_some_and(|source| !source.holders.is_empty())
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &dead {
+            self.subscriptions
+                .get_mut(id)
+                .expect("listed subscription")
+                .replaces
+                .clear();
+        }
+        !dead.is_empty()
     }
 
     /// Moves `demand` to the relay subscriptions that serve `filters`: plans them, references
@@ -370,14 +379,11 @@ impl Requests {
                 })
     }
 
-    /// Whether `id` is in a fold: it survives one or is to be closed by one.
+    /// Whether a fold's new subscription is to replace `id`.
     fn in_fold(&self, id: u64) -> bool {
-        self.subscriptions.iter().any(|(survivor, subscription)| {
-            subscription
-                .fold
-                .as_ref()
-                .is_some_and(|fold| *survivor == id || fold.others.contains(&id))
-        })
+        self.subscriptions
+            .values()
+            .any(|subscription| subscription.replaces.contains(&id))
     }
 
     /// Whether the subscription can take part in a fold (A57): groupable, referenced, not
@@ -393,44 +399,66 @@ impl Requests {
         })
     }
 
-    /// Applies an `EOSE` of subscription `id` to the folds (A57): it completes the fold `id`
-    /// survives when this is its replacement's, then looks for partners to fold with. Returns
-    /// whether anything changed that the relay task must act on.
-    pub(crate) fn fold(&mut self, id: u64) -> bool {
-        let completed = self.complete_fold(id);
-        self.start_fold(id) || completed
-    }
-
-    /// The replacement of `id` has its `EOSE`: `id` takes the union and the others give it their
-    /// holders, to be closed on the next pass.
-    fn complete_fold(&mut self, id: u64) -> bool {
+    /// Applies the relay's answer to subscription `id` to the folds (A57): `EOSE` (or `CLOSED`
+    /// when `closed`) of a fold's new subscription ends that fold; any other `EOSE` lets `id`
+    /// look for partners to fold with. Returns whether anything changed that the relay task must
+    /// act on.
+    pub(crate) fn fold(&mut self, id: u64, closed: bool) -> bool {
         let Some(subscription) = self.subscriptions.get_mut(&id) else {
             return false;
         };
-        if !subscription.fold.as_ref().is_some_and(|fold| fold.sent) {
-            return false;
+        if subscription.replaces.is_empty() {
+            return !closed && self.start_fold(id, &BTreeSet::new());
         }
-        let fold = subscription.fold.take().expect("sent fold");
-        subscription.filters = vec![fold.union];
+        let sources = std::mem::take(&mut subscription.replaces);
+        if closed {
+            // Refused: the sources were never closed and keep serving. They are not tried again
+            // now, which would be refused again; the next `EOSE` that finds them tries them (A60).
+            // The refused subscription has no holders and is `CLOSE`d.
+            self.refold(&sources);
+        } else {
+            self.complete_fold(id, sources);
+            self.refold(&BTreeSet::new());
+        }
+        true
+    }
+
+    /// The new subscription `id` of a fold has its `EOSE`: the sources give it their holders and
+    /// are `CLOSE`d on the next pass.
+    fn complete_fold(&mut self, id: u64, sources: BTreeSet<u64>) {
         let mut moved = BTreeSet::new();
-        for other in fold.others {
-            if let Some(other) = self.subscriptions.get_mut(&other)
-                && !matches!(other.progress.state, ReqState::Closed(_))
+        for source in sources {
+            if let Some(source) = self.subscriptions.get_mut(&source)
+                && !matches!(source.progress.state, ReqState::Closed(_))
             {
-                moved.extend(std::mem::take(&mut other.holders));
+                moved.extend(std::mem::take(&mut source.holders));
             }
         }
         self.subscriptions
             .get_mut(&id)
-            .expect("surviving subscription")
+            .expect("completed subscription")
             .holders
-            .extend(moved);
-        true
+            .extend(moved.iter().copied());
+        for demand in moved {
+            self.refresh(demand);
+        }
     }
 
-    /// Looks for subscriptions of the same demands that `id` can fold with and starts the fold.
-    fn start_fold(&mut self, id: u64) -> bool {
-        if !self.foldable(id) {
+    /// Tries to start a fold from every subscription except the `excluded`.
+    fn refold(&mut self, excluded: &BTreeSet<u64>) -> bool {
+        let ids: Vec<u64> = self.subscriptions.keys().copied().collect();
+        let mut started = false;
+        for id in ids {
+            started |= self.start_fold(id, excluded);
+        }
+        started
+    }
+
+    /// Looks for subscriptions of the same demands that `id` can fold with and starts the fold:
+    /// a new subscription for their union, written at once, that replaces them once it has its
+    /// `EOSE`.
+    fn start_fold(&mut self, id: u64, excluded: &BTreeSet<u64>) -> bool {
+        if excluded.contains(&id) || !self.foldable(id) {
             return false;
         }
         let mut union = self.subscriptions[&id].filters[0].clone();
@@ -438,6 +466,7 @@ impl Requests {
         let mut members = vec![id];
         for (other, subscription) in &self.subscriptions {
             if *other != id
+                && !excluded.contains(other)
                 && self.foldable(*other)
                 && !subscription.holders.is_disjoint(holders)
                 && absorb(&mut union, &subscription.filters[0])
@@ -467,30 +496,23 @@ impl Requests {
             }
             return true;
         }
-        // The one with the fewest values is rewritten (the newest of equals), so the ones with
-        // the old values are never touched until the union is in place.
-        let survivor = members
-            .iter()
-            .copied()
-            .min_by_key(|member| {
-                (
-                    value_count(&self.subscriptions[member].filters[0]),
-                    std::cmp::Reverse(*member),
-                )
-            })
-            .expect("members");
-        let others = members
-            .into_iter()
-            .filter(|member| *member != survivor)
-            .collect();
-        self.subscriptions
-            .get_mut(&survivor)
-            .expect("survivor")
-            .fold = Some(Fold {
-            union,
-            others,
-            sent: false,
-        });
+        // The union is a new subscription with its own id; the members stay as they are until it
+        // has its `EOSE`, so nothing is ever rewritten under an id the relay holds.
+        let new = self.next;
+        self.next += 1;
+        self.subscriptions.insert(
+            new,
+            Request {
+                filters: vec![union],
+                sent_on: 0,
+                // Written at once, not after the debounce.
+                written: true,
+                replaces: members.into_iter().collect(),
+                exclusive: false,
+                progress: ReqProgress::default(),
+                holders: BTreeSet::new(),
+            },
+        );
         true
     }
 
@@ -504,7 +526,9 @@ impl Requests {
     }
 
     /// The connection ended: unreferenced subscriptions go, equal ones merge, and every other is
-    /// to be written again, pending (A5, A48).
+    /// to be written again, pending (A5, A48). A fold's new subscription has no holders, so an
+    /// unfinished fold goes with them: its sources are written again and fold after their `EOSE`
+    /// (A60).
     pub(crate) fn reset(&mut self) {
         self.subscriptions
             .retain(|_, subscription| !subscription.holders.is_empty());
@@ -540,9 +564,6 @@ impl Requests {
         }
         for subscription in self.subscriptions.values_mut() {
             subscription.sent_on = 0;
-            // An unfinished fold is dropped: each member is written again and folds after its
-            // `EOSE` (A60).
-            subscription.fold = None;
             subscription.progress = ReqProgress::default();
         }
         let demands: Vec<u64> = self.demands.keys().copied().collect();

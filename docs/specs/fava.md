@@ -705,12 +705,13 @@ stands (A40).
   exclusive set wins over `on_relays` whatever the order ([fava-scope](scope.md) A22). Setters for
   the reverse would be new surface nobody asked for.
 
-- A37. **A 1000-key list that gains a key costs, per relay that gains it, a one-key REQ, the whole
-  list again with `limit: 1`, and a CLOSE; one that loses a key costs nothing (measured
-  2026-11-04, after `fava-relay` implemented relays A6 to A9 and the fold of A57).**
+- A37. **A 1000-key list that gains a key costs, per relay that gains it, a one-key REQ, a new
+  REQ for the whole list with `limit: 1`, and two CLOSEs; one that loses a key costs nothing
+  (measured 2026-11-04, after `fava-relay` implemented relays A6 to A9 and the fold of A57).**
   `Req::set_filters` plans the demand again: the open REQ still covers the keys that
-  stay, so only the new key is written; once that REQ has its `EOSE` the relay folds it into the
-  open one (relays A57), which is the second and third message. A key that leaves is no longer
+  stay, so only the new key is written; once that REQ has its `EOSE` the relay opens a new REQ
+  for the union (relays A57), and when that has its `EOSE` closes the two older ones, which is
+  the second to fourth message. A key that leaves is no longer
   asked for by the demand but its REQ stays open until its last holder lets go (relays A53). Before
   the fold, a key added cost only the one-key REQ (327 bytes on 3 pinned relays, 218 on outbox) and
   left one more REQ open per added key; the table below is after the fold. Before covering, a change
@@ -724,20 +725,21 @@ stands (A40).
   | Case, event | Relays with a new note REQ | Note REQs | CLOSEs | Bytes written | To the last note REQ (debug / release) |
   |---|---|---|---|---|---|
   | Pinned, 3 relays: first list, 1000 keys | 3 | 3 (1000 keys each) | 0 | 201,126 | 17 ms / 7 ms |
-  | Pinned: one added | 3 | 6 (3 of 1 key, 3 of 1001 keys with `limit: 1`) | 3 | 201,738 | 54 ms / not measured |
+  | Pinned: one added | 3 | 6 (3 of 1 key, 3 of 1001 keys with `limit: 1`) | 6 | 201,792 | 25 to 36 ms / not measured |
   | Pinned: one removed | 0 | 0 | 0 | 0 | none written |
-  | Outbox, 20 write relays, 2 per key: first list | 20 | 60 (one run; each relay: 2 to 7 keys, the rest, then the whole 100 with `limit: 1`) | 20 | 271,080 | 21 s under load / not measured |
-  | Outbox: one added | 2 (its two write relays) | 4 (1 key, then about 100 keys with `limit: 1`, per relay) | 2 | 13,892 | 2.7 s under load / not measured |
+  | Outbox, 20 write relays, 2 per key: first list | 20 | 60 and 72 (two runs; each relay: two pieces of the 100 keys, then the whole 100 with `limit: 1`) | 40 and 52 | 271,440 and 285,285 | 17 s and 20 s under load / not measured |
+  | Outbox: one added | 2 (its two write relays) | 4 (1 key, then 101 keys with `limit: 1`, per relay) | 4 | 13,928 | 1.9 s and 2.3 s under load / not measured |
   | Outbox: one removed | 0 | 0 | 0 | 0 | none written |
 
   The note relays in the measurement answer every `REQ` with `EOSE`, which the fold needs: without
   it the rows are the earlier ones (3 REQs, 327 bytes for a pinned add). The fold costs the whole
-  list per relay for an added key (201,738 bytes against 327), the price of one REQ per relay that
-  A57 records; the outbox first list is written more than before (271,080 bytes against about
-  135,000) because each batch of resolved relay lists folds into the REQ before it. The debug
-  timings were taken with the host at a load average of 370, so they compare with neither the
-  earlier column nor each other; the earlier 740 to 810 ms became 18 s with the fold turned off,
-  on the same host, in the same run. Release was not re-measured.
+  list per relay for an added key (201,792 bytes against 327; 2 CLOSEs per relay instead of the
+  1 that rewriting one REQ under its own id needed), the price of one REQ per relay that A57
+  records; the outbox first list is written more than before (271,440 to 285,285 bytes against
+  about 135,000) because each batch of resolved relay lists folds into a new REQ. The debug
+  timings were taken with the host at a load average of about 350, so they compare with neither
+  the earlier column nor each other (the earlier 740 to 810 ms became 18 s with the fold turned
+  off, on the same host, in an earlier run). Release was not re-measured.
 
   The bytes are the encoded `REQ` and `CLOSE` frames written to the note relays (the 1000-key
   lookup REQ to the indexer is left out), about 67 bytes per key. The outbox first-list row
@@ -749,7 +751,7 @@ stands (A40).
   and 254 bytes, then 2 REQs and 218 bytes). Cause, found 2026-11-04: `OutboxRouter` evicted a
   relay list at 1000 entries although the replaced route still named it, and the test follows
   1001 keys; the new route lacked that key's relays (A45). `OutboxRouter` now evicts only lists no
-  open route names, and the test asserts exact counts: on the added step 4 note REQs and 2 CLOSEs
+  open route names, and the test asserts exact counts: on the added step 4 note REQs and 4 CLOSEs
   (the fold of A57, on the two write relays only), and nothing written on the removed step. Rerun with
   `cargo test -p fava --test list_change_cost -- --nocapture` (add `--release` for the release
   column); it asserts the REQ counts of the pinned rows and the outbox rows. The
