@@ -47,11 +47,11 @@ regardless of that limit, including arrivals older than the backfill and observa
 use std::sync::Arc;
 use fava_live::Live;
 use fava_observations::FavaObservations;
-use fava_primitives::{FilterSnapshot, Kind};
+use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 # fn example(events: fava_events::FavaEvents) {
 let observations = FavaObservations::new(events);
 let observation = observations.observe(
-    Live::fixed(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20)]),
+    Live::fixed(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20)]),
     None,
     true,
     Arc::new(|change| {
@@ -103,12 +103,12 @@ one more query.
 ```rust,no_run
 use fava_live::Value;
 use fava_observations::{FavaObservations, ObservationChangeCallback};
-use fava_primitives::{FilterSnapshot, Kind};
+use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE};
 # fn example(observations: &FavaObservations, on_change: ObservationChangeCallback) {
-let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
 let observation = observations.observe(filters.live(), None, true, on_change);
 
-filters.set(vec![FilterSnapshot::new().kind(Kind::METADATA)]).unwrap();
+filters.set(vec![FilterSnapshot::new().kind(KIND_METADATA)]).unwrap();
 # }
 ```
 
@@ -130,9 +130,9 @@ ascending event ID on ties.
 
 ```rust
 use fava_observations::FavaObservations;
-use fava_primitives::{FilterSnapshot, Kind};
+use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 # fn example(observations: &FavaObservations) {
-let filters = [FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20)];
+let filters = [FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20)];
 for event in observations.query(&filters, None) {
     println!("{}: {}", event.id, event.content);
 }

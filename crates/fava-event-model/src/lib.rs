@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava_primitives::{Coordinate, Event, EventId, Kind, PublicKey, RelayUrl, Timestamp};
+use fava_primitives::{
+    Coordinate, Event, EventId, KIND_EVENT_DELETION, PublicKey, RelayUrl, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 /// An event and the relays that accepted it (answered `OK` true) or showed it (returned it on a
@@ -133,7 +135,7 @@ pub enum DeletionTarget {
 
 /// Interprets author-qualified ID targets and valid same-author coordinate targets.
 pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
-    if event.kind != Kind::EVENT_DELETION {
+    if event.kind != KIND_EVENT_DELETION {
         return Vec::new();
     }
     event

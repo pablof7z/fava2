@@ -431,7 +431,7 @@ An app that lists the newest notes of an author from two relay sets, loads a pag
 scrolls to the end, and ranks by closeness:
 
 ```rust
-let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(author).limit(20);
+let notes = Filter::new().kinds(KIND_TEXT_NOTE).authors(author).limit(20);
 let feed = Feed::new([on_a.subscribe(&notes), on_b.subscribe(&notes)]);
 
 let events = feed.events();       // render this

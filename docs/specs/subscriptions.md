@@ -1179,7 +1179,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacen
 
 - A38. **Recent relay check keys (2026-10-29 agent design; implemented).** A check is keyed on
   the relay URL and a replaceable event's address: `relay:kind:author` for a kind
-  `Kind::is_replaceable` accepts and `relay:kind:author:d` for one `Kind::is_addressable` accepts
+  `is_replaceable` accepts and `relay:kind:author:d` for one `is_addressable` accepts
   ([fava-primitives](primitives.md)). A filter yields keys only when it names `kinds` and
   `authors` and has no `ids`, `limit`, `since`, `until` or tag other than `#d`. It yields
   `kind:author` for each replaceable kind when it has no `#d`, and `kind:author:d` for each

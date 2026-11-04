@@ -45,7 +45,7 @@ demand in place rather than opening a second one. A filter whose values are all 
 handles are dropped can never change, so `observe` spawns nothing for it.
 
 - Real example: `fava_follows::follows(fava: &Fava, authors: impl Values<PublicKey>) ->
-  Live<BTreeSet<PublicKey>>` builds `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`, so
+  Live<BTreeSet<PublicKey>>` builds `Filter::new().kinds(KIND_CONTACT_LIST).authors(authors)`, so
   a `Live` author set moves the one filter as the set changes, and subscribes with `&filter`.
 - Consequence to show explicitly: an empty author set matches nothing — no observation match,
   no route, no relay demand, every held `RelayRequest` released. The next author added widens

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use fava_live::Live;
 
 use crate::filter::{FieldValue, Part};
-use fava_primitives::{Coordinate, EventId, Kind, PublicKey};
+use fava_primitives::{Coordinate, EventId, PublicKey};
 
 /// What a [`Filter`](crate::Filter) field setter takes: a list of parts, and the field's set is
 /// their union. A part is the field's values plain or live, or a [`LiveQuery`](crate::LiveQuery)
@@ -13,7 +13,7 @@ use fava_primitives::{Coordinate, EventId, Kind, PublicKey};
 ///
 /// A plain value becomes a [`Live`] that never changes. A `Live` is followed, so the field changes
 /// when it does. A part is implemented for `Live<A>` where `&A` iterates the values (a
-/// `Live<BTreeSet<PublicKey>>`, a `Live<Option<PublicKey>>`, a `Live<Vec<Kind>>`), for the field's
+/// `Live<BTreeSet<PublicKey>>`, a `Live<Option<PublicKey>>`, a `Live<Vec<u16>>`), for the field's
 /// value type itself (string fields also take `&str`), for `Option` and `BTreeSet` of it, and for
 /// a `LiveQuery`.
 ///
@@ -112,7 +112,7 @@ macro_rules! single {
         }
     )*};
 }
-single!(PublicKey, EventId, Kind, Coordinate, String);
+single!(PublicKey, EventId, u16, Coordinate, String);
 
 impl Values<String> for &str {
     fn into_field(self) -> FieldValue<String> {

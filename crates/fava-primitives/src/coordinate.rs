@@ -3,13 +3,13 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Kind, ParseError, PublicKey};
+use crate::{ParseError, PublicKey};
 
 /// The address of a replaceable or addressable event: `<kind>:<pubkey>:<d identifier>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Coordinate {
     /// The event kind.
-    pub kind: Kind,
+    pub kind: u16,
     /// The author.
     pub public_key: PublicKey,
     /// The `d` tag value; empty for a replaceable kind.
@@ -18,7 +18,7 @@ pub struct Coordinate {
 
 impl Coordinate {
     /// A coordinate with an empty identifier.
-    pub fn new(kind: Kind, public_key: PublicKey) -> Self {
+    pub fn new(kind: u16, public_key: PublicKey) -> Self {
         Self {
             kind,
             public_key,
@@ -52,7 +52,9 @@ impl FromStr for Coordinate {
         let mut parts = text.splitn(3, ':');
         match (parts.next(), parts.next(), parts.next()) {
             (Some(kind), Some(public_key), Some(identifier)) => Ok(Self {
-                kind: kind.parse()?,
+                kind: kind
+                    .parse()
+                    .map_err(|_| ParseError::new("kind is not a number from 0 to 65535"))?,
                 public_key: PublicKey::from_hex(public_key)?,
                 identifier: identifier.to_owned(),
             }),

@@ -85,8 +85,8 @@ pub fn fava_event_builder() -> Module {
                 Function::sync(
                     "kind",
                     Some(Receiver::Value),
-                    params![("kind", "impl Into<Kind>")],
-                    "fn kind(self, kind: impl Into<Kind>) -> Self",
+                    params![("kind", "u16")],
+                    "fn kind(self, kind: u16) -> Self",
                     "Sets the event kind.",
                     |call| {
                         let kind = call.convert(0, convert::kind)?;

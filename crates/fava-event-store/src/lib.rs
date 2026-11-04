@@ -6,7 +6,8 @@ use fava_event_model::{
     expired, merge, pointer,
 };
 use fava_primitives::{
-    Coordinate, Event, EventId, FilterSnapshot, PublicKey, RelayUrl, Timestamp, matches_filter,
+    Coordinate, Event, EventId, FilterSnapshot, PublicKey, RelayUrl, Timestamp, is_ephemeral,
+    matches_filter,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -507,7 +508,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         if change
             .event
             .as_ref()
-            .is_some_and(|e| e.event.kind.is_ephemeral())
+            .is_some_and(|e| is_ephemeral(e.event.kind))
         {
             change.event = None;
         }

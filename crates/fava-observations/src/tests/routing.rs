@@ -2,7 +2,8 @@ use crate::routing::Routing;
 use crate::selection::Generation;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{
-    EventId, FilterSnapshot, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp,
+    EventId, FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, PreparedEvent, SingleLetterTag, Tag,
+    Timestamp,
 };
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
@@ -13,7 +14,7 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
     let keys = TestAccount::new("k1");
     let other = TestAccount::new("k2");
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("matching")
         .add_tags([Tag::hashtag("rust"), Tag::hashtag("nostr")])
         .created_at(Timestamp::from_secs(10))
@@ -34,7 +35,7 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
         FilterSnapshot::new()
             .authors([other.public_key(), keys.public_key()])
             .hashtag("rust"),
-        FilterSnapshot::new().kinds([Kind::METADATA, Kind::TEXT_NOTE]),
+        FilterSnapshot::new().kinds([KIND_METADATA, KIND_TEXT_NOTE]),
         FilterSnapshot::new().hashtags(["absent", "nostr"]),
         FilterSnapshot::new().hashtag("absent"),
         FilterSnapshot::new()
@@ -43,7 +44,7 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
         FilterSnapshot::new()
             .author(keys.public_key())
             .since(Timestamp::from_secs(11)),
-        FilterSnapshot::new().kind(Kind::METADATA),
+        FilterSnapshot::new().kind(KIND_METADATA),
         empty_fields,
         impossible,
     ];

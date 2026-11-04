@@ -132,12 +132,22 @@ in [fava-nip51](nip51.md#requested). This crate's part is A22.
 appending `tags(iter)` setter to `add_tags(iter)` so the reader is plain `tags()`; the other kept
 the setters and named the readers `get_tags()`/`get_content()`. A23.
 
+> a filter's kinds().... can't it just be a number or array of numbers? insstead of having to do kinds(Kind::from(<actual-number>)) -- is there any benefit from having that `Kind` type at all?
+>
+> no, I don't like it; is_*() functions should just be helpers or something; I dont want to fucking have to wrap simple numbers for no reason. and TEXT_NOTE and shit like that could just be constants like const KIND_TEXT_NOTE = 1....
+
+2026-11-04, Claude Code session; exact id and UTC time unavailable; recorded in
+[fava-primitives](primitives.md#requested) and decided in its A21. This changes the earlier
+`kind(..)` text that assumed a `Kind` type (the `.kind(1000)` and `event_builder.kind(1)` samples
+above are plain numbers): the builder's `kind` takes a `u16`, and kind names are the
+`fava-primitives` `KIND_*` constants.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
   or re-export `fava-event-builder`. Both JSON input and the DSL populate one draft; finalization
   uses the canonical id operation from `fava-primitives`.
-- A2. **Rust API.** `EventBuilder::new() -> Self` starts a draft. `kind(impl Into<Kind>)` and
+- A2. **Rust API.** `EventBuilder::new() -> Self` starts a draft. `kind(u16)` (`.kind(1)` compiles; a kind is a plain number, [fava-primitives](primitives.md) A21) and
   `content(impl Into<Content>)` set fields (text converts as before; a `Content` built by
   `content!` also adds its rows, A15); `created_at(Timestamp)` sets the time; `id(EventId)`,
   `pubkey(PublicKey)` and `sig(Signature)` set the remaining event fields (A16). Existing
@@ -203,8 +213,8 @@ the setters and named the readers `get_tags()`/`get_content()`. A23.
   wrote it.
 - A11. **`tag_event` (2026-10-27).** `EventBuilder::tag_event(self, event: &Event) -> Self`
   takes the plain `Event` and cannot fail. It appends, in this order, each skipped when the draft
-  references it (A9): (1) when the event is replaceable or addressable (`Kind::is_replaceable`,
-  `Kind::is_addressable`, so `Event::coordinate()` is `Some`), `["a", "<kind>:<pubkey>:<d>"]`
+  references it (A9): (1) when the event is replaceable or addressable (`is_replaceable(kind)`,
+  `is_addressable(kind)`, so `Event::coordinate()` is `Some`), `["a", "<kind>:<pubkey>:<d>"]`
   with `d` from the event's first `d` tag, empty for kinds 0, 3 and 10000 to 19999; (2)
   `["e", "<event id hex>", "", "<author hex>"]`; (3) `["p", "<author hex>"]`. An ephemeral event
   gets the `e` and `p` rows only: NIP-01 defines `a` for replaceable and addressable events.
@@ -348,7 +358,7 @@ the setters and named the readers `get_tags()`/`get_content()`. A23.
     so a caller that keeps the draft binds the `Content` first.
 - A16. **A draft carries every event field (2026-10-28).** The user: "make it possible for event
   builder to set any field, including id, sig, etc". The draft holds `id: Option<EventId>`,
-  `pubkey: Option<PublicKey>`, `created_at: Option<Timestamp>`, `kind: Option<Kind>`,
+  `pubkey: Option<PublicKey>`, `created_at: Option<Timestamp>`, `kind: Option<u16>`,
   `tags: Vec<Tag>`, `content: String` and `sig: Option<Signature>`, the field types of `Event`.
   They are set from JSON (A5) or by `id(EventId)`, `pubkey(PublicKey)` and `sig(Signature)`,
   named like the existing `kind` and `created_at` setters. No setter clears a field: a script

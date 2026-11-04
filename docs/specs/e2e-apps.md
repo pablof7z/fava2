@@ -1235,7 +1235,7 @@ existing widget lifecycle (A105).
   `> line`, stopping at the first failing statement with `line N: message` (N its first line) on
   standard error and exit status 1, else exit 0. No pty is involved.
 - A13. A call with fewer arguments than its function has parameters asks, at a terminal, for
-  each missing one by its Rust name and type (`kind: impl Into<Kind>`), and fails the line in a
+  each missing one by its Rust name and type (`kind: u16`), and fails the line in a
   script. The reply is one expression (A11), converted like a typed argument (A70). This keeps
   the 2026-08-27 and 2026-08-28 rule that an omitted argument is asked for interactively and fails
   in a replay.
@@ -1421,7 +1421,7 @@ existing widget lifecycle (A105).
   - text to `RelayUrl`; to `PublicKey` from hex, `npub` or `nprofile`; to `EventId` from hex,
     `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
     which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
-  - a number to `Kind`, `Timestamp`, or an integer type that holds it;
+  - a number to `Timestamp`, or an integer type that holds it;
   - a filter literal to a `Filter`, and a list of them to `Vec<Filter>`, read by `subscribe` and
     `query` (A97, A99);
   - an array of strings to a `Tag`; an array to `Vec<T>` or `impl IntoIterator<Item = T>`, item
@@ -1796,8 +1796,8 @@ existing widget lifecycle (A105).
     `Scope::new().with_exclusive_relays([R])` is accepted by the relay.
   - Deleted with the app's use of them: the shared `/event` commands (`EventCommand`,
     `stored_event`, `src/event.rs` in `e2e-repl`), whose last consumer was this app.
-    `/key` and `/account` went with step 5 (A83). `Call::kind` converts a
-    number to a `Kind` for an app's module function (A70).
+    `/key` and `/account` went with step 5 (A83). `Call::kind` reads a
+    number as a `u16` kind for an app's module function (A70).
   - Fava gap: none new. The reactive filter is A75 item 4.
 - A82. **Step 4 as built (2026-10-28).** `replaceable-update` mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_follows`, `fava_live`, `fava_publications` and `fava_primitives`, and

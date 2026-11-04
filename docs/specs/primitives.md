@@ -65,13 +65,20 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
 *Adjacent*: the app's `Filter` becomes a handle, and this crate's one-instant filter is renamed
 (A20).
 
+> a filter's kinds().... can't it just be a number or array of numbers? insstead of having to do kinds(Kind::from(<actual-number>)) -- is there any benefit from having that `Kind` type at all?
+>
+> no, I don't like it; is_*() functions should just be helpers or something; I dont want to fucking have to wrap simple numbers for no reason. and TEXT_NOTE and shit like that could just be constants like const KIND_TEXT_NOTE = 1....
+
+2026-11-04, Claude Code session; exact id and UTC time unavailable. The second message rejects an
+agent's proposal to keep `Kind` with number conversions. Removes `Kind` (A21).
+
 ## Assumptions
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
   policy and no private key, and contains no signing code. It depends on no fava crate.
-- A2. **Types.** `Event`, `EventId`, `PublicKey`, `Signature`, `Kind` (a `u16` with named
-  constants; `Kind::from(n)` makes any kind), `Tag`, `Tags`, `SingleLetterTag`, `Timestamp`,
-  `Coordinate`, `FilterSnapshot` with its matching and `RelayUrl` (wraps `url::Url`).
+- A2. **Types.** `Event`, `EventId`, `PublicKey`, `Signature`, `Tag`, `Tags`, `SingleLetterTag`,
+  `Timestamp`, `Coordinate`, `FilterSnapshot` with its matching and `RelayUrl` (wraps
+  `url::Url`). A kind is a plain `u16`, not a type (A21).
   `Event` is `{ id, pubkey, created_at, kind, tags, content, sig: Option<Signature> }`; `sig` is
   `None` until a signer answers.
 - A3. **Building.** [fava-event-builder](event-builder.md) owns `EventBuilder`, its DSL, JSON
@@ -109,7 +116,7 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   whose `ids`, `authors` or `kinds` is present and empty matches no event, as an empty tag set
   already does and as NIP-01 reads (the event's pubkey "must be one of these"). Today
   `matches_fields` treats an empty set as no constraint (`authors.is_empty() || ..`) and
-  `fava-event-store-sqlite` drops the condition, so `FilterSnapshot::new().kind(Kind::TEXT_NOTE).authors([])`,
+  `fava-event-store-sqlite` drops the condition, so `FilterSnapshot::new().kind(KIND_TEXT_NOTE).authors([])`,
   which an app's `map` builds for a signed-out account or an empty follow list, reads every
   author's notes, and fava-subscriptions sends `"authors":[]` to relays, which read it variously.
   That breaks the user's 2026-09-06 agreement that no selected account means no matching authors,
@@ -136,6 +143,16 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   `fava-feed` page bound, a store query); no app call takes a `FilterSnapshot`. Built 2026-11-02
   (commit 638639e1): `Filter` in the specs is the app's handle (fava A32), and the
   one-instant type is always written `FilterSnapshot`.
+- A21. **A kind is a `u16` (2026-11-04).** There is no `Kind` type, alias or conversion. This
+  follows the user's 2026-11-04 ruling quoted under Requested. `Event::kind`, `Coordinate::kind`,
+  `FilterSnapshot::kinds`, `compute_id` and every other crate's kind field or argument are `u16`.
+  `fava-primitives` exports, at the crate root, the constants `KIND_METADATA` (0),
+  `KIND_TEXT_NOTE` (1), `KIND_CONTACT_LIST` (3), `KIND_EVENT_DELETION` (5), `KIND_COMMENT` (1111)
+  and `KIND_RELAY_LIST` (10002), and the `const fn` helpers `is_replaceable(u16)` (0, 3, 10000 to
+  19999; kind 41 stays ordinary, A8), `is_ephemeral(u16)` (20000 to 29999) and
+  `is_addressable(u16)` (30000 to 39999). Serialization, ordering and event ids are those of the
+  former wrapper's `u16`. `Coordinate::from_str` reports a kind that is not a number from 0 to
+  65535 as a `ParseError`.
 - A13. **Correctness oracle.** A small committed corpus of real events served by relays
   (`crates/fava-primitives/tests/corpus.jsonl`), each carrying its own `id`, whose ids the tests
   recompute and whose JSON they round-trip; unit tests for the tag and URL cases above and for

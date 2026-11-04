@@ -69,7 +69,7 @@ mod tests {
 
     use fava_event_builder::{Draft, EventBuilder};
     use fava_event_model::EventCallback;
-    use fava_primitives::{Event, Kind, RelayUrl};
+    use fava_primitives::{Event, KIND_TEXT_NOTE, RelayUrl};
     use fava_publications::FavaPublications;
     use fava_scope::Scope;
     use fava_test_support::TestAccount;
@@ -88,7 +88,7 @@ mod tests {
     /// An event nobody has signed yet; these tests only store it.
     fn unsigned(content: &str) -> Event {
         EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content(content)
             .finalize(TestAccount::new("alice").public_key())
             .unwrap()

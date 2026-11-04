@@ -1,4 +1,4 @@
-use fava_primitives::{EventId, Kind, PublicKey, Signature, Tag, Timestamp, VerifyError};
+use fava_primitives::{EventId, KIND_TEXT_NOTE, PublicKey, Signature, Tag, Timestamp, VerifyError};
 use serde_json::json;
 
 use crate::{BuildError, Draft, EventBuilder};
@@ -118,7 +118,7 @@ fn json_draft_reports_missing_kind_then_finalizes_after_editing() {
     assert!(error.to_string().contains("kind"));
 
     let event = builder.kind(1).finalize(author()).unwrap();
-    assert_eq!(event.kind, Kind::TEXT_NOTE);
+    assert_eq!(event.kind, KIND_TEXT_NOTE);
     assert_eq!(event.content, "hello world");
     assert_eq!(event.created_at, Timestamp::from_secs(10000));
     assert_eq!(event.tags[0], Tag::custom("hello", [] as [&str; 0]));

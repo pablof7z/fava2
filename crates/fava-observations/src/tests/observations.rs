@@ -6,7 +6,10 @@ use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::CoordinateState;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
-use fava_primitives::{Coordinate, Event, Kind, PublicKey, Tag, Timestamp};
+use fava_primitives::{
+    Coordinate, Event, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, Tag,
+    Timestamp,
+};
 use fava_test_support::TestAccount;
 use std::sync::mpsc;
 
@@ -22,7 +25,7 @@ fn shown_by(event: &Arc<Event>, relay: &RelayUrl) -> EventWithRelays {
         relays: BTreeSet::from([relay.clone()]),
     }
 }
-async fn record(keys: &TestAccount, kind: Kind, at: u64, tag: Option<&str>) -> EventWithRelays {
+async fn record(keys: &TestAccount, kind: u16, at: u64, tag: Option<&str>) -> EventWithRelays {
     let mut builder = EventBuilder::new()
         .kind(kind)
         .set_content(at.to_string())
@@ -43,7 +46,7 @@ fn change(record: &EventWithRelays) -> EventChange {
 }
 async fn deletion_of(author: &TestAccount, target: EventId, at: u64) -> EventWithRelays {
     let deletion = EventBuilder::new()
-        .kind(Kind::EVENT_DELETION)
+        .kind(KIND_EVENT_DELETION)
         .tag(Tag::event(target))
         .created_at(Timestamp::from_secs(at))
         .finalize(author.public_key())
@@ -64,19 +67,19 @@ async fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
     let source = Source::new();
     let views = source.views.clone();
     let author = TestAccount::new("k1");
-    let first = record(&author, Kind::from(30000), 1, Some("rust")).await;
+    let first = record(&author, 30000, 1, Some("rust")).await;
     source.put(first.clone());
     let rust = views.observe(FilterSnapshot::new().hashtag("rust"), None);
     let other = views.observe(FilterSnapshot::new().hashtag("not-rust"), None);
-    let latest = views.observe(FilterSnapshot::new().kind(Kind::from(30000)), None);
+    let latest = views.observe(FilterSnapshot::new().kind(30000), None);
     let exact = views.observe(FilterSnapshot::new().id(first.id()), None);
     let mixed_filters = vec![
         FilterSnapshot::new().id(first.id()),
-        FilterSnapshot::new().kind(Kind::from(30000)),
+        FilterSnapshot::new().kind(30000),
     ];
     let mixed = views.observe(mixed_filters.clone(), None);
     let exact_revision = exact.events().capture().revision();
-    let second = record(&author, Kind::from(30000), 2, Some("not-rust")).await;
+    let second = record(&author, 30000, 2, Some("not-rust")).await;
     source.put(second.clone());
     assert!(ids(&rust).is_empty());
     assert_eq!(ids(&other), vec![second.id()]);
@@ -91,7 +94,7 @@ async fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
             .collect::<Vec<_>>(),
         ids(&mixed)
     );
-    let third = record(&author, Kind::from(30000), 3, None).await;
+    let third = record(&author, 30000, 3, None).await;
     source.put(third.clone());
     assert!(ids(&other).is_empty());
     assert_eq!(ids(&latest), vec![third.id()]);
@@ -103,15 +106,15 @@ async fn removal_keeps_limit_unfilled_and_unrelated_input_does_not_rebackfill() 
     let source = Source::new();
     let views = source.views.clone();
     let author = TestAccount::new("k2");
-    let first = record(&author, Kind::TEXT_NOTE, 1, None).await;
-    let second = record(&author, Kind::TEXT_NOTE, 2, None).await;
+    let first = record(&author, KIND_TEXT_NOTE, 1, None).await;
+    let second = record(&author, KIND_TEXT_NOTE, 2, None).await;
     source.put(first.clone());
     source.put(second.clone());
-    let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(1)];
+    let filters = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(1)];
     let view = views.observe(filters.clone(), None);
     assert_eq!(ids(&view), vec![second.id()]);
     let reads = source.reads();
-    source.put(record(&author, Kind::METADATA, 3, None).await);
+    source.put(record(&author, KIND_METADATA, 3, None).await);
     assert_eq!(source.reads(), reads);
     source.remove(second.id());
     assert!(ids(&view).is_empty());
@@ -122,16 +125,16 @@ async fn without_backfill_nothing_stored_is_read_and_every_arrival_is_received_r
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k2s");
-    let stored = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let stored = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     source.store(stored.clone());
     let reads = source.reads();
-    let view = views.observe_with(FilterSnapshot::new().kind(Kind::TEXT_NOTE), None, false);
+    let view = views.observe_with(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None, false);
     assert!(ids(&view).is_empty());
     assert_eq!(source.reads(), reads);
     // A relay sends the event the cache already held.
     source.put(stored.clone());
     assert_eq!(ids(&view), vec![stored.id()]);
-    let fresh = record(&keys, Kind::TEXT_NOTE, 2, None).await;
+    let fresh = record(&keys, KIND_TEXT_NOTE, 2, None).await;
     source.put(fresh.clone());
     assert_eq!(ids(&view), vec![fresh.id(), stored.id()]);
 }
@@ -141,11 +144,11 @@ async fn without_backfill_a_filter_change_reads_nothing_and_drops_what_no_longer
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k3s");
-    let note = record(&keys, Kind::TEXT_NOTE, 1, Some("rust")).await;
-    let other = record(&keys, Kind::TEXT_NOTE, 2, Some("go")).await;
-    let profile = record(&keys, Kind::METADATA, 3, None).await;
+    let note = record(&keys, KIND_TEXT_NOTE, 1, Some("rust")).await;
+    let other = record(&keys, KIND_TEXT_NOTE, 2, Some("go")).await;
+    let profile = record(&keys, KIND_METADATA, 3, None).await;
     source.store(profile.clone());
-    let filter = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+    let filter = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     let view = views.observe_with(&filter, None, false);
     source.put(note.clone());
     source.put(other.clone());
@@ -154,7 +157,7 @@ async fn without_backfill_a_filter_change_reads_nothing_and_drops_what_no_longer
     let mut changed = view.events().changes();
     filter
         .set(vec![
-            FilterSnapshot::new().kind(Kind::TEXT_NOTE).hashtag("rust"),
+            FilterSnapshot::new().kind(KIND_TEXT_NOTE).hashtag("rust"),
         ])
         .unwrap();
     changed.changed().await.unwrap();
@@ -164,7 +167,7 @@ async fn without_backfill_a_filter_change_reads_nothing_and_drops_what_no_longer
     filter
         .set(vec![
             FilterSnapshot::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .hashtags(["rust", "go"]),
         ])
         .unwrap();
@@ -178,12 +181,12 @@ async fn live_results_survive_eviction_until_removed_including_pinned_ids() {
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k3");
-    let first = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let first = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     source.put(first.clone());
-    let ordinary = views.observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE), None);
+    let ordinary = views.observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None);
     let pinned = views.observe(FilterSnapshot::new().id(first.id()), None);
     source.evict();
-    let next = record(&keys, Kind::TEXT_NOTE, 2, None).await;
+    let next = record(&keys, KIND_TEXT_NOTE, 2, None).await;
     source.put(next.clone());
     assert_eq!(ids(&ordinary), vec![next.id(), first.id()]);
     source.put(deletion_of(&keys, first.id(), 3).await);
@@ -196,12 +199,12 @@ async fn backfill_is_the_caches_limited_then_admitted_answer_without_refilling()
     let source = Source::new();
     let views = source.views.clone();
     let relay = RelayUrl::parse("wss://admitted.example").unwrap();
-    let older = record(&TestAccount::new("k4"), Kind::TEXT_NOTE, 1, None).await;
+    let older = record(&TestAccount::new("k4"), KIND_TEXT_NOTE, 1, None).await;
     let older = shown_by(&older.event, &relay);
-    let newer = record(&TestAccount::new("k5"), Kind::TEXT_NOTE, 2, None).await;
+    let newer = record(&TestAccount::new("k5"), KIND_TEXT_NOTE, 2, None).await;
     source.store(older.clone());
     source.store(newer);
-    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(1);
+    let filter = FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(1);
     let admitted = BTreeSet::from([relay]);
     let reads = source.reads();
     let observation = views.observe(filter, Some(admitted));
@@ -219,13 +222,13 @@ async fn relay_facts_and_unsigned_updates_use_normal_results() {
     let views = source.views.clone();
     let relay = RelayUrl::parse("wss://one.example").unwrap();
     let keys = TestAccount::new("k6");
-    let signed = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let signed = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
     // Stored directly: `FavaEvents` verifies an unsigned event a relay shows and drops it.
     source.store(shown_by(&Arc::new(unsigned), &relay));
     let view = views.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE),
         Some(BTreeSet::from([relay.clone()])),
     );
     assert_eq!(ids(&view), vec![signed.id()]);
@@ -239,10 +242,10 @@ async fn an_event_no_relay_has_shown_is_not_admitted_until_one_does() {
     let source = Source::new();
     let views = source.views.clone();
     let relay = RelayUrl::parse("wss://one.example").unwrap();
-    let local = record(&TestAccount::new("k7"), Kind::TEXT_NOTE, 1, None).await;
+    let local = record(&TestAccount::new("k7"), KIND_TEXT_NOTE, 1, None).await;
     source.put(local.clone());
     let admitted = BTreeSet::from([relay.clone()]);
-    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+    let filter = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
     let view = views.observe(filter.clone(), Some(admitted.clone()));
     assert!(ids(&view).is_empty());
     assert!(read(&views, &[filter], Some(&admitted)).is_empty());
@@ -255,15 +258,15 @@ async fn live_filters_refilter_same_view_and_close_ends_signals() {
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k8");
-    let note = record(&keys, Kind::TEXT_NOTE, 1, None).await;
-    let profile = record(&keys, Kind::METADATA, 2, None).await;
+    let note = record(&keys, KIND_TEXT_NOTE, 1, None).await;
+    let profile = record(&keys, KIND_METADATA, 2, None).await;
     source.put(note.clone());
     source.put(profile.clone());
-    let filter = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+    let filter = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     let view = views.observe(&filter, None);
     let mut changed = view.events().changes();
     filter
-        .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
+        .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
         .unwrap();
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![profile.id()]);
@@ -276,11 +279,11 @@ async fn explicit_id_does_not_bypass_deletion() {
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k9");
-    let event = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     source.put(event.clone());
     let view = views.observe(FilterSnapshot::new().id(event.id()), None);
     let deletion = EventBuilder::new()
-        .kind(Kind::EVENT_DELETION)
+        .kind(KIND_EVENT_DELETION)
         .tag(Tag::parse(["e", &event.id().to_hex()]).unwrap())
         .created_at(Timestamp::from_secs(2))
         .finalize(keys.public_key())
@@ -297,12 +300,12 @@ async fn resolved_deletion_reaches_evicted_holders_without_refill() {
     let alice = TestAccount::new("k10");
     let mut events = Vec::new();
     for at in 1..=21 {
-        events.push(record(&alice, Kind::TEXT_NOTE, at, None).await);
+        events.push(record(&alice, KIND_TEXT_NOTE, at, None).await);
     }
     for event in &events {
         source.put(event.clone());
     }
-    let view = views.observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20), None);
+    let view = views.observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20), None);
     let target = events.last().unwrap();
     let exact = views.observe(FilterSnapshot::new().id(target.id()), None);
     assert_eq!(ids(&view).len(), 20);
@@ -317,7 +320,7 @@ async fn resolved_deletion_reaches_evicted_holders_without_refill() {
     assert_eq!(ids(&view).len(), 19);
     assert!(ids(&exact).is_empty());
     assert_eq!(source.reads(), reads);
-    source.put(record(&alice, Kind::TEXT_NOTE, 23, None).await);
+    source.put(record(&alice, KIND_TEXT_NOTE, 23, None).await);
     assert_eq!(ids(&view).len(), 20);
 }
 
@@ -329,14 +332,14 @@ async fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
     let bob = TestAccount::new("k13");
     let filter = FilterSnapshot::new()
         .authors([alice.public_key(), bob.public_key()])
-        .kinds([Kind::TEXT_NOTE, Kind::METADATA])
+        .kinds([KIND_TEXT_NOTE, KIND_METADATA])
         .hashtags(["rust", "nostr"])
         .since(Timestamp::from_secs(10))
         .until(Timestamp::from_secs(20));
     let constrained = views.observe(filter, None);
     let tags = views.observe(FilterSnapshot::new().hashtags(["rust", "nostr"]), None);
     let event = EventBuilder::new()
-        .kind(Kind::METADATA)
+        .kind(KIND_METADATA)
         .set_content("both tags")
         .add_tags([
             Tag::hashtag("nostr"),
@@ -351,7 +354,7 @@ async fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
     source.put(event.clone());
     assert_eq!(ids(&constrained), vec![event.id()]);
     assert_eq!(ids(&tags), vec![event.id()]);
-    let late = record(&bob, Kind::TEXT_NOTE, 21, Some("nostr")).await;
+    let late = record(&bob, KIND_TEXT_NOTE, 21, Some("nostr")).await;
     source.put(late.clone());
     assert_eq!(ids(&constrained), vec![event.id()]);
     assert_eq!(ids(&tags), vec![late.id(), event.id()]);
@@ -362,22 +365,22 @@ async fn backfill_limits_apply_independently_before_combining_filters() {
     let source = Source::new();
     let views = source.views.clone();
     let author = TestAccount::new("k14");
-    let first = record(&author, Kind::TEXT_NOTE, 1, None).await;
-    let second = record(&author, Kind::TEXT_NOTE, 2, None).await;
-    let third = record(&author, Kind::TEXT_NOTE, 3, None).await;
+    let first = record(&author, KIND_TEXT_NOTE, 1, None).await;
+    let second = record(&author, KIND_TEXT_NOTE, 2, None).await;
+    let third = record(&author, KIND_TEXT_NOTE, 3, None).await;
     for event in [&first, &second, &third] {
         source.put(event.clone());
     }
     let view = views.observe(
         [
-            FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(2),
+            FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(2),
             FilterSnapshot::new().id(first.id()),
         ],
         None,
     );
     source.remove(third.id());
     assert_eq!(ids(&view), vec![second.id(), first.id()]);
-    let later_arrival = record(&author, Kind::TEXT_NOTE, 0, None).await;
+    let later_arrival = record(&author, KIND_TEXT_NOTE, 0, None).await;
     source.put(later_arrival.clone());
     assert_eq!(
         ids(&view),
@@ -390,13 +393,13 @@ async fn held_replacement_and_deletion_route_by_id_without_matching_new_event() 
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k15");
-    let old = record(&alice, Kind::METADATA, 1, Some("rust")).await;
+    let old = record(&alice, KIND_METADATA, 1, Some("rust")).await;
     source.put(old.clone());
     let tagged = views.observe(FilterSnapshot::new().hashtag("rust"), None);
     let exact = views.observe(FilterSnapshot::new().id(old.id()), None);
     let reads = source.reads();
     source.evict();
-    source.put(record(&alice, Kind::METADATA, 2, Some("other")).await);
+    source.put(record(&alice, KIND_METADATA, 2, Some("other")).await);
     assert!(ids(&tagged).is_empty());
     assert_eq!(ids(&exact), vec![old.id()]);
     source.put(deletion_of(&alice, old.id(), 3).await);
@@ -409,7 +412,7 @@ async fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k16");
-    let signed = record(&alice, Kind::TEXT_NOTE, 1, None).await;
+    let signed = record(&alice, KIND_TEXT_NOTE, 1, None).await;
     let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
     let a = RelayUrl::parse("wss://a.example").unwrap();
@@ -417,7 +420,7 @@ async fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     // Stored directly: `FavaEvents` verifies an unsigned event a relay shows and drops it.
     source.store(shown_by(&Arc::new(unsigned), &a));
     let view = views.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE),
         Some([a.clone()].into()),
     );
     let confirmed = shown_by(&signed.event, &b);
@@ -445,11 +448,11 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k17");
-    let old = record(&alice, Kind::METADATA, 1, None).await;
+    let old = record(&alice, KIND_METADATA, 1, None).await;
     source.put(old.clone());
     let filter = Value::new(vec![FilterSnapshot::new().id(old.id())]);
     let view = views.observe(&filter, None);
-    let new = record(&alice, Kind::METADATA, 2, None).await;
+    let new = record(&alice, KIND_METADATA, 2, None).await;
     source.put(new.clone());
     source.evict();
     assert_eq!(ids(&view), vec![old.id()]);
@@ -472,10 +475,10 @@ async fn restored_version_returns_to_broad_and_exact_observations() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k18");
-    let old = record(&alice, Kind::METADATA, 1, None).await;
-    let new = record(&alice, Kind::METADATA, 2, None).await;
+    let old = record(&alice, KIND_METADATA, 1, None).await;
+    let new = record(&alice, KIND_METADATA, 2, None).await;
     source.put(old.clone());
-    let broad = views.observe(FilterSnapshot::new().kind(Kind::METADATA), None);
+    let broad = views.observe(FilterSnapshot::new().kind(KIND_METADATA), None);
     let exact = views.observe(FilterSnapshot::new().id(old.id()), None);
     source.put(new.clone());
     assert_eq!(ids(&broad), vec![new.id()]);
@@ -495,11 +498,11 @@ async fn removed_event_is_routed_again_when_it_arrives_again() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k19");
-    let old = record(&alice, Kind::METADATA, 1, None).await;
-    let new = record(&alice, Kind::METADATA, 2, None).await;
-    let note = record(&alice, Kind::TEXT_NOTE, 3, None).await;
+    let old = record(&alice, KIND_METADATA, 1, None).await;
+    let new = record(&alice, KIND_METADATA, 2, None).await;
+    let note = record(&alice, KIND_TEXT_NOTE, 3, None).await;
     let view = views.observe(
-        FilterSnapshot::new().kinds([Kind::METADATA, Kind::TEXT_NOTE]),
+        FilterSnapshot::new().kinds([KIND_METADATA, KIND_TEXT_NOTE]),
         None,
     );
     source.put(old.clone());
@@ -520,7 +523,7 @@ async fn removed_event_is_routed_again_when_it_arrives_again() {
 async fn unrelated_registrations_receive_nothing_from_an_arrival() {
     let source = Source::new();
     let views = source.views.clone();
-    let event = record(&TestAccount::new("k20"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k20"), KIND_TEXT_NOTE, 1, None).await;
     let observers: Vec<_> = (0u64..1000)
         .map(|index| {
             let mut bytes = [0; 32];
@@ -549,12 +552,12 @@ async fn routed_slots_are_rematched_after_a_concurrent_refilter() {
     let registry = Source::new().views;
     let view = registry.observe(
         [
-            FilterSnapshot::new().kind(Kind::METADATA),
-            FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+            FilterSnapshot::new().kind(KIND_METADATA),
+            FilterSnapshot::new().kind(KIND_TEXT_NOTE),
         ],
         None,
     );
-    let event = record(&TestAccount::new("k21"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k21"), KIND_TEXT_NOTE, 1, None).await;
     let prepared = PreparedEvent::new(&event.event);
     let (slots, generation) = {
         let mut registry = registry.inner.lock().unwrap();
@@ -569,7 +572,7 @@ async fn routed_slots_are_rematched_after_a_concurrent_refilter() {
     };
     assert_eq!(slots, vec![1]);
     view.inner
-        .refilter(&[FilterSnapshot::new().kind(Kind::METADATA)]);
+        .refilter(&[FilterSnapshot::new().kind(KIND_METADATA)]);
     let change = change(&event);
     view.inner
         .apply(&change, &slots, generation, &OnceCell::new());
@@ -582,7 +585,7 @@ async fn routed_slots_are_rematched_after_a_concurrent_refilter() {
         .routing
         .generation(view.inner.id);
     view.inner
-        .refilter(&[FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+        .refilter(&[FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     view.inner.apply(&change, &[], generation, &OnceCell::new());
     assert_eq!(ids(&view), vec![event.id()]);
 }
@@ -634,10 +637,10 @@ async fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
     let events = registry.events.clone();
     let opener = registry.clone();
     let opening = std::thread::spawn(move || {
-        opener.observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE), None)
+        opener.observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None)
     });
     snapshot.recv().unwrap();
-    let event = record(&TestAccount::new("k22"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k22"), KIND_TEXT_NOTE, 1, None).await;
     {
         let mut registry = registry.inner.lock().unwrap();
         let contexts = registry.routing.pending(event.id(), &BTreeSet::new());
@@ -668,17 +671,17 @@ async fn limits_cap_backfill_only_and_older_live_events_join_without_eviction() 
     let source = Source::new();
     let registry = source.views.clone();
     let keys = TestAccount::new("k23");
-    let stored = record(&keys, Kind::TEXT_NOTE, 10, None).await;
+    let stored = record(&keys, KIND_TEXT_NOTE, 10, None).await;
     source.put(stored.clone());
-    let view = registry.observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(1), None);
-    let zero = registry.observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0), None);
+    let view = registry.observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(1), None);
+    let zero = registry.observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(0), None);
     assert_eq!(ids(&view), vec![stored.id()]);
     assert!(ids(&zero).is_empty());
-    let older = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let older = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     source.put(older.clone());
     assert_eq!(ids(&view), vec![stored.id(), older.id()]);
     assert_eq!(ids(&zero), vec![older.id()]);
-    let newer = record(&keys, Kind::TEXT_NOTE, 11, None).await;
+    let newer = record(&keys, KIND_TEXT_NOTE, 11, None).await;
     source.put(newer.clone());
     assert_eq!(ids(&view), vec![newer.id(), stored.id(), older.id()]);
     assert_eq!(ids(&zero), vec![newer.id(), older.id()]);
@@ -691,21 +694,21 @@ async fn refilter_preserves_matching_held_events_and_limits_only_new_backfill() 
     let source = Source::new();
     let registry = source.views.clone();
     let keys = TestAccount::new("k24");
-    let first = record(&keys, Kind::TEXT_NOTE, 1, None).await;
-    let second = record(&keys, Kind::TEXT_NOTE, 2, None).await;
-    let view = registry.observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(1), None);
+    let first = record(&keys, KIND_TEXT_NOTE, 1, None).await;
+    let second = record(&keys, KIND_TEXT_NOTE, 2, None).await;
+    let view = registry.observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(1), None);
     source.put(first.clone());
     source.put(second.clone());
-    let third = record(&keys, Kind::TEXT_NOTE, 3, None).await;
-    let fourth = record(&keys, Kind::TEXT_NOTE, 4, None).await;
+    let third = record(&keys, KIND_TEXT_NOTE, 3, None).await;
+    let fourth = record(&keys, KIND_TEXT_NOTE, 4, None).await;
     source.evict();
     source.store(third);
     source.store(fourth.clone());
     view.inner
-        .refilter(&[FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0)]);
+        .refilter(&[FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(0)]);
     assert_eq!(ids(&view), vec![second.id(), first.id()]);
     view.inner
-        .refilter(&[FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(1)]);
+        .refilter(&[FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(1)]);
     assert_eq!(ids(&view), vec![fourth.id(), second.id(), first.id()]);
 }
 
@@ -714,9 +717,9 @@ async fn later_relay_association_can_admit_a_previously_unselected_event() {
     let source = Source::new();
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
-    let event = record(&TestAccount::new("k25"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k25"), KIND_TEXT_NOTE, 1, None).await;
     let view = source.views.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(0),
         Some([a.clone()].into()),
     );
     source.put(shown_by(&event.event, &b));
@@ -729,17 +732,17 @@ async fn later_relay_association_can_admit_a_previously_unselected_event() {
 async fn included_backfill_has_complete_filter_justification_even_with_zero_exact_limit() {
     let source = Source::new();
     let keys = TestAccount::new("k26");
-    let old = record(&keys, Kind::METADATA, 1, None).await;
+    let old = record(&keys, KIND_METADATA, 1, None).await;
     source.put(old.clone());
     let view = source.views.observe(
         [
-            FilterSnapshot::new().kind(Kind::METADATA),
+            FilterSnapshot::new().kind(KIND_METADATA),
             FilterSnapshot::new().id(old.id()).limit(0),
         ],
         None,
     );
     source.evict();
-    source.put(record(&keys, Kind::METADATA, 2, None).await);
+    source.put(record(&keys, KIND_METADATA, 2, None).await);
     assert!(ids(&view).contains(&old.id()));
     let revision = view.events().revision();
     source.put(old);
@@ -751,7 +754,7 @@ async fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
     let source = Source::new();
     let registry = source.views.clone();
     let keys = TestAccount::new("k27");
-    let event = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     let filter = FilterSnapshot::new()
         .author(keys.public_key())
         .since(Timestamp::from_secs(2));
@@ -788,7 +791,7 @@ async fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
 async fn callback_can_query_open_an_observation_change_filters_and_close_itself() {
     let source = Source::new();
     let registry = source.views.0.clone();
-    let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
+    let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_METADATA)]);
     let held = Arc::new(Mutex::new(None::<Observation>));
     let received = Arc::new(Mutex::new(Vec::new()));
     let callback: ObservationChangeCallback = {
@@ -807,7 +810,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
             );
             other.close();
             filters
-                .set(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)])
+                .set(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)])
                 .unwrap();
             if !change.removed.is_empty() {
                 held.lock().unwrap().as_ref().unwrap().close();
@@ -817,11 +820,11 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
     let observation = registry.observe(filters.live(), None, true, callback);
     *held.lock().unwrap() = Some(observation);
     let keys = TestAccount::new("k28");
-    let first = record(&keys, Kind::METADATA, 1, None).await;
+    let first = record(&keys, KIND_METADATA, 1, None).await;
     source.put(first.clone());
     // One arrival adds its replacement and removes the held version in one change. Closing
     // from it clears memo state installed before callbacks.
-    let second = record(&keys, Kind::METADATA, 2, None).await;
+    let second = record(&keys, KIND_METADATA, 2, None).await;
     source.put(second.clone());
     assert_eq!(
         received.lock().unwrap().as_slice(),
@@ -845,12 +848,12 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
 async fn memo_never_suppresses_held_signature_or_removal_delivery() {
     let source = Source::new();
     let keys = TestAccount::new("k29");
-    let signed = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let signed = record(&keys, KIND_TEXT_NOTE, 1, None).await;
     let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
     let view = source
         .views
-        .observe(FilterSnapshot::new().kind(Kind::TEXT_NOTE), None);
+        .observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None);
     source.put(wrap(unsigned));
     let revision = view.events().revision();
     source.put(signed.clone());
@@ -863,13 +866,13 @@ async fn memo_never_suppresses_held_signature_or_removal_delivery() {
 #[tokio::test]
 async fn refilter_invalidates_a_previously_completed_negative() {
     let source = Source::new();
-    let event = record(&TestAccount::new("k30"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k30"), KIND_TEXT_NOTE, 1, None).await;
     let view = source
         .views
-        .observe(FilterSnapshot::new().kind(Kind::METADATA), None);
+        .observe(FilterSnapshot::new().kind(KIND_METADATA), None);
     source.put(event.clone());
     view.inner
-        .refilter(&[FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0)]);
+        .refilter(&[FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(0)]);
     source.put(event.clone());
     assert_eq!(ids(&view), vec![event.id()]);
 }
@@ -877,7 +880,7 @@ async fn refilter_invalidates_a_previously_completed_negative() {
 #[tokio::test]
 async fn callback_filter_changes_refilter_after_delivery_and_invalidate_completed_work() {
     let source = Source::new();
-    let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+    let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     let output = Arc::new(Mutex::new(Vec::new()));
     let callback = {
         let filters = filters.clone();
@@ -885,18 +888,18 @@ async fn callback_filter_changes_refilter_after_delivery_and_invalidate_complete
         Arc::new(move |change| {
             output.lock().unwrap().push(change);
             filters
-                .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
+                .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
                 .unwrap();
         })
     };
     let view = source.views.0.observe(filters.live(), None, true, callback);
     let mut changed = view.filters().changes();
-    let event = record(&TestAccount::new("k31"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k31"), KIND_TEXT_NOTE, 1, None).await;
     source.put(event.clone());
     changed.changed().await.unwrap();
     assert_eq!(
         view.filters().snapshot()[0].kinds,
-        FilterSnapshot::new().kind(Kind::METADATA).kinds
+        FilterSnapshot::new().kind(KIND_METADATA).kinds
     );
     assert_eq!(
         output.lock().unwrap().as_slice(),
@@ -917,7 +920,7 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
         Arc::new(move |_| {
             let output = Arc::clone(&output);
             *late.lock().unwrap() = Some(registry.observe(
-                FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(0).input(),
+                FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(0).input(),
                 None,
                 true,
                 Arc::new(move |change| output.lock().unwrap().push(change)),
@@ -925,12 +928,12 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
         })
     };
     let first = registry.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE).input(),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
         None,
         true,
         callback,
     );
-    let event = record(&TestAccount::new("k32"), Kind::TEXT_NOTE, 1, None).await;
+    let event = record(&TestAccount::new("k32"), KIND_TEXT_NOTE, 1, None).await;
     source.put(event.clone());
     assert!(output.lock().unwrap().is_empty());
     source.put(event.clone());
@@ -952,19 +955,19 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
         Arc::new(move |change| output.lock().unwrap().push(change)) as ObservationChangeCallback
     };
     let empty = source.views.0.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE).input(),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
         None,
         true,
         collect(&output),
     );
     assert!(output.lock().unwrap().is_empty());
     empty.close();
-    let first = record(&keys, Kind::TEXT_NOTE, 1, None).await;
-    let second = record(&keys, Kind::TEXT_NOTE, 2, None).await;
+    let first = record(&keys, KIND_TEXT_NOTE, 1, None).await;
+    let second = record(&keys, KIND_TEXT_NOTE, 2, None).await;
     source.put(first.clone());
     source.put(second.clone());
     let _view = source.views.0.observe(
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE).input(),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
         None,
         true,
         collect(&output),
@@ -980,18 +983,16 @@ async fn an_observation_follows_a_filter_the_app_changes() {
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("fe");
-    let note = record(&keys, Kind::TEXT_NOTE, 1, None).await;
-    let article = record(&keys, Kind::from(30023), 2, None).await;
+    let note = record(&keys, KIND_TEXT_NOTE, 1, None).await;
+    let article = record(&keys, 30023, 2, None).await;
     source.store(note.clone());
     source.store(article.clone());
-    let filter = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+    let filter = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     let view = views.observe(&filter, None);
     assert_eq!(ids(&view), vec![note.id()]);
     let mut changed = view.events().changes();
     filter
-        .set(vec![
-            FilterSnapshot::new().kinds([Kind::TEXT_NOTE, Kind::from(30023)]),
-        ])
+        .set(vec![FilterSnapshot::new().kinds([KIND_TEXT_NOTE, 30023])])
         .unwrap();
     changed.changed().await.unwrap();
     assert_eq!(ids(&view), vec![article.id(), note.id()]);
@@ -1002,8 +1003,8 @@ async fn a_refilter_to_equal_delivered_filters_reads_and_wakes_nothing() {
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k-equal");
-    source.put(record(&keys, Kind::TEXT_NOTE, 1, None).await);
-    let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
+    source.put(record(&keys, KIND_TEXT_NOTE, 1, None).await);
+    let filters = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)];
     let view = views.observe(filters.clone(), None);
     assert_eq!(*view.delivered().snapshot(), Some(filters.clone()));
     let (reads, delivered, committed) = (
@@ -1020,7 +1021,7 @@ async fn a_refilter_to_equal_delivered_filters_reads_and_wakes_nothing() {
 #[tokio::test]
 async fn closing_a_view_closes_delivered_at_its_last_filters() {
     let source = Source::new();
-    let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
+    let filters = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)];
     let view = source.views.clone().observe(filters.clone(), None);
     let delivered = view.delivered();
     assert!(!delivered.is_closed());
@@ -1033,10 +1034,10 @@ async fn closing_a_view_closes_delivered_at_its_last_filters() {
 async fn delivered_is_none_while_a_refilter_delivers_and_names_the_filters_after() {
     let source = Source::new();
     let keys = TestAccount::new("k-delivered");
-    source.put(record(&keys, Kind::METADATA, 1, None).await);
+    source.put(record(&keys, KIND_METADATA, 1, None).await);
     let (notes, profiles) = (
-        vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
-        vec![FilterSnapshot::new().kind(Kind::METADATA)],
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        vec![FilterSnapshot::new().kind(KIND_METADATA)],
     );
     let input = Value::new(notes.clone());
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));

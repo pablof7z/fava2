@@ -994,7 +994,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   2026-08-12 "YES", and the raw event is the diagnostic).
 - A25. `follows(&Fava, authors)` is the DSL over the nested-query primitive ([fava](fava.md) A31,
   built 2026-11-03, on the user's "fava-follows should just provide a nicer DSL on top of the
-  primitive"): `fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(authors))
+  primitive"): `fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors))
   .flat_map(followed_keys)`, three lines. It returns a `LiveQuery<PublicKey>`, not a live set, and
   chains no relay settings: put it in a filter field and that filter's subscription runs it under
   its own session and relay settings; `.start()` it to read the set. The fold of the selected
@@ -1014,7 +1014,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
 
   `Values` is the input trait of `Filter`'s setters ([fava-observations](observations.md)
   A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
-  `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`.
+  `Filter::new().kinds(KIND_CONTACT_LIST).authors(authors)`.
 
   `Live<Option<PublicKey>>` from `Fava::current_pubkey()` ([fava-scope](scope.md) A28) goes in as it is;
   so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
@@ -1030,15 +1030,15 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   let followed = follows(&scope, Live::fixed(BTreeSet::from([me])));
   let filters = followed.map(|keys| {
       if keys.is_empty() { vec![] }
-      else { vec![Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())] }
+      else { vec![Filter::new().kind(KIND_TEXT_NOTE).authors(keys.iter().copied())] }
   });
   let feed = Feed::new([scope.subscribe(FilterInput::live(filters))]);
 
   // proposed: follows an account switch and a new kind 3 from another device
   let followed = follows(&fava, fava.current_pubkey()); // fava-scope A28: no handles
-  let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
+  let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(followed);
   let feed = Feed::new([fava.subscribe(&filter)]);
-  filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // later: the feed follows, pages kept
+  filter.kinds([KIND_TEXT_NOTE, 30023]); // later: the feed follows, pages kept
   ```
 
   `authors(followed)` is the filter-field marker of [fava](fava.md) A32, and

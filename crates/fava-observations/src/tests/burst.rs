@@ -6,7 +6,7 @@ use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
-use fava_primitives::{Event, Kind, Tag, Timestamp};
+use fava_primitives::{Event, KIND_TEXT_NOTE, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::AtomicUsize;
@@ -188,7 +188,7 @@ async fn observation_burst() {
     for index in 0..1664u64 {
         let author = &keys[index as usize % keys.len()];
         let event = EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content(index.to_string())
             .created_at(Timestamp::from_secs(index + 1))
             .add_tags([
@@ -238,7 +238,7 @@ async fn observation_burst() {
                     let mut filters = vec![
                         FilterSnapshot::new()
                             .author(keys[index % 32].public_key())
-                            .kind(Kind::TEXT_NOTE)
+                            .kind(KIND_TEXT_NOTE)
                             .limit(20),
                     ];
                     if scenario == "overlap_broad" {

@@ -7,7 +7,7 @@ use fava_event_model::EventWithRelays;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use fava_primitives::{Coordinate, Kind, PublicKey, Tag, Timestamp};
+use fava_primitives::{Coordinate, KIND_EVENT_DELETION, KIND_TEXT_NOTE, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{OnceLock, mpsc};
@@ -162,7 +162,7 @@ impl EventCache for Cache {
 
 async fn event(
     keys: &TestAccount,
-    kind: Kind,
+    kind: u16,
     at: u64,
     content: impl Into<String>,
     tags: Vec<Tag>,
@@ -189,7 +189,7 @@ fn filters(index: usize, keys: &[TestAccount]) -> Vec<FilterSnapshot> {
     let mut filters = vec![
         FilterSnapshot::new()
             .author(keys[index % 32].public_key())
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .until(Timestamp::from_secs(20_000))
             .limit(20),
         FilterSnapshot::new()
@@ -257,7 +257,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         notes.push(
             event(
                 &keys[i % 32],
-                Kind::TEXT_NOTE,
+                KIND_TEXT_NOTE,
                 if i < 2048 {
                     i as u64 + 1
                 } else {
@@ -292,7 +292,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
     let marker = |phase: u64| {
         event(
             &keys[0],
-            Kind::TEXT_NOTE,
+            KIND_TEXT_NOTE,
             50_000 + phase,
             format!("completion-{phase}"),
             vec![],
@@ -336,7 +336,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         ];
         let old = event(
             &keys[index % 32],
-            Kind::from(30000),
+            30000,
             6000 + index as u64,
             "old profile",
             tags.clone(),
@@ -344,7 +344,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         .await;
         let new = event(
             &keys[index % 32],
-            Kind::from(30000),
+            30000,
             7000 + index as u64,
             "new profile",
             tags,
@@ -367,7 +367,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let other = &notes[2048 + 32 + (index + 1) % 32];
         let future = event(
             &keys[index],
-            Kind::TEXT_NOTE,
+            KIND_TEXT_NOTE,
             8100 + index as u64,
             "target arriving after deletion",
             vec![Tag::hashtag(format!("topic-{index}"))],
@@ -375,7 +375,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         .await;
         let deletion = event(
             &keys[index],
-            Kind::EVENT_DELETION,
+            KIND_EVENT_DELETION,
             9000 + index as u64,
             "",
             vec![
@@ -399,7 +399,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let current = &new_profiles[index];
         let deletion = event(
             &keys[index],
-            Kind::EVENT_DELETION,
+            KIND_EVENT_DELETION,
             7500,
             "",
             vec![Tag::coordinate(&old.event.coordinate().unwrap(), None)],
@@ -693,14 +693,11 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             "author_kind",
             FilterSnapshot::new()
                 .author(keys[0].public_key())
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .limit(20),
         ),
         ("tag", FilterSnapshot::new().hashtag("topic-0").limit(20)),
-        (
-            "kind",
-            FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20),
-        ),
+        ("kind", FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20)),
     ] {
         let expected = plain_selection(
             corpus

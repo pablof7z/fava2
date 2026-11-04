@@ -18,17 +18,17 @@ Two audiences use this crate differently:
 use fava_routing::RouteRequest;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
-use fava_primitives::{FilterSnapshot, Kind, Tag};
+use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, Tag};
 
 // A read: its filters.
-let read = RouteRequest::read([FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
+let read = RouteRequest::read([FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
 assert_eq!(read.as_read().unwrap().filters().len(), 1);
 assert!(read.as_publication().is_none());
 
 // A publication: the retained event snapshot at route-open time, including before signing.
 let author = TestAccount::new("author").public_key();
 let recipient = TestAccount::new("recipient").public_key();
-let unsigned = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hi")
+let unsigned = EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hi")
     .tag(Tag::parse(["p", &recipient.to_hex()]).unwrap())
     .finalize(author).unwrap();
 let publication = RouteRequest::publication(unsigned.clone());

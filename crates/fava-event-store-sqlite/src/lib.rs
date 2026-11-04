@@ -147,7 +147,7 @@ fn coordinate_state(
             "SELECT latest_id, latest_at, deleted_before FROM coordinates
              WHERE kind = ?1 AND pubkey = ?2 AND identifier = ?3",
             params![
-                coordinate.kind.as_u16(),
+                coordinate.kind,
                 coordinate.public_key.as_bytes(),
                 coordinate.identifier
             ],
@@ -198,7 +198,7 @@ impl StoreBackend for SqliteStoreBackend {
                  latest_id = excluded.latest_id, latest_at = excluded.latest_at",
                 )?
                 .execute(params![
-                    coordinate.kind.as_u16(),
+                    coordinate.kind,
                     coordinate.public_key.as_bytes(),
                     coordinate.identifier,
                     rank.id.to_bytes(),
@@ -225,7 +225,7 @@ impl StoreBackend for SqliteStoreBackend {
                             OR excluded.deleted_before > coordinates.deleted_before",
                         )?
                         .execute(params![
-                            coordinate.kind.as_u16(),
+                            coordinate.kind,
                             coordinate.public_key.as_bytes(),
                             coordinate.identifier,
                             values::timestamp(*before)
@@ -264,7 +264,7 @@ impl StoreBackend for SqliteStoreBackend {
                  WHERE kind = ?1 AND pubkey = ?2 AND identifier = ?3 AND latest_id = ?4",
                 )?
                 .execute(params![
-                    coordinate.kind.as_u16(),
+                    coordinate.kind,
                     coordinate.public_key.as_bytes(),
                     coordinate.identifier,
                     stopped.id.as_bytes(),
@@ -290,7 +290,7 @@ impl StoreBackend for SqliteStoreBackend {
                            AND deleted_before = ?4",
                         )?
                         .execute(params![
-                            coordinate.kind.as_u16(),
+                            coordinate.kind,
                             coordinate.public_key.as_bytes(),
                             coordinate.identifier,
                             values::timestamp(*before)
@@ -345,14 +345,16 @@ impl StoreBackend for SqliteStoreBackend {
 mod tests {
     use super::*;
     use fava_event_builder::{Draft, EventBuilder};
-    use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
+    use fava_primitives::{
+        KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp,
+    };
     use fava_test_support::TestAccount;
 
     async fn record(account: &TestAccount, at: u64) -> EventWithRelays {
         let event = account
             .sign(
                 EventBuilder::new()
-                    .kind(Kind::METADATA)
+                    .kind(KIND_METADATA)
                     .set_content("profile")
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key())
@@ -369,7 +371,7 @@ mod tests {
         let event = account
             .sign(
                 EventBuilder::new()
-                    .kind(Kind::EVENT_DELETION)
+                    .kind(KIND_EVENT_DELETION)
                     .add_tags(tags)
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key())
@@ -455,7 +457,7 @@ mod tests {
                 author
                     .sign(
                         EventBuilder::new()
-                            .kind(Kind::TEXT_NOTE)
+                            .kind(KIND_TEXT_NOTE)
                             .set_content("gm")
                             .finalize(author.public_key())
                             .unwrap(),

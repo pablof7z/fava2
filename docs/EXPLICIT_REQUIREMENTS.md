@@ -3225,6 +3225,18 @@ fava-scope).
 
   A question in pseudocode; it bears on fava-observations and fava-feed as well. How a feed takes
   such a change is under fava-feed.
+- On 2026-11-04 (Claude Code session; exact id and UTC time unavailable), about the filter's kinds,
+  where an agent had reported that `filter.kinds([1, 30023])` does not compile because kinds were
+  wrapped in a `Kind` type, the user asked:
+
+  > a filter's kinds().... can't it just be a number or array of numbers? insstead of having to do kinds(Kind::from(<actual-number>)) -- is there any benefit from having that `Kind` type at all?
+
+  An agent proposed keeping `Kind` with number conversions; the user rejected it:
+
+  > no, I don't like it; is_*() functions should just be helpers or something; I dont want to fucking have to wrap simple numbers for no reason. and TEXT_NOTE and shit like that could just be constants like const KIND_TEXT_NOTE = 1....
+
+  This changes the earlier expectation that a kind is a wrapped type: a kind is a plain number
+  everywhere, with named constants and helper functions.
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed

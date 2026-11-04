@@ -152,7 +152,7 @@ Arguments and receivers follow the Rust signature:
 ## Arguments convert to the parameter's type
 
 Text converts to a `RelayUrl`; to a `PublicKey` from hex, `npub` or `nprofile`; to an `EventId` from hex, `note` or `nevent`; to private-key bytes from hex, `nsec` or
-`ncryptsec1…`, which asks for one `Password:`. A number converts to a `Kind`, `Timestamp` or
+`ncryptsec1…`, which asks for one `Password:`. A number converts to a `u16` kind, `Timestamp` or
 integer. Where a `Filter` is expected (`subscribe`, `query`), an object literal converts to the
 live `Filter` field by field (`ids`, `authors`, `kinds`, `since`, `until`, `limit`, `#<letter>`):
 `$fava.subscribe({ kinds: 1, authors: follows($fava, $fava.current_pubkey()) })` (a field takes a `LiveQuery` such as `follows(..)` too, and the subscription runs it). A field that takes a list also takes one value
@@ -182,7 +182,7 @@ nothing captures them. A script's first failing statement prints `line N: messag
 error and the process exits 1.
 
 A call with fewer arguments than its function has parameters asks, at a terminal, for each missing
-one by its Rust name and type (`kind: impl Into<Kind>`), and fails in a script.
+one by its Rust name and type (`kind: u16`), and fails in a script.
 
 ## Macros
 

@@ -2,7 +2,7 @@ use super::support::Source;
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
-use fava_primitives::{Event, Kind, Tag, Timestamp};
+use fava_primitives::{Event, Tag, Timestamp};
 use fava_test_support::TestAccount;
 
 /// The `t` tag values of an event: a list-shaped mapping that depends on no kind.
@@ -15,7 +15,7 @@ fn hashtags(event: &Event) -> Vec<String> {
         .collect()
 }
 
-async fn tagged(keys: &TestAccount, kind: Kind, at: u64, tags: &[&str]) -> EventWithRelays {
+async fn tagged(keys: &TestAccount, kind: u16, at: u64, tags: &[&str]) -> EventWithRelays {
     let mut builder = EventBuilder::new()
         .kind(kind)
         .created_at(Timestamp::from_secs(at));
@@ -35,7 +35,7 @@ fn set(values: &[&str]) -> BTreeSet<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-fn mapped_over(source: &Source, kind: Kind) -> (Observation, Live<BTreeSet<String>>) {
+fn mapped_over(source: &Source, kind: u16) -> (Observation, Live<BTreeSet<String>>) {
     let (on_change, values) = mapped(hashtags);
     let observation = source.views.0.observe(
         Live::fixed(vec![FilterSnapshot::new().kind(kind)]),
@@ -50,10 +50,10 @@ fn mapped_over(source: &Source, kind: Kind) -> (Observation, Live<BTreeSet<Strin
 async fn the_set_is_the_union_of_the_selected_events_values_and_a_removed_event_takes_its_own() {
     let source = Source::new();
     let (alice, bob) = (TestAccount::new("m1a"), TestAccount::new("m1b"));
-    let (_observation, values) = mapped_over(&source, Kind::from(10000));
+    let (_observation, values) = mapped_over(&source, 10000);
     assert!(values.snapshot().is_empty());
-    let first = tagged(&alice, Kind::from(10000), 1, &["x", "y"]).await;
-    let second = tagged(&bob, Kind::from(10000), 2, &["y", "z"]).await;
+    let first = tagged(&alice, 10000, 1, &["x", "y"]).await;
+    let second = tagged(&bob, 10000, 2, &["y", "z"]).await;
     source.put(first.clone());
     source.put(second);
     assert_eq!(*values.snapshot(), set(&["x", "y", "z"]));
@@ -66,11 +66,11 @@ async fn the_set_is_the_union_of_the_selected_events_values_and_a_removed_event_
 async fn a_replacement_swaps_the_old_lists_values_for_the_new_lists_in_one_write() {
     let source = Source::new();
     let alice = TestAccount::new("m2a");
-    let (_observation, values) = mapped_over(&source, Kind::from(10000));
-    source.put(tagged(&alice, Kind::from(10000), 1, &["x", "y"]).await);
+    let (_observation, values) = mapped_over(&source, 10000);
+    source.put(tagged(&alice, 10000, 1, &["x", "y"]).await);
     assert_eq!(*values.snapshot(), set(&["x", "y"]));
     let mut changes = values.changes();
-    source.put(tagged(&alice, Kind::from(10000), 2, &["y", "z"]).await);
+    source.put(tagged(&alice, 10000, 2, &["y", "z"]).await);
     changes.changed().await.unwrap();
     assert_eq!(*values.snapshot(), set(&["y", "z"]));
 }
@@ -79,10 +79,10 @@ async fn a_replacement_swaps_the_old_lists_values_for_the_new_lists_in_one_write
 async fn a_replacement_with_the_same_values_wakes_nobody() {
     let source = Source::new();
     let alice = TestAccount::new("m3a");
-    let (_observation, values) = mapped_over(&source, Kind::from(10000));
-    source.put(tagged(&alice, Kind::from(10000), 1, &["x"]).await);
+    let (_observation, values) = mapped_over(&source, 10000);
+    source.put(tagged(&alice, 10000, 1, &["x"]).await);
     let revision = values.revision();
-    source.put(tagged(&alice, Kind::from(10000), 2, &["x"]).await);
+    source.put(tagged(&alice, 10000, 2, &["x"]).await);
     assert_eq!(values.revision(), revision);
     assert_eq!(*values.snapshot(), set(&["x"]));
 }

@@ -113,11 +113,11 @@ impl SubscribeBuilder {
     ///
     /// ```no_run
     /// # use fava::{Fava, Filter};
-    /// # use fava_primitives::Kind;
+    /// # use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE};
     /// # fn demo(fava: Fava) {
     /// let notes = fava
-    ///     .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(
-    ///         fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(fava.current_pubkey()))
+    ///     .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(
+    ///         fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(fava.current_pubkey()))
     ///             .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
     ///     ))
     ///     .start();

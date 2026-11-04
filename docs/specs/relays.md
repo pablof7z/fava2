@@ -1459,7 +1459,7 @@ The length is chosen once, at setup (A62).
   pages do (it is `groupable(false)`, so nothing covers it).
 
   ```rust,ignore
-  fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors([b, c]))
+  fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors([b, c]))
       .on_event_seen(|event, relay| { /* hears a's notes too while an open
                                          kinds:[1] authors:[a,b] REQ covers this one on `relay` */ })
       .start();

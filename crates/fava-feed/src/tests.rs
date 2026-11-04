@@ -8,7 +8,7 @@ use std::time::Duration;
 use fava::{Fava, Filter};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, Kind, RelayUrl, Tag, Timestamp, matches_filter,
+    Event, EventId, FilterSnapshot, KIND_EVENT_DELETION, RelayUrl, Tag, Timestamp, matches_filter,
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
@@ -361,7 +361,7 @@ impl Harness {
         self.alice
             .sign(
                 EventBuilder::new()
-                    .kind(Kind::EVENT_DELETION)
+                    .kind(KIND_EVENT_DELETION)
                     .tag(Tag::parse(["e".to_owned(), deleted.id.to_hex()]).unwrap())
                     .created_at(Timestamp::from_secs(at))
                     .finalize(self.alice.public_key())

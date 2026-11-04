@@ -9,7 +9,8 @@ use fava_event_model::{
 };
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_primitives::{
-    Coordinate, Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, matches_filter,
+    Coordinate, Event, EventId, FilterSnapshot, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE,
+    PublicKey, RelayUrl, matches_filter,
 };
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
@@ -189,13 +190,13 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
 
     fava.log_in(signer.signer());
 
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(account);
-    let cache_filter = Filter::new().kinds(Kind::METADATA);
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(account);
+    let cache_filter = Filter::new().kinds(KIND_METADATA);
     let bob = TestAccount::new("bob");
     let cached = Arc::new(
         bob.sign(
             EventBuilder::new()
-                .kind(Kind::METADATA)
+                .kind(KIND_METADATA)
                 .set_content("cached")
                 .finalize(bob.public_key())
                 .unwrap(),
@@ -220,7 +221,7 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     let signed = fava
         .sign(
             EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("assembled")
                 .finalize(account)
                 .unwrap(),
@@ -430,12 +431,12 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     let alice = TestAccount::new("alice");
     let relay = RelayUrl::parse("wss://relay1.example").unwrap();
     let filter = FilterSnapshot::new()
-        .kind(Kind::METADATA)
+        .kind(KIND_METADATA)
         .author(alice.public_key());
     let profile = |at, name| {
         alice.sign(
             EventBuilder::new()
-                .kind(Kind::METADATA)
+                .kind(KIND_METADATA)
                 .set_content(name)
                 .created_at(Timestamp::from_secs(at))
                 .finalize(alice.public_key())
@@ -500,7 +501,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         assert_eq!(
             fava.query(
                 Filter::new()
-                    .kinds(Kind::METADATA)
+                    .kinds(KIND_METADATA)
                     .authors(alice.public_key())
             )
             .only_on_relays([relay.clone()])
@@ -636,7 +637,7 @@ impl Signer for GatedSigner {
 
 fn unsigned_note(author: PublicKey) -> Event {
     EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("to sign")
         .finalize(author)
         .unwrap()
@@ -822,7 +823,7 @@ async fn event_seen_cost_through_the_worker() {
             author
                 .sign(
                     EventBuilder::new()
-                        .kind(Kind::TEXT_NOTE)
+                        .kind(KIND_TEXT_NOTE)
                         .set_content(format!("note {number}"))
                         .finalize(author.public_key())
                         .unwrap(),
@@ -846,7 +847,7 @@ async fn event_seen_cost_through_the_worker() {
             let mut builder = fava
                 .subscribe(
                     Filter::new()
-                        .kinds(Kind::TEXT_NOTE)
+                        .kinds(KIND_TEXT_NOTE)
                         .authors(author.public_key()),
                 )
                 .only_on_relays([relay])
@@ -916,7 +917,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let author = TestAccount::new("author");
     let filter = Filter::new()
-        .kinds(Kind::TEXT_NOTE)
+        .kinds(KIND_TEXT_NOTE)
         .authors(author.public_key());
     let (heard, mut hear) = mpsc::unbounded_channel();
     let (seen, mut seeing) = mpsc::unbounded_channel();
@@ -959,7 +960,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
         let event = author
             .sign(
                 EventBuilder::new()
-                    .kind(Kind::TEXT_NOTE)
+                    .kind(KIND_TEXT_NOTE)
                     .set_content(format!("note {number}"))
                     .finalize(author.public_key())
                     .unwrap(),
@@ -1011,27 +1012,22 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
                 .await
         }
     };
-    let kept = sign(
-        EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
-            .set_content("kept"),
-    )
-    .await;
+    let kept = sign(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("kept")).await;
     let doomed = sign(
         EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("doomed"),
     )
     .await;
     let deletion = sign(
         EventBuilder::new()
-            .kind(Kind::EVENT_DELETION)
+            .kind(KIND_EVENT_DELETION)
             .add_tags(vec![fava_primitives::Tag::event(doomed.id)]),
     )
     .await;
     let mut forged = sign(
         EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("forged"),
     )
     .await;
@@ -1041,7 +1037,7 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     let (caught_up, mut eose) = mpsc::unbounded_channel();
     let at_seen = Arc::clone(&heard);
     let _subscription = fava
-        .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+        .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
         .only_on_relays([relay])
         .on_event_seen(move |event, _| at_seen.lock().unwrap().push(Arc::clone(event)))
         .on_eose(move |_, _| {
@@ -1119,7 +1115,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
             alice
                 .sign(
                     EventBuilder::new()
-                        .kind(Kind::TEXT_NOTE)
+                        .kind(KIND_TEXT_NOTE)
                         .set_content(content)
                         .finalize(alice.public_key())
                         .unwrap(),
@@ -1137,7 +1133,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
             ..Default::default()
         })
         .unwrap();
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE);
     let skipping = {
         let selected = Selected::default();
         let collecting = Arc::clone(&selected);

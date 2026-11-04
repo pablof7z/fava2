@@ -7,10 +7,10 @@ merging, ordering, de-duplication and paging are the feed's.
 ```rust
 use fava::{Fava, Filter};
 use fava_feed::Feed;
-use fava_primitives::{Kind, PublicKey, RelayUrl};
+use fava_primitives::{KIND_TEXT_NOTE, PublicKey, RelayUrl};
 
 # fn example(fava: &Fava, relay_a: RelayUrl, relay_b: RelayUrl, author: PublicKey) {
-let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(author).limit(20);
+let notes = Filter::new().kinds(KIND_TEXT_NOTE).authors(author).limit(20);
 let feed = Feed::new([
     fava.subscribe(&notes).only_on_relays([relay_a]),
     fava.subscribe(&notes).only_on_relays([relay_b]),

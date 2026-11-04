@@ -290,7 +290,7 @@ fn tags_are(w: &mut W, step: &Step) {
 #[then(expr = "the draft finalized for {word} has kind {int} and content {string}")]
 fn finalized_has(w: &mut W, author: String, kind: u16, content: String) {
     let event = w.draft.finalize(key(&author)).unwrap();
-    assert_eq!((event.kind.as_u16(), &event.content), (kind, &content));
+    assert_eq!((event.kind, &event.content), (kind, &content));
     w.finalized = Some(event);
 }
 

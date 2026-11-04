@@ -903,7 +903,7 @@ impl Subscription {
 mod tests {
     use super::*;
     use fava_event_builder::{Draft, EventBuilder};
-    use fava_primitives::Kind;
+    use fava_primitives::KIND_TEXT_NOTE;
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_test_support::TestAccount;
@@ -949,7 +949,7 @@ mod tests {
 
     fn note_draft(author: PublicKey) -> Event {
         EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("hello")
             .finalize(author)
             .unwrap()
@@ -987,7 +987,7 @@ mod tests {
         let alice = TestAccount::new("alice");
         let bob = TestAccount::new("bob");
         let event = Arc::new(note_draft(alice.public_key()));
-        let subscribe = || fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE));
+        let subscribe = || fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE));
 
         let nobody = fava.publish(event.clone());
         assert_eq!(key(&nobody.settings.resolve(&nobody.ops)), None);
@@ -1023,7 +1023,7 @@ mod tests {
         let fava = quiet_fava();
         let url = |name: &str| RelayUrl::parse(&format!("wss://{name}.example")).unwrap();
         let (a, b) = (url("a"), url("b"));
-        let filter = || Filter::new().kinds(Kind::TEXT_NOTE);
+        let filter = || Filter::new().kinds(KIND_TEXT_NOTE);
 
         for builder in [
             fava.subscribe(filter())
@@ -1083,7 +1083,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let unsigned = Arc::new(
             EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("restored")
                 .finalize(alice.public_key())
                 .unwrap(),
@@ -1125,7 +1125,7 @@ mod tests {
         let fava = quiet_fava();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
         let _subscription = fava
-            .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
             .use_relays(false)
             .on_change(move |change| {
                 let _ = output.send(change);
@@ -1178,7 +1178,7 @@ mod tests {
     ) {
         let (output, received) = tokio::sync::mpsc::unbounded_channel();
         let subscription = fava
-            .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
             .use_relays(false)
             .on_change(move |change| {
                 let _ = output.send(change);
@@ -1202,7 +1202,7 @@ mod tests {
         let runs = Arc::new(Mutex::new(Vec::new()));
         let (first, second, third) = (Arc::clone(&runs), Arc::clone(&runs), Arc::clone(&runs));
         let builder = fava
-            .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
             .on_change(move |_| first.lock().unwrap().push(1))
             .on_change(move |_| second.lock().unwrap().push(2));
         let more = builder
@@ -1218,7 +1218,7 @@ mod tests {
     #[tokio::test]
     async fn a_published_event_reaches_a_subscription_and_a_query() {
         let fava = quiet_fava();
-        let filter = Filter::new().kinds(Kind::TEXT_NOTE);
+        let filter = Filter::new().kinds(KIND_TEXT_NOTE);
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
         let _subscription = fava
             .subscribe(&filter)
@@ -1301,7 +1301,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
         let subscription = fava
-            .subscribe(Filter::new().kinds(Kind::TEXT_NOTE))
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
             .only_on_relays([relay.clone()])
             .start();
 

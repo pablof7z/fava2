@@ -8,12 +8,12 @@ fn author() -> PublicKey {
     PublicKey::from_hex(AUTHOR_HEX).unwrap()
 }
 
-fn event(kind: Kind, created_at: u64, tags: impl IntoIterator<Item = Tag>) -> Event {
+fn event(kind: u16, created_at: u64, tags: impl IntoIterator<Item = Tag>) -> Event {
     let pubkey = author();
     let created_at = Timestamp::from_secs(created_at);
     let tags = tags.into_iter().collect();
     Event {
-        id: compute_id(&pubkey, &created_at, &kind, &tags, ""),
+        id: compute_id(&pubkey, &created_at, kind, &tags, ""),
         pubkey,
         created_at,
         kind,
@@ -31,7 +31,7 @@ fn tag(values: &[&str]) -> Tag {
 
 #[test]
 fn verify_names_a_missing_signature_and_a_changed_event() {
-    let mut event = event(Kind::TEXT_NOTE, 1, []);
+    let mut event = event(KIND_TEXT_NOTE, 1, []);
     assert_eq!(event.verify(), Err(VerifyError::Unsigned));
 
     event.content = "changed".into();
@@ -40,7 +40,7 @@ fn verify_names_a_missing_signature_and_a_changed_event() {
 
 #[test]
 fn the_id_hashes_the_nip01_serialization_with_json_escapes() {
-    let mut event = event(Kind::TEXT_NOTE, 1_700_000_000, [tag(&["t", "x"])]);
+    let mut event = event(KIND_TEXT_NOTE, 1_700_000_000, [tag(&["t", "x"])]);
     event.content = "a\"b\\c\nd é😀".into();
     event.id = event.compute_id();
 
@@ -146,67 +146,73 @@ fn p_tags_with_an_npub_value_name_no_public_key() {
 #[test]
 fn replaceable_ephemeral_and_addressable_ranges() {
     for replaceable in [0, 3, 10_000, 10_002, 19_999] {
-        assert!(Kind::from(replaceable).is_replaceable(), "{replaceable}");
+        assert!(is_replaceable(replaceable), "{replaceable}");
     }
     for ordinary in [1, 2, 4, 5, 7, 9_999, 20_000, 30_000] {
-        assert!(!Kind::from(ordinary).is_replaceable(), "{ordinary}");
+        assert!(!is_replaceable(ordinary), "{ordinary}");
     }
-    assert!(Kind::from(20_000).is_ephemeral());
-    assert!(Kind::from(29_999).is_ephemeral());
-    assert!(!Kind::from(30_000).is_ephemeral());
-    assert!(Kind::from(30_000).is_addressable());
-    assert!(Kind::from(39_999).is_addressable());
-    assert!(!Kind::from(40_000).is_addressable());
+    assert!(is_ephemeral(20_000));
+    assert!(is_ephemeral(29_999));
+    assert!(!is_ephemeral(30_000));
+    assert!(is_addressable(30_000));
+    assert!(is_addressable(39_999));
+    assert!(!is_addressable(40_000));
 }
 
 // Deviation: kind 41 is not replaceable (assumption A8).
 #[test]
 fn kind_41_is_not_replaceable() {
-    let kind = Kind::from(41);
+    let kind = 41;
 
-    assert!(!kind.is_replaceable());
-    assert!(!kind.is_addressable());
+    assert!(!is_replaceable(kind));
+    assert!(!is_addressable(kind));
     assert_eq!(event(kind, 1, []).coordinate(), None);
 }
 
 #[test]
-fn kinds_are_numbers_everywhere() {
-    assert_eq!(Kind::from(1), Kind::TEXT_NOTE);
-    assert_eq!(Kind::from(10_002), Kind::RELAY_LIST);
-    assert_eq!(Kind::METADATA.as_u16(), 0);
-    assert_eq!(serde_json::to_string(&Kind::from(65_535)).unwrap(), "65535");
-    assert_eq!(
-        serde_json::from_str::<Kind>("3").unwrap(),
-        Kind::CONTACT_LIST
-    );
-    assert!(serde_json::from_str::<Kind>("65536").is_err());
-    assert!(serde_json::from_str::<Kind>("-1").is_err());
-    assert_eq!("5".parse::<Kind>().unwrap(), Kind::EVENT_DELETION);
-    assert!("65536".parse::<Kind>().is_err());
-    assert!("x".parse::<Kind>().is_err());
-    assert_eq!(Kind::from(7).to_string(), "7");
+fn kind_constants_are_the_well_known_numbers() {
+    assert_eq!(KIND_METADATA, 0);
+    assert_eq!(KIND_TEXT_NOTE, 1);
+    assert_eq!(KIND_CONTACT_LIST, 3);
+    assert_eq!(KIND_EVENT_DELETION, 5);
+    assert_eq!(KIND_COMMENT, 1111);
+    assert_eq!(KIND_RELAY_LIST, 10_002);
+}
+
+#[test]
+fn kinds_serialize_as_plain_numbers() {
+    assert_eq!(serde_json::to_string(&u16::MAX).unwrap(), "65535");
+    assert_eq!(serde_json::from_str::<u16>("3").unwrap(), KIND_CONTACT_LIST);
+    assert!(serde_json::from_str::<u16>("65536").is_err());
+    assert!(serde_json::from_str::<u16>("-1").is_err());
+}
+
+#[test]
+fn a_coordinate_kind_must_be_a_number_from_0_to_65535() {
+    let parse = |kind: &str| format!("{kind}:{AUTHOR_HEX}:").parse::<Coordinate>();
+
+    assert_eq!(parse("5").unwrap().kind, KIND_EVENT_DELETION);
+    assert_eq!(parse("65535").unwrap().kind, u16::MAX);
+    assert!(parse("65536").is_err());
+    assert!(parse("x").is_err());
 }
 
 #[test]
 fn ordinary_replaceable_coordinates_ignore_an_incidental_d_tag() {
-    let old = event(Kind::METADATA, 1, [Tag::identifier("old")]);
-    let new = event(Kind::METADATA, 2, [Tag::identifier("new")]);
+    let old = event(KIND_METADATA, 1, [Tag::identifier("old")]);
+    let new = event(KIND_METADATA, 2, [Tag::identifier("new")]);
 
     assert_eq!(old.coordinate(), new.coordinate());
 }
 
 #[test]
 fn an_addressable_event_is_addressed_by_its_first_d_tag() {
-    let addressable = event(
-        Kind::from(30_023),
-        1,
-        [tag(&["d", "first"]), tag(&["d", "second"])],
-    );
-    let without = event(Kind::from(30_023), 1, []);
+    let addressable = event(30_023, 1, [tag(&["d", "first"]), tag(&["d", "second"])]);
+    let without = event(30_023, 1, []);
 
     assert_eq!(addressable.coordinate().unwrap().identifier, "first");
     assert_eq!(without.coordinate().unwrap().identifier, "");
-    assert_eq!(event(Kind::TEXT_NOTE, 1, []).coordinate(), None);
+    assert_eq!(event(KIND_TEXT_NOTE, 1, []).coordinate(), None);
 }
 
 // Timestamps.
@@ -260,7 +266,7 @@ fn a_hashtag_is_lowercased_and_other_tags_are_not() {
 #[test]
 fn tag_builders_write_the_nip01_shapes() {
     let id = EventId::from_hex(&"ab".repeat(32)).unwrap();
-    let coordinate = Coordinate::new(Kind::from(30_023), author()).identifier("slug");
+    let coordinate = Coordinate::new(30_023, author()).identifier("slug");
     let relay: RelayUrl = "wss://r.example".parse().unwrap();
 
     assert_eq!(Tag::event(id), tag(&["e", &"ab".repeat(32)]));
@@ -383,7 +389,7 @@ fn a_coordinate_identifier_may_contain_colons() {
     let text = format!("30023:{AUTHOR_HEX}:a:b:c");
     let coordinate: Coordinate = text.parse().unwrap();
 
-    assert_eq!(coordinate.kind, Kind::from(30_023));
+    assert_eq!(coordinate.kind, 30_023);
     assert_eq!(coordinate.public_key, author());
     assert_eq!(coordinate.identifier, "a:b:c");
     assert_eq!(coordinate.to_string(), text);
@@ -393,7 +399,7 @@ fn a_coordinate_identifier_may_contain_colons() {
 fn a_coordinate_may_have_an_empty_identifier_and_needs_all_three_parts() {
     let empty: Coordinate = format!("0:{AUTHOR_HEX}:").parse().unwrap();
 
-    assert_eq!(empty, Coordinate::new(Kind::METADATA, author()));
+    assert_eq!(empty, Coordinate::new(KIND_METADATA, author()));
     assert_eq!(empty.to_string(), format!("0:{AUTHOR_HEX}:"));
     assert!(format!("0:{AUTHOR_HEX}").parse::<Coordinate>().is_err());
     assert!("0".parse::<Coordinate>().is_err());
@@ -519,7 +525,7 @@ fn a_filter_writes_nip01_json() {
     let filter = FilterSnapshot::new()
         .id(id)
         .author(author())
-        .kinds([Kind::TEXT_NOTE, Kind::METADATA])
+        .kinds([KIND_TEXT_NOTE, KIND_METADATA])
         .since(Timestamp::from_secs(5))
         .until(Timestamp::from_secs(9))
         .limit(3)
@@ -538,7 +544,7 @@ fn a_filter_writes_nip01_json() {
 
 #[test]
 fn filter_helpers_name_their_tag_letters_and_values() {
-    let coordinate = Coordinate::new(Kind::from(30_023), author()).identifier("slug");
+    let coordinate = Coordinate::new(30_023, author()).identifier("slug");
     let filter = FilterSnapshot::new()
         .identifier("slug")
         .coordinate(&coordinate);
@@ -558,7 +564,7 @@ fn filter_helpers_name_their_tag_letters_and_values() {
 #[test]
 fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
     let event = event(
-        Kind::TEXT_NOTE,
+        KIND_TEXT_NOTE,
         10,
         [
             Tag::hashtag("rust"),
@@ -595,7 +601,7 @@ fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
 
 #[test]
 fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
-    let event = event(Kind::TEXT_NOTE, 10, [Tag::hashtag("rust")]);
+    let event = event(KIND_TEXT_NOTE, 10, [Tag::hashtag("rust")]);
     assert!(matches_filter(&event, &FilterSnapshot::new()));
     assert!(!FilterSnapshot::new().matches_nothing());
     for empty in 0..3 {
@@ -615,7 +621,7 @@ fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
     );
     assert!(!matches_filter(
         &event,
-        &FilterSnapshot::new().kind(Kind::METADATA)
+        &FilterSnapshot::new().kind(KIND_METADATA)
     ));
     assert!(!matches_filter(
         &event,
@@ -631,7 +637,7 @@ fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
 #[test]
 fn tag_matching_uses_the_first_value_of_single_letter_tags_only() {
     let event = event(
-        Kind::TEXT_NOTE,
+        KIND_TEXT_NOTE,
         1,
         [
             tag(&["t", "first", "second"]),

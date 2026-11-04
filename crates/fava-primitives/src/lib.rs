@@ -17,7 +17,10 @@ pub use coordinate::Coordinate;
 pub use error::ParseError;
 pub use filter::{FilterSnapshot, PreparedEvent, matches_filter};
 pub use ids::{EventId, PublicKey, Signature};
-pub use kind::Kind;
+pub use kind::{
+    KIND_COMMENT, KIND_CONTACT_LIST, KIND_EVENT_DELETION, KIND_METADATA, KIND_RELAY_LIST,
+    KIND_TEXT_NOTE, is_addressable, is_ephemeral, is_replaceable,
+};
 pub use relay_url::RelayUrl;
 pub use tag::{SingleLetterTag, Tag, Tags};
 pub use time::Timestamp;
@@ -32,7 +35,7 @@ pub struct Event {
     /// When the author created the event.
     pub created_at: Timestamp,
     /// The event kind, which decides whether it is ordinary, replaceable or addressable.
-    pub kind: Kind,
+    pub kind: u16,
     /// Structured metadata attached to the event: NIP-01 tags, including (where present)
     /// the addressable `d` identifier `coordinate()` reads and the NIP-40 `expiration`
     /// deadline.
@@ -48,15 +51,14 @@ pub struct Event {
 impl Event {
     /// The replaceable or addressable coordinate this event belongs to.
     pub fn coordinate(&self) -> Option<Coordinate> {
-        self.kind
-            .is_replaceable()
+        is_replaceable(self.kind)
             .then(|| Coordinate {
                 kind: self.kind,
                 public_key: self.pubkey,
                 identifier: String::new(),
             })
             .or_else(|| {
-                self.kind.is_addressable().then(|| Coordinate {
+                is_addressable(self.kind).then(|| Coordinate {
                     kind: self.kind,
                     public_key: self.pubkey,
                     identifier: self.tags.identifier().unwrap_or_default(),
@@ -70,7 +72,7 @@ impl Event {
         compute_id(
             &self.pubkey,
             &self.created_at,
-            &self.kind,
+            self.kind,
             &self.tags,
             &self.content,
         )
@@ -94,7 +96,7 @@ impl Event {
 pub fn compute_id(
     pubkey: &PublicKey,
     created_at: &Timestamp,
-    kind: &Kind,
+    kind: u16,
     tags: &Tags,
     content: &str,
 ) -> EventId {

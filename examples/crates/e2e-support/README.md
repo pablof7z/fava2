@@ -26,12 +26,12 @@ use e2e_support::MemoryPublicationStore;
 use fava_publications::{FavaPublications, PublicationStore};
 use fava_scope::Scope;
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::Kind;
+use fava_primitives::KIND_TEXT_NOTE;
 use fava_test_support::TestAccount;
 
 let store = MemoryPublicationStore::new();
 let author = TestAccount::new("author");
-let event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")
+let event = EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")
     .finalize(author.public_key()).unwrap();
 let publications = FavaPublications::open(store.clone())?;
 publications.on_event(Arc::new(|_| {}));

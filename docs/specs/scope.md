@@ -1098,14 +1098,14 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
   ```rust
   // Alice logs in with an nsec and opens her follows feed (Feed holds its subscriptions)
   fava.log_in(Arc::new(LocalSigner::try_from(fava_nip19::decode(nsec)?)?));
-  let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, fava.current_pubkey()));
+  let notes = Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, fava.current_pubkey()));
   let feed = Feed::new([fava.subscribe(&notes)]);
 
   fava.log_in(alice_work);   // switch: the feed shows work's follows; publishes sign as work
   fava.log_out();            // no pubkey: no authors, no REQ; an unsigned publish fails NoSigner
 
   // Read-only as Bob, in one view, or the whole app
-  let bobs = Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, [bob]));
+  let bobs = Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, [bob]));
   let bob_feed = Feed::new([fava.subscribe(&bobs).with_session(bob)]);
   fava.log_in(bob);          // a PublicKey: the app reads as Bob, publishing fails NoSigner
 
