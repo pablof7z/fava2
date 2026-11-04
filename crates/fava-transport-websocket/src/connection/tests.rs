@@ -184,7 +184,7 @@ async fn retained_active_handle_does_not_keep_an_idle_relay_socket_open() {
         );
         assert!(relay.transport().is_none());
         let req = relay.request(
-            vec![FilterSnapshot::new().kind(fava_primitives::Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(fava_primitives::KIND_TEXT_NOTE)],
             Default::default(),
         );
         let mut progress = req.progress();

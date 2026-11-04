@@ -228,8 +228,8 @@ fn filter_type() -> TypeBinding {
             Function::sync(
                 "kinds",
                 Some(Receiver::Ref),
-                params![("kinds", "impl Values<Kind>")],
-                "pub fn kinds(&self, kinds: impl Values<Kind>) -> Self",
+                params![("kinds", "impl Values<u16>")],
+                "pub fn kinds(&self, kinds: impl Values<u16>) -> Self",
                 "Accepted kinds: a number, a list of them, or a Live of them. Replaces the earlier kinds, and changes every subscription that reads this filter.",
                 |call| {
                     let kinds = call.convert(0, |value| convert::values(value, convert::kind))?;

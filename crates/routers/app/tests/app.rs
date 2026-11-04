@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
 use fava_router_app::AppRouter;
 use fava_routing::{FavaRouting, RouteRequest, Routers};
 use fava_test_support::TestAccount;
@@ -20,8 +20,8 @@ fn routing(relays: impl IntoIterator<Item = RelayUrl>) -> FavaRouting {
 async fn a_read_gets_every_relay_with_all_its_filters() {
     let alice = TestAccount::new("alice").public_key();
     let filters = [
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE).authors([alice]),
-        FilterSnapshot::new().kind(Kind::METADATA).limit(3),
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).authors([alice]),
+        FilterSnapshot::new().kind(KIND_METADATA).limit(3),
     ];
     let route = routing([relay("a"), relay("b")]).route(RouteRequest::read(filters.clone()));
     let state = route.snapshot();
@@ -46,7 +46,7 @@ async fn a_read_gets_every_relay_with_all_its_filters() {
 async fn a_publication_gets_every_relay_without_filters() {
     let author = TestAccount::new("author").public_key();
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("hi")
         .finalize(author)
         .unwrap();
@@ -59,7 +59,7 @@ async fn a_publication_gets_every_relay_without_filters() {
 #[tokio::test(flavor = "current_thread")]
 async fn no_relays_pick_nothing() {
     let route = routing([]).route(RouteRequest::read([
-        FilterSnapshot::new().kind(Kind::TEXT_NOTE)
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE)
     ]));
     let state = route.snapshot();
     assert!(state.destinations().is_empty());

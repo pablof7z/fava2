@@ -192,14 +192,14 @@ impl StoreBackend for MemoryStoreBackend {
 mod tests {
     use super::*;
     use fava_event_builder::{Draft, EventBuilder};
-    use fava_primitives::{Kind, Tag, Timestamp};
+    use fava_primitives::{KIND_EVENT_DELETION, KIND_METADATA, Tag, Timestamp};
     use fava_test_support::TestAccount;
 
     async fn event(account: &TestAccount, at: u64) -> EventWithRelays {
         let event = account
             .sign(
                 EventBuilder::new()
-                    .kind(Kind::METADATA)
+                    .kind(KIND_METADATA)
                     .set_content("profile")
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key())
@@ -216,7 +216,7 @@ mod tests {
         let event = account
             .sign(
                 EventBuilder::new()
-                    .kind(Kind::EVENT_DELETION)
+                    .kind(KIND_EVENT_DELETION)
                     .add_tags(tags)
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key())

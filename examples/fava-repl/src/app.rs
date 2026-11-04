@@ -600,13 +600,11 @@ pub(crate) mod tests {
     async fn a_person_is_asked_for_a_missing_argument_and_a_script_fails() {
         let outcome = play(true, &["$d = EventBuilder::new().kind()"], &["1"], &[]).await;
         assert!(outcome.passed, "{}", outcome.err);
-        assert_eq!(outcome.asked, ["kind: impl Into<Kind>"]);
+        assert_eq!(outcome.asked, ["kind: u16"]);
         assert!(outcome.out.contains("\"kind\":1"), "{}", outcome.out);
         let outcome = script(&["EventBuilder::new().kind()"]).await;
         assert!(
-            outcome
-                .err
-                .contains("missing argument `kind: impl Into<Kind>`"),
+            outcome.err.contains("missing argument `kind: u16`"),
             "{}",
             outcome.err
         );

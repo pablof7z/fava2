@@ -54,12 +54,12 @@ other kind, carrying the id, author and kind. There is no need to copy fields in
 
 ```rust
 # use fava_nip19::Nip19;
-# use fava_primitives::{Event, Kind, PublicKey, EventId, Timestamp, Tags};
+# use fava_primitives::{Event, KIND_TEXT_NOTE, PublicKey, EventId, Timestamp, Tags};
 # let event = Event {
 #     id: EventId::from_byte_array([2; 32]),
 #     pubkey: PublicKey::from_byte_array([1; 32]),
 #     created_at: Timestamp::from_secs(1),
-#     kind: Kind::TEXT_NOTE,
+#     kind: KIND_TEXT_NOTE,
 #     tags: Tags::new(),
 #     content: String::new(),
 #     sig: None,

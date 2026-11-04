@@ -1,6 +1,6 @@
 use fava_event_builder::{Draft, EventBuilder};
 use fava_nip19::Nip19;
-use fava_primitives::{Kind, Timestamp};
+use fava_primitives::{KIND_TEXT_NOTE, Timestamp};
 
 use super::*;
 
@@ -41,7 +41,7 @@ fn a_decoded_nsec_becomes_a_signer_and_other_entities_are_refused() {
 async fn a_signature_over_a_finalized_event_verifies() {
     let signer = LocalSigner::generate();
     let mut event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("hello")
         .created_at(Timestamp::from_secs(1))
         .finalize(signer.public_key())
@@ -57,7 +57,7 @@ async fn an_event_authored_by_another_key_is_refused_with_a_pubkey_mismatch() {
     let signer = LocalSigner::generate();
     let other = LocalSigner::generate();
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("hello")
         .created_at(Timestamp::from_secs(1))
         .finalize(other.public_key())

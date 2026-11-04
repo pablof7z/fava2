@@ -83,7 +83,7 @@ impl App for Repl {
     }
 }
 
-/// The parameters of one function, as `&'static [Param]`: `params![("kind", "Kind")]`.
+/// The parameters of one function, as `&'static [Param]`: `params![("kind", "u16")]`.
 #[macro_export]
 macro_rules! params {
     ($(($name:expr, $ty:expr)),* $(,)?) => {{

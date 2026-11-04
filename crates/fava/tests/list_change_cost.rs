@@ -11,7 +11,9 @@ use fava::{Fava, Filter};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
-use fava_primitives::{Event, Kind, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::{
+    Event, KIND_CONTACT_LIST, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp,
+};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
     BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
@@ -75,7 +77,7 @@ impl TransportConnection for Writer {
                             filter
                                 .kinds
                                 .as_ref()
-                                .is_some_and(|kinds| kinds.contains(&Kind::RELAY_LIST))
+                                .is_some_and(|kinds| kinds.contains(&KIND_RELAY_LIST))
                         })
                         .flat_map(|filter| filter.authors.iter().flatten())
                         .filter_map(|author| lists.get(author).cloned())
@@ -137,7 +139,7 @@ fn relay(name: &str) -> RelayUrl {
 
 async fn contact_list(me: &TestAccount, at: u64, followed: &[PublicKey]) -> Event {
     let event = EventBuilder::new()
-        .kind(Kind::CONTACT_LIST)
+        .kind(KIND_CONTACT_LIST)
         .add_tags(followed.iter().map(|key| Tag::public_key(*key)))
         .created_at(Timestamp::from_secs(at))
         .finalize(me.public_key())
@@ -171,7 +173,7 @@ impl Cost {
 
 fn is_note_req(message: &ClientMessage) -> bool {
     matches!(message, ClientMessage::Req { filters, .. } if filters.iter().any(|filter| {
-        filter.kinds.as_ref().is_some_and(|kinds| kinds.contains(&Kind::TEXT_NOTE))
+        filter.kinds.as_ref().is_some_and(|kinds| kinds.contains(&KIND_TEXT_NOTE))
     }))
 }
 
@@ -300,7 +302,7 @@ async fn list_subscription(transport: &Recording, relay: &RelayUrl) -> String {
                             filter
                                 .kinds
                                 .as_ref()
-                                .is_some_and(|kinds| kinds.contains(&Kind::CONTACT_LIST))
+                                .is_some_and(|kinds| kinds.contains(&KIND_CONTACT_LIST))
                         }) =>
                     {
                         Some(subscription_id.clone())
@@ -384,13 +386,13 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays(
     let follows = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::CONTACT_LIST)
+                .kinds(KIND_CONTACT_LIST)
                 .authors(me.public_key()),
         )
         .only_on_relays(pinned.clone())
         .flat_map(|list: &Event| list.tags.public_keys().collect::<Vec<_>>());
     let _notes = fava
-        .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows))
+        .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows))
         .only_on_relays(pinned.clone())
         .start();
     let keys = follow_keys();
@@ -433,7 +435,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
     for (i, key) in keys.iter().enumerate() {
         let account = TestAccount::new(&format!("cost-follow-{i}"));
         let event = EventBuilder::new()
-            .kind(Kind::RELAY_LIST)
+            .kind(KIND_RELAY_LIST)
             .add_tags(
                 [write_relay(i), write_relay(i * 7 + 3)]
                     .iter()
@@ -461,13 +463,13 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
     let follows = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::CONTACT_LIST)
+                .kinds(KIND_CONTACT_LIST)
                 .authors(me.public_key()),
         )
         .only_on_relays([home.clone()])
         .flat_map(|list: &Event| list.tags.public_keys().collect::<Vec<_>>());
     let _notes = fava
-        .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows))
+        .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows))
         .start();
     // Every key reaches both of its write relays; the added key reaches its two; nothing for the
     // removal.

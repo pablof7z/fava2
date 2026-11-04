@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fava_event_model::EventWithRelays;
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, Kind, PreparedEvent, PublicKey, RelayUrl, Signature,
+    Event, EventId, FilterSnapshot, PreparedEvent, PublicKey, RelayUrl, Signature,
 };
 use rusqlite::{
     Connection, OptionalExtension, limits::Limit, params, params_from_iter, types::Value,
@@ -22,7 +22,7 @@ pub fn write(connection: &Connection, record: &EventWithRelays) -> rusqlite::Res
             event.id.as_bytes(),
             event.pubkey.as_bytes(),
             values::timestamp(event.created_at),
-            event.kind.as_u16(),
+            event.kind,
             event.content,
             event.sig.as_ref().map(Signature::as_bytes),
             serde_json::to_string(&event.tags)
@@ -148,7 +148,7 @@ fn query(filter: &FilterSnapshot) -> (String, Vec<Value>) {
             .kinds
             .iter()
             .flatten()
-            .map(|kind| Value::Integer(i64::from(kind.as_u16())))
+            .map(|kind| Value::Integer(i64::from(*kind)))
             .collect(),
     );
     for (column, bound) in [
@@ -237,7 +237,7 @@ fn event_fields(row: &rusqlite::Row<'_>, id: EventId) -> rusqlite::Result<Event>
             Ok(PublicKey::from_byte_array(bytes.try_into()?))
         })?,
         created_at: values::read_timestamp(row, 3)?,
-        kind: Kind::from(row.get::<_, u16>(4)?),
+        kind: row.get::<_, u16>(4)?,
         tags: serde_json::from_str(&row.get::<_, String>(7)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(
                 7,
@@ -317,7 +317,7 @@ mod tests {
     use fava_event_builder::{Draft, EventBuilder};
     use fava_event_model::EventChange;
     use fava_event_store::StoreBackend;
-    use fava_primitives::matches_filter;
+    use fava_primitives::{KIND_METADATA, KIND_TEXT_NOTE, matches_filter};
     use fava_primitives::{SingleLetterTag, Tag, Timestamp};
     use fava_test_support::TestAccount;
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
@@ -352,7 +352,7 @@ mod tests {
         }
     }
 
-    async fn event(account: &TestAccount, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+    async fn event(account: &TestAccount, kind: u16, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         EventWithRelays {
             event: Arc::new(
                 account
@@ -392,7 +392,7 @@ mod tests {
         let author = TestAccount::new("author");
         let record = event(
             &author,
-            Kind::from(65535),
+            65535,
             u64::MAX,
             vec![
                 Tag::parse(["odd", "", "third", "fourth"]).unwrap(),
@@ -443,9 +443,9 @@ mod tests {
                 event(
                     &authors[index % 5],
                     if index % 2 == 0 {
-                        Kind::TEXT_NOTE
+                        KIND_TEXT_NOTE
                     } else {
-                        Kind::METADATA
+                        KIND_METADATA
                     },
                     index as u64,
                     vec![
@@ -481,7 +481,7 @@ mod tests {
             vec![
                 FilterSnapshot::new()
                     .authors([authors[0].public_key(), authors[2].public_key()])
-                    .kind(Kind::TEXT_NOTE)
+                    .kind(KIND_TEXT_NOTE)
                     .since(Timestamp::from_secs(10))
                     .until(Timestamp::from_secs(60))
                     .hashtags(["rust", "missing"]),
@@ -526,7 +526,7 @@ mod tests {
     async fn selective_filter_plans_use_event_and_tag_indexes() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let author = TestAccount::new("author");
-        let record = event(&author, Kind::TEXT_NOTE, 1, vec![Tag::hashtag("rust")]).await;
+        let record = event(&author, KIND_TEXT_NOTE, 1, vec![Tag::hashtag("rust")]).await;
         put(&backend, [record.clone()]);
         let connection = backend.connection.lock().unwrap();
         for (filter, index) in [
@@ -537,11 +537,11 @@ mod tests {
             (
                 FilterSnapshot::new()
                     .author(author.public_key())
-                    .kind(Kind::TEXT_NOTE),
+                    .kind(KIND_TEXT_NOTE),
                 "events_author_kind_time",
             ),
             (
-                FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+                FilterSnapshot::new().kind(KIND_TEXT_NOTE),
                 "events_kind_time",
             ),
             (
@@ -573,7 +573,7 @@ mod tests {
         let author = TestAccount::new("author");
         let mut records = Vec::new();
         for at in 1..=6 {
-            records.push(event(&author, Kind::TEXT_NOTE, at, vec![Tag::hashtag("rust")]).await);
+            records.push(event(&author, KIND_TEXT_NOTE, at, vec![Tag::hashtag("rust")]).await);
         }
         put(&backend, records.clone());
         let newest = |count: usize| {
@@ -586,7 +586,7 @@ mod tests {
         };
         for filter in [
             FilterSnapshot::new().limit(2),
-            FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(2),
+            FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(2),
             FilterSnapshot::new().hashtag("rust").limit(2),
         ] {
             assert_eq!(
@@ -609,13 +609,13 @@ mod tests {
                 "SCAN events USING INDEX events_time",
             ),
             (
-                FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(2),
+                FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(2),
                 "events_kind_time",
             ),
             (
                 FilterSnapshot::new()
                     .author(author.public_key())
-                    .kind(Kind::TEXT_NOTE)
+                    .kind(KIND_TEXT_NOTE)
                     .limit(2),
                 "events_author_kind_time",
             ),
@@ -641,7 +641,7 @@ mod tests {
         let bob = TestAccount::new("bob");
         let first = event(
             &alice,
-            Kind::TEXT_NOTE,
+            KIND_TEXT_NOTE,
             1,
             vec![
                 Tag::hashtag("rust"),
@@ -657,13 +657,13 @@ mod tests {
             ]
             .into(),
         };
-        let second = event(&bob, Kind::TEXT_NOTE, 2, vec![Tag::hashtag("rust")]).await;
-        let excluded = event(&alice, Kind::METADATA, 3, vec![Tag::hashtag("other")]).await;
+        let second = event(&bob, KIND_TEXT_NOTE, 2, vec![Tag::hashtag("rust")]).await;
+        let excluded = event(&alice, KIND_METADATA, 3, vec![Tag::hashtag("other")]).await;
         put(&backend, [first.clone(), second.clone(), excluded]);
         let filters = [
             FilterSnapshot::new()
                 .author(alice.public_key())
-                .kind(Kind::TEXT_NOTE),
+                .kind(KIND_TEXT_NOTE),
             FilterSnapshot::new().hashtag("rust"),
             FilterSnapshot::new().id(first.id()),
         ];
@@ -696,7 +696,7 @@ mod tests {
             records.push(
                 event(
                     &author,
-                    Kind::TEXT_NOTE,
+                    KIND_TEXT_NOTE,
                     at,
                     vec![
                         Tag::hashtag("rust"),
@@ -746,7 +746,7 @@ mod tests {
         // WAL permits the fixture's second connection to commit while this read holds a snapshot.
         let original = event(
             &TestAccount::new("author"),
-            Kind::TEXT_NOTE,
+            KIND_TEXT_NOTE,
             1,
             vec![Tag::hashtag("rust")],
         )
@@ -806,21 +806,21 @@ mod tests {
             .collect();
         let included = event(
             &authors[30],
-            Kind::TEXT_NOTE,
+            KIND_TEXT_NOTE,
             20,
             vec![Tag::hashtag("wanted")],
         )
         .await;
         let wrong_kind = event(
             &authors[40],
-            Kind::METADATA,
+            KIND_METADATA,
             20,
             vec![Tag::hashtag("wanted")],
         )
         .await;
         let wrong_tag = event(
             &authors[50],
-            Kind::TEXT_NOTE,
+            KIND_TEXT_NOTE,
             20,
             vec![Tag::hashtag("other")],
         )
@@ -834,7 +834,7 @@ mod tests {
             .unwrap();
         let by_author = FilterSnapshot::new()
             .authors(authors.iter().map(TestAccount::public_key))
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .hashtag("wanted")
             .since(Timestamp::from_secs(20));
         let mut values: Vec<_> = (0..70).map(|i| format!("not-{i}")).collect();
@@ -842,7 +842,7 @@ mod tests {
         let by_tag = FilterSnapshot::new()
             .author(authors[30].public_key())
             .hashtags(values)
-            .kind(Kind::TEXT_NOTE);
+            .kind(KIND_TEXT_NOTE);
         assert_eq!(backend.read(&[by_author, by_tag]).unwrap(), [included]);
     }
 }

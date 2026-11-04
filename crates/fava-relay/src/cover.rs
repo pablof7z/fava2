@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use fava_primitives::{EventId, FilterSnapshot, Kind, PublicKey, SingleLetterTag};
+use fava_primitives::{EventId, FilterSnapshot, PublicKey, SingleLetterTag};
 
 /// A set field whose values can be shared between compatible filters.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,7 +50,7 @@ fn without(filter: &FilterSnapshot, field: Field) -> FilterSnapshot {
 pub(super) enum Values {
     Ids(BTreeSet<EventId>),
     Authors(BTreeSet<PublicKey>),
-    Kinds(BTreeSet<Kind>),
+    Kinds(BTreeSet<u16>),
     Tag(SingleLetterTag, BTreeSet<String>),
 }
 
@@ -219,7 +219,7 @@ pub(super) fn absorb(pending: &mut FilterSnapshot, new: &FilterSnapshot) -> bool
 
 #[cfg(test)]
 mod tests {
-    use fava_primitives::Timestamp;
+    use fava_primitives::{KIND_METADATA, KIND_TEXT_NOTE, Timestamp};
 
     use super::*;
 
@@ -241,14 +241,14 @@ mod tests {
 
     #[test]
     fn covers_equal_filters_with_limit() {
-        let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20);
+        let filter = FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20);
         assert_eq!(covers(&filter, &filter), Cover::All);
     }
 
     #[test]
     fn covers_nothing_with_unequal_limits() {
-        let open = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20);
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(21);
+        let open = FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(21);
         assert_eq!(covers(&open, &new), Cover::Nothing);
     }
 
@@ -256,11 +256,11 @@ mod tests {
     fn covers_nothing_when_equal_limits_have_differing_values() {
         let (alice, bob, _) = authors();
         let open = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .authors([alice, bob])
             .limit(20);
         let new = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .author(bob)
             .limit(20);
         assert_eq!(covers(&open, &new), Cover::Nothing);
@@ -269,13 +269,13 @@ mod tests {
     #[test]
     fn absorb_joins_filters_that_differ_in_one_set_field() {
         let (alice, bob, _) = authors();
-        let mut pending = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(bob);
+        let mut pending = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob);
         assert!(absorb(&mut pending, &new));
         assert_eq!(
             pending,
             FilterSnapshot::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .authors([alice, bob])
         );
     }
@@ -286,19 +286,19 @@ mod tests {
         let (alice, bob, _) = authors();
         let limited = |author| {
             FilterSnapshot::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .author(author)
                 .limit(20)
         };
         let mut pending = limited(alice);
         assert!(!absorb(&mut pending, &limited(bob)));
         assert_eq!(pending, limited(alice));
-        let mut unlimited = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        let mut unlimited = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
         assert!(!absorb(&mut unlimited, &limited(bob)));
         let mut limited_pending = limited(alice);
         assert!(!absorb(
             &mut limited_pending,
-            &FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(bob)
+            &FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob)
         ));
     }
 
@@ -329,17 +329,14 @@ mod tests {
 
     #[test]
     fn covers_kinds_for_superset_and_partial_overlap() {
-        let open = FilterSnapshot::new().kinds([Kind::METADATA, Kind::TEXT_NOTE]);
+        let open = FilterSnapshot::new().kinds([KIND_METADATA, KIND_TEXT_NOTE]);
         assert_eq!(
-            covers(&open, &FilterSnapshot::new().kind(Kind::TEXT_NOTE)),
+            covers(&open, &FilterSnapshot::new().kind(KIND_TEXT_NOTE)),
             Cover::All
         );
         assert_eq!(
-            covers(
-                &open,
-                &FilterSnapshot::new().kinds([Kind::TEXT_NOTE, Kind::from(7)])
-            ),
-            Cover::Values(Values::Kinds(BTreeSet::from([Kind::TEXT_NOTE])))
+            covers(&open, &FilterSnapshot::new().kinds([KIND_TEXT_NOTE, 7])),
+            Cover::Values(Values::Kinds(BTreeSet::from([KIND_TEXT_NOTE])))
         );
     }
 
@@ -361,9 +358,9 @@ mod tests {
     fn covers_nothing_when_another_set_constraint_is_missing() {
         let (alice, bob, _) = authors();
         let open = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .authors([alice, bob]);
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
         assert_eq!(covers(&open, &new), Cover::Nothing);
     }
 
@@ -390,9 +387,9 @@ mod tests {
     #[test]
     fn covers_nothing_when_two_set_fields_differ() {
         let (alice, bob, _) = authors();
-        let open = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        let open = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
         let new = FilterSnapshot::new()
-            .kinds([Kind::TEXT_NOTE, Kind::from(7)])
+            .kinds([KIND_TEXT_NOTE, 7])
             .authors([alice, bob]);
         assert_eq!(covers(&open, &new), Cover::Nothing);
     }
@@ -400,8 +397,8 @@ mod tests {
     #[test]
     fn covers_a_narrower_filter_that_adds_a_constraint() {
         let (alice, _, _) = authors();
-        let open = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        let open = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
         assert_eq!(covers(&open, &new), Cover::All);
     }
 
@@ -409,9 +406,9 @@ mod tests {
     fn covers_a_subset_on_every_constrained_field() {
         let (alice, bob, _) = authors();
         let open = FilterSnapshot::new()
-            .kinds([Kind::METADATA, Kind::TEXT_NOTE])
+            .kinds([KIND_METADATA, KIND_TEXT_NOTE])
             .authors([alice, bob]);
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
         assert_eq!(covers(&open, &new), Cover::All);
     }
 
@@ -419,10 +416,10 @@ mod tests {
     fn covers_the_shared_part_of_one_field_when_others_are_contained() {
         let (alice, bob, carol) = authors();
         let open = FilterSnapshot::new()
-            .kinds([Kind::METADATA, Kind::TEXT_NOTE])
+            .kinds([KIND_METADATA, KIND_TEXT_NOTE])
             .authors([alice, bob]);
         let new = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .authors([bob, carol])
             .hashtag("fava");
         assert_eq!(
@@ -434,16 +431,16 @@ mod tests {
     #[test]
     fn covers_nothing_when_a_field_is_disjoint_beside_a_contained_one() {
         let (alice, bob, _) = authors();
-        let open = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(bob);
+        let open = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob);
         assert_eq!(covers(&open, &new), Cover::Nothing);
     }
 
     #[test]
     fn covers_nothing_with_equal_limits_only_when_filters_differ() {
-        let open = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20);
+        let open = FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20);
         let new = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .hashtag("fava")
             .limit(20);
         assert_eq!(covers(&open, &new), Cover::Nothing);
@@ -453,13 +450,13 @@ mod tests {
     fn covers_nothing_when_since_or_until_differ_on_a_superset() {
         let (alice, _, _) = authors();
         let open = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .since(Timestamp::from_secs(1));
-        let new = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice);
+        let new = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
         assert_eq!(covers(&open, &new), Cover::Nothing);
-        let open = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+        let open = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
         let new = FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .author(alice)
             .until(Timestamp::from_secs(9));
         assert_eq!(covers(&open, &new), Cover::Nothing);
@@ -473,8 +470,8 @@ mod tests {
                 .since(Timestamp::from_secs(1))
                 .until(Timestamp::from_secs(9))
         };
-        let open = window(FilterSnapshot::new().kind(Kind::TEXT_NOTE));
-        let new = window(FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice));
+        let open = window(FilterSnapshot::new().kind(KIND_TEXT_NOTE));
+        let new = window(FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice));
         assert_eq!(covers(&open, &new), Cover::All);
     }
 

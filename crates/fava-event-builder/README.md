@@ -17,7 +17,7 @@ let event = EventBuilder::new()
 println!("{} by {}", event.id, event.pubkey);
 ```
 
-`new()` starts with empty content and no tags. `kind` takes a number or a `Kind`.
+`new()` starts with empty content and no tags. `kind` takes a number.
 `set_content` sets the content from text or from a `content!` value ([below](#mention-keys-and-events-in-content)), `tag` appends one tag, `add_tags` appends several in order,
 `retain_tags(|tag| …)` removes the tags it rejects, and `created_at(Timestamp)` sets an explicit
 creation time. All return the builder for chaining. `tags()` and `content()` read the draft.
@@ -160,7 +160,7 @@ let article = EventBuilder::new()
 let comment = EventBuilder::reply(&article).set_content("nice").finalize(bob)?;
 // ["A", "30023:<alice>:my-article"], ["K", "30023"], ["P", alice],
 // ["a", "30023:<alice>:my-article"], ["e", article.id, "", alice], ["k", "30023"], ["p", alice]
-assert_eq!(comment.kind.as_u16(), 1111);
+assert_eq!(comment.kind, 1111);
 assert_eq!(comment.tags.len(), 7);
 let answer = EventBuilder::reply(&comment).set_content("agreed").finalize(carol)?;
 // ["A", ...], ["K", "30023"], ["P", alice] as the comment wrote them,

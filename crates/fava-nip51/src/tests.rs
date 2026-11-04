@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use fava_primitives::{Kind, PublicKey, Timestamp};
+use fava_primitives::{PublicKey, Timestamp};
 use fava_signer::SignerFuture;
 use fava_signer_local::LocalSigner;
 
@@ -51,7 +51,7 @@ async fn a_public_list_takes_its_author_from_the_signer() {
     let event = finalized(&list().add_item(p(1), false), &signer).await;
 
     assert_eq!(event.pubkey, signer.public_key());
-    assert_eq!(event.kind, Kind::from(KIND));
+    assert_eq!(event.kind, KIND);
     assert_eq!(rows(&event), vec![p(1)]);
     assert_eq!(event.content, "");
 }

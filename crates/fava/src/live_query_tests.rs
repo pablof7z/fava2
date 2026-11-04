@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Event, EventId, Kind, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::{Event, EventId, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_test_support::TestAccount;
 
 use crate::live_query::{Config, NestedQueries};
@@ -29,7 +29,7 @@ fn keys(list: &Event) -> Vec<PublicKey> {
 
 async fn list(author: &TestAccount, at: u64, named: &[PublicKey]) -> Arc<Event> {
     let event = EventBuilder::new()
-        .kind(Kind::from(LIST))
+        .kind(LIST)
         .add_tags(named.iter().map(|key| Tag::public_key(*key)))
         .created_at(Timestamp::from_secs(at))
         .finalize(author.public_key())
@@ -43,7 +43,7 @@ async fn note(author: &TestAccount, at: u64) -> Arc<Event> {
 
 /// The list query: the keys named by the lists of `authors`, read locally.
 fn named_by(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
-    fava.subscribe(Filter::new().kinds(Kind::from(LIST)).authors(authors))
+    fava.subscribe(Filter::new().kinds(LIST).authors(authors))
         .use_relays(false)
         .flat_map(keys)
 }
@@ -105,7 +105,7 @@ async fn a_query_result_in_a_field_selects_by_the_values_it_gives_and_follows_th
     let _notes = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors(named_by(&fava, owner.public_key())),
         )
         .use_relays(false)
@@ -142,7 +142,7 @@ async fn the_current_account_switches_every_level() {
     let _notes = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors(named_by(&fava, fava.current_pubkey())),
         )
         .use_relays(false)
@@ -212,7 +212,7 @@ async fn a_field_list_unions_and_without_and_intersect_combine_two_queries() {
     let _union = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors([first.clone(), second.clone()]),
         )
         .use_relays(false)
@@ -221,7 +221,7 @@ async fn a_field_list_unions_and_without_and_intersect_combine_two_queries() {
     let _minus = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors(first.without(second)),
         )
         .use_relays(false)
@@ -251,11 +251,11 @@ async fn nested_queries_run_under_the_outers_relay_settings_unless_they_chain_th
             .collect()
     };
     let list_query = || {
-        fava.subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+        fava.subscribe(Filter::new().kinds(LIST).authors(owner))
             .flat_map(keys)
     };
     let notes = |query: LiveQuery<PublicKey>| {
-        fava.subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(query))
+        fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(query))
     };
 
     let inherited = notes(list_query())
@@ -271,7 +271,7 @@ async fn nested_queries_run_under_the_outers_relay_settings_unless_they_chain_th
     // A setting chained on the builder before `flat_map` is the query's own; a later one on the
     // query replaces it.
     let on_builder = fava
-        .subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+        .subscribe(Filter::new().kinds(LIST).authors(owner))
         .only_on_relays([own_relay.clone()])
         .flat_map(keys);
     let from_builder = notes(on_builder.clone())
@@ -298,7 +298,7 @@ async fn a_without_with_its_own_settings_runs_its_parts_under_them() {
     let (outer, part, combined) = (relay("outer"), relay("part"), relay("combined"));
     let query = |relay: Option<&RelayUrl>| {
         let query = fava
-            .subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+            .subscribe(Filter::new().kinds(LIST).authors(owner))
             .flat_map(keys);
         match relay {
             Some(relay) => query.only_on_relays([relay.clone()]),
@@ -330,7 +330,7 @@ async fn an_operation_starts_a_query_once_however_many_fields_hold_it() {
     let owner = TestAccount::new("lq-oa").public_key();
     let shared = named_by(&fava, owner);
     let filter = Filter::new()
-        .kinds(Kind::TEXT_NOTE)
+        .kinds(KIND_TEXT_NOTE)
         .authors(shared.clone())
         .pubkeys(shared.clone());
     let both = fava.subscribe(&filter).start();
@@ -341,7 +341,7 @@ async fn an_operation_starts_a_query_once_however_many_fields_hold_it() {
     let combined = fava
         .subscribe(
             Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors([shared.clone(), other.clone()])
                 .pubkeys(other),
         )
@@ -354,13 +354,9 @@ async fn close_and_stop_reach_every_nested_query_and_one_started_later() {
     let fava = quiet();
     let owner = TestAccount::new("lq-xa");
     let relay = relay("relay");
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(
-        fava.subscribe(
-            Filter::new()
-                .kinds(Kind::from(LIST))
-                .authors(owner.public_key()),
-        )
-        .flat_map(keys),
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(
+        fava.subscribe(Filter::new().kinds(LIST).authors(owner.public_key()))
+            .flat_map(keys),
     );
     let outer = fava
         .subscribe(&filter)
@@ -374,11 +370,7 @@ async fn close_and_stop_reach_every_nested_query_and_one_started_later() {
 
     // A field rebound after close starts its query already closed.
     let later = fava
-        .subscribe(
-            Filter::new()
-                .kinds(Kind::from(LIST))
-                .authors(owner.public_key()),
-        )
+        .subscribe(Filter::new().kinds(LIST).authors(owner.public_key()))
         .flat_map(keys);
     filter.pubkeys(later);
     wait_until(|| outer.owner.nested.subscriptions().len() == 2).await;
@@ -406,7 +398,7 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
     publish(&fava, &from_carol);
     // Publishing reaches the cache through the event worker; the read waits for all three.
     wait_until(|| {
-        fava.query(Filter::new().kinds([Kind::TEXT_NOTE, Kind::from(LIST)]))
+        fava.query(Filter::new().kinds([KIND_TEXT_NOTE, LIST]))
             .get()
             .len()
             == 3
@@ -415,7 +407,7 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
     let found = fava
         .query(
             Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors(named_by(&fava, owner.public_key())),
         )
         .get();
@@ -429,8 +421,8 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
 async fn rebinding_a_field_to_a_plain_value_stops_the_query_it_held() {
     let fava = quiet();
     let owner = TestAccount::new("lq-ra").public_key();
-    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(
-        fava.subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(
+        fava.subscribe(Filter::new().kinds(LIST).authors(owner))
             .flat_map(keys),
     );
     let outer = fava
@@ -450,11 +442,11 @@ async fn rebinding_away_from_a_without_with_settings_stops_its_parts() {
     let fava = quiet();
     let owner = TestAccount::new("lq-rb").public_key();
     let part = || {
-        fava.subscribe(Filter::new().kinds(Kind::from(LIST)).authors(owner))
+        fava.subscribe(Filter::new().kinds(LIST).authors(owner))
             .flat_map(keys)
     };
     let filter = Filter::new()
-        .kinds(Kind::TEXT_NOTE)
+        .kinds(KIND_TEXT_NOTE)
         .authors(part().without(part()).only_on_relays([relay("combined")]));
     let outer = fava
         .subscribe(&filter)
@@ -482,7 +474,7 @@ const MUTES: u16 = LIST;
 
 async fn list_of(author: &TestAccount, kind: u16, at: u64, named: &[PublicKey]) -> Arc<Event> {
     let event = EventBuilder::new()
-        .kind(Kind::from(kind))
+        .kind(kind)
         .add_tags(named.iter().map(|key| Tag::public_key(*key)))
         .created_at(Timestamp::from_secs(at))
         .finalize(author.public_key())
@@ -519,7 +511,7 @@ impl Sampler {
         kind: u16,
         authors: impl Values<PublicKey>,
     ) -> LiveQuery<PublicKey> {
-        fava.subscribe(Filter::new().kinds(Kind::from(kind)).authors(authors))
+        fava.subscribe(Filter::new().kinds(kind).authors(authors))
             .use_relays(false)
             .on_change(self.on_change())
             .flat_map(keys)
@@ -589,7 +581,7 @@ async fn a_switch_from_alice_to_bob_never_mixes_their_follows_mutes_and_feed() {
     publish(&fava, &list_of(&bob, MUTES, 1, &[y]).await);
     let sampler = Sampler::default();
     let me = fava.current_pubkey();
-    let feed = Filter::new().kinds(Kind::TEXT_NOTE).authors(
+    let feed = Filter::new().kinds(KIND_TEXT_NOTE).authors(
         sampler
             .list(&fava, FOLLOWS, me.clone())
             .without(sampler.list(&fava, MUTES, me)),
@@ -599,7 +591,7 @@ async fn a_switch_from_alice_to_bob_never_mixes_their_follows_mutes_and_feed() {
     let state = |keys: &[PublicKey]| {
         reads(
             &Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors(keys.iter().copied().collect::<BTreeSet<_>>()),
         )
     };
@@ -628,7 +620,7 @@ async fn a_switch_never_pairs_one_accounts_follows_with_the_others_p_tag() {
     let sampler = Sampler::default();
     // Notes by the people I follow that mention me.
     let mentions = Filter::new()
-        .kinds(Kind::TEXT_NOTE)
+        .kinds(KIND_TEXT_NOTE)
         .authors(sampler.list(&fava, FOLLOWS, fava.current_pubkey()))
         .pubkeys(fava.current_pubkey());
     let (_used, _nested) = sampler.watch(&mentions);
@@ -636,7 +628,7 @@ async fn a_switch_never_pairs_one_accounts_follows_with_the_others_p_tag() {
     let state = |follow: PublicKey, me: &TestAccount| {
         reads(
             &Filter::new()
-                .kinds(Kind::TEXT_NOTE)
+                .kinds(KIND_TEXT_NOTE)
                 .authors(follow)
                 .pubkeys(me.public_key()),
         )
@@ -663,13 +655,13 @@ async fn a_switch_reads_bobs_follows_from_the_cache_or_starts_with_bob_alone() {
     // The mute lists of me and of the people I follow.
     let me = fava.current_pubkey();
     let mutes = Filter::new()
-        .kinds(Kind::from(MUTES))
+        .kinds(MUTES)
         .authors((me.clone(), sampler.list(&fava, FOLLOWS, me)));
     let (_used, _nested) = sampler.watch(&mutes);
     let state = |keys: &[PublicKey]| {
         reads(
             &Filter::new()
-                .kinds(Kind::from(MUTES))
+                .kinds(MUTES)
                 .authors(keys.iter().copied().collect::<BTreeSet<_>>()),
         )
     };

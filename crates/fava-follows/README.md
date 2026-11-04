@@ -14,7 +14,7 @@ pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<Public
 `follows` is the kind-3 contact lists of `authors` `flat_map`ped by `followed_keys`:
 
 ```text
-fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)).flat_map(followed_keys)
+fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors)).flat_map(followed_keys)
 ```
 
 Nothing about the set is special to kind 3: `fava` owns the nesting, the settings and the teardown
@@ -31,7 +31,7 @@ settings:
 
 ```text
 let notes = fava
-    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, fava.current_pubkey())))
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, fava.current_pubkey())))
     .start();
 ```
 
@@ -43,7 +43,7 @@ let notes = fava
 # use fava_follows::follows;
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 # use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-# use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
+# use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
 # #[derive(Clone, Default)]
@@ -76,7 +76,7 @@ let notes = fava
 # .unwrap();
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
-# let list = EventBuilder::new().kind(Kind::CONTACT_LIST)
+# let list = EventBuilder::new().kind(KIND_CONTACT_LIST)
 #     .tag(Tag::public_key(followed))
 #     .created_at(Timestamp::from_secs(1))
 #     .finalize(viewer.public_key()).unwrap();
@@ -87,7 +87,7 @@ assert_eq!(*following.live().snapshot(), [followed].into());
 
 // The same query goes into a field of another filter; the notes subscription starts it.
 let notes = fava
-    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, viewer.public_key())))
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, viewer.public_key())))
     .start();
 # drop(notes);
 # }
@@ -111,19 +111,19 @@ use fava_primitives::Event;
 use fava_follows::followed_keys;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
-use fava_primitives::{Kind, Tag};
+use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE, Tag};
 
 let alice = TestAccount::new("alice").public_key();
 let bob = TestAccount::new("bob").public_key();
 let author = TestAccount::new("author").public_key();
-let list: Event = EventBuilder::new().kind(Kind::CONTACT_LIST)
+let list: Event = EventBuilder::new().kind(KIND_CONTACT_LIST)
     .tag(Tag::public_key(alice))
     .tag(Tag::public_key(bob))
     .tag(Tag::public_key(alice)) // duplicates are kept, not deduplicated here
     .finalize(author).unwrap();
 assert_eq!(followed_keys(&list), vec![alice, bob, alice]);
 
-let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")
+let note: Event = EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")
     .tag(Tag::public_key(alice))
     .finalize(author).unwrap();
 assert!(followed_keys(&note).is_empty()); // wrong kind: no contact-list rows to read

@@ -39,7 +39,7 @@ fn accept(text: &str, watching: &FilterSnapshot) -> Result<(), Box<dyn std::erro
   let id = compute_id(
       &author,
       &Timestamp::from_secs(1_700_000_000),
-      &Kind::TEXT_NOTE,
+      KIND_TEXT_NOTE,
       &Tags::from_list(vec![Tag::hashtag("nostr")]),
       "hello nostr",
   );
@@ -55,9 +55,9 @@ fn accept(text: &str, watching: &FilterSnapshot) -> Result<(), Box<dyn std::erro
 - **`EventId`, `PublicKey`, `Signature`**: 32, 32 and 64 bytes. Text form is hex, in `Display`,
   `FromStr`, `from_hex`/`to_hex` and serde: parsing accepts either case, output is lowercase. Public
   keys are hex wherever they appear, including `p` tags and `Tags::public_keys`.
-- **`Kind`**: a `u16`. Constants such as `TEXT_NOTE` and `METADATA`; `Kind::from(n)` makes any kind.
-  Replaceable kinds are 0, 3 and 10000 to 19999, ephemeral 20000 to 29999, addressable 30000 to
-  39999; `is_replaceable()`, `is_ephemeral()` and `is_addressable()` report the class.
+- **Kinds**: a plain `u16`. Constants such as `KIND_TEXT_NOTE` and `KIND_METADATA` name the common
+  ones. Replaceable kinds are 0, 3 and 10000 to 19999, ephemeral 20000 to 29999, addressable 30000
+  to 39999; `is_replaceable(kind)`, `is_ephemeral(kind)` and `is_addressable(kind)` report the class.
 - **`Timestamp`**: whole seconds since the Unix epoch (`from_secs`, `as_secs`, `now`).
 - **`Tag`, `Tags`**: a `Tag` is a non-empty array of strings whose first element is the name.
   Constructors build the standard tags and custom ones; `Tag::hashtag` lowercases its value. `Tags`
@@ -88,7 +88,7 @@ request.
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let author = PublicKey::from_byte_array([1; 32]);
 let filter = FilterSnapshot::new()
-    .kind(Kind::TEXT_NOTE)
+    .kind(KIND_TEXT_NOTE)
     .author(author)
     .hashtag("nostr")
     .since(Timestamp::from_secs(1_700_000_000))
@@ -110,8 +110,8 @@ answers as `matches_filter`.
 ```rust
 # use fava_primitives::*;
 # let author = PublicKey::from_byte_array([1; 32]);
-# let event = Event { id: EventId::from_byte_array([0; 32]), pubkey: author, created_at: Timestamp::from_secs(1), kind: Kind::TEXT_NOTE, tags: Tags::from_list(vec![Tag::hashtag("nostr")]), content: "hello".into(), sig: None };
-let subscriptions = [FilterSnapshot::new().hashtag("nostr"), FilterSnapshot::new().kind(Kind::METADATA)];
+# let event = Event { id: EventId::from_byte_array([0; 32]), pubkey: author, created_at: Timestamp::from_secs(1), kind: KIND_TEXT_NOTE, tags: Tags::from_list(vec![Tag::hashtag("nostr")]), content: "hello".into(), sig: None };
+let subscriptions = [FilterSnapshot::new().hashtag("nostr"), FilterSnapshot::new().kind(KIND_METADATA)];
 
 let prepared = PreparedEvent::new(&event);
 let hits: Vec<&FilterSnapshot> = subscriptions.iter().filter(|f| prepared.matches(f)).collect();

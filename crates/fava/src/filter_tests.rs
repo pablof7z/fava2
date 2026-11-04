@@ -1,7 +1,10 @@
 use crate::live_query::{Config, NestedQueries};
 use crate::*;
 use fava_live::{Live, Value};
-use fava_primitives::{FilterSnapshot, Kind, PublicKey, SingleLetterTag, Timestamp};
+use fava_primitives::{
+    FilterSnapshot, KIND_METADATA, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey, SingleLetterTag,
+    Timestamp,
+};
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
 
@@ -19,7 +22,7 @@ fn every_setter_takes_plain_and_live_values() {
     let bob = TestAccount::new("fb").public_key();
     let followed = Value::new(BTreeSet::from([alice]));
     let account = Value::new(Some(bob));
-    let chosen = Kind::TEXT_NOTE;
+    let chosen = KIND_TEXT_NOTE;
     let keys_vec = vec![alice, bob];
     let filter = Filter::new()
         .authors(followed.live())
@@ -31,8 +34,13 @@ fn every_setter_takes_plain_and_live_values() {
     filter.authors(keys_vec);
     filter.authors(account.live());
     filter.authors(Some(alice));
-    filter.kinds([chosen, Kind::from(30023)]);
+    filter.kinds([chosen, 30023]);
     filter.kinds(BTreeSet::from([chosen]));
+    // Plain number literals, in every shape a list takes.
+    filter.kinds(1);
+    filter.kinds([1, 30023]);
+    filter.kinds(vec![1]);
+    filter.kinds((1, Value::new(vec![7u16]).live()));
     filter.hashtags(["a", "b"]);
     filter.identifier(vec!["x"]);
     filter.custom_tags(SingleLetterTag::LOWERCASE_A, "geo");
@@ -47,32 +55,30 @@ fn a_setter_replaces_its_field_and_the_input_follows() {
     let alice = TestAccount::new("fc").public_key();
     let bob = TestAccount::new("fd").public_key();
     let followed = Value::new(BTreeSet::from([alice]));
-    let filter = Filter::new()
-        .kinds(Kind::TEXT_NOTE)
-        .authors(followed.live());
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(followed.live());
     let view = folded(&filter);
-    let expect = |authors: &[PublicKey], kinds: &[Kind]| {
+    let expect = |authors: &[PublicKey], kinds: &[u16]| {
         FilterSnapshot::new()
             .kinds(kinds.iter().copied())
             .authors(authors.iter().copied())
     };
-    assert_eq!(*view.snapshot(), vec![expect(&[alice], &[Kind::TEXT_NOTE])]);
+    assert_eq!(*view.snapshot(), vec![expect(&[alice], &[KIND_TEXT_NOTE])]);
     followed.set(BTreeSet::from([alice, bob])).unwrap();
     assert_eq!(
         *view.snapshot(),
-        vec![expect(&[alice, bob], &[Kind::TEXT_NOTE])]
+        vec![expect(&[alice, bob], &[KIND_TEXT_NOTE])]
     );
-    filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]);
+    filter.kinds([KIND_TEXT_NOTE, 30023]);
     assert_eq!(
         *view.snapshot(),
-        vec![expect(&[alice, bob], &[Kind::TEXT_NOTE, Kind::from(30023)])]
+        vec![expect(&[alice, bob], &[KIND_TEXT_NOTE, 30023])]
     );
     // A plain value replaces the binding: the earlier live set no longer matters.
     filter.authors([bob]);
     followed.set(BTreeSet::new()).unwrap();
     assert_eq!(
         *view.snapshot(),
-        vec![expect(&[bob], &[Kind::TEXT_NOTE, Kind::from(30023)])]
+        vec![expect(&[bob], &[KIND_TEXT_NOTE, 30023])]
     );
 }
 
@@ -80,25 +86,25 @@ fn a_setter_replaces_its_field_and_the_input_follows() {
 fn an_empty_set_matches_nothing_and_several_filters_are_one_input() {
     let nobody = Filter::new().authors(Vec::<PublicKey>::new());
     assert!(current(&nobody)[0].matches_nothing());
-    let notes = Filter::new().kinds(Kind::TEXT_NOTE);
-    let profiles = Filter::new().kinds(Kind::METADATA);
+    let notes = Filter::new().kinds(KIND_TEXT_NOTE);
+    let profiles = Filter::new().kinds(KIND_METADATA);
     let both = current([notes.clone(), profiles.clone()]);
     assert_eq!(both.len(), 2);
-    profiles.kinds(Kind::RELAY_LIST);
+    profiles.kinds(KIND_RELAY_LIST);
     assert_eq!(
         current(vec![notes, profiles])[1],
-        FilterSnapshot::new().kind(Kind::RELAY_LIST)
+        FilterSnapshot::new().kind(KIND_RELAY_LIST)
     );
 }
 
 #[test]
 fn an_input_of_plain_values_reads_closed_once_the_filter_is_dropped() {
-    let kept = Filter::new().kinds(Kind::TEXT_NOTE);
+    let kept = Filter::new().kinds(KIND_TEXT_NOTE);
     let by_ref = folded(&kept);
     assert!(!by_ref.is_closed());
     drop(kept);
     assert!(by_ref.is_closed());
-    let temporary = folded(Filter::new().kinds(Kind::TEXT_NOTE));
+    let temporary = folded(Filter::new().kinds(KIND_TEXT_NOTE));
     assert!(temporary.is_closed());
     let followed = Value::new(BTreeSet::<PublicKey>::new());
     let live = folded(Filter::new().authors(followed.live()));

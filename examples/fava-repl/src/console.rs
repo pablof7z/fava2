@@ -426,7 +426,7 @@ mod tests {
         std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
         // The command deadline ends the wait for the answer; the server still blocks on it.
         let waited =
-            tokio::time::timeout(Duration::from_millis(50), console.answer("kind: Kind")).await;
+            tokio::time::timeout(Duration::from_millis(50), console.answer("kind: u16")).await;
         assert!(waited.is_err());
         typed.send("typed late".to_owned()).unwrap();
         assert_eq!(console.line("> ").await.as_deref(), Some("typed late"));

@@ -1,6 +1,6 @@
 use super::*;
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Kind, Tag, Tags};
+use fava_primitives::{KIND_METADATA, KIND_TEXT_NOTE, Tag, Tags};
 use fava_test_support::TestAccount;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
@@ -10,7 +10,7 @@ fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
 fn filter(authors: impl IntoIterator<Item = PublicKey>) -> FilterSnapshot {
-    FilterSnapshot::new().kind(Kind::METADATA).authors(authors)
+    FilterSnapshot::new().kind(KIND_METADATA).authors(authors)
 }
 fn read(authors: impl IntoIterator<Item = PublicKey>) -> RouteRequest {
     RouteRequest::read([filter(authors)])
@@ -247,7 +247,7 @@ async fn reads_and_publications_follow_the_same_rules() {
     let bob = TestAccount::new("bob").public_key();
     let tags = Tags::from_list(vec![Tag::parse(["p", bob.to_hex().as_str()]).unwrap()]);
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("hi")
         .add_tags(tags)
         .finalize(alice)
@@ -291,7 +291,7 @@ fn publication_recipients_read_hex_p_tags_only() {
     let hex_recipient = TestAccount::new("hex-recipient").public_key();
     let ignored = TestAccount::new("ignored").public_key();
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("recipients")
         .add_tags([
             Tag::parse(["p", recipient.to_hex().as_str(), "relay", "extra"]).unwrap(),

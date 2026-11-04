@@ -421,7 +421,7 @@ async fn main() {
 ```rust
 use std::sync::Arc;
 use fava_relay::{ClientMessage, Relay, ReqState};
-use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, RelayMessage, Transport, TransportError, TransportSession, TransportConnection};
 # use serde_json::Value as JsonValue;
@@ -460,7 +460,7 @@ async fn main() {
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
 
-    let notes = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
+    let notes = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)];
     let first = relay.request(notes.clone(), Default::default());
     assert_eq!(first.progress().snapshot().state, ReqState::Pending);
 
@@ -509,10 +509,10 @@ async fn main() {
 
     // Refiltering `first` moves its demand to a new subscription; `second`
     // alone still holds the old one, so it is not closed by this.
-    first.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
+    first.set_filters(vec![FilterSnapshot::new().kind(KIND_METADATA)]);
     let new_subscription_id = match written.recv().await.unwrap() {
         ClientMessage::Req { subscription_id, filters } => {
-            assert_eq!(filters, vec![FilterSnapshot::new().kind(Kind::METADATA)]);
+            assert_eq!(filters, vec![FilterSnapshot::new().kind(KIND_METADATA)]);
             subscription_id
         }
         other => panic!("expected REQ, got {other:?}"),
@@ -528,10 +528,10 @@ async fn main() {
     // old subscription's id sorts before this third one's, so if it had been
     // wrongly left closable, its `CLOSE` would be written first in this same
     // pass and show up here instead of the `REQ` this asserts on.
-    let third = relay.request(vec![FilterSnapshot::new().kind(Kind::from(7))], Default::default());
+    let third = relay.request(vec![FilterSnapshot::new().kind(7)], Default::default());
     let third_subscription_id = match written.recv().await.unwrap() {
         ClientMessage::Req { subscription_id, filters } => {
-            assert_eq!(filters, vec![FilterSnapshot::new().kind(Kind::from(7))]);
+            assert_eq!(filters, vec![FilterSnapshot::new().kind(7)]);
             subscription_id
         }
         other => panic!("expected REQ, got {other:?}"),
@@ -569,7 +569,7 @@ async fn main() {
 use std::sync::Arc;
 use fava_relay::{Relay, SendOutcome};
 use fava_test_support::TestAccount;
-use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession, TransportConnection};
 # use serde_json::Value as JsonValue;
@@ -611,7 +611,7 @@ async fn main() {
 
     // This `Req` is the *other* demand that will keep the connection open
     // long enough, after release below, for the in-flight answer to arrive.
-    let _kept_open = relay.request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], Default::default());
+    let _kept_open = relay.request(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)], Default::default());
 
     let send = relay.send(event.clone());
 

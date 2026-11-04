@@ -1390,8 +1390,8 @@ entries used only in tests.
 
 `fava-follows` owns kind 3. The pending `fava-simple-groups` implementation is assigned kinds 39000 to 39005, the 9000-range group
 management events and kind 10009. `fava-router-outbox` owns kind 10002. `fava-event-builder` builds kind 1111 comments (NIP-22 replies,
-[event-builder](event-builder.md) A14) and names the kind through `Kind::COMMENT` in
-`fava-primitives`, the same way `fava-router-outbox` uses `Kind::RELAY_LIST`. No other crate names
+[event-builder](event-builder.md) A14) and names the kind through `KIND_COMMENT` in
+`fava-primitives`, the same way `fava-router-outbox` uses `KIND_RELAY_LIST`. No other crate names
 those kinds.
 
 ### Direction of knowledge

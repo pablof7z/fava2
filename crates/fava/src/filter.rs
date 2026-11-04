@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use fava_live::{Input, Live, Value};
-use fava_primitives::{
-    Coordinate, EventId, FilterSnapshot, Kind, PublicKey, SingleLetterTag, Timestamp,
-};
+use fava_primitives::{Coordinate, EventId, FilterSnapshot, PublicKey, SingleLetterTag, Timestamp};
 
 use crate::live_query::{LiveQuery, NestedQueries, pieces};
 use crate::meet::{self, Moving, Piece};
@@ -111,7 +109,7 @@ impl<V> Clone for Part<V> {
 enum Field {
     Ids(BTreeSet<EventId>),
     Authors(BTreeSet<PublicKey>),
-    Kinds(BTreeSet<Kind>),
+    Kinds(BTreeSet<u16>),
     Events(BTreeSet<EventId>),
     Pubkeys(BTreeSet<PublicKey>),
     Hashtags(BTreeSet<String>),
@@ -263,14 +261,14 @@ struct Fields {
 ///
 /// ```
 /// # use fava::Filter;
-/// # use fava_primitives::{Kind, PublicKey};
+/// # use fava_primitives::{KIND_TEXT_NOTE, PublicKey};
 /// # use fava_live::Live;
 /// # use std::collections::BTreeSet;
 /// # fn demo(followed: Live<BTreeSet<PublicKey>>, carol: PublicKey) {
-/// let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
+/// let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(followed);
 /// let subscribed: Vec<Filter> = (&filter).into(); // what a subscription reads
 ///
-/// filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // the subscription now reads both kinds
+/// filter.kinds([KIND_TEXT_NOTE, 30023]); // the subscription now reads both kinds
 /// filter.authors([carol]); // a plain value replaces the binding
 /// # }
 /// ```
@@ -331,7 +329,7 @@ impl Filter {
         /// Accepted authors.
         authors: PublicKey => Authors,
         /// Accepted kinds.
-        kinds: Kind => Kinds,
+        kinds: u16 => Kinds,
         /// Requires an `e` tag with one of these event ids.
         events: EventId => Events,
         /// Requires a `p` tag with one of these public keys.

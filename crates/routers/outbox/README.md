@@ -145,7 +145,7 @@ route reading `OutboxRouter`'s destinations re-runs its pass then, not on a time
 # use fava_routing::{RouteRequest, Routers};
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
-# use fava_primitives::{FilterSnapshot, Kind, RelayUrl, Tag, Timestamp};
+# use fava_primitives::{FilterSnapshot, KIND_RELAY_LIST, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone)]
@@ -200,7 +200,7 @@ assert!(
 let ClientMessage::Req { subscription_id, .. } = written.recv().await.unwrap() else {
     panic!("expected a REQ for the author's relay list")
 };
-let list = EventBuilder::new().kind(Kind::RELAY_LIST)
+let list = EventBuilder::new().kind(KIND_RELAY_LIST)
     .tag(Tag::parse(["r", "wss://alice-writes.example", "write"]).unwrap())
     .created_at(Timestamp::from_secs(1))
     .finalize(author.public_key()).unwrap();

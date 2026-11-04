@@ -5,7 +5,8 @@ use std::fmt;
 
 use fava_nip19::Nip19;
 use fava_primitives::{
-    Coordinate, Event, EventId, Kind, PublicKey, Signature, Tag, Tags, Timestamp, compute_id,
+    Coordinate, Event, EventId, KIND_COMMENT, KIND_TEXT_NOTE, PublicKey, Signature, Tag, Tags,
+    Timestamp, compute_id,
 };
 use serde::Serialize;
 
@@ -85,7 +86,7 @@ impl Content {
                     Nip19::Naddr {
                         identifier: coordinate.identifier.clone(),
                         public_key: event.pubkey,
-                        kind: u32::from(event.kind.as_u16()),
+                        kind: u32::from(event.kind),
                         relays: Vec::new(),
                     },
                     vec![
@@ -98,7 +99,7 @@ impl Content {
                         id: event.id,
                         relays: Vec::new(),
                         author: Some(event.pubkey),
-                        kind: Some(u32::from(event.kind.as_u16())),
+                        kind: Some(u32::from(event.kind)),
                     },
                     vec![
                         Tag::custom(
@@ -156,7 +157,7 @@ pub struct EventBuilder {
     id: Option<EventId>,
     pubkey: Option<PublicKey>,
     created_at: Option<Timestamp>,
-    kind: Option<Kind>,
+    kind: Option<u16>,
     tags: Vec<Tag>,
     content: String,
     sig: Option<Signature>,
@@ -254,7 +255,7 @@ impl EventBuilder {
     /// <author>]`, `["k", <parent kind>]` and `["p", <author>]`. The parent's own `p` rows are not
     /// copied.
     pub fn reply(parent: &Event) -> Self {
-        if parent.kind == Kind::TEXT_NOTE {
+        if parent.kind == KIND_TEXT_NOTE {
             Self::reply_to_note(parent)
         } else {
             Self::comment_on(parent)
@@ -264,7 +265,7 @@ impl EventBuilder {
     /// The NIP-10 reply to a kind 1 `parent`.
     fn reply_to_note(parent: &Event) -> Self {
         let root = ThreadRoot::of(parent);
-        let mut draft = Self::new().kind(Kind::TEXT_NOTE);
+        let mut draft = Self::new().kind(KIND_TEXT_NOTE);
         match &root {
             None => {
                 draft = draft.tag_unless_referenced(marked_event(parent, "root"));
@@ -302,7 +303,7 @@ impl EventBuilder {
         let author = parent.pubkey.to_hex();
         let kind = parent.kind.to_string();
         let coordinate = parent.coordinate();
-        let scope: Vec<Tag> = if parent.kind == Kind::COMMENT {
+        let scope: Vec<Tag> = if parent.kind == KIND_COMMENT {
             parent.tags.iter().filter_map(root_scope_row).collect()
         } else {
             Vec::new()
@@ -310,7 +311,7 @@ impl EventBuilder {
         let continues_comment = scope
             .iter()
             .any(|row| matches!(row.kind(), "E" | "A" | "I"));
-        let mut draft = Self::new().kind(Kind::COMMENT);
+        let mut draft = Self::new().kind(KIND_COMMENT);
         if continues_comment {
             draft = scope.into_iter().fold(draft, Self::tag_unless_referenced);
         } else {
@@ -363,7 +364,7 @@ impl EventBuilder {
         let tags = Tags::from_list(self.tags.clone());
         let id = self
             .id
-            .unwrap_or_else(|| compute_id(&pubkey, &created_at, &kind, &tags, &self.content));
+            .unwrap_or_else(|| compute_id(&pubkey, &created_at, kind, &tags, &self.content));
         Ok(Event {
             id,
             pubkey,
@@ -388,8 +389,8 @@ pub trait Draft: Sized {
     fn draft(&mut self) -> &mut EventBuilder;
 
     /// Sets the event kind.
-    fn kind(mut self, kind: impl Into<Kind>) -> Self {
-        self.draft().kind = Some(kind.into());
+    fn kind(mut self, kind: u16) -> Self {
+        self.draft().kind = Some(kind);
         self
     }
 

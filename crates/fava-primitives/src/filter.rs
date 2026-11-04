@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 
-use crate::{Coordinate, Event, EventId, Kind, PublicKey, SingleLetterTag, Timestamp};
+use crate::{Coordinate, Event, EventId, PublicKey, SingleLetterTag, Timestamp};
 
 /// One NIP-01 subscription filter. It is written to relays and matched against events here;
 /// it is never read back from the wire.
@@ -17,7 +17,7 @@ pub struct FilterSnapshot {
     /// Accepted authors.
     pub authors: Option<BTreeSet<PublicKey>>,
     /// Accepted kinds.
-    pub kinds: Option<BTreeSet<Kind>>,
+    pub kinds: Option<BTreeSet<u16>>,
     /// Earliest `created_at`, inclusive.
     pub since: Option<Timestamp>,
     /// Latest `created_at`, inclusive.
@@ -64,13 +64,13 @@ impl FilterSnapshot {
 
     /// Adds an accepted kind.
     #[must_use]
-    pub fn kind(self, kind: Kind) -> Self {
+    pub fn kind(self, kind: u16) -> Self {
         self.kinds([kind])
     }
 
     /// Adds accepted kinds.
     #[must_use]
-    pub fn kinds(mut self, kinds: impl IntoIterator<Item = Kind>) -> Self {
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = u16>) -> Self {
         self.kinds.get_or_insert_with(BTreeSet::new).extend(kinds);
         self
     }

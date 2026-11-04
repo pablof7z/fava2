@@ -495,6 +495,17 @@ boilerplate... I wish it were something more like". The full message is quoted i
 `with_filters` and `query` take a `Filter` handle or `&filter` ([fava-observations](observations.md)
 A17, A18; A30).
 
+### A kind is a plain number
+
+> a filter's kinds().... can't it just be a number or array of numbers? insstead of having to do kinds(Kind::from(<actual-number>)) -- is there any benefit from having that `Kind` type at all?
+>
+> no, I don't like it; is_*() functions should just be helpers or something; I dont want to fucking have to wrap simple numbers for no reason. and TEXT_NOTE and shit like that could just be constants like const KIND_TEXT_NOTE = 1....
+
+2026-11-04, Claude Code session; exact id and UTC time unavailable; recorded in
+[fava-primitives](primitives.md#requested) and decided in its A21. This changes the earlier
+`filter.kinds([1, 30023])` text above and every `kinds(Kind::..)` sample in this file: the filter's
+`kinds` takes plain `u16` numbers, with no `Kind` wrapper.
+
 ### Filter types apps see
 
 > why do we need this FilterSnapshot thing at all? and FilterInput::live? why are tehre so many *Filter* symbols???
@@ -613,7 +624,7 @@ stands (A40).
 
   ```rust
   // Notes by the people I follow that mention me. Switch from Alice to Bob:
-  Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, me)).pubkeys(fava.current_pubkey());
+  Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, me)).pubkeys(fava.current_pubkey());
   // without the rule: for a moment, notes by Alice's follows that mention Bob (in neither result)
   // with it:          Alice's result until Bob's follows are in, then Bob's
 
@@ -821,16 +832,16 @@ stands (A40).
   ```rust
   let me = fava.default();
   let followed = follows(&me, me.account());            // Live<BTreeSet<PublicKey>>
-  let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
+  let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(followed);
   let feed = Feed::new([fava.subscribe(&filter)]);
 
-  filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]);   // the feed now holds both kinds
+  filter.kinds([1, 30023]);                             // the feed now holds both kinds
   filter.authors(follows(&me, [alice, bob]));           // rebinds: Alice's and Bob's follows
   filter.authors([carol]);                              // a plain value replaces the binding
   ```
 
-  The user's `filter.kinds([1, 30023])` is written with `Kind`s: `Kind` has `From<u16>`, but the
-  setter's array impl takes `[Kind; N]`. The user's `fava.subscribe(filter)` takes `&filter`: by
+  The user's `filter.kinds([1, 30023])` compiles as written: a kind is a `u16`
+  ([fava-primitives](primitives.md) A21). The user's `fava.subscribe(filter)` takes `&filter`: by
   value it moves the handle, and the later `filter.kinds(..)` does not compile.
 
   A setter replaces its field: a plain value becomes a `Live` that never changes, a `Live` binds
@@ -839,7 +850,7 @@ stands (A40).
   (`#t`), `identifier` (`#d`), `coordinates` (`#a`), `custom_tags(letter, ..)`, `since`, `until`,
   `limit`. `events` and `custom_tags(e, ..)` write the same field. The singular setters (`kind`,
   `author`, `id`, `event`, `pubkey`, `hashtag`, `coordinate`, `custom_tag`) are not on the
-  handle: `kinds(Kind::TEXT_NOTE)` already takes one value, so a singular would be a second way to
+  handle: `kinds(KIND_TEXT_NOTE)` already takes one value, so a singular would be a second way to
   set the same field.
 
   Set fields take one input trait, `Values<V>` (owned by `fava`), which
@@ -847,7 +858,7 @@ stands (A40).
   `impl Into<Live<A>>` does not work: for a `Live<BTreeSet<PublicKey>>` argument both
   `From<T> for T` and `fava-live`'s `From<T> for Live<T>` apply, and rustc stops with E0283
   (reproduced by an earlier review, with `Live<Option<PublicKey>>` failing the same way; `[alice]`,
-  `vec![..]` and concrete types such as `Kind` compile). The trait is implemented for `Live<A>`
+  `vec![..]` and concrete types such as `u16` compile). The trait is implemented for `Live<A>`
   where `&A` iterates the field's values, and for `V`, `Option<V>`, `[V; N]`, `Vec<V>` and
   `BTreeSet<V>` by concrete impls. A blanket impl over `IntoIterator` would overlap with the impl
   for `Live`, a foreign type, and be refused (E0119). String fields also take `&str`;
@@ -855,6 +866,7 @@ stands (A40).
   and `limit` take `impl Into<Live<T>>`, where `T` is concrete and so not ambiguous. These must
   compile, kept as a compile test: `.authors([alice])`, `.authors(keys_vec)`,
   `.authors(followed)`, `.authors(scope.account())` (a `Live<Option<PublicKey>>`),
+  `.kinds(1)`, `.kinds([1, 30023])`, `.kinds(vec![1])`, `.kinds((1, live_kinds))` (A40),
   `.kinds(chosen_kind)`, `.since(Timestamp::now())`, `.limit(50)`, `.hashtags("nostr")`, and a
   setter call as a statement on a kept `filter`. An empty set needs no rule here: it matches
   nothing ([fava-primitives](primitives.md) A19). No `search` setter: there is no `search` field
@@ -876,7 +888,7 @@ stands (A40).
   the view, not the handle: when the app drops every clone of a filter, its field list closes,
   and a filter whose fields are all plain values reads as closed.
 
-  *As built.* `Values<V>` is implemented for the single value of `PublicKey`, `EventId`, `Kind`,
+  *As built.* `Values<V>` is implemented for the single value of `PublicKey`, `EventId`, `u16`,
   `Coordinate` and `String` by a macro (a blanket `impl<V> Values<V> for V` is the E0119 overlap
   described above), and generically for `Option<V>` and `BTreeSet<V>`, and for `[T; N]`, `Vec<T>` and
   tuples of any `T: Values<V>` (A40).
@@ -902,8 +914,8 @@ stands (A40).
 
   ```rust
   let notes = fava
-      .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(
-          fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(fava.current_pubkey()))
+      .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(
+          fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(fava.current_pubkey()))
               .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
       ))
       .start();
@@ -1303,7 +1315,7 @@ events are mapped to values, a field takes a list of them (A40), `LiveQuery::wit
 
 ```rust
 let notes = fava
-    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, fava.current_pubkey())))
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, fava.current_pubkey())))
     .only_on_relays([relay])   // the follow lists are asked on `relay` too (A38)
     .start();
 

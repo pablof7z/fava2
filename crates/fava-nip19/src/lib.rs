@@ -3,7 +3,7 @@
 use std::fmt;
 
 use bech32::{Bech32, Checksum, Hrp, primitives::decode::CheckedHrpstring};
-use fava_primitives::{Event, EventId, PublicKey};
+use fava_primitives::{Event, EventId, PublicKey, is_addressable};
 
 /// A decoded NIP-19 value. Relay hints keep their original spelling and order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,23 +139,21 @@ impl Nip19 {
         relays: impl IntoIterator<Item = R>,
     ) -> Result<String, Error> {
         let relays = relays.into_iter().map(Into::into).collect();
-        let value = match event
-            .kind
-            .is_addressable()
+        let value = match is_addressable(event.kind)
             .then(|| event.coordinate())
             .flatten()
         {
             Some(coordinate) => Nip19::Naddr {
                 identifier: coordinate.identifier,
                 public_key: coordinate.public_key,
-                kind: u32::from(coordinate.kind.as_u16()),
+                kind: u32::from(coordinate.kind),
                 relays,
             },
             None => Nip19::Nevent {
                 id: event.id,
                 relays,
                 author: Some(event.pubkey),
-                kind: Some(u32::from(event.kind.as_u16())),
+                kind: Some(u32::from(event.kind)),
             },
         };
         encode(&value)

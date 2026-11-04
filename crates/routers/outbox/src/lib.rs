@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 use fava::{Fava, Filter, ObservationChange, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag,
+    Event, EventId, FilterSnapshot, KIND_RELAY_LIST, PublicKey, RelayUrl, SingleLetterTag, Tag,
 };
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use lru::LruCache;
@@ -174,7 +174,7 @@ impl OutboxRouter {
             let held = self
                 .shared
                 .fava
-                .subscribe(Filter::new().kinds(Kind::RELAY_LIST).authors(*key))
+                .subscribe(Filter::new().kinds(KIND_RELAY_LIST).authors(*key))
                 .use_relays(false)
                 .on_change(move |change| {
                     let _ = send.send(change);
@@ -338,7 +338,7 @@ impl Lookup {
         let subscription = self
             .shared
             .fava
-            .subscribe(Filter::new().kinds(Kind::RELAY_LIST).authors(keys))
+            .subscribe(Filter::new().kinds(KIND_RELAY_LIST).authors(keys))
             .only_on_relays([relay.clone()])
             .on_eose(move |_, relay| answered(&on_eose, relay))
             .on_closed(move |_, relay, _| answered(&on_closed, relay))
@@ -664,8 +664,8 @@ fn pick_relays(
     }
 }
 
-fn goes_to_indexers(kind: Kind) -> bool {
-    matches!(kind.as_u16(), 0 | 3 | 10_000..=19_999)
+fn goes_to_indexers(kind: u16) -> bool {
+    matches!(kind, 0 | 3 | 10_000..=19_999)
 }
 
 struct RelayList {
@@ -724,7 +724,7 @@ mod tests {
     use super::*;
     use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::Event;
-    use fava_primitives::Timestamp;
+    use fava_primitives::{KIND_TEXT_NOTE, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
@@ -829,7 +829,7 @@ mod tests {
 
     async fn relay_list(author: &TestAccount, writes: &[&str]) -> Event {
         let mut event = EventBuilder::new()
-            .kind(Kind::RELAY_LIST)
+            .kind(KIND_RELAY_LIST)
             .created_at(Timestamp::from_secs(1));
         for write in writes {
             event = event.tag(Tag::parse(["r", relay(write).as_str(), "write"]).unwrap());
@@ -878,7 +878,7 @@ mod tests {
         let route = routing.route(match kind {
             RouteKind::Publication => {
                 let publication = EventBuilder::new()
-                    .kind(Kind::TEXT_NOTE)
+                    .kind(KIND_TEXT_NOTE)
                     .set_content("outbox")
                     .created_at(Timestamp::from_secs(2))
                     .finalize(author.public_key())
@@ -886,7 +886,7 @@ mod tests {
                 RouteRequest::publication(publication)
             }
             RouteKind::Read => RouteRequest::read([FilterSnapshot::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .author(author.public_key())]),
         });
         let (connected, session) = pending.recv().await.expect("indexer connection");
@@ -911,7 +911,7 @@ mod tests {
                     filters,
                     vec![
                         FilterSnapshot::new()
-                            .kind(Kind::RELAY_LIST)
+                            .kind(KIND_RELAY_LIST)
                             .author(author.public_key())
                     ]
                 );
@@ -964,7 +964,7 @@ mod tests {
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .author(author.public_key())]));
         assert!(outbox.relays().snapshot().is_empty());
         assert!(pending.try_recv().is_err());
@@ -1002,7 +1002,7 @@ mod tests {
         routing.install(Routers::new().with(outbox));
         let author = TestAccount::new("author");
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .author(author.public_key())]));
 
         let (_, session) = pending.recv().await.expect("indexer connection");
@@ -1151,7 +1151,7 @@ mod tests {
         let keys: Vec<_> = authors.iter().map(TestAccount::public_key).collect();
         let read = |keys: &[PublicKey]| {
             RouteRequest::read([FilterSnapshot::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .authors(keys.iter().copied())])
         };
         let before = outbox.open(&read(&keys[..2]));
@@ -1211,7 +1211,7 @@ mod tests {
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .author(author.public_key())]));
 
         // Both indexers are asked; only "a" answers, by closing its request.

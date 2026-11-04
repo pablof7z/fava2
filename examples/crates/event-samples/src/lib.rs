@@ -11,7 +11,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, Filter};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Coordinate, Event, EventId, Kind, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::{
+    Coordinate, Event, EventId, KIND_CONTACT_LIST, KIND_METADATA, PublicKey, RelayUrl, Tag,
+    Timestamp, is_addressable,
+};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::Transport;
 use fava_signer::Signer;
@@ -165,7 +168,7 @@ fn signer(index: usize) -> Result<LocalSigner, DynError> {
 
 #[derive(Clone)]
 struct Template {
-    kind: Kind,
+    kind: u16,
     content: String,
     tags: Vec<Tag>,
 }
@@ -225,21 +228,21 @@ fn synthetic_template(index: usize) -> Template {
         "Reading, writing, and testing one event at a time.",
         "Thanks for sharing this with the network.",
     ];
-    let kind = Kind::from(KINDS[index % KINDS.len()]);
+    let kind = KINDS[index % KINDS.len()];
     let mut tags = vec![
         Tag::parse(["p", "placeholder"]).expect("static tag"),
         Tag::parse(["e", "placeholder"]).expect("static tag"),
         Tag::parse(["a", "placeholder"]).expect("static tag"),
         Tag::parse(["t", "benchmark"]).expect("static tag"),
     ];
-    if kind.is_addressable() {
+    if is_addressable(kind) {
         tags.push(Tag::identifier(format!("sample-{index}")));
     }
     Template {
         kind,
-        content: if kind == Kind::METADATA {
+        content: if kind == KIND_METADATA {
             format!(r#"{{"name":"benchmark-{index}"}}"#)
-        } else if kind == Kind::CONTACT_LIST {
+        } else if kind == KIND_CONTACT_LIST {
             String::new()
         } else {
             CONTENTS[index % CONTENTS.len()].to_owned()
@@ -259,7 +262,7 @@ fn rewrite_tags(
     for tag in template.tags {
         let mut raw = tag.to_vec();
         match raw[0].as_str() {
-            "p" if template.kind == Kind::CONTACT_LIST => continue,
+            "p" if template.kind == KIND_CONTACT_LIST => continue,
             "p" => {
                 let author = authors[splitmix64(index as u64 ^ 0x11) as usize % authors.len()];
                 replace_tag_value(&mut raw, author.to_string());
@@ -283,7 +286,7 @@ fn rewrite_tags(
         }
         tags.push(Tag::parse(raw)?);
     }
-    if template.kind == Kind::CONTACT_LIST {
+    if template.kind == KIND_CONTACT_LIST {
         // Rank zero contributes about two percent of this exponent-0.8 sample.
         tags.push(Tag::public_key(authors[0]));
     }
@@ -493,9 +496,7 @@ pub async fn fetch_events(
         });
     }
 
-    let filter = Filter::new()
-        .kinds(FETCH_KINDS.map(Kind::from))
-        .limit(limit);
+    let filter = Filter::new().kinds(FETCH_KINDS).limit(limit);
     let cache = std::sync::Arc::new(fava_event_store::EventStore::new(
         fava_event_store_memory::MemoryStoreBackend::new(
             std::num::NonZeroUsize::new(1000).unwrap(),

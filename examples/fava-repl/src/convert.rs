@@ -7,7 +7,7 @@ use fava::{Filter, LiveQuery};
 use fava_event_builder::{Content, EventBuilder};
 use fava_live::Live;
 use fava_nip19::{Nip19, decode};
-use fava_primitives::{Event, EventId, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp};
+use fava_primitives::{Event, EventId, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp};
 
 use crate::module::{Call, Failure};
 use crate::value::{Native, Value};
@@ -88,11 +88,9 @@ pub(crate) fn unsigned_32(value: &Value) -> Converted<u32> {
     u32::try_from(number).map_err(|_| format!("{number} does not fit a u32"))
 }
 
-pub(crate) fn kind(value: &Value) -> Converted<Kind> {
+pub(crate) fn kind(value: &Value) -> Converted<u16> {
     let number = unsigned(value)?;
-    u16::try_from(number)
-        .map(Kind::from)
-        .map_err(|_| format!("{number} does not fit a kind"))
+    u16::try_from(number).map_err(|_| format!("{number} does not fit a kind"))
 }
 
 pub(crate) fn timestamp(value: &Value) -> Converted<Timestamp> {
@@ -526,7 +524,7 @@ mod tests {
 
     #[test]
     fn numbers_convert_by_the_parameter_type() {
-        assert_eq!(kind(&value(json!(30023))).unwrap(), Kind::from(30023));
+        assert_eq!(kind(&value(json!(30023))).unwrap(), 30023);
         assert!(kind(&value(json!(70000))).is_err());
         assert!(kind(&value(json!(-1))).is_err());
         assert!(kind(&value(json!("1"))).is_err());
@@ -545,7 +543,7 @@ mod tests {
         })));
         let expected = FilterSnapshot::new()
             .authors([key])
-            .kinds([Kind::from(1)])
+            .kinds([1])
             .since(Timestamp::from_secs(5))
             .limit(3)
             .custom_tags(SingleLetterTag::from_char('t').unwrap(), ["a"])

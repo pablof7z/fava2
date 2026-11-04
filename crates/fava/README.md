@@ -111,7 +111,7 @@ and the other setters.
 
 ```rust,ignore
 fava.log_in(signer);
-let event = fava.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")).await?;
+let event = fava.sign(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")).await?;
 println!("{} signed {}", event.pubkey, event.id);
 ```
 
@@ -176,7 +176,7 @@ takes effect until `.start()`. Both select from the event cache; new publication
 through the same event-processing path as relay arrivals.
 
 ```rust,ignore
-let filter = Filter::new().kinds(Kind::TEXT_NOTE).limit(20);
+let filter = Filter::new().kinds(KIND_TEXT_NOTE).limit(20);
 for event in fava.query(&filter).get() {
     println!("{}: {}", event.id, event.content);
 }
@@ -249,8 +249,8 @@ subscription that reads that filter starts it, so the inner and the outer follow
 
 ```rust,ignore
 let notes = fava
-    .subscribe(Filter::new().kinds(Kind::TEXT_NOTE).authors(
-        fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(fava.current_pubkey()))
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(
+        fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(fava.current_pubkey()))
             .flat_map(|list| list.tags.public_keys().collect::<Vec<_>>()),
     ))
     .only_on_relays([relay])   // the contact lists are asked on `relay` too

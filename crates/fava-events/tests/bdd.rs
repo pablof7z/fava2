@@ -4,7 +4,7 @@ use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
-use fava_primitives::{Event, EventId, Kind, Tag, Timestamp};
+use fava_primitives::{Event, EventId, KIND_EVENT_DELETION, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -79,7 +79,7 @@ async fn authorship(w: &mut W) {
     let deletion = alice
         .sign(
             EventBuilder::new()
-                .kind(Kind::EVENT_DELETION)
+                .kind(KIND_EVENT_DELETION)
                 .add_tags([Tag::event(first.id()), Tag::event(second.id())])
                 .created_at(Timestamp::from_secs(2))
                 .finalize(alice.public_key())

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
-use fava_primitives::{FilterSnapshot, Kind, PublicKey, RelayUrl, Tag, Tags};
+use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Tags};
 use fava_router_fallback::FallbackRouter;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
@@ -20,7 +20,7 @@ fn fallback(name: &str) -> FallbackRouter {
 }
 
 fn filter(authors: impl IntoIterator<Item = PublicKey>) -> FilterSnapshot {
-    FilterSnapshot::new().kind(Kind::TEXT_NOTE).authors(authors)
+    FilterSnapshot::new().kind(KIND_TEXT_NOTE).authors(authors)
 }
 
 fn destination(name: &str, authors: impl IntoIterator<Item = PublicKey> + Clone) -> Destination {
@@ -111,7 +111,7 @@ async fn later_coverage_narrows_the_fallback_to_what_is_still_uncovered() {
 
 #[tokio::test]
 async fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them() {
-    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
+    let filter = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(fallback("fallback")));
     let route = routing.route(RouteRequest::read([filter.clone()]));
@@ -158,7 +158,7 @@ async fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered
     let author = TestAccount::new("author").public_key();
     let recipient = TestAccount::new("recipient").public_key();
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .set_content("hello")
         .add_tags(Tags::from_list(vec![
             Tag::parse(["p", recipient.to_hex().as_str()]).unwrap(),

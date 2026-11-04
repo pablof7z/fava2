@@ -21,14 +21,14 @@ relays included, usually first.
 ```rust
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
-use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, RelayUrl};
 use fava_router_app::AppRouter;
 use fava_routing::{FavaRouting, RouteRequest, Routers};
 use fava_test_support::TestAccount;
 
 let app: RelayUrl = "wss://app.example".parse().unwrap();
 let filter = FilterSnapshot::new()
-    .kind(Kind::TEXT_NOTE)
+    .kind(KIND_TEXT_NOTE)
     .authors([TestAccount::new("alice").public_key()]);
 
 let routing = FavaRouting::new();

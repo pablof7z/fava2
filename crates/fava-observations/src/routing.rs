@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::selection::Generation;
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, Kind, PreparedEvent, PublicKey, RelayUrl, SingleLetterTag,
+    Event, EventId, FilterSnapshot, PreparedEvent, PublicKey, RelayUrl, SingleLetterTag,
 };
 
 type FilterKey = (usize, usize);
@@ -16,7 +16,7 @@ enum Anchor {
     Ids(Vec<EventId>),
     Authors(Vec<PublicKey>),
     Tag(SingleLetterTag, Vec<String>),
-    Kinds(Vec<Kind>),
+    Kinds(Vec<u16>),
     Broad,
     Empty,
 }
@@ -83,7 +83,7 @@ impl Default for Routing {
 struct Index {
     ids: BTreeMap<EventId, Posting>,
     authors: BTreeMap<PublicKey, Posting>,
-    kinds: BTreeMap<Kind, Posting>,
+    kinds: BTreeMap<u16, Posting>,
     tags: BTreeMap<SingleLetterTag, BTreeMap<String, Posting>>,
     broad: Posting,
 }

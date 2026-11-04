@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fava_event_builder::{BuildError, Draft};
-use fava_primitives::{Kind, Tag, Timestamp};
+use fava_primitives::{Tag, Timestamp};
 
 use super::*;
 
@@ -87,7 +87,7 @@ fn an_event_becomes_a_fresh_draft_by_reference_or_owned() {
 
     for derived in [by_reference, owned] {
         assert_eq!(derived.pubkey, signer.public_key());
-        assert_eq!(derived.kind, Kind::from(7));
+        assert_eq!(derived.kind, 7);
         assert_eq!(derived.content, "+");
         assert_eq!(derived.tags, original.tags);
         assert_ne!(derived.created_at, original.created_at);

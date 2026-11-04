@@ -48,7 +48,7 @@ or $event.encode() and $bob.encode() ?" and declined the method form.
   are the codec operations. `Nip19` represents `npub`, `nsec`, `note`, `nprofile`, `nevent`,
   `naddr` and deprecated `nrelay`. Keys and ids use `PublicKey` and `EventId`; private keys are
   32 bytes, without curve validation. Reference kinds are `u32`, preserving NIP-19's four-byte
-  field independently of the narrower `Kind` used for events.
+  field independently of the narrower `u16` kind used for events.
 - A3. **Metadata.** Relay hints are strings, preserving spelling, order and duplicates without
   URL normalization. Text fields use UTF-8. Unknown or inapplicable TLVs are ignored. The first
   occurrence of a singular field is used. An empty `naddr` identifier is valid. `nrelay` uses
@@ -66,7 +66,7 @@ or $event.encode() and $bob.encode() ?" and declined the method form.
   `fava-nip19`.
 - A7. **Encoding an event.** `Nip19::encode_event<R: Into<String>>(&Event, impl IntoIterator<Item
   = R>) -> Result<String, Error>`, the user's spelling and name (Requested). Kinds 30000 to 39999
-  (`Kind::is_addressable`) give `naddr` from `Event::coordinate()`; every other kind gives `nevent`
+  (`is_addressable(kind)`) give `naddr` from `Event::coordinate()`; every other kind gives `nevent`
   with the id, `Some(author)` and `Some(kind)`. A replaceable kind (0, 3, 10000 to 19999) is an
   `nevent`, as the user's "3xxxx" draws the line; NIP-19's own wording would also allow `naddr`
   with an empty identifier there. The result is text, not a `Nip19`, because the function's job is

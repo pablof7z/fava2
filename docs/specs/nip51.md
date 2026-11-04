@@ -193,7 +193,7 @@ use std::sync::Arc;
 use fava::Draft; // fava_event_builder::Draft, re-exported
 use fava_nip51::List;
 use fava::Filter;
-use fava_primitives::{Kind, Tag};
+use fava_primitives::Tag;
 
 // A list of any kind, public items only: the signer gives only the author.
 let event = List::new()
@@ -206,7 +206,7 @@ scope.publish(Arc::new(event))?;
 // Edit the best-known simple-groups list, adding an encrypted group. (How fava-simple-groups
 // hands the app this filter is its own design; the app spells no 10009 once it exists.)
 let me = scope.account().expect("a signed-in scope");
-let current = scope.query(Filter::new().kinds(Kind::from(10009)).authors(me));
+let current = scope.query(Filter::new().kinds(10009).authors(me));
 let list = match current.first() {
     Some(event) => fava_simple_groups::List::from(event.as_ref()),
     None => fava_simple_groups::List::new(),
@@ -220,7 +220,7 @@ let event = list
 scope.publish(Arc::new(event))?;
 
 // Read a list: public items, then the decrypted ones.
-if let Some(event) = scope.query(Filter::new().kinds(Kind::from(12345)).authors(me)).first() {
+if let Some(event) = scope.query(Filter::new().kinds(12345).authors(me)).first() {
     let private = fava_nip51::private_items(event, scope.signer()).await?;
     for item in event.tags.iter().chain(&private) {
         println!("{:?}", item.as_slice());

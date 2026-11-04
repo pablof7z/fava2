@@ -297,7 +297,7 @@ fn event_of(kind: u16, tags: &[&[&str]]) -> Event {
         id: id(),
         pubkey: public_key(),
         created_at: fava_primitives::Timestamp::from_secs(1),
-        kind: fava_primitives::Kind::from(kind),
+        kind: kind,
         tags: tags
             .iter()
             .map(|row| fava_primitives::Tag::parse(row.iter().copied()).unwrap())

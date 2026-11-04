@@ -12,7 +12,9 @@ use super::support::{self, observed};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
-use fava_primitives::{Kind, PublicKey, SingleLetterTag, Tag, Timestamp};
+use fava_primitives::{
+    KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, SingleLetterTag, Tag, Timestamp,
+};
 use fava_test_support::TestAccount;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
@@ -51,7 +53,7 @@ async fn contact_lists() -> Vec<Arc<Event>> {
             .map(|_| Tag::public_key(random_key(&mut state)))
             .collect();
         let event = EventBuilder::new()
-            .kind(Kind::CONTACT_LIST)
+            .kind(KIND_CONTACT_LIST)
             .created_at(Timestamp::from_secs(1_000 + index))
             .add_tags(tags)
             .finalize(author.public_key())
@@ -96,7 +98,7 @@ fn observer_sets() -> Vec<(&'static str, Vec<Vec<FilterSnapshot>>)> {
         })
         .collect();
     let kind3: Vec<_> = (0..1000)
-        .map(|_| vec![FilterSnapshot::new().kind(Kind::CONTACT_LIST)])
+        .map(|_| vec![FilterSnapshot::new().kind(KIND_CONTACT_LIST)])
         .collect();
     vec![
         ("5_observers", five),
@@ -115,7 +117,7 @@ async fn five_observers_all_match() {
         .unwrap();
     let bob = TestAccount::new("bob");
     let event = EventBuilder::new()
-        .kind(Kind::TEXT_NOTE)
+        .kind(KIND_TEXT_NOTE)
         .add_tags([
             Tag::public_key(pool_key(7)),
             Tag::event(EventId::from_byte_array([1; 32])),

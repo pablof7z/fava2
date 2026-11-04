@@ -403,7 +403,10 @@ mod tests {
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
-    use fava_primitives::{Coordinate, Event, Kind, PublicKey, RelayUrl, Tag};
+    use fava_primitives::{
+        Coordinate, Event, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, RelayUrl,
+        Tag,
+    };
     use fava_test_support::TestAccount;
     use std::sync::Mutex;
 
@@ -423,7 +426,7 @@ mod tests {
             built(
                 account,
                 EventBuilder::new()
-                    .kind(Kind::METADATA)
+                    .kind(KIND_METADATA)
                     .set_content("profile")
                     .add_tags(tags)
                     .created_at(Timestamp::from_secs(at)),
@@ -435,7 +438,7 @@ mod tests {
         built(
             account,
             EventBuilder::new()
-                .kind(Kind::EVENT_DELETION)
+                .kind(KIND_EVENT_DELETION)
                 .add_tags(tags)
                 .created_at(Timestamp::from_secs(at)),
         )
@@ -765,7 +768,7 @@ mod tests {
             built(
                 &victim,
                 EventBuilder::new()
-                    .kind(Kind::TEXT_NOTE)
+                    .kind(KIND_TEXT_NOTE)
                     .set_content(content),
             )
         };
@@ -935,7 +938,7 @@ mod tests {
         let event = built(
             &TestAccount::new("author"),
             EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("ordinary"),
         )
         .await;
@@ -1059,7 +1062,7 @@ mod tests {
         events.accept(expired);
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
         assert_eq!(
-            events.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
+            events.query(&[FilterSnapshot::new().kind(KIND_METADATA)], None),
             vec![old]
         );
         let plain = record(
@@ -1162,7 +1165,7 @@ mod tests {
         assert!(!change.superseded);
         assert_eq!(change.deletes, vec![replacement.id()]);
         assert_eq!(
-            events.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
+            events.query(&[FilterSnapshot::new().kind(KIND_METADATA)], None),
             vec![previous]
         );
     }
@@ -1183,7 +1186,7 @@ mod tests {
         assert_eq!(change.event, Some(older.clone()));
         assert!(!change.superseded);
         assert_eq!(
-            events.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
+            events.query(&[FilterSnapshot::new().kind(KIND_METADATA)], None),
             vec![older]
         );
     }
@@ -1357,7 +1360,7 @@ mod tests {
         let deletion = built(
             &author,
             EventBuilder::new()
-                .kind(Kind::EVENT_DELETION)
+                .kind(KIND_EVENT_DELETION)
                 .add_tags([Tag::event(id)]),
         )
         .await;

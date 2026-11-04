@@ -6,7 +6,7 @@ use std::sync::Arc;
 use fava::{Fava, Filter, LiveQuery, Signer, Values};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_nip51::{Error, List};
-use fava_primitives::{Event, Kind, PublicKey, Tag};
+use fava_primitives::{Event, KIND_CONTACT_LIST, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`: the contact lists'
 /// subscription [`flat_map`](fava::SubscribeBuilder::flat_map)ped by [`followed_keys`].
@@ -20,7 +20,7 @@ use fava_primitives::{Event, Kind, PublicKey, Tag};
 /// keys, or a `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`). An empty
 /// set matches nothing, so no request goes out for it.
 pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
-    fava.subscribe(Filter::new().kinds(Kind::CONTACT_LIST).authors(authors))
+    fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors))
         .flat_map(followed_keys)
 }
 
@@ -33,10 +33,10 @@ pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<Public
 /// use fava_follows::followed_keys;
 /// use fava_event_builder::{Draft, EventBuilder};
 /// use fava_test_support::TestAccount;
-/// use fava_primitives::{Kind, Tag};
+/// use fava_primitives::{KIND_CONTACT_LIST, Tag};
 ///
 /// let alice = TestAccount::new("alice").public_key();
-/// let list: Event = EventBuilder::new().kind(Kind::CONTACT_LIST)
+/// let list: Event = EventBuilder::new().kind(KIND_CONTACT_LIST)
 ///     .tag(Tag::public_key(alice))
 ///     .finalize(TestAccount::new("author").public_key()).unwrap();
 ///
@@ -50,16 +50,16 @@ pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<Public
 /// use fava_follows::followed_keys;
 /// use fava_event_builder::{Draft, EventBuilder};
 /// use fava_test_support::TestAccount;
-/// use fava_primitives::{Kind, Tag};
+/// use fava_primitives::{KIND_TEXT_NOTE, Tag};
 ///
-/// let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")
+/// let note: Event = EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")
 ///     .tag(Tag::public_key(TestAccount::new("alice").public_key()))
 ///     .finalize(TestAccount::new("author").public_key()).unwrap();
 ///
 /// assert!(followed_keys(&note).is_empty());
 /// ```
 pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
-    if event.kind == Kind::CONTACT_LIST {
+    if event.kind == KIND_CONTACT_LIST {
         event.tags.iter().filter_map(followed_key).collect()
     } else {
         Vec::new()
@@ -115,7 +115,7 @@ impl Draft for FollowList {
 /// creation time, id and signature unset.
 impl From<&Event> for FollowList {
     fn from(event: &Event) -> Self {
-        Self(List::from(event).kind(Kind::CONTACT_LIST))
+        Self(List::from(event).kind(KIND_CONTACT_LIST))
     }
 }
 
@@ -128,7 +128,7 @@ impl From<Event> for FollowList {
 impl FollowList {
     /// An empty contact list.
     pub fn new() -> Self {
-        Self(List::new().kind(Kind::CONTACT_LIST))
+        Self(List::new().kind(KIND_CONTACT_LIST))
     }
 
     /// Appends `["p", key]` at the end unless the list already has a row for `key`.
@@ -223,7 +223,7 @@ mod tests {
             TestAccount::new("bob").public_key(),
             TestAccount::new("carol").public_key(),
         );
-        let build = |kind: Kind, at: u64, tags: Vec<Tag>| {
+        let build = |kind: u16, at: u64, tags: Vec<Tag>| {
             EventBuilder::new()
                 .kind(kind)
                 .add_tags(tags)
@@ -232,11 +232,11 @@ mod tests {
                 .unwrap()
         };
         let contacts = build(
-            Kind::CONTACT_LIST,
+            KIND_CONTACT_LIST,
             1,
             vec![Tag::public_key(bob), Tag::parse(["p", "not-hex"]).unwrap()],
         );
-        let mutes = build(Kind::from(10000), 1, vec![Tag::public_key(carol)]);
+        let mutes = build(10000, 1, vec![Tag::public_key(carol)]);
         for event in [contacts, mutes] {
             fava.publish(Arc::new(alice.sign(event).await))
                 .start()
@@ -259,7 +259,9 @@ mod tests {
 
         use fava::Signer;
         use fava_event_builder::{Draft, EventBuilder};
-        use fava_primitives::{Event, Kind, PublicKey, Tag, Timestamp};
+        use fava_primitives::{
+            Event, KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, Tag, Timestamp,
+        };
         use fava_test_support::TestAccount;
 
         use super::super::{FollowList, followed_keys};
@@ -274,7 +276,7 @@ mod tests {
 
         fn base(tags: impl IntoIterator<Item = Tag>, content: &str) -> Event {
             EventBuilder::new()
-                .kind(Kind::CONTACT_LIST)
+                .kind(KIND_CONTACT_LIST)
                 .set_content(content)
                 .add_tags(tags)
                 .finalize(signer().public_key())
@@ -323,7 +325,7 @@ mod tests {
         fn followed_keys_ignores_a_non_contact_list_kind() {
             let alice = TestAccount::new("alice").public_key();
             let note = EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("hi")
                 .tag(Tag::public_key(alice))
                 .finalize(signer().public_key())
@@ -339,7 +341,7 @@ mod tests {
 
             let built = finalize(FollowList::new().follow(alice).follow(bob)).await;
 
-            assert_eq!(built.kind, Kind::CONTACT_LIST);
+            assert_eq!(built.kind, KIND_CONTACT_LIST);
             assert_eq!(built.pubkey, signer().public_key());
             assert_eq!(built.content, "");
             assert_eq!(
@@ -351,13 +353,13 @@ mod tests {
         #[tokio::test]
         async fn a_list_from_another_kind_becomes_kind3() {
             let note = EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .finalize(signer().public_key())
                 .unwrap();
 
             assert_eq!(
                 finalize(FollowList::from(&note)).await.kind,
-                Kind::CONTACT_LIST
+                KIND_CONTACT_LIST
             );
         }
 

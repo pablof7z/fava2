@@ -325,7 +325,7 @@ impl FavaPublications {
     /// };
     /// use fava_scope::Scope;
     /// use fava_test_support::TestAccount;
-    /// use fava_primitives::{Kind, RelayUrl};
+    /// use fava_primitives::{KIND_METADATA, RelayUrl};
     ///
     /// #[derive(Clone, Default)]
     /// struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -347,7 +347,7 @@ impl FavaPublications {
     ///
     /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let alice = TestAccount::new("alice");
-    /// let event = Arc::new(EventBuilder::new().kind(Kind::METADATA).set_content("profile").finalize(alice.public_key()).unwrap());
+    /// let event = Arc::new(EventBuilder::new().kind(KIND_METADATA).set_content("profile").finalize(alice.public_key()).unwrap());
     /// let scope = Scope::default().with_session(alice.signer()).with_exclusive_relays([relay.clone()]);
     ///
     /// // `publish` admits the intent and returns its stable id.
@@ -1082,7 +1082,7 @@ mod tests {
     use fava_event_builder::{Draft, EventBuilder};
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
-    use fava_primitives::{FilterSnapshot, Kind};
+    use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
     use fava_relay::{
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
         TransportSession,
@@ -1215,7 +1215,7 @@ mod tests {
         let author = TestAccount::new("alice").public_key();
         let unsigned = Arc::new(
             EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("failure")
                 .finalize(author)
                 .unwrap(),
@@ -1296,7 +1296,7 @@ mod tests {
         publications.start_delivery(FavaRouting::new(), |_| panic!("unsigned event"));
         let event = Arc::new(
             EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("reassemble")
                 .finalize(author)
                 .unwrap(),
@@ -1879,7 +1879,7 @@ mod tests {
         let alice = TestAccount::new("alice");
         let other = TestAccount::new("bob");
         let unsigned = EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("saved")
             .finalize(alice.public_key())
             .unwrap();
@@ -1965,7 +1965,7 @@ mod tests {
     fn unsigned_by(author: PublicKey) -> Arc<Event> {
         Arc::new(
             EventBuilder::new()
-                .kind(Kind::TEXT_NOTE)
+                .kind(KIND_TEXT_NOTE)
                 .set_content("needs a signer")
                 .finalize(author)
                 .unwrap(),
@@ -2192,7 +2192,7 @@ mod tests {
     async fn routing_finishes_and_persists_before_an_unsigned_event_can_sign() {
         let alice = TestAccount::new("alice").public_key();
         let unsigned = EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("route first")
             .finalize(alice)
             .unwrap();
@@ -2252,7 +2252,7 @@ mod tests {
     async fn route_update_during_initial_application_survives_signing_and_answering() {
         let alice = TestAccount::new("alice");
         let unsigned = EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("route race")
             .finalize(alice.public_key())
             .unwrap();
@@ -2455,7 +2455,7 @@ mod tests {
             .unwrap();
 
         let keep_connection = unreachable_runtime.request(
-            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
             Default::default(),
         );
 
@@ -2589,7 +2589,7 @@ mod tests {
     async fn stop_cancels_waiting_signing_without_freezing_late_answers() {
         let alice = TestAccount::new("alice");
         let unsigned = EventBuilder::new()
-            .kind(Kind::TEXT_NOTE)
+            .kind(KIND_TEXT_NOTE)
             .set_content("stop")
             .finalize(alice.public_key())
             .unwrap();

@@ -229,7 +229,7 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
             ["p", carol]
         ])
     );
-    assert_eq!(first.kind.as_u16(), 1);
+    assert_eq!(first.kind, 1);
     assert_eq!(
         rows(&second),
         serde_json::json!([
@@ -264,7 +264,7 @@ pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str
     let coordinate = format!("30023:{alice}:relays-are-servers");
     let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
 
-    assert_eq!(comment.kind.as_u16(), 1111);
+    assert_eq!(comment.kind, 1111);
     assert_eq!(
         rows(&comment),
         serde_json::json!([
@@ -354,7 +354,7 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
     let builder = run(binary, "help!(fava_event_builder::EventBuilder)\n");
     assert_eq!(builder.status, Some(0), "{}", builder.stderr);
     for text in [
-        "fn kind(self, kind: impl Into<Kind>) -> Self",
+        "fn kind(self, kind: u16) -> Self",
         "pub fn finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError>",
         "fn from(event: &Event) -> Self",
     ] {
@@ -396,7 +396,7 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
         (
             "$x = EventBuilder::new().kind(\"one\")\n$fava\n",
             "line 2:",
-            "argument `kind: impl Into<Kind>`",
+            "argument `kind: u16`",
         ),
         (
             "$x = EventBuilder::new().finalize(\"nope\")\n$fava\n",
