@@ -58,3 +58,11 @@ assert_eq!($reposted.live.0.events, 2)
 assert_eq!($reposted.live.0.newest, 1700000031)
 assert_eq!($reposted.live.0.oldest, 1700000030)
 assert_eq!($reposted.live.1.value, $carol_note.id)
+
+# The sorted query's set feeds a feed's `ids`: the reposted notes are read, and the ordered list
+# still shows the numbers. `.set` is the values alone; `.live` is the list in order.
+$reposted_notes = Feed::new([$fava.subscribe({ ids: $reposted.set }).only_on_relays([$relay])])
+wait!($reposted_notes.event_count == 2)
+assert_eq!($reposted.live.0.value, $bob_note.id)
+assert_eq!($reposted.live.0.events, 2)
+assert_eq!($reposted.live.1.events, 1)

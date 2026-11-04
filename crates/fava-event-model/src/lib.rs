@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fava_primitives::{
-    Coordinate, Event, EventId, KIND_EVENT_DELETION, PublicKey, RelayUrl, Timestamp,
+    Coordinate, Event, EventId, KIND_EVENT_DELETION, PublicKey, RelayUrl, Timestamp, coordinates,
+    event_ids,
 };
 use serde::{Deserialize, Serialize};
 
@@ -138,17 +139,15 @@ pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
     if event.kind != KIND_EVENT_DELETION {
         return Vec::new();
     }
-    event
-        .tags
-        .event_ids()
+    event_ids(event)
+        .into_iter()
         .map(|id| DeletionTarget::Id {
             id,
             author: event.pubkey,
         })
         .chain(
-            event
-                .tags
-                .coordinates()
+            coordinates(event)
+                .into_iter()
                 .filter(|c| c.public_key == event.pubkey)
                 .map(|coordinate| DeletionTarget::Coordinate {
                     coordinate,

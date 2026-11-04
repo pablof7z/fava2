@@ -239,30 +239,10 @@ impl Tags {
         self.0
     }
 
-    /// The value of the first `d` tag, when it has one.
-    pub fn identifier(&self) -> Option<String> {
-        let tag = self.iter().find(|tag| tag.kind() == "d")?;
-        tag.content().map(str::to_owned)
-    }
-
     /// The deadline of the first `expiration` tag, when it holds whole seconds.
     pub fn expiration(&self) -> Option<Timestamp> {
         let tag = self.iter().find(|tag| tag.kind() == "expiration")?;
         tag.content()?.parse().ok()
-    }
-
-    /// The event ids of `e` tags whose value is hex.
-    pub fn event_ids(&self) -> impl Iterator<Item = EventId> + '_ {
-        self.iter()
-            .filter(|tag| tag.kind() == "e")
-            .filter_map(|tag| EventId::from_hex(tag.content()?).ok())
-    }
-
-    /// The coordinates of `a` tags that hold `kind:pubkey:identifier`.
-    pub fn coordinates(&self) -> impl Iterator<Item = Coordinate> + '_ {
-        self.iter()
-            .filter(|tag| tag.kind() == "a")
-            .filter_map(|tag| tag.content()?.parse().ok())
     }
 }
 

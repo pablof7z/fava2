@@ -126,6 +126,19 @@ impl Started {
         }
     }
 
+    /// The set, live, as a list in set order: for a sorted query too, where `view` is the ordered
+    /// list. It is what a filter field takes.
+    pub(crate) fn set_view(&self) -> LiveView {
+        match self {
+            Self::SortedKeys(started) => {
+                set_view(started.set(), |key| Value::Native(Native::PublicKey(*key)))
+            }
+            Self::SortedIds(started) => set_view(started.set(), |id| Value::Text(id.to_hex())),
+            Self::SortedTexts(started) => set_view(started.set(), |text| Value::Text(text.clone())),
+            _ => self.view(),
+        }
+    }
+
     pub(crate) fn changes(&self) -> Vec<Changes> {
         self.view().changes()
     }

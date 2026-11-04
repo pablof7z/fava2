@@ -3088,6 +3088,11 @@ fava-scope).
   His point 3 keeps `flat_map` with named functions in place of extractor methods, and his point 2
   repeats the plain-number kinds ruling above.
 
+  Asked whether the sorted entries should carry the numbers (how often a value was named, and when),
+  he answered:
+
+  > yes, keeing the tag count would be useful for the tagged x times thing
+
 ## fava-feed
 
 - The user asked for a feed crate on 2026-10-29: "I want to introduce a fava-feed that is a wrapper

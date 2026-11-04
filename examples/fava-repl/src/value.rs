@@ -351,6 +351,9 @@ impl Native {
             (Self::ValueSubscription(started), "live") => {
                 return Ok(Value::Native(Self::Live(started.view())));
             }
+            (Self::ValueSubscription(started), "set") => {
+                return Ok(Value::Native(Self::Live(started.set_view())));
+            }
             (Self::Subscription(collected), "event_count") => {
                 return Ok(Value::Number(collected.events.snapshot().len().into()));
             }

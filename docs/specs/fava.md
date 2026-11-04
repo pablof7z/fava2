@@ -590,8 +590,11 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   recently first, "most recently tagged") or `Oldest` (the value named first first, "ids were
   tagged in this order"). `Seen` is `{ events, newest, oldest }`: how many selected events name the
   value, and the `created_at` of the newest and the oldest of them
-  ([fava-observations](observations.md) A22). The entries carry the numbers because his question
-  asks for "event id x was tagged x times in the events I've seen". Times are the naming events'
+  ([fava-observations](observations.md) A22). That the entries carry the numbers (count, oldest,
+  newest) is his decision: asked, he answered "yes, keeing the tag count would be useful for the
+  tagged x times thing" (ledger, same entry), after his question's words "event id x was tagged x
+  times in the events I've seen". The oldest and newest times are the agent's reading of "ids were
+  tagged in this order", which he did not confirm separately. Times are the naming events'
   `created_at`, never arrival times, which would differ between runs and devices (his 2026-07-01
   rule that a reposted event sorts by the repost's `created_at`, in the repo's notes on wanted
   capabilities); `By::Count` counts events, and an event that names a value twice counts once;
@@ -609,7 +612,9 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   A22).** `flat_map` is the one way to map events to values and takes any `Fn(&Event) -> I`;
   `fava-primitives` names the common mappings as functions (`ids`, `authors`, `event_ids`,
   `public_keys`, `coordinates`, `hashtags`, `identifier`), so `.flat_map(event_ids)` replaces a
-  closure over `Tags::event_ids`. A value set holds each value once, so no mapping de-duplicates.
+  closure over the tags. They are the only readers of those tags: `Tags` has no `event_ids`,
+  `coordinates` or `identifier`. A value set holds each value once, so no mapping de-duplicates.
+  That a sorted entry carries the numbers is his decision (A47).
 
 - A46. **`Fava::builder` sets the relay REQ debounce at setup (2026-11-04; the user's words are
   quoted in [fava-relay](relays.md), Requested, "The debounce length is set at setup").**

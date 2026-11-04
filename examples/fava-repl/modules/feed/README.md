@@ -145,7 +145,9 @@ $notes = $fava.subscribe({ kinds: 1, authors: $following }).only_on_relays([$rel
 `fava_follows`' reading of a contact list. `.sorted(By::Count)` (or `By::Newest`, `By::Oldest`)
 before `.start()` reads the values as a list in that order, each entry
 `{ value, events, newest, oldest }`: `$fava.subscribe({ kinds: 6 }).flat_map(event_ids).sorted(By::Count).start()`
-lists the most reposted notes first. A query nests in another: the groups whose administrators (kind 39001 `p` rows) the user
+lists the most reposted notes first. A started query's `.set` is its values alone, which a filter
+field takes where the ordered list does not: `{ kinds: 1, ids: $reposted.set }` reads those notes.
+A query nests in another: the groups whose administrators (kind 39001 `p` rows) the user
 follows, read through their `d` rows as kind 39000 metadata:
 
 ```text

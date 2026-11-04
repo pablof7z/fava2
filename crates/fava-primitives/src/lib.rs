@@ -63,7 +63,7 @@ impl Event {
                 is_addressable(self.kind).then(|| Coordinate {
                     kind: self.kind,
                     public_key: self.pubkey,
-                    identifier: self.tags.identifier().unwrap_or_default(),
+                    identifier: mapping::identifier(self).unwrap_or_default(),
                 })
             })
     }

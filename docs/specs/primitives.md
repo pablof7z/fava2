@@ -97,10 +97,10 @@ exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
   is hex, whatever the event's kind: `fava_follows::followed_keys` is the read of a contact list),
   `coordinates` (its `a` tags), `hashtags` (the values of its `t` tags) and `identifier` (the value
   of its first `d` tag), each an owned `Vec` or `Option`, because a function that returns an
-  iterator borrowing the event does not fit `flat_map`'s bound. `Tags::public_keys` and
-  `Tags::hashtags` are gone: their bodies are the functions. `Tags::event_ids`, `Tags::coordinates`
-  and `Tags::identifier` stay, because `fava-event-model` reads deletion targets through the first
-  two and `Event::coordinate` reads the third.
+  iterator borrowing the event does not fit `flat_map`'s bound. `Tags::public_keys`,
+  `Tags::hashtags`, `Tags::event_ids`, `Tags::coordinates` and `Tags::identifier` are gone: their
+  bodies are the functions, the one door to those readings. `fava-event-model` reads deletion
+  targets through `event_ids` and `coordinates`, and `Event::coordinate` through `identifier`.
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
   policy and no private key, and contains no signing code. It depends on no fava crate.
@@ -136,7 +136,7 @@ exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
 - A11. **Tags.** `Tag::hashtag` lowercases its value. An empty tag array does not parse. NIP-65
   `r` tag parsing belongs to `fava-router-outbox`, not to `fava-primitives`: a tag with an unknown
   or empty marker is rejected, not read as unmarked, and an unparsable URL skips the tag.
-  `Tags::identifier` reads the first `d` tag and is `None` when that tag has no value.
+  `identifier` reads the first `d` tag and is `None` when that tag has no value.
 - A12. **Filters.** `FilterSnapshot` has no `search` field and no `Deserialize`. Matching is the existing
   rule, moved from `fava-event-model`; A19 proposes changing its empty-set case, and A20 renaming
   it `FilterSnapshot`.

@@ -294,21 +294,20 @@ fn tags_read_the_first_d_and_expiration_tags() {
         tag(&["expiration", "20"]),
         tag(&["expiration", "30"]),
     ]);
+    let note = event(1, 1, tags.iter().cloned());
 
-    assert_eq!(tags.identifier().as_deref(), Some("first"));
+    assert_eq!(identifier(&note).as_deref(), Some("first"));
     assert_eq!(tags.expiration(), Some(Timestamp::from_secs(20)));
 }
 
 #[test]
 fn a_d_tag_without_a_value_or_a_bad_expiration_reads_as_absent() {
     assert_eq!(
-        Tags::from_list(vec![tag(&["d"]), tag(&["d", "later"])]).identifier(),
+        identifier(&event(1, 1, [tag(&["d"]), tag(&["d", "later"])])),
         None
     );
     assert_eq!(
-        Tags::from_list(vec![tag(&["d", ""])])
-            .identifier()
-            .as_deref(),
+        identifier(&event(1, 1, [tag(&["d", ""])])).as_deref(),
         Some("")
     );
     assert_eq!(
@@ -319,7 +318,7 @@ fn a_d_tag_without_a_value_or_a_bad_expiration_reads_as_absent() {
         Tags::from_list(vec![tag(&["expiration"])]).expiration(),
         None
     );
-    assert_eq!(Tags::new().identifier(), None);
+    assert_eq!(identifier(&event(1, 1, [])), None);
 }
 
 #[test]
@@ -429,12 +428,16 @@ fn a_coordinate_may_have_an_empty_identifier_and_needs_all_three_parts() {
 
 #[test]
 fn a_tags_with_colon_identifiers_are_read_whole() {
-    let tags = Tags::from_list(vec![
-        tag(&["a", &format!("30023:{AUTHOR_HEX}:one:two")]),
-        tag(&["a", "garbage"]),
-    ]);
+    let note = event(
+        1,
+        1,
+        [
+            tag(&["a", &format!("30023:{AUTHOR_HEX}:one:two")]),
+            tag(&["a", "garbage"]),
+        ],
+    );
 
-    let coordinates = tags.coordinates().collect::<Vec<_>>();
+    let coordinates = coordinates(&note);
 
     assert_eq!(coordinates.len(), 1);
     assert_eq!(coordinates[0].identifier, "one:two");
