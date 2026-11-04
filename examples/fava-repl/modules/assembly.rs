@@ -138,7 +138,7 @@ pub(super) fn fava_builder() -> Function {
             ("event_cache", "Arc<dyn EventCache>"),
             ("transport", "Arc<dyn Transport>")
         ],
-        "pub fn builder<S: PublicationStore>(publication_store: S, event_cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> FavaBuilder<S>",
+        "pub fn builder(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> FavaBuilder",
         "Begins assembling a Fava with `new`'s arguments and the setup choices on the builder: `.req_debounce(seconds).build()`. Nothing is assembled until `build`.",
         |call| {
             Ok(app(FavaBuilderObject {

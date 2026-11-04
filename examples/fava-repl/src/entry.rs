@@ -566,6 +566,8 @@ mod tests {
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(entry.text(), "$x = fava::Fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(entry.text(), "$x = fava::FavaBuilder::");
+        press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(entry.text(), "$x = fava::SubscribeBuilder::");
         // Enter accepts the choice; the next Enter submits.
         assert!(matches!(enter(&mut entry), Step::Stay));
