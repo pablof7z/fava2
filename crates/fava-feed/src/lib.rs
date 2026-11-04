@@ -443,6 +443,11 @@ impl OpenSource {
 
     /// Notes a verified event of the head's answer, while the request has not reached its EOSE.
     /// An event the request's filters do not select says nothing of how far the relay got.
+    ///
+    /// A relay on the same machine can answer before the subscription publishes the request, or
+    /// before `open_head` has set `slot`. The event is then noted for the request's first filters,
+    /// which the answer adopts once the request is known ([`Answer::restart_unless`]): the only
+    /// filters it can belong to.
     fn head_event_seen(
         &self,
         key: Key,
@@ -450,18 +455,16 @@ impl OpenSource {
         event: &Event,
         relay: &RelayUrl,
     ) {
-        let Some(request) = slot
+        let request = slot
             .get()
             .and_then(Weak::upgrade)
-            .and_then(|subscription| Self::request_of(&subscription, relay))
-        else {
-            return;
-        };
-        if request.progress.snapshot().eose
-            || !request
-                .filters
-                .iter()
-                .any(|filter| matches_filter(event, filter))
+            .and_then(|subscription| Self::request_of(&subscription, relay));
+        if let Some(request) = &request
+            && (request.progress.snapshot().eose
+                || !request
+                    .filters
+                    .iter()
+                    .any(|filter| matches_filter(event, filter)))
         {
             return;
         }
@@ -472,15 +475,16 @@ impl OpenSource {
                 relay: relay.clone(),
             })
             .or_default();
-        answer.restart_unless(&request.filters);
+        if let Some(request) = &request {
+            answer.restart_unless(&request.filters);
+        }
         answer.last = Some(event.created_at);
     }
 
     /// The head's relay answered: its cursor is now known, so a page that waited for it goes out.
+    /// The request may not be published yet, as in [`Self::head_event_seen`].
     fn head_eose(self: &Arc<Self>, key: Key, subscription: &Subscription, relay: &RelayUrl) {
-        let Some(request) = Self::request_of(subscription, relay) else {
-            return;
-        };
+        let request = Self::request_of(subscription, relay);
         let lane = Lane {
             head: key,
             relay: relay.clone(),
@@ -488,7 +492,9 @@ impl OpenSource {
         {
             let mut answers = self.answers.lock().expect("feed answers poisoned");
             let answer = answers.entry(lane.clone()).or_default();
-            answer.restart_unless(&request.filters);
+            if let Some(request) = &request {
+                answer.restart_unless(&request.filters);
+            }
             answer.resolved = true;
         }
         self.shared.bump_relays();
@@ -531,9 +537,7 @@ impl OpenSource {
         let head = {
             let answers = self.answers.lock().expect("feed answers poisoned");
             match answers.get(lane) {
-                Some(answer)
-                    if answer.resolved && answer.filters.as_ref() == Some(&request.filters) =>
-                {
+                Some(answer) if answer.resolved && answer.belongs_to(&request.filters) => {
                     answer.last
                 }
                 _ => return Cursor::Waiting,
@@ -920,13 +924,24 @@ impl OpenSource {
 }
 
 impl Answer {
-    /// Starts a new answer when the request's filters are not the ones this one belongs to.
+    /// Whether the answer is for a request with `filters`: one noted before its request was known
+    /// is for the first filters the request has.
+    fn belongs_to(&self, filters: &Arc<[FilterSnapshot]>) -> bool {
+        self.filters.as_ref().is_none_or(|own| own == filters)
+    }
+
+    /// Starts a new answer when the request's filters are not the ones this one belongs to. An
+    /// answer noted before its request was known adopts the filters.
     fn restart_unless(&mut self, filters: &Arc<[FilterSnapshot]>) {
-        if self.filters.as_ref() != Some(filters) {
-            *self = Answer {
-                filters: Some(Arc::clone(filters)),
-                ..Answer::default()
-            };
+        match &self.filters {
+            None => self.filters = Some(Arc::clone(filters)),
+            Some(own) if own == filters => {}
+            Some(_) => {
+                *self = Answer {
+                    filters: Some(Arc::clone(filters)),
+                    ..Answer::default()
+                };
+            }
         }
     }
 }
