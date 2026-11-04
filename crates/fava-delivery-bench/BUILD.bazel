@@ -1,0 +1,27 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+
+LOCAL_DEPS = [
+    "//crates/fava-primitives:lib",
+    "//crates/fava-event-model:lib",
+    "//crates/fava-events:lib",
+    "//crates/fava-live:lib",
+    "//crates/fava-observations:lib",
+    "//crates/fava-event-store:lib",
+    "//crates/fava-event-store-sqlite:lib",
+    "//crates/fava-event-store-memory:lib",
+    "//crates/fava-event-builder:lib",
+    "//crates/fava-test-support:lib",
+]
+
+rust_binary(
+    name = "fava-delivery-bench",
+    crate_name = "fava_delivery_bench",
+    srcs = ["src/main.rs"],
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + LOCAL_DEPS,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml", "README.md"],
+    visibility = ["//visibility:public"],
+)
