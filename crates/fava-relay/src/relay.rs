@@ -4279,6 +4279,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_fold_is_not_tried_again_on_another_reqs_eose() {
+        let (relay, _keeper, mut writes, incoming) = open_relay().await;
+        let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
+        let (one, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &one).await;
+        list.set_filters(vec![notes_tagging(&[1, 2, 3, 4])]);
+        let (two, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &two).await;
+        let (three, _) = next_req(&mut writes).await;
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id: three.clone(),
+                message: "error: too many values".to_owned(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(next_close(&mut writes).await, three);
+
+        // Another Req's EOSE does not send `list`'s refused filter again (A60.4).
+        let other = relay.request(vec![notes_tagging(&[9])], Default::default());
+        let (four, _) = next_req(&mut writes).await;
+        answer_eose(&incoming, &four).await;
+        idle_without_writes(&mut writes).await;
+        assert_eq!(held_by(&relay, &one), Some(1));
+        assert_eq!(held_by(&relay, &two), Some(1));
+        drop((list, other));
+    }
+
+    #[tokio::test]
     async fn a_fold_waits_for_every_backfill_of_its_req() {
         let (relay, _keeper, mut writes, incoming) = open_relay().await;
         let list = relay.request(vec![notes_tagging(&[1, 2, 3])], Default::default());
