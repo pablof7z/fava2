@@ -254,6 +254,50 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. The fold
 
 ## Assumptions
 
+- A21. **What a kind 3 with 1000 `p` tags costs, measured (2026-11-04, agent measurement).** Asked
+  by Pablo 2026-09-15 (ledger 1187^914-921): matching an event against many observers, and a web of
+  trust fetch of 1000 kind 3s with 1000 `p` tags each. The matcher hashes nothing: the index
+  (`routing.rs`) is `BTreeMap`s, so each `p` tag costs one ordered string lookup (about 10
+  comparisons at 1000 postings), not a hash. Per event: one `PreparedEvent::new` (inserts every tag
+  value into a `BTreeSet<&str>`, once, only when some observer is eligible), one lookup per tag
+  value (995 distinct of 1000), three lookups (id, author, kind), then one `PreparedEvent::matches`
+  per candidate the lookups found. The only hashing per event is the id check in `fava-events`
+  (one SHA-256 over the event's JSON, about 73 KB of tags, plus one Schnorr verification), paid
+  for a relay event not already held, with or without observers.
+  Measured with `match_cost` (release, 1000 distinct kind 3s, 1000 `p` tags drawn from a pool of
+  100,000 keys; observers' keys drawn from the same pool). **The host load average was 420
+  during the run, on a machine with 14 cores: absolute times are inflated by an unknown factor and
+  totals include scheduler outliers. Medians are the figures to read; compare rows with each
+  other, not with the burst report.**
+
+  | observers | prepare p50 | match p50 | hits/event | full path p50 (relay) | full path p50 (no observers) |
+  |---|---|---|---|---|---|
+  | 5 (Pablo's example set) | 107 us | 9 us | 0 | 327 us | 148 us |
+  | 1000, `#p` one random key | 107 us | 80 us | 9 | 393 us | 148 us |
+  | 1000, `#p` fifty random keys | 112 us | 1316 us | 393 | 4186 us | 148 us |
+  | 1000, mixed author / `#p` / `#e` / `#t` | 106 us | 44 us | 2 | 341 us | 148 us |
+  | 1000, kind 3 (every observer matches) | 107 us | 111 us | 1000 | 846 us | 148 us |
+
+  The full path is `FavaEvents::accept` of a relay event through id and signature check, SQLite
+  write, routing and delivery, with a settle round trip per event. Locally published events skip the
+  check (21 us p50 with no observers). The five observers of Pablo's example all match one event
+  (asserted). Total for the 1000 lists, as measured under that load: routing alone 2.6 s (5 observers)
+  to 5.6 s (1000 kind 3 observers), 33 s for the fifty-key set; full path 14 s to 60 s, against 2.5 s
+  with no observers. The id and signature check alone took 2.3 s for the 1000 events, so it is
+  most of the full path until the observers carry fifty keys each.
+
+  **Hot spot: `mapped` over these lists.** `flat_map` over 1000 lists (1,000,000 keys, 99,994
+  distinct) took 4.8 s for the mapping function alone; delivered as one backfill change, 9.5 s;
+  delivered as 1000 live changes, 51 s, with a median of 2.7 ms per change at the end of the run.
+  Every change rebuilds the whole value set from the counts (`counts.keys().cloned().collect()`),
+  compares it with the last one written, then `Live::map(BTreeSet::clone)` copies it again, so a
+  change costs the size of the set, not the size of the change: the 1000 live changes cost
+  about 46 s beyond the mapping, against 4.7 s as one change. Nothing was fixed. Second, smaller
+  spot: with 1000 observers of fifty keys each, a kind 3 finds 393 candidates, and each runs
+  `matches` over its fifty values: 1.3 ms of the 4.2 ms.
+  Rerun: `tools/cargow test -p fava-observations --release match_cost -- --ignored --nocapture
+  --test-threads=1` (about 5 minutes under load). Source: `tests/match_cost.rs`.
+
 - A20. **An observation reports which filters its delivered changes are for, and skips a refilter
   to filters it already delivered (2026-11-04, [fava](fava.md) A43).** `Observation::delivered()`
   is a `Live<Option<Vec<FilterSnapshot>>>`: `None` while a refilter is delivering, then

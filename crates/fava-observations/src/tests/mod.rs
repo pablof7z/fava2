@@ -3,6 +3,7 @@
 
 mod burst;
 mod ingestion;
+mod match_cost;
 mod mapped;
 mod observations;
 mod routing;
