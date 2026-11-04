@@ -1324,7 +1324,9 @@ blocks (A49).
   ```
 - A54. **No routing change here (2026-11-03 agent decision).** `fava-routing` accumulates the
   filters it picks per relay and `fava-subscriptions` opens a fresh route on every change; the
-  relay's covering makes both cost an in-memory replan and no wire bytes. A follow-up can stop
+  relay's covering makes both cost an in-memory replan and no wire bytes, as long as the route
+  never loses a key it had: a route that does makes the relay `CLOSE` that key's REQ and open it
+  again (fava A37, A45, owned by `fava-routing` and `fava-subscriptions`). A follow-up can stop
   re-routing on every change if replan cost shows up in measurement.
 - A55. **Combined progress (2026-11-03 agent decision; built).** A `Req`'s `state` is
   `Closed(message)` if any subscription it references is closed on this connection, else `Pending`
