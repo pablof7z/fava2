@@ -1525,7 +1525,9 @@ signed copy stands in only for an arrival with an equal signature; any other cop
   saturation; delivery to observers is not in them; all numbers are from one machine.
   **Revisit** when a capture or harness drives arrivals faster than the worker drains them (the
   channel backlog grows without bound for the length of the burst) and profiling shows the
-  per-arrival lookups, not the writer, as the cause.
+  per-arrival lookups, not the writer, as the cause. To re-measure, including delivery to
+  observers and the saturated SQLite writer, use the
+  [`fava-delivery-bench`](../../crates/fava-delivery-bench/README.md) harness.
 - A56. **No event LRU in front of the cache (2026-11, agent decision).** The hit rate of such
   an LRU was never measured. A hit could save at most about 24 µs of an unheld repeat (27 µs
   against the 3.5 µs held path of A55), and a repeat of an id the cache holds is already 3.5 µs.
