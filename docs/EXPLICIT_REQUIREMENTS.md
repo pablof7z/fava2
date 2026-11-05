@@ -3422,7 +3422,9 @@ fava-scope).
   about/picture, yes". Asked whether `set_nip05("f7z.io")` should store `_@f7z.io`, he answered
   "yeah". On wrappers such as `Profile` he asked: "can't it like inherit from EventBuilder so that
   if a new method is added to it `Profile` automatically gets it?" (2026-11-05, see
-  fava-event-builder).
+  fava-event-builder). He then said (2026-11-05): "btw, there was a PR on the nips repo proposing
+  putting the json contents of kind:0s as tags as well in the event since that is more correct. I
+  want the fava-profile to read/write both as json-stringified content as well as tags".
 
 ## End-to-end apps
 

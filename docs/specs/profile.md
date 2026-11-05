@@ -1,7 +1,7 @@
 # fava-profile
 
-Reading and editing a kind 0 profile: `Profile`, an event draft whose content is the profile's JSON
-object.
+Reading and editing a kind 0 profile: `Profile`, an event draft that holds the profile as a JSON
+object in the content and as one tag per field.
 
 ## Requested
 
@@ -41,6 +41,14 @@ The same session. Rust's form of this is the `Draft` trait; every `EventBuilder`
 should have lives on it ([fava-event-builder](event-builder.md) A22), so `impl Draft for Profile`
 inherits all of them, readers included.
 
+> btw, there was a PR on the nips repo proposing putting the json contents of kind:0s as tags as
+> well in the event since that is more correct. I want the fava-profile to read/write both as
+> json-stringified content as well as tags
+
+The same session. The PR is nostr-protocol/nips#1770 (open): it deprecates the content, says
+"Clients SHOULD write metadata as both tags and legacy stringified JSON", and writes `bot` as the
+tag text `true` or `false`.
+
 Adjacent demands that apply: a protocol crate decodes its protocol and checks nothing else, and
 broken events still work ([Protocols](protocols.md)); builders do not pin an author
 ([Protocols](protocols.md)).
@@ -49,27 +57,44 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
 
 - A1. `Profile` wraps an `EventBuilder` and implements `Draft`, so every event-builder setter works
   on it, as for `fava_follows::FollowList`.
-- A2. The content JSON is the only copy of the profile. Readers parse it on each call; each setter
-  rewrites only its own key at once. Unknown keys are kept; key order may change.
-- A3. Content that is not a JSON object reads as no field, and the first setter replaces it with an
-  object. A value of the wrong JSON type reads as `None` from a typed reader; `get` returns it as
-  it is.
+- A2. The profile is held in two encodings, the content JSON object and one tag per field
+  (`["name", "Pablo"]`), as nips#1770 proposes. Readers parse on each call; each setter rewrites
+  only its own key, in both, at once. Unknown keys are kept; key order may change.
+- A3. Content that is not a JSON object reads as no field from the content, and the first setter
+  replaces it with an object. `get(key)` returns the first tag named `key` as a `Value::String`,
+  else the content value of any JSON type, `null` included. A typed reader returns `None` for a
+  value that is not a string.
 - A4. The named fields are the NIP keys: `name`, `display_name`, `about`, `picture`, `banner`,
   `website`, `nip05`, `lud16` (NIP-01, NIP-24, NIP-05, NIP-57). Each has a reader `name()` and a
   setter `set_name(..)`; both are `get` and `set` with their key.
-- A5. `set(key, Value::Null)` writes `null`. There is no removal.
+- A5. `set(key, v)` writes `v` in the content, drops every tag named `key` and appends
+  `[key, text]`: a string as it is, any other value as its JSON text (`true` is `"true"`).
+  `set(key, Value::Null)` writes `null` in the content and no tag. There is no removal.
 - A6. `set_nip05` stores a bare domain (no `@`) as `_@domain`; text with an `@` is stored as given.
   Reading returns the stored text.
-- A7. `Profile::from(&event)` and `From<Event>` keep the event's content and tags, force the kind to
-  0 and leave the author, creation time, id and signature unset, as `FollowList::from` does.
+- A7. `Profile::from(&event)` and `From<Event>` keep the event's content and tags untouched, force
+  the kind to 0 and leave the author, creation time, id and signature unset, as `FollowList::from`
+  does. Nothing is synced on the read path.
 - A8. `From<Profile> for EventBuilder` is the one way out. `Profile` has no `finalize`; the
   consumer finalizes the builder or hands the profile to a call that takes `impl Into<EventBuilder>`.
-- A9. Not included: `lud06`, removing a key, a live profile query.
+  The exit syncs the two encodings (A13).
+- A9. Not included: `lud06`, removing a key, a live profile query, a multi-value tag API, and
+  presence-only tags such as `["bot"]` (a tag without a value is not read).
 - A10. A profile edited elsewhere in the meantime is not merged: the edit is a complete builder from
   the best version known and is published like any event ([fava-publications](publications.md) A24).
   `fava-profile` builds nothing for it.
 - A11. The consumer target is `fava.publish(profile).start()?`. While `Fava::publish` takes a signed
   `Arc<Event>`, the profile is signed with `fava.sign(profile)` first, and the README shows that.
+
+- A12. Tags win when reading (nips#1770 calls them the more correct encoding and deprecates the
+  content). Events in the wild carry only the content, so a missing tag falls back to it.
+- A13. The exit syncs once, built from `get` and `set` so one rule decides the winner: each content
+  key whose first tag is missing or differs is set to what `get` returns (the tag's text if there
+  is one); each of the eight named keys present in the tags but not the content is set the same
+  way. Keys where the content and the first tag already agree are left alone, so extra same-named
+  tags survive. Syncing at the exit and not on read keeps `From<&Event>` free of work.
+- A14. Raw `Draft::tag` and `retain_tags` stay raw. Removing a `name` tag with `retain_tags` brings
+  it back from the content at the exit.
 
 ## Design
 

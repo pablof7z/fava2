@@ -2,16 +2,19 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Event, KIND_METADATA};
+use fava_primitives::{Event, KIND_METADATA, Tag};
 use serde_json::{Map, Value};
 
 /// A kind 0 profile being edited: an [`EventBuilder`] whose content is the profile's JSON object.
 ///
-/// The content is the only copy of the profile. Readers parse it on each call and each setter
-/// rewrites only its own key at once, so keys this crate has no name for are kept (key order may
-/// change). Content that is not a JSON object reads as no field at all, and the first setter
-/// replaces it with an object. A value of the wrong JSON type reads as `None` through the typed
-/// readers; [`Profile::get`] returns it as it is.
+/// The profile is held in two encodings, the content's JSON object and one tag per field
+/// (`["name", "Pablo"]`, `["bot", "true"]`), as NIP-24 PR 1770 proposes. Readers parse on each
+/// call and read the first tag of that name before the content; each setter rewrites only its own
+/// key in both at once, so keys this crate has no name for are kept (key order may change).
+/// Leaving the profile (`EventBuilder::from`) syncs the two. Content that is not a JSON object
+/// reads as no field at all, and the first setter replaces it with an object. A value of the
+/// wrong JSON type reads as `None` through the typed readers; [`Profile::get`] returns a content
+/// value as it is and a tag value as a string.
 ///
 /// A fresh profile is [`Profile::new`]; an existing one is edited from `Profile::from(&event)`.
 /// Event-builder setters such as `created_at` work through [`Draft`]. Finish it with
@@ -65,10 +68,24 @@ impl From<Event> for Profile {
     }
 }
 
-/// The one way out of a profile: the event draft, to finalize or to publish.
+/// The one way out of a profile: the event draft, to finalize or to publish. Content and tags
+/// are synced first, so the event carries every field in both encodings.
 impl From<Profile> for EventBuilder {
     fn from(profile: Profile) -> Self {
-        profile.0
+        profile.synced().0
+    }
+}
+
+/// The fields the NIPs name; the exit copies these from the tags into the content.
+const NAMED_KEYS: [&str; 8] =
+    ["name", "display_name", "about", "picture", "banner", "website", "nip05", "lud16"];
+
+/// The tag text of a value: a string as it is, anything else as JSON text. `null` has none.
+fn tag_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
     }
 }
 
@@ -109,24 +126,69 @@ impl Profile {
         Self(EventBuilder::new().kind(KIND_METADATA).set_content("{}"))
     }
 
-    /// The value of `key` in the profile's JSON object, whatever its type, or `None` if the
-    /// content is not an object or has no such key.
+    /// The value of `key`: the text of the first tag named `key` as a `Value::String`, else the
+    /// value in the content's JSON object, whatever its type. `None` if neither has it. Tags win
+    /// ([NIP-24 PR 1770](https://github.com/nostr-protocol/nips/pull/1770)).
     pub fn get(&self, key: &str) -> Option<Value> {
+        if let Some(text) = self.first_tag_text(key) {
+            return Some(Value::String(text.to_owned()));
+        }
         match serde_json::from_str::<Value>(self.0.content()).ok()? {
             Value::Object(mut fields) => fields.remove(key),
             _ => None,
         }
     }
 
-    /// Sets `key` and keeps every other key. `Value::Null` writes `null`; there is no removal.
-    /// Content that is not a JSON object is replaced by an object holding only this key.
+    /// Sets `key` in the content and in the tags, and keeps every other key. The content gets the
+    /// value; every tag named `key` is replaced by one `[key, text]`, the text being a string as
+    /// it is and any other value as its JSON text (`true` is `"true"`). `Value::Null` writes
+    /// `null` in the content and no tag; there is no removal. Content that is not a JSON object
+    /// is replaced by an object holding only this key.
     pub fn set(self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        let key = key.into();
+        let value = value.into();
         let mut fields = match serde_json::from_str::<Value>(self.0.content()) {
             Ok(Value::Object(fields)) => fields,
             _ => Map::new(),
         };
-        fields.insert(key.into(), value.into());
-        Self(self.0.set_content(Value::Object(fields).to_string()))
+        let text = tag_text(&value);
+        fields.insert(key.clone(), value);
+        let mut profile = Self(self.0.set_content(Value::Object(fields).to_string()));
+        profile = profile.retain_tags(|tag| tag.kind() != key);
+        match text {
+            Some(text) => profile.tag(Tag::custom(key, [text])),
+            None => profile,
+        }
+    }
+
+    /// The first value of the first tag named `key`.
+    fn first_tag_text(&self, key: &str) -> Option<&str> {
+        self.tags().iter().find(|tag| tag.kind() == key)?.content()
+    }
+
+    /// Makes content and tags carry the same fields, for the exit. Each content key whose first
+    /// tag is missing or differs, and each named key present only in the tags, goes through
+    /// `set` with the value `get` returns, so tags win as they do when reading. Keys where the
+    /// two already agree are untouched.
+    fn synced(self) -> Self {
+        let content = match serde_json::from_str::<Value>(self.0.content()) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Map::new(),
+        };
+        let mut profile = self;
+        for (key, value) in &content {
+            if profile.first_tag_text(key) != tag_text(value).as_deref() {
+                let winner = profile.get(key).unwrap_or(Value::Null);
+                profile = profile.set(key.clone(), winner);
+            }
+        }
+        for key in NAMED_KEYS {
+            if !content.contains_key(key) && profile.first_tag_text(key).is_some() {
+                let winner = profile.get(key).unwrap_or(Value::Null);
+                profile = profile.set(key, winner);
+            }
+        }
+        profile
     }
 
     /// The `nip05` field as stored text, or `None` if it is absent or not text.
@@ -148,7 +210,7 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use fava_primitives::{KIND_TEXT_NOTE, PublicKey, Tag, Timestamp};
+    use fava_primitives::{KIND_TEXT_NOTE, PublicKey, Timestamp};
     use fava_test_support::TestAccount;
     use serde_json::json;
 
@@ -210,7 +272,7 @@ mod tests {
         let event = event_with(KIND_TEXT_NOTE, r#"{"name":"old","custom":{"a":1},"lud06":"x"}"#);
         let profile = Profile::from(&event).set_name("new");
         let draft = EventBuilder::from(profile.clone());
-        assert_eq!(draft.tags(), event.tags.iter().cloned().collect::<Vec<_>>());
+        assert!(draft.tags().contains(&Tag::identifier("keep")));
         assert_eq!(draft.finalize(author()).unwrap().kind, KIND_METADATA);
         assert_eq!(content(profile), json!({"name": "new", "custom": {"a": 1}, "lud06": "x"}));
         assert_eq!(Profile::from(event).name().as_deref(), Some("old"));
@@ -241,6 +303,97 @@ mod tests {
         assert_eq!(profile.get("pronouns"), Some(json!("they/them")));
         assert_eq!(profile.get("missing"), None);
         assert_eq!(content(profile), json!({"pronouns": "they/them", "age": 3, "name": null}));
+    }
+
+    fn tags(profile: Profile) -> Vec<Vec<String>> {
+        let event = EventBuilder::from(profile).finalize(author()).unwrap();
+        event.tags.iter().map(|tag| tag.as_slice().to_vec()).collect()
+    }
+
+    fn row(values: &[&str]) -> Vec<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn set_writes_content_and_one_tag_replacing_older_ones() {
+        let profile = Profile::new()
+            .tag(Tag::custom("name", ["a"]))
+            .tag(Tag::custom("name", ["b"]))
+            .set_name("Pablo")
+            .set("bot", true)
+            .set("age", 3)
+            .set("gone", Value::Null);
+        assert_eq!(
+            tags(profile.clone()),
+            [row(&["name", "Pablo"]), row(&["bot", "true"]), row(&["age", "3"])]
+        );
+        assert_eq!(
+            content(profile),
+            json!({"name": "Pablo", "bot": true, "age": 3, "gone": null})
+        );
+    }
+
+    #[test]
+    fn set_null_drops_the_tag() {
+        let profile = Profile::new().set_name("Pablo").set("name", Value::Null);
+        assert!(tags(profile.clone()).is_empty());
+        assert_eq!(content(profile), json!({"name": null}));
+    }
+
+    #[test]
+    fn get_prefers_the_first_tag_and_returns_it_as_a_string() {
+        let event = EventBuilder::new()
+            .kind(0)
+            .set_content(r#"{"name":"content","bot":false,"age":3}"#)
+            .tag(Tag::custom("name", ["first", "x"]))
+            .tag(Tag::custom("name", ["second"]))
+            .tag(Tag::custom("bot", ["true"]))
+            .finalize(author())
+            .unwrap();
+        let profile = Profile::from(&event);
+        assert_eq!(profile.name().as_deref(), Some("first"));
+        assert_eq!(profile.get("bot"), Some(json!("true")));
+        assert_eq!(profile.get("age"), Some(json!(3)));
+    }
+
+    #[test]
+    fn the_exit_syncs_tags_into_content_and_content_into_tags() {
+        let event = EventBuilder::new()
+            .kind(0)
+            .set_content(r#"{"name":"old","about":"bio","custom":{"a":1}}"#)
+            .tag(Tag::custom("name", ["new"]))
+            .tag(Tag::custom("name", ["extra"]))
+            .tag(Tag::custom("picture", ["p"]))
+            .tag(Tag::custom("unnamed", ["u"]))
+            .finalize(author())
+            .unwrap();
+        let profile = Profile::from(&event);
+        let synced = tags(profile.clone());
+        assert!(synced.contains(&row(&["name", "new"])));
+        assert!(!synced.contains(&row(&["name", "extra"])));
+        assert!(synced.contains(&row(&["about", "bio"])));
+        assert!(synced.contains(&row(&["picture", "p"])));
+        assert!(synced.contains(&row(&["custom", r#"{"a":1}"#])));
+        assert!(synced.contains(&row(&["unnamed", "u"])));
+        assert_eq!(
+            content(profile),
+            json!({"name": "new", "about": "bio", "custom": {"a": 1}, "picture": "p"})
+        );
+    }
+
+    #[test]
+    fn keys_already_in_agreement_are_left_alone() {
+        let event = EventBuilder::new()
+            .kind(0)
+            .set_content(r#"{"name":"same"}"#)
+            .tag(Tag::custom("name", ["same"]))
+            .tag(Tag::custom("name", ["extra"]))
+            .finalize(author())
+            .unwrap();
+        assert_eq!(
+            tags(Profile::from(&event)),
+            [row(&["name", "same"]), row(&["name", "extra"])]
+        );
     }
 
     #[test]

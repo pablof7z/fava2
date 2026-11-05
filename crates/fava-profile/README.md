@@ -1,7 +1,8 @@
 # fava-profile
 
-Reads and edits a kind 0 profile. `Profile` is an event draft whose content is the profile's JSON
-object, with a reader and a setter for each field NIP-01, NIP-24, NIP-05 and NIP-57 name:
+Reads and edits a kind 0 profile. `Profile` is an event draft that holds the profile twice, as the
+content's JSON object and as one tag per field (`["name", "Pablo"]`, as
+[nips#1770](https://github.com/nostr-protocol/nips/pull/1770) proposes), with a reader and a setter for each field NIP-01, NIP-24, NIP-05 and NIP-57 name:
 `name`, `display_name`, `about`, `picture`, `banner`, `website`, `nip05` and `lud16`. `get` and
 `set` reach any other key.
 
@@ -46,11 +47,18 @@ let edited = profile.set_about("my new bio");
 assert_eq!(edited.name().as_deref(), Some("Pablo"));
 ```
 
-The content JSON is the only copy of the profile. Readers parse it on each call; each setter
-rewrites its own key at once and keeps every other key, including ones this crate has no name for
-(key order may change). Content that is not a JSON object reads as no field, and the first setter
-replaces it with an object. A value of the wrong JSON type reads as `None` from a typed reader;
-`get` returns it as it is. `set(key, Value::Null)` writes `null`; there is no removal.
+Readers read the first tag of that name, then the content. Each setter writes its own key in the
+content and replaces its tags with one `[key, text]` (a string as it is, anything else as JSON text:
+`true` is `"true"`), and keeps every other key, including ones this crate has no name for (key
+order may change). `set(key, Value::Null)` writes `null` and no tag; there is no removal. `get`
+returns a tag value as a string and a content value as it is; a typed reader returns `None` for
+anything that is not text. Content that is not a JSON object reads as no content field, and the
+first setter replaces it with an object.
+
+`From<&Event>` changes nothing. `EventBuilder::from(profile)` syncs the two encodings: a field in
+only one is written to the other (tags win when they differ), and fields where they agree are left
+alone. Raw `tag` and `retain_tags` stay raw, so a `name` tag removed with `retain_tags` returns
+from the content at that point. Tags without a value, such as `["bot"]`, are not read.
 
 ```rust
 # use fava_profile::Profile;
