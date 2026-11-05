@@ -33,9 +33,11 @@ fn quoted(text: &str) -> String {
     format!("\"{text}\"")
 }
 
-/// The call that imports `key`, which a password-protected key asks a password for.
+/// The call that imports `key`, which a password-protected key asks a password for, and
+/// gives its public key: the signer itself prints its private key, which a hex key already
+/// shows as typed.
 fn import(key: &str) -> String {
-    format!("fava_signer_local::LocalSigner::try_from(\"{key}\")")
+    format!("fava_signer_local::LocalSigner::try_from(\"{key}\").public_key()")
 }
 
 fn start(binary: &Path) -> Terminal {
@@ -329,9 +331,13 @@ pub fn keys_that_arrive_together_are_drawn_once(binary: &Path) {
 
 pub fn a_missing_argument_is_asked_for(binary: &Path) {
     let mut terminal = start(binary);
-    enter(&mut terminal, "fava_signer_local::LocalSigner::try_from()");
+    enter(
+        &mut terminal,
+        "$k = fava_signer_local::LocalSigner::try_from()",
+    );
     terminal.wait_for("bytes: [u8; 32]>");
     enter(&mut terminal, &quoted(&"07".repeat(32)));
+    enter(&mut terminal, "$k.public_key()");
     terminal.wait_for(&quoted(&public_key()));
 }
 

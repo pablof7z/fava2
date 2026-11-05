@@ -90,7 +90,7 @@ fn text(value: &Value) -> String {
 /// Two accounts sign two notes; the owner's `Event::verify` accepts both.
 pub fn signed_events_verify(binary: &Path, script: &str) {
     let run = checked_in(binary, "event-builder-objects", script);
-    let account = |line: &str| result_after(&run.stdout, line)["pubkey"].clone();
+    let account = |line: &str| result_after(&run.stdout, line);
     let alice = account("$alice = $alice_signer.public_key()");
     let bob = account("$bob = $bob_signer.public_key()");
     assert_ne!(alice, bob);
@@ -149,7 +149,7 @@ pub fn drafts_script_passes(binary: &Path, script: &str) {
 /// duplicate is kept.
 pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     let run = checked_in(binary, "event-builder-tagging", script);
-    let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
+    let key = |line: &str| text(&result_after(&run.stdout, line));
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
     let id = |line: &str| text(&result_after(&run.stdout, line)["id"]);
@@ -205,7 +205,7 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
 /// signed replies verify.
 pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     let run = checked_in(binary, "event-builder-reply", script);
-    let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
+    let key = |line: &str| text(&result_after(&run.stdout, line));
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
     let carol = key("$carol = $carol_signer.public_key()");
@@ -248,7 +248,7 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
 /// comment, which keeps the comment's root scope; the signed comments verify.
 pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str) {
     let run = checked_in(binary, "event-builder-comment", script);
-    let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
+    let key = |line: &str| text(&result_after(&run.stdout, line));
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));

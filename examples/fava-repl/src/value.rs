@@ -321,19 +321,51 @@ impl Native {
             }
             _ => {}
         }
-        Value::from_json(self.render(true))
+        if let Some(fields) = self.text_fields() {
+            return fields
+                .get(name)
+                .map(|text| Value::Text(text.clone()))
+                .ok_or_else(|| format!("{} has no field `{name}`", self.type_name()));
+        }
+        Value::from_json(self.render())
             .field(name)
             .map_err(|_| format!("{} has no field `{name}`", self.type_name()))
     }
 
-    /// The value as one JSON value. A `PublicKey` is `{ npub, pubkey }` when it is a line's whole
-    /// value (`whole`) and hex inside another value.
-    fn render(&self, whole: bool) -> serde_json::Value {
+    /// The text fields of a key or a signer, none of them Rust fields: the one source of
+    /// `.name` reads, of help's `Fields:` and of completion. They are encodings of the key,
+    /// separate from what the value prints.
+    fn text_fields(&self) -> Option<BTreeMap<&'static str, String>> {
+        match self {
+            Self::PublicKey(key) => Some(BTreeMap::from([
+                ("npub", npub(*key)),
+                ("pubkey", key.to_hex()),
+            ])),
+            Self::Signer(signer) => {
+                let public_key = signer.public_key();
+                let private_key = signer.private_key_bytes();
+                Some(BTreeMap::from([
+                    ("private_key", hex(&private_key)),
+                    ("public_key", public_key.to_hex()),
+                    (
+                        "nsec",
+                        encode(&Nip19::Nsec(private_key)).expect("a 32-byte private key encodes"),
+                    ),
+                    ("npub", npub(public_key)),
+                ]))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value as one JSON value. A `PublicKey` is its hex and a `LocalSigner` its private key
+    /// in hex, whether the line's whole value or inside another value.
+    fn render(&self) -> serde_json::Value {
         match self {
             Self::Subscription(collected) => json!({
                 "heard": heard_json(&collected.conversation.heard()),
                 "event_count": collected.events.snapshot().len(),
-                "events": events_value(&collected.events.snapshot()).to_json(false),
+                "events": events_value(&collected.events.snapshot()).to_json(),
             }),
             Self::SubscribeBuilder(builder) => json!({
                 "filters": builder.filters(),
@@ -347,11 +379,11 @@ impl Native {
             Self::Mapping(_) => json!("fn"),
             Self::Order(by) => json!(format!("{by:?}")),
             Self::ValueSubscription(started) => json!({
-                "live": started.view().read().to_json(false),
+                "live": started.view().read().to_json(),
             }),
             Self::PublishBuilder(_) => json!("PublishBuilder"),
             Self::QueryBuilder(_) => json!("QueryBuilder"),
-            Self::Live(view) => view.read().to_json(whole),
+            Self::Live(view) => view.read().to_json(),
             Self::RelayPools(_) => json!("FavaRelayPools"),
             Self::RelayMap(relays) => relay_map_json(relays),
             Self::Relay(_) => json!("Relay"),
@@ -367,25 +399,15 @@ impl Native {
             Self::Nip19(value) => crate::bindings::render_nip19(value),
             Self::FallbackRouter(_) => json!("FallbackRouter"),
             Self::App(object) => object.render(),
-            _ => self.render_fava(whole),
+            _ => self.render_fava(),
         }
     }
 
-    fn render_fava(&self, whole: bool) -> serde_json::Value {
+    fn render_fava(&self) -> serde_json::Value {
         match self {
             Self::Fava(_) => json!("Fava"),
-            Self::PublicKey(key) if whole => account_record(*key),
             Self::PublicKey(key) => json!(key.to_hex()),
-            Self::Signer(signer) => {
-                let public_key = signer.public_key();
-                let private_key = signer.private_key_bytes();
-                json!({
-                    "private_key": hex(&private_key),
-                    "public_key": public_key.to_hex(),
-                    "nsec": encode(&Nip19::Nsec(private_key)).expect("a 32-byte private key encodes"),
-                    "npub": npub(public_key),
-                })
-            }
+            Self::Signer(signer) => json!(hex(&signer.private_key_bytes())),
             Self::Builder(builder) => serde_json::to_value(builder).expect("a draft serializes"),
             Self::Event(event) => serde_json::to_value(event).expect("an event serializes"),
             _ => unreachable!("rendered by `render`"),
@@ -500,14 +522,9 @@ fn npub(key: PublicKey) -> String {
     encode(&Nip19::Npub(key)).expect("a 32-byte public key encodes")
 }
 
-/// `{ npub, pubkey }`, the whole-line form of a public key.
-fn account_record(key: PublicKey) -> serde_json::Value {
-    json!({ "npub": npub(key), "pubkey": key.to_hex() })
-}
-
 impl std::fmt::Debug for Value {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}", self.to_json(true))
+        write!(formatter, "{}", self.to_json())
     }
 }
 
@@ -541,31 +558,41 @@ impl Value {
         }
     }
 
-    /// The value as it prints on a line (A14), or inside another value when `whole` is false.
-    pub fn to_json(&self, whole: bool) -> serde_json::Value {
+    /// The value as it prints (A14); `assert_eq!` compares the same JSON.
+    pub fn to_json(&self) -> serde_json::Value {
         match self {
             Self::Null => serde_json::Value::Null,
             Self::Bool(value) => (*value).into(),
             Self::Number(number) => serde_json::Value::Number(number.clone()),
             Self::Text(text) => text.as_str().into(),
-            Self::List(items) => items.iter().map(|item| item.to_json(false)).collect(),
+            Self::List(items) => items.iter().map(Self::to_json).collect(),
             Self::Object(members) => serde_json::Value::Object(
                 members
                     .iter()
-                    .map(|(key, value)| (key.clone(), value.to_json(false)))
+                    .map(|(key, value)| (key.clone(), value.to_json()))
                     .collect::<Map<_, _>>(),
             ),
-            Self::Native(native) => native.render(whole),
+            Self::Native(native) => native.render(),
         }
     }
 
-    /// The value as `assert_eq!` compares it: a public key is its hex whatever form it prints in,
-    /// so `$event.pubkey == $alice.pubkey` holds.
-    pub(crate) fn compared(&self) -> serde_json::Value {
+    /// What `.name` can read, for help's `Fields:` and completion: the text fields of a key or
+    /// a signer, else the members of what the value prints. A `Live` shows its current value's.
+    pub(crate) fn field_names(&self) -> serde_json::Value {
         match self {
-            Self::Native(Native::PublicKey(key)) => json!(key.to_hex()),
-            Self::Native(Native::Live(view)) => view.read().compared(),
-            other => other.to_json(true),
+            Self::Native(Native::Live(view)) => view.read().field_names(),
+            Self::Native(native) => native.text_fields().map_or_else(
+                || self.to_json(),
+                |fields| {
+                    serde_json::Value::Object(
+                        fields
+                            .into_iter()
+                            .map(|(name, text)| (name.to_owned(), text.into()))
+                            .collect(),
+                    )
+                },
+            ),
+            other => other.to_json(),
         }
     }
 
@@ -575,7 +602,7 @@ impl Value {
         match self {
             Self::Text(text) => text.clone(),
             Self::Native(Native::PublicKey(key)) => key.to_hex(),
-            other => other.to_json(true).to_string(),
+            other => other.to_json().to_string(),
         }
     }
 
@@ -624,34 +651,79 @@ mod tests {
     use fava_event_builder::Draft;
 
     #[test]
-    fn a_public_key_is_a_record_alone_and_hex_inside() {
+    fn a_public_key_prints_hex_alone_and_inside_and_keeps_its_text_fields() {
         let key = LocalSigner::generate().public_key();
         let alone = Value::Native(Native::PublicKey(key));
-        assert_eq!(alone.to_json(true)["pubkey"], key.to_hex());
+        assert_eq!(alone.to_json(), json!(key.to_hex()));
+        let inside = Value::List(vec![alone.clone()]);
+        assert_eq!(inside.to_json(), json!([key.to_hex()]));
+        assert_eq!(alone.interpolated(), key.to_hex());
+        assert_eq!(alone.field("pubkey").unwrap().interpolated(), key.to_hex());
         assert!(
-            alone.to_json(true)["npub"]
-                .as_str()
+            alone
+                .field("npub")
                 .unwrap()
+                .interpolated()
                 .starts_with("npub1")
         );
-        let inside = Value::List(vec![alone.clone()]);
-        assert_eq!(inside.to_json(true), json!([key.to_hex()]));
-        assert_eq!(alone.field("pubkey").unwrap().interpolated(), key.to_hex());
+        assert_eq!(
+            alone.field_names(),
+            json!({ "npub": npub(key), "pubkey": key.to_hex() })
+        );
+    }
+
+    #[test]
+    fn a_signer_prints_its_private_key_and_keeps_its_text_fields() {
+        let signer = LocalSigner::generate();
+        let hex_key = hex(&signer.private_key_bytes());
+        let value = Value::Native(Native::Signer(signer.clone()));
+        assert_eq!(value.to_json(), json!(hex_key));
+        assert_eq!(
+            value.field("private_key").unwrap().to_json(),
+            json!(hex_key)
+        );
+        assert_eq!(
+            value.field("public_key").unwrap().to_json(),
+            json!(signer.public_key().to_hex())
+        );
+        assert!(
+            value
+                .field("nsec")
+                .unwrap()
+                .interpolated()
+                .starts_with("nsec1")
+        );
+        assert!(
+            value
+                .field("npub")
+                .unwrap()
+                .interpolated()
+                .starts_with("npub1")
+        );
+        assert!(value.field("other").is_err());
+        let names = value.field_names();
+        let names: Vec<&str> = names
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["npub", "nsec", "private_key", "public_key"]);
     }
 
     #[test]
     fn fields_index_and_count() {
         let list = Value::from_json(json!({ "a": [1, [2, 3]] }));
         let a = list.field("a").unwrap();
-        assert_eq!(a.field("count").unwrap().to_json(true), json!(2));
+        assert_eq!(a.field("count").unwrap().to_json(), json!(2));
         assert_eq!(
-            a.field("1").unwrap().field("0").unwrap().to_json(true),
+            a.field("1").unwrap().field("0").unwrap().to_json(),
             json!(2)
         );
         assert!(a.field("2").unwrap_err().contains("past the end"));
         assert!(list.field("b").is_err());
         let object = Value::from_json(json!({ "ws://r/": 1, "ws://s/": 2 }));
-        assert_eq!(object.field("count").unwrap().to_json(true), json!(2));
+        assert_eq!(object.field("count").unwrap().to_json(), json!(2));
         assert!(Value::Text("x".into()).field("y").is_err());
     }
 
@@ -661,6 +733,6 @@ mod tests {
             .kind(1)
             .finalize(PublicKey::from_byte_array([1; 32]));
         let value = Value::Native(Native::Event(Box::new(event.unwrap())));
-        assert_eq!(value.to_json(true)["sig"], serde_json::Value::Null);
+        assert_eq!(value.to_json()["sig"], serde_json::Value::Null);
     }
 }

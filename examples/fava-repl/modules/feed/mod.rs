@@ -203,8 +203,8 @@ impl AppObject for FeedObject {
         let events = self.events.snapshot();
         json!({
             "event_count": events.len(),
-            "events": events_value(&events).to_json(false),
-            "relays": relays_value(&self.relays.snapshot()).to_json(false),
+            "events": events_value(&events).to_json(),
+            "relays": relays_value(&self.relays.snapshot()).to_json(),
             "pending": self.pending(),
         })
     }

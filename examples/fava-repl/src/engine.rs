@@ -450,7 +450,7 @@ impl Engine {
     }
 
     fn comparison_text(value: &Value) -> String {
-        value.compared().to_string()
+        value.to_json().to_string()
     }
 
     async fn compare(
@@ -467,9 +467,9 @@ impl Engine {
     /// Whether `left == right` (or `!=`) holds; the reply shows the left value, and a
     /// failure says what was expected and found.
     fn judge(equal: bool, left: &Value, right: &Value) -> Result<Reply, String> {
-        if (left.compared() == right.compared()) == equal {
+        if (left.to_json() == right.to_json()) == equal {
             Ok(Reply::Json {
-                shown: left.to_json(true),
+                shown: left.to_json(),
                 note: None,
             })
         } else if equal {
@@ -542,9 +542,9 @@ impl Engine {
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let value = self.value_of(expr, line, reader).await?;
-        if value.compared() == serde_json::Value::Bool(true) {
+        if value.to_json() == serde_json::Value::Bool(true) {
             Ok(Reply::Json {
-                shown: value.to_json(true),
+                shown: value.to_json(),
                 note: None,
             })
         } else {
@@ -821,7 +821,7 @@ Modules:",
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let mut note = note;
-        let shown = value.to_json(true);
+        let shown = value.to_json();
         if let Some(name) = &binding {
             // The name no longer holds what its widget was shown for.
             if let Some(id) = self.widgets.remove(name) {
@@ -985,10 +985,10 @@ Modules:",
     }
 }
 
-/// The JSON fields a native value renders with, for help and completion.
+/// The fields `.name` reads on a native value, for help and completion.
 pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
     match value {
-        Value::Native(_) => value.to_json(true),
+        Value::Native(_) => value.field_names(),
         _ => serde_json::Value::Null,
     }
 }

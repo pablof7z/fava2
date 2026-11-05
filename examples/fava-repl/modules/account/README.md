@@ -56,7 +56,7 @@ Logging in makes Alice's signer the session. From then on the client signs as he
 ```text
 $fava.log_in($alice_signer)
 $fava.current_pubkey()
-# {"npub":"npub1…","pubkey":"c00f…"}
+# "c00f…"
 $first = $fava.sign($post)
 assert_eq!($first.pubkey, $alice.pubkey)
 ```

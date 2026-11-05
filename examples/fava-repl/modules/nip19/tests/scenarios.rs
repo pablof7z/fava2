@@ -82,9 +82,10 @@ fn text(value: &Value) -> String {
 /// library, to the event's own fields.
 pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) {
     let run = checked_in(binary, "nip19-events", script);
-    let bob = PublicKey::from_hex(&text(
-        &result_after(&run.stdout, "$bob = $bob_signer.public_key()")["pubkey"],
-    ))
+    let bob = PublicKey::from_hex(&text(&result_after(
+        &run.stdout,
+        "$bob = $bob_signer.public_key()",
+    )))
     .unwrap();
     let note: Event = serde_json::from_value(result_after(
         &run.stdout,

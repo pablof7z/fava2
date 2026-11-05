@@ -21,7 +21,7 @@ fn expected<T>(what: &str, got: &Value) -> Converted<T> {
 fn describe(value: &Value) -> String {
     match value {
         Value::Native(native) => native.type_name().to_owned(),
-        other => format!("{} {}", other.type_name(), other.to_json(false)),
+        other => format!("{} {}", other.type_name(), other.to_json()),
     }
 }
 
@@ -136,7 +136,7 @@ pub(crate) fn content(value: &Value) -> Converted<Content> {
 
 /// Any value, as the JSON it prints inside another value.
 pub(crate) fn json(value: &Value) -> serde_json::Value {
-    value.to_json(false)
+    value.to_json()
 }
 
 pub(crate) fn event(value: &Value) -> Converted<&Event> {

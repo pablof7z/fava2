@@ -1131,6 +1131,63 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_key_prints_as_one_hex_scalar_and_stays_typed() {
+        let outcome = script(&[
+            "$signer = LocalSigner::generate()",
+            "$signer",
+            "$pk = $signer.public_key()",
+            "$signer.public_key()",
+            "[$pk]",
+            "$fava.current_pubkey()",
+            "\"${pk}|${pk.npub}|${signer.nsec}\"",
+            "$pk.to_hex()",
+            "assert_eq!($pk, $signer.public_key)",
+            "assert_eq!($pk.pubkey, $signer.public_key())",
+            "assert_eq!($signer.private_key, $signer.private_key_bytes())",
+            "help!($signer)",
+        ])
+        .await;
+        assert!(
+            outcome
+                .out
+                .contains("Fields: npub, nsec, private_key, public_key"),
+            "{}",
+            outcome.out
+        );
+        let lines: Vec<serde_json::Value> = outcome
+            .out
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let hex64 = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        assert!(
+            hex64(&lines[0]),
+            "generate prints its private key: {}",
+            outcome.out
+        );
+        // A binding prints its value too: lines 0 and 1 are the private key, 2 and 3 the
+        // public key.
+        assert_eq!(lines[0], lines[1]);
+        assert!(hex64(&lines[2]), "{}", outcome.out);
+        assert_ne!(lines[0], lines[2]);
+        assert_eq!(lines[2], lines[3], "public_key() prints the hex public key");
+        assert_eq!(lines[4], serde_json::json!([lines[2].clone()]));
+        assert_eq!(lines[5], serde_json::Value::Null);
+        let text = lines[6].as_str().unwrap();
+        let parts: Vec<&str> = text.split('|').collect();
+        assert_eq!(parts[0], lines[2].as_str().unwrap());
+        assert!(
+            parts[1].starts_with("npub1") && parts[2].starts_with("nsec1"),
+            "{text}"
+        );
+        assert_eq!(lines[7], lines[2]);
+    }
+
+    #[tokio::test]
     async fn signers_and_scopes_work_through_every_binding() {
         let outcome = script(&[
             // LocalSigner

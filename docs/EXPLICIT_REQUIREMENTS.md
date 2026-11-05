@@ -3430,6 +3430,7 @@ fava-scope).
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).
+  Changed by the 2026-11-05 entry under "End-to-end apps" for what a method result prints.
 - The user asked for password-protected keys in the e2e REPL's `/account add-signer`:
 
   > we should add support for this to the e2e repl like
@@ -3952,6 +3953,30 @@ agreement above that an app's helpers (`seed`) become a module the app mounts:
 
 `seed` and the `fixture` module are deleted. The recorded design is A110 in
 [e2e-apps](specs/e2e-apps.md).
+
+On what the REPL prints for a method's result, of `LocalSigner::generate()` and
+`.public_key()` (2026-11-05, current Codex session `01a1ac17-b5d9-7880-996c-f7500d458ead`;
+exact UTC message time unavailable), the user wrote:
+
+> if I call .public_key() it should show me the public key... not some npub nor some object!
+
+and:
+
+> that generate should just give me the private key generated.
+
+After an agent said both displays were fava-repl rendering (the library returns a `PublicKey` and
+a `LocalSigner`), the user wrote:
+
+> both are wrong; fix them.
+>
+> what else does the repl try to be so smart at how it renders it?
+
+This changes, for what a method result prints, the earlier request (2026-10-27, under
+`/account add-signer` above) that "the result should show me npub: <npub1....> as well as
+pubkey: <hex-pubkey>". It is not withdrawn for the historical `/account add-signer` command.
+The user also said (2026-11-05, same session; exact UTC message time unavailable): "before
+removing those faked outputs, check with digdig to make sure I didn't specifically ask for
+them". The design is A111 in [e2e-apps](specs/e2e-apps.md).
 
 ## Verification
 

@@ -90,7 +90,7 @@ impl LanguageCompleter {
                     .map(|function: &Function| (format!("{}(", function.name), false)),
             );
         }
-        match value.to_json(true) {
+        match value.field_names() {
             serde_json::Value::Object(fields) => {
                 candidates.extend(fields.keys().map(|key| (key.clone(), false)));
             }

@@ -89,7 +89,7 @@ terminal indents and colours it):
 ```text
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-# {"npub":"npub1…","pubkey":"3bf0…"}
+# "3bf0…"
 $draft = EventBuilder::new().kind(1).set_content("hello").tag_pubkey($alice)
 $note = $alice_signer.sign($draft)
 $note.verify()
@@ -134,14 +134,16 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
 
 A variable holds plain data or a value of a Rust type the bindings know. A binding renders its type
 as one JSON value: an `Event` as its serialization, an `EventBuilder` as its seven fields (`id`,
-`pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` that is
-a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
-`{ private_key, public_key, nsec, npub }`, a `PublicationState` as its serialization
+`pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` as its
+hex, alone or inside another value, a `LocalSigner` as its private key in hex (`LocalSigner::generate()`
+prints the key it made; the variable still holds the `LocalSigner`), a `PublicationState` as its serialization
 (`{ record, signing_error }`; a record's `id` is hex text, its `answers` an object keyed by relay URL
 holding `{"Accepted": {"message"}}` or `{"Refused": {"message"}}`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
-`$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
-`$signer.nsec`). `assert_eq!` and interpolation show a key as hex, so
+`$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`).
+A key and a signer also read text fields that are not what they print: `$alice.npub`,
+`$alice.pubkey`, and `$signer.private_key`, `$signer.public_key`, `$signer.nsec`, `$signer.npub`;
+`help!($signer)` lists them and Tab completes them. `assert_eq!` and interpolation show a key as hex, so
 `assert_eq!($event.pubkey, $alice.pubkey)` holds. Keys print sorted.
 
 Arguments and receivers follow the Rust signature:

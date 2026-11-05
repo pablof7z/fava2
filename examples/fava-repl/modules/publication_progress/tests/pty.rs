@@ -39,7 +39,8 @@ fn start(binary: &Path) -> Terminal {
     enter(&mut terminal, super::support::ASSEMBLE_FAVA);
     terminal.wait_for_last_row("fava>");
     enter(&mut terminal, "$k = LocalSigner::generate()");
-    terminal.wait_for("\"npub\"");
+    enter(&mut terminal, "$k.npub");
+    terminal.wait_for("npub1");
     terminal
 }
 
