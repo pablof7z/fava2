@@ -493,6 +493,10 @@ The user decided these; master does not do them.
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. The runnable apps cover part of the current public surface
   ([Public API coverage](#public-api-coverage)).
+- An iOS app: "make an ios app that showcases that things work" (2026-11-06, Claude Code session;
+  exact id and UTC time unavailable). *Adjacent*: it is an e2e app in `examples/fava-showcase`,
+  held to the same rules (no ceremony, no workaround, fix fava2 instead); its design is in
+  [Swift bindings](swift-bindings.md).
 
 > "relay facts" is another stupid fucking bullshit term
 

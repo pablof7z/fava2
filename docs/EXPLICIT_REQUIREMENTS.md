@@ -94,7 +94,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   to "even consider completely deleting all ffi/swift/kotlin code" so it can come back in pieces
   (2026-08-19), and on the same day: "I still want all the stuff, cross platform, delta based
   publishing" — the deletions were because the code was broken, "not because I dont want the
-  features".
+  features". On 2026-11-06 the user greenlit Swift bindings and an iOS app (see Swift bindings).
 - Architecture: "favour state machines or some thing that makes state transition very explicit" and
   "favour signals over cross-domain knowledge"; the user asked, as a question, for local state with
   clear transitions and single ownership, strong primitives, "possibly state machines … with derived
@@ -4112,6 +4112,73 @@ them". The design is A111 in [e2e-apps](specs/e2e-apps.md).
 - "I want the latest rust and the latest of all my dependencies" (2026-10-27, current
   conversation). The repository builds on the latest stable Rust and every dependency is on its
   latest release, with no `=` pins that only freeze old versions.
+
+## Swift bindings
+
+Entries dated before 2026-09-03 were said about NMP or fava v1; they apply to fava2's Swift side
+because the 2026-11-06 request asks for them to be read and followed.
+
+- On 2026-11-06 the user asked: "make the swift bindings using ffi or uniffi or whatever is called,
+  use digdig to read my preferences in terms of behavior of how I expected nmp / fava to behave in
+  terms of makign iOS apps that are powered by it. Design, architect, no hacks, no bullshit, and
+  make an ios app that showcases that things work", and: "ensure we don't end up repeating mistakes
+  done in previous attempts of building this stuff -- ensure we don't end up with a ton of
+  duplicated code that was supposed to be in rust to be duplicated in swift, and that performance
+  is correct, etc, etc". This is the greenlight the 2026-08-19 "Until I greenlight this" waited for
+  (see Product, Platforms).
+- Binding technology: the user asked whether JSON hurts and "why not binary?", then "how about
+  UniFFI?" and "and flatbuffers?" (2026-05-26); asked to replace the JSON lane with FlatBuffers
+  entirely, with no debug fallback (2026-05-26); to remove the FlatBuffers verifier, "why verify
+  what we just created?" (2026-06-13); "why isn't it UniFFI for everything? shouldn't iit be?" and
+  "we already decided on going with the uniffi universal approach" (2026-06-29); to abandon the C
+  ABI "in favour of uniffi-support" (2026-07-02); and asked "why is there json being decoded? we
+  are supposed to use flatbuffers for passing things through the ffi" (2026-07-10). Whether UniFFI
+  replaces FlatBuffers payloads was never said.
+- No polling: "I HATE polling" (2026-05-17); polling from Swift "is completely cheating … that
+  would be business logic that all other apps need to replicate" (2026-05-19); "why does this need
+  to happen in ticks? why can't this architecture be event-driven?" (2026-05-17).
+- The UI drives demand: "its the UI the one that its saying "I want to render a pubkey's kind:0
+  data"" and "the placeholder should be the user's shortened npub" (2026-05-28); "the components
+  handle reactivity themselves and the app doesn't need to worry about it … in whatever fashion
+  makes sense for that specific platform" (2026-05-28); "why does the app need to bridge this?"
+  (2026-06-27); rendering a pubkey loads its kind 0 from the indexers and the pubkey's relays, and
+  the presentation layer asking for the name "should trigger the whole flow" (2026-05-25); no
+  spinner, show the pubkey until the kind 0 arrives (2026-05-25).
+- No Swift cache: the user floated a frontend TTL cache for avatar and name components
+  (2026-05-17), then said "no fallbacks, no hacks, no workarounds, no warming up of cache, no
+  cheating!" (2026-05-28).
+- Logic in Rust: "shouldn't all that logic be rust-owned exclusively? the swift side is supposed to
+  be in charge of buttons" (2026-05-19); "chirp is supposed to have no fucking logic" (2026-05-19);
+  "there should be a simple "follow" action from nmp itself; the button mustn't own the logic"
+  (2026-07-13); how a pubkey is abbreviated is "the apps' call to make" (2026-05-25); "an app
+  shouldn't need to buy a whole way of architecting itself" (2026-07-10).
+- Performance: scrolling "insanely slow" (2026-05-20); "O(changed-projections) is, at the very
+  least, the minimum acceptable improvement (I would think delta-based even per-project might still
+  be desirable" (2026-06-13); "why aren't deltas being passed through; why is it decoding the full
+  library on every tick? … on the main thread or on any fucking thread" (2026-07-10); "if an app is
+  built with this architecture that goes through thousands of events swiping up and down, is the
+  app performant?" (2026-05-17); stress test on the iOS simulator, "performance is demonstratibly
+  good and has been measured" (2026-05-17).
+- Features and build: Swift apps "get to dictate what features" they use (2026-08-11), without
+  "50^50 combinations" (2026-08-11); "let's not require python", "let's make the first-class nmp
+  cli (in rust)" (2026-08-12); a third-party capability ships by rebuilding the app's native
+  library, with no runtime plugins and no Swift callbacks carrying protocol logic: "ah ok, yes,
+  that's correct then", answering an agent (2026-08-14).
+- Swift API: avoid "having to pass `engine = nmp` around all the time" (2026-08-12); a list of
+  relays is a plain array, not "an array with extra steps" (2026-08-12); no internal jargon such as
+  "FollowingSnapshot" (2026-08-13).
+- Keys: "what I don't want is to have to fucking login every time I open an NMP app" (2026-05-20);
+  "podcast keys are to be stored just in that file... that's it. no keychain shit." (2026-06-03).
+- Look: "the typical native controls with semantics names, no hardcoded colors or styles"
+  (2026-05-19).
+- The showcase proves the architecture with no shortcuts (2026-05-17); "there should be NO
+  synthetic data! ALL that is acceptable is for an ACTUAL nostr event to be ACTUALLY signed"
+  (2026-05-28); real components, real data, real relays, "only two indexer relays purplepag.es and
+  relay.primal.net", real hardcoded bech32 entities (2026-07-12); the agent seeds the app and
+  iterates on the simulator itself (2026-07-10), driving it with Xcode tooling (2026-05-25).
+- Where an app lives: "apps/app-name/{ios,android,desktop,tui,web} and the core and other assisting
+  crates should be in apps/app-name/crates" (2026-05-29); on 2026-06-28 he moved the app out of the
+  library repository. fava2's example apps are placed under `examples/` (see End-to-end apps).
 
 ## Miscellaneous
 

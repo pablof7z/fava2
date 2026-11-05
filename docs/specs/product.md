@@ -995,13 +995,21 @@ phases. The correction applies to the whole design, not only those names. The co
 [Boundaries](boundaries.md), [fava-events](events.md), [fava-event-store](event-store.md),
 [fava-signer](signer.md) and [fava-publications](publications.md); no replacement interface is approved.
 
+> make the swift bindings using ffi or uniffi or whatever is called, use digdig to read my preferences in terms of behavior of how I expected nmp / fava to behave in terms of makign iOS apps that are powered by it. Design, architect, no hacks, no bullshit, and make an ios app that showcases that things work
+
+2026-11-06, Claude Code session (exact id and UTC time unavailable). This changes the 2026-08-19
+15:05 "Until I greenlight this": native code is wanted now. The design is in
+[Swift bindings](swift-bindings.md); A1.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
 
 - Cross-platform support: "I still want all the stuff, cross platform" (2026-08-19 19:35, while
-  rewriting NMP; nothing later changes it). Hedged: the same day the user said to focus on Rust first and
-  bring native code back "in pieces when/i the moment comes". Master is Rust only (A1).
+  rewriting NMP). The same day the user said to focus on Rust first and bring native code back "in
+  pieces when/i the moment comes", "Until I greenlight this". On 2026-11-06 the user greenlit it:
+  "make the swift bindings using ffi or uniffi or whatever is called … and make an ios app that
+  showcases that things work" ([Swift bindings](swift-bindings.md)). Master is Rust only (A1).
 
 ### Unsourced
 
@@ -1126,9 +1134,11 @@ quotations and third-party API identifiers retain their original spelling.
   required cache owns matching stored reads and storage behavior. fava assembles synchronous
   callbacks. The configurable memory LRU is one adapter, not a retention-mode framework.
 
-- A1. fava2 is a Rust library only; master has no FFI, Swift or Kotlin code. Cross-platform
-  support is requested ([Requested, not met by master](#requested-not-met-by-master)); its form is
-  not decided.
+- A1. fava2 is a Rust library with a Swift side designed and not yet built: each app-facing crate
+  projects its own API through UniFFI, a Rust command packages an app's chosen crates as one Swift
+  package, and an iOS app in `examples/` proves it ([Swift bindings](swift-bindings.md)). Master has
+  no FFI, Swift or Kotlin code yet. Kotlin uses the same projections when it is built; it is not
+  requested yet beyond "cross platform".
 - A2. "Consumers" of fava2 are apps. No app outside this repository depends on it yet, and no
   compatibility path is kept. The user gave two reasons, no consumers and clean design regardless
   of consumers ("breaking doesn't expire", 2026-09-03); the design follows the rule under either,
@@ -1184,7 +1194,8 @@ current client assembly runs through the `fava` crate ([fava](fava.md)) and uses
 Nostr: accounts and signing, events
 from the local cache and from relays as live results, publishing that works offline, relay
 authentication, and routing. It is designed from the app's side: what an app asks for, what it
-gets back, and what it sees change. It is Rust only (A1).
+gets back, and what it sees change. Swift apps use the same API through its UniFFI projection,
+designed and not yet built (A1).
 
 ### Owners
 
