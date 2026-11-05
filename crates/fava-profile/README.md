@@ -83,3 +83,20 @@ fava.publish(profile).start()?;
 
 Replacing a profile someone edited elsewhere in the meantime is a publication concern
 ([fava-publications](../fava-publications/README.md)); `Profile` only builds the next event.
+
+## Read a key's profile live
+
+`profile(&fava, key)` is the key's newest kind 0 as a `Live<Option<Profile>>`, `None` until one is
+known. Calling it starts the load: it subscribes to the key's kind 0 under `fava`'s routers, so
+rendering a name is enough to ask where the routers send it (with the outbox router, the indexers
+and the author's own relays). The subscription lasts as long as the value or a view derived from it
+is held. It needs a Tokio runtime.
+
+```rust,no_run
+# use fava::Fava;
+# use fava_primitives::PublicKey;
+# fn demo(fava: Fava, author: PublicKey) {
+let profile = fava_profile::profile(&fava, author);
+let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name());
+# }
+```

@@ -49,6 +49,16 @@ The same session. The PR is nostr-protocol/nips#1770 (open): it deprecates the c
 "Clients SHOULD write metadata as both tags and legacy stringified JSON", and writes `bot` as the
 tag text `true` or `false`.
 
+> whenever ANYTHING renders on the screen something that would be a pubkey, there should be an attempt to load the kind:0 from the indexer relays and (when known) from the relays the pubkey publishes to
+
+2026-05-25 10:21, Claude Code session `86221d39-67d3-484d-8979-b91cf75a5a72`, NMP. *Adjacent*: the
+words are about NMP, and the same rule is wanted here ([Wanted capabilities](../notes/wanted-capabilities.md)).
+
+> the tokenizer shouldn't trigger the retrieval, instead the presentation later (swift, android, tui, etc) should say "hey, I want to render the name of the user, give me the name) which should trigger the whole flow the I outlined -- does that make sense?
+
+2026-05-25 10:32, same session. *Adjacent*: a view asking for a name starts the kind 0 load, so the
+crate has a live profile query (A15).
+
 Adjacent demands that apply: a protocol crate decodes its protocol and checks nothing else, and
 broken events still work ([Protocols](protocols.md)); builders do not pin an author
 ([Protocols](protocols.md)).
@@ -78,8 +88,20 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
 - A8. `From<Profile> for EventBuilder` is the one way out. `Profile` has no `finalize`; the
   consumer finalizes the builder or hands the profile to a call that takes `impl Into<EventBuilder>`.
   The exit syncs the two encodings (A13).
-- A9. Not included: `lud06`, removing a key, a live profile query, a multi-value tag API, and
-  presence-only tags such as `["bot"]` (a tag without a value is not read).
+- A9. Not included: `lud06`, removing a key, a multi-value tag API, and presence-only tags such as
+  `["bot"]` (a tag without a value is not read). A live profile query was excluded too; A15 adds it.
+- A15. `profile(&fava, key) -> Live<Option<Profile>>` is the key's newest kind 0 as a live value,
+  `None` until one is known. It is one `fava.subscribe` of `{kinds: [0], authors: [key]}` under the
+  routers installed on `fava`, so the load goes where they send a kind 0 for that author (with the
+  outbox router: the indexers and, once known, the author's write relays); `fava-profile` names no
+  relay. A callback keeps the newest event the subscription selects (kind 0 is replaceable, so
+  there is one), and the value maps it through `Profile::from`. The subscription is held by the
+  returned `Live` (`keep_alive`), so it ends when that value and every view derived from it are
+  dropped. Several calls for one key are separate subscriptions that `fava` groups like any
+  others. It needs a Tokio runtime and adds `fava` and `fava-live` as dependencies, as
+  `fava-follows` has `fava`. Tested in the crate against a fixed-relay router and a scripted
+  transport: the REQ carries the kind and author, the relay's answer and its replacement show, and
+  dropping the value sends CLOSE.
 - A10. A profile edited elsewhere in the meantime is not merged: the edit is a complete builder from
   the best version known and is published like any event ([fava-publications](publications.md) A24).
   `fava-profile` builds nothing for it.

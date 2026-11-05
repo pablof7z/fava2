@@ -4,13 +4,21 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "NIP-01 kind 0 profiles for fava2: reading and editing"
+description = "NIP-01 kind 0 profiles for fava2: reading, live loading and editing"
 
 [dependencies]
+fava.workspace = true
 fava-event-builder.workspace = true
+fava-live.workspace = true
 fava-primitives.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-fava.workspace = true
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
+fava-publications.workspace = true
+fava-relay.workspace = true
+fava-relay-pools.workspace = true
+fava-routing.workspace = true
 fava-test-support.workspace = true
+tokio.workspace = true

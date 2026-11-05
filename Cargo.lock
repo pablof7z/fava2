@@ -1066,9 +1066,17 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-event-builder",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-live",
  "fava-primitives",
+ "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-routing",
  "fava-test-support",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
