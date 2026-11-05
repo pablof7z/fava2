@@ -77,8 +77,16 @@ impl From<Profile> for EventBuilder {
 }
 
 /// The fields the NIPs name; the exit copies these from the tags into the content.
-const NAMED_KEYS: [&str; 8] =
-    ["name", "display_name", "about", "picture", "banner", "website", "nip05", "lud16"];
+const NAMED_KEYS: [&str; 8] = [
+    "name",
+    "display_name",
+    "about",
+    "picture",
+    "banner",
+    "website",
+    "nip05",
+    "lud16",
+];
 
 /// The tag text of a value: a string as it is, anything else as JSON text. `null` has none.
 fn tag_text(value: &Value) -> Option<String> {
@@ -203,7 +211,11 @@ impl Profile {
     /// `@` is stored as given.
     pub fn set_nip05(self, value: impl Into<String>) -> Self {
         let value = value.into();
-        let value = if value.contains('@') { value } else { format!("_@{value}") };
+        let value = if value.contains('@') {
+            value
+        } else {
+            format!("_@{value}")
+        };
         self.set("nip05", value)
     }
 }
@@ -236,7 +248,9 @@ mod tests {
 
     #[test]
     fn new_is_an_empty_kind_0_object() {
-        let event = EventBuilder::from(Profile::new()).finalize(author()).unwrap();
+        let event = EventBuilder::from(Profile::new())
+            .finalize(author())
+            .unwrap();
         assert_eq!(event.kind, KIND_METADATA);
         assert_eq!(event.content, "{}");
         assert_eq!(Profile::default().name(), None);
@@ -269,12 +283,18 @@ mod tests {
 
     #[test]
     fn editing_keeps_unknown_keys_tags_and_forces_kind_0() {
-        let event = event_with(KIND_TEXT_NOTE, r#"{"name":"old","custom":{"a":1},"lud06":"x"}"#);
+        let event = event_with(
+            KIND_TEXT_NOTE,
+            r#"{"name":"old","custom":{"a":1},"lud06":"x"}"#,
+        );
         let profile = Profile::from(&event).set_name("new");
         let draft = EventBuilder::from(profile.clone());
         assert!(draft.tags().contains(&Tag::identifier("keep")));
         assert_eq!(draft.finalize(author()).unwrap().kind, KIND_METADATA);
-        assert_eq!(content(profile), json!({"name": "new", "custom": {"a": 1}, "lud06": "x"}));
+        assert_eq!(
+            content(profile),
+            json!({"name": "new", "custom": {"a": 1}, "lud06": "x"})
+        );
         assert_eq!(Profile::from(event).name().as_deref(), Some("old"));
     }
 
@@ -299,15 +319,25 @@ mod tests {
 
     #[test]
     fn generic_get_and_set_work_on_any_key_and_null_is_written() {
-        let profile = Profile::new().set("pronouns", "they/them").set("age", 3).set("name", Value::Null);
+        let profile = Profile::new()
+            .set("pronouns", "they/them")
+            .set("age", 3)
+            .set("name", Value::Null);
         assert_eq!(profile.get("pronouns"), Some(json!("they/them")));
         assert_eq!(profile.get("missing"), None);
-        assert_eq!(content(profile), json!({"pronouns": "they/them", "age": 3, "name": null}));
+        assert_eq!(
+            content(profile),
+            json!({"pronouns": "they/them", "age": 3, "name": null})
+        );
     }
 
     fn tags(profile: Profile) -> Vec<Vec<String>> {
         let event = EventBuilder::from(profile).finalize(author()).unwrap();
-        event.tags.iter().map(|tag| tag.as_slice().to_vec()).collect()
+        event
+            .tags
+            .iter()
+            .map(|tag| tag.as_slice().to_vec())
+            .collect()
     }
 
     fn row(values: &[&str]) -> Vec<String> {
@@ -325,7 +355,11 @@ mod tests {
             .set("gone", Value::Null);
         assert_eq!(
             tags(profile.clone()),
-            [row(&["name", "Pablo"]), row(&["bot", "true"]), row(&["age", "3"])]
+            [
+                row(&["name", "Pablo"]),
+                row(&["bot", "true"]),
+                row(&["age", "3"])
+            ]
         );
         assert_eq!(
             content(profile),
@@ -398,8 +432,14 @@ mod tests {
 
     #[test]
     fn nip05_completes_a_bare_domain_only() {
-        assert_eq!(Profile::new().set_nip05("f7z.io").nip05().as_deref(), Some("_@f7z.io"));
-        assert_eq!(Profile::new().set_nip05("pablo@f7z.io").nip05().as_deref(), Some("pablo@f7z.io"));
+        assert_eq!(
+            Profile::new().set_nip05("f7z.io").nip05().as_deref(),
+            Some("_@f7z.io")
+        );
+        assert_eq!(
+            Profile::new().set_nip05("pablo@f7z.io").nip05().as_deref(),
+            Some("pablo@f7z.io")
+        );
     }
 
     #[test]
