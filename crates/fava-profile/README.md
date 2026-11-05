@@ -68,12 +68,17 @@ assert_eq!(profile.get("pronouns"), Some("they/them".into()));
 
 ## Publish
 
-Hand the finished profile to `fava`. On `master` today `Fava::publish` takes a signed event, so the
-profile is signed first:
+Hand the finished profile to `fava`. Publishing finalizes it as the publishing session and signs
+it:
 
-```text
-let event = fava.sign(profile).await?;
-fava.publish(Arc::new(event)).start()?;
+```rust,no_run
+# use fava::Fava;
+# use fava_profile::Profile;
+# fn demo(fava: Fava) -> Result<(), Box<dyn std::error::Error>> {
+let profile = Profile::new().set_name("Pablo");
+fava.publish(profile).start()?;
+# Ok(())
+# }
 ```
 
 Replacing a profile someone edited elsewhere in the meantime is a publication concern

@@ -1579,7 +1579,7 @@ pub(crate) mod tests {
     /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
     const PUBLICATION: [&str; 3] = [
         "$k = fava_signer_local::LocalSigner::generate()",
-        "$id = $fava.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key())).with_session($k).only_on_relays([\"ws://127.0.0.1:9\"]).start()",
+        "$id = $fava.publish(EventBuilder::new().kind(1).set_content(\"hi\")).with_session($k).only_on_relays([\"ws://127.0.0.1:9\"]).start()",
         "$p = $fava.publication($id)",
     ];
 

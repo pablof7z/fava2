@@ -1,11 +1,9 @@
 //! Live NIP-02 follow sets.
 #![doc = include_str!("../README.md")]
 
-use std::sync::Arc;
-
-use fava::{Fava, Filter, LiveQuery, Signer, Values};
+use fava::{Fava, Filter, LiveQuery, Values};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_nip51::{Error, List};
+use fava_nip51::List;
 use fava_primitives::{Event, KIND_CONTACT_LIST, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`: the contact lists'
@@ -71,8 +69,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 /// Following and unfollowing change the public `p` rows at once. Every other row and the content
 /// are kept in order, including unreadable `p` rows, hints and duplicate unrelated rows. A key
 /// matches a row by [`fava_nip51`]'s one rule: the row is `["p", key]` or starts with those two
-/// values, so a hinted row matches. [`FollowList::finalize`] builds the unsigned event; publish it
-/// with `Fava::publish`.
+/// values, so a hinted row matches. Publish the list with `fava.publish(list)`.
 ///
 /// A fresh list is the empty one, [`FollowList::new`]; an existing list is edited from
 /// `FollowList::from(&event)`, normally the newest `Fava::query` returns. `created_at` and the other
@@ -81,20 +78,17 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 /// # Examples
 ///
 /// ```
-/// # #[tokio::main]
-/// # async fn main() {
+/// use fava_event_builder::EventBuilder;
 /// use fava_follows::{FollowList, followed_keys};
 /// use fava_test_support::TestAccount;
 ///
 /// let alice = TestAccount::new("alice").public_key();
-/// let author = TestAccount::new("author");
-/// let signer: std::sync::Arc<dyn fava::Signer> = author.signer();
-/// let list = FollowList::new().follow(alice).finalize(Some(&signer)).await.unwrap();
+/// let author = TestAccount::new("author").public_key();
+/// let list = EventBuilder::from(FollowList::new().follow(alice)).finalize(author).unwrap();
 /// assert_eq!(followed_keys(&list), vec![alice]);
 ///
-/// let list = FollowList::from(&list).unfollow(alice).finalize(Some(&signer)).await.unwrap();
+/// let list = EventBuilder::from(FollowList::from(&list).unfollow(alice)).finalize(author).unwrap();
 /// assert!(followed_keys(&list).is_empty());
-/// # }
 /// ```
 #[derive(Clone, Debug)]
 pub struct FollowList(List);
@@ -144,12 +138,13 @@ impl FollowList {
     pub fn unfollow(self, key: PublicKey) -> Self {
         Self(self.0.remove_item(Tag::public_key(key), false))
     }
+}
 
-    /// Builds the unsigned kind-3 event, authored by the signer's public key (a `pubkey` set on
-    /// the list wins). Pass the logged-in signer as it comes; kind 3 is never encrypted, so the
-    /// signer only gives the author.
-    pub async fn finalize(&self, signer: Option<&Arc<dyn Signer>>) -> Result<Event, Error> {
-        self.0.finalize(signer).await
+/// The list's event draft, to publish with `Fava::publish`, which finalizes it as the publishing
+/// session. Kind 3 is never encrypted, so the list's edits are all in the draft already.
+impl From<FollowList> for EventBuilder {
+    fn from(mut list: FollowList) -> Self {
+        std::mem::take(list.draft())
     }
 }
 
@@ -170,7 +165,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use fava_primitives::{RelayUrl, Timestamp};
+    use fava_primitives::RelayUrl;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
     use fava_test_support::TestAccount;
@@ -228,25 +223,13 @@ mod tests {
             TestAccount::new("bob").public_key(),
             TestAccount::new("carol").public_key(),
         );
-        let build = |kind: u16, at: u64, tags: Vec<Tag>| {
-            EventBuilder::new()
-                .kind(kind)
-                .add_tags(tags)
-                .created_at(Timestamp::from_secs(at))
-                .finalize(alice.public_key())
-                .unwrap()
-        };
-        let contacts = build(
-            KIND_CONTACT_LIST,
-            1,
-            vec![Tag::public_key(bob), Tag::parse(["p", "not-hex"]).unwrap()],
-        );
-        let mutes = build(10000, 1, vec![Tag::public_key(carol)]);
-        for event in [contacts, mutes] {
-            fava.publish(Arc::new(alice.sign(event).await))
-                .start()
-                .unwrap();
-        }
+        fava.log_in(alice.signer());
+        let contacts = FollowList::new()
+            .follow(bob)
+            .tag(Tag::parse(["p", "not-hex"]).unwrap());
+        let mutes = EventBuilder::new().kind(10000).tag(Tag::public_key(carol));
+        fava.publish(contacts).start().unwrap();
+        fava.publish(mutes).start().unwrap();
 
         let following = follows(&fava, alice.public_key()).start();
         let live = following.live();
@@ -275,8 +258,10 @@ mod tests {
             TestAccount::new("author").signer()
         }
 
-        async fn finalize(list: FollowList) -> Event {
-            list.finalize(Some(&signer())).await.unwrap()
+        fn finalize(list: FollowList) -> Event {
+            EventBuilder::from(list)
+                .finalize(signer().public_key())
+                .unwrap()
         }
 
         fn base(tags: impl IntoIterator<Item = Tag>, content: &str) -> Event {
@@ -339,12 +324,12 @@ mod tests {
             assert!(followed_keys(&note).is_empty());
         }
 
-        #[tokio::test]
-        async fn a_new_list_is_a_kind3_list_authored_by_the_signer() {
+        #[test]
+        fn a_new_list_is_a_kind3_list_authored_by_the_signer() {
             let alice = TestAccount::new("alice").public_key();
             let bob = TestAccount::new("bob").public_key();
 
-            let built = finalize(FollowList::new().follow(alice).follow(bob)).await;
+            let built = finalize(FollowList::new().follow(alice).follow(bob));
 
             assert_eq!(built.kind, KIND_CONTACT_LIST);
             assert_eq!(built.pubkey, signer().public_key());
@@ -355,32 +340,29 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn a_list_from_another_kind_becomes_kind3() {
+        #[test]
+        fn a_list_from_another_kind_becomes_kind3() {
             let note = EventBuilder::new()
                 .kind(KIND_TEXT_NOTE)
                 .finalize(signer().public_key())
                 .unwrap();
 
-            assert_eq!(
-                finalize(FollowList::from(&note)).await.kind,
-                KIND_CONTACT_LIST
-            );
+            assert_eq!(finalize(FollowList::from(&note)).kind, KIND_CONTACT_LIST);
         }
 
-        #[tokio::test]
-        async fn follow_leaves_an_already_present_key_untouched() {
+        #[test]
+        fn follow_leaves_an_already_present_key_untouched() {
             let alice = TestAccount::new("alice").public_key();
             let event = base([hinted(&alice)], "hello");
 
-            let built = finalize(FollowList::from(&event).follow(alice)).await;
+            let built = finalize(FollowList::from(&event).follow(alice));
 
             assert_eq!(rows(&built), vec![hinted(&alice)]);
             assert_eq!(built.content, "hello");
         }
 
-        #[tokio::test]
-        async fn follow_appends_only_the_absent_keys_once_each_at_the_end() {
+        #[test]
+        fn follow_appends_only_the_absent_keys_once_each_at_the_end() {
             let alice = TestAccount::new("alice").public_key();
             let bob = TestAccount::new("bob").public_key();
             let event = base([Tag::public_key(alice)], "hello");
@@ -390,8 +372,7 @@ mod tests {
                     .follow(alice)
                     .follow(bob)
                     .follow(bob),
-            )
-            .await;
+            );
 
             assert_eq!(
                 rows(&built),
@@ -399,8 +380,8 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn follow_keeps_unreadable_hinted_and_duplicate_unrelated_rows_and_content() {
+        #[test]
+        fn follow_keeps_unreadable_hinted_and_duplicate_unrelated_rows_and_content() {
             let alice = TestAccount::new("alice").public_key();
             let bob = TestAccount::new("bob").public_key();
             let tags = vec![
@@ -411,7 +392,7 @@ mod tests {
             ];
             let event = base(tags.clone(), "I like fruit");
 
-            let built = finalize(FollowList::from(&event).follow(bob)).await;
+            let built = finalize(FollowList::from(&event).follow(bob));
 
             let mut expected = tags;
             expected.push(Tag::public_key(bob));
@@ -419,8 +400,8 @@ mod tests {
             assert_eq!(built.content, "I like fruit");
         }
 
-        #[tokio::test]
-        async fn unfollow_removes_every_row_for_the_key_and_keeps_the_rest() {
+        #[test]
+        fn unfollow_removes_every_row_for_the_key_and_keeps_the_rest() {
             let alice = TestAccount::new("alice").public_key();
             let bob = TestAccount::new("bob").public_key();
             let event = base(
@@ -434,7 +415,7 @@ mod tests {
                 "I like fruit",
             );
 
-            let built = finalize(FollowList::from(&event).unfollow(alice)).await;
+            let built = finalize(FollowList::from(&event).unfollow(alice));
 
             assert_eq!(
                 rows(&built),
@@ -447,33 +428,33 @@ mod tests {
             assert_eq!(built.content, "I like fruit");
         }
 
-        #[tokio::test]
-        async fn unfollowing_the_last_key_keeps_unrelated_rows_and_order() {
+        #[test]
+        fn unfollowing_the_last_key_keeps_unrelated_rows_and_order() {
             let alice = TestAccount::new("alice").public_key();
             let event = base(
                 [row(&["x", "chocolate is nice!"]), Tag::public_key(alice)],
                 "I like fruit",
             );
 
-            let built = finalize(FollowList::from(&event).unfollow(alice)).await;
+            let built = finalize(FollowList::from(&event).unfollow(alice));
 
             assert!(followed_keys(&built).is_empty());
             assert_eq!(rows(&built), vec![row(&["x", "chocolate is nice!"])]);
         }
 
-        #[tokio::test]
-        async fn a_list_takes_the_event_builder_setters() {
-            let built = finalize(FollowList::new().created_at(Timestamp::from_secs(7))).await;
+        #[test]
+        fn a_list_takes_the_event_builder_setters() {
+            let built = finalize(FollowList::new().created_at(Timestamp::from_secs(7)));
 
             assert_eq!(built.created_at, Timestamp::from_secs(7));
         }
 
-        #[tokio::test]
-        async fn a_bare_p_row_does_not_stop_a_follow() {
+        #[test]
+        fn a_bare_p_row_does_not_stop_a_follow() {
             let alice = TestAccount::new("alice").public_key();
             let event = base([row(&["p"])], "");
 
-            let built = finalize(FollowList::from(&event).follow(alice)).await;
+            let built = finalize(FollowList::from(&event).follow(alice));
 
             assert_eq!(rows(&built), vec![row(&["p"]), Tag::public_key(alice)]);
         }

@@ -224,15 +224,12 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
         .sign(
             EventBuilder::new()
                 .kind(KIND_TEXT_NOTE)
-                .set_content("assembled")
-                .finalize(account)
-                .unwrap(),
+                .set_content("assembled"),
         )
         .await
         .unwrap();
-    let event = signed.clone();
     let id = fava
-        .publish(Arc::new(event))
+        .publish(signed.clone())
         .only_on_relays([relay.clone()])
         .start()
         .unwrap();
@@ -525,7 +522,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     runtime().block_on(async {
         let (fava, disk, mut sessions) = persisted_app(&root, alice.signer());
         let publication = fava
-            .publish(Arc::new(a.clone()))
+            .publish(a.clone())
             .only_on_relays([relay.clone()])
             .start()
             .unwrap();
@@ -584,7 +581,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         let mut unsigned = c.clone();
         unsigned.sig = None;
         let publication = fava
-            .publish(Arc::new(unsigned))
+            .publish(unsigned)
             .only_on_relays([relay.clone()])
             .start()
             .unwrap();
@@ -770,7 +767,7 @@ async fn a_read_only_session_reads_as_its_key_and_cannot_sign_or_publish() {
 
     // One publish can run as a read-only session while a signer is logged in.
     assert!(matches!(
-        fava.publish(Arc::new(unsigned_note(bob.public_key())))
+        fava.publish(unsigned_note(bob.public_key()))
             .with_session(bob.public_key())
             .start(),
         Err(fava_publications::PublishError::NoSigner)
@@ -783,8 +780,7 @@ async fn a_read_only_session_reads_as_its_key_and_cannot_sign_or_publish() {
         Err(SignError::NoSigner)
     );
     assert!(matches!(
-        fava.publish(Arc::new(unsigned_note(bob.public_key())))
-            .start(),
+        fava.publish(unsigned_note(bob.public_key())).start(),
         Err(fava_publications::PublishError::NoSigner)
     ));
 }
@@ -810,7 +806,7 @@ async fn a_publish_signs_with_its_own_session_not_the_logged_in_one() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     // Alice is logged in, so Bob's unsigned event does not match the session...
     let mismatched = fava
-        .publish(Arc::new(unsigned_note(bob.public_key())))
+        .publish(unsigned_note(bob.public_key()))
         .only_on_relays([relay.clone()])
         .start();
     assert!(matches!(
@@ -819,7 +815,7 @@ async fn a_publish_signs_with_its_own_session_not_the_logged_in_one() {
     ));
     // ...but a publish run as Bob signs it with Bob's signer.
     let id = fava
-        .publish(Arc::new(unsigned_note(bob.public_key())))
+        .publish(unsigned_note(bob.public_key()))
         .with_session(bob.signer())
         .only_on_relays([relay])
         .start()
@@ -1231,7 +1227,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     assert_eq!(reading.events.snapshot().len(), 1);
 
     let later = sign("later").await;
-    fava.publish(Arc::new(later.clone())).start().unwrap();
+    fava.publish(later.clone()).start().unwrap();
     wait_for(|| {
         skipping
             .1

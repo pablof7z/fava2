@@ -64,7 +64,7 @@ fn publish(terminal: &mut Terminal, name: &str, scope: &str, content: &str) {
     enter(
         terminal,
         &format!(
-            "${name} = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"{content}\").finalize($k.public_key())).with_session($k).only_on_relays(${scope}).start())"
+            "${name} = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"{content}\")).with_session($k).only_on_relays(${scope}).start())"
         ),
     );
     wait_until(terminal, spinning);
@@ -307,7 +307,7 @@ pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script:
     // An unbound publication has no widget: its JSON is printed and no chip appears.
     enter(
         &mut terminal,
-        "$fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"unbound\").finalize($k.public_key())).with_session($k).only_on_relays($two).start())",
+        "$fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"unbound\")).with_session($k).only_on_relays($two).start())",
     );
     wait_until(&mut terminal, |screen| {
         screen.contains("\"signing_error\"")

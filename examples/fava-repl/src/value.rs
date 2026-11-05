@@ -175,6 +175,11 @@ pub trait AppObject: Send + Sync + 'static {
     fn watch(&self) -> Vec<Changes> {
         Vec::new()
     }
+    /// The event builder the Rust type converts into (`From<T> for EventBuilder`), if it does,
+    /// so a call that takes `impl Into<EventBuilder>` takes it.
+    fn builder(&self) -> Option<fava_event_builder::EventBuilder> {
+        None
+    }
     fn as_any(&self) -> &dyn Any;
 }
 

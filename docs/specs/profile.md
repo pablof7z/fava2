@@ -83,8 +83,9 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
 - A10. A profile edited elsewhere in the meantime is not merged: the edit is a complete builder from
   the best version known and is published like any event ([fava-publications](publications.md) A24).
   `fava-profile` builds nothing for it.
-- A11. The consumer target is `fava.publish(profile).start()?`. While `Fava::publish` takes a signed
-  `Arc<Event>`, the profile is signed with `fava.sign(profile)` first, and the README shows that.
+- A11. The consumer line is `fava.publish(profile).start()?`: `Fava::publish` takes an event
+  builder and finalizes it ([fava-publications](publications.md) A43). The README's example of it
+  is compiled, so `fava` is a dev-dependency.
 
 - A12. Tags win when reading (nips#1770 calls them the more correct encoding and deprecates the
   content). Events in the wild carry only the content, so a missing tag falls back to it.
@@ -119,7 +120,6 @@ impl Draft for Profile {}
 
 ```rust
 let profile = Profile::from(&event).set_about("my new bio");
-let event = fava.sign(profile).await?;
-fava.publish(Arc::new(event)).start()?;
+fava.publish(profile).start()?;
 let name = Profile::from(&other_event).name();
 ```

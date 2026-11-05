@@ -9,7 +9,7 @@ use fava_follows::{FollowList, followed_keys, follows};
 
 use super::{native, params};
 use crate::convert;
-use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::module::{Function, Module, Receiver, TypeBinding};
 use crate::query::{Mapping, Query};
 use crate::value::{AppObject, Native, Value};
 
@@ -92,23 +92,6 @@ pub fn fava_follows() -> Module {
                     Ok(list(call.app::<Listed>()?.0.clone().created_at(created_at)))
                 },
             ),
-            Function::asynchronous(
-                "finalize",
-                Some(Receiver::Ref),
-                params![("signer", "Option<&Arc<dyn Signer>>")],
-                "pub async fn finalize(&self, signer: Option<&Arc<dyn Signer>>) -> Result<Event, fava_nip51::Error>",
-                "Builds the unsigned kind-3 event authored by the signer's public key (a LocalSigner here, null for none); publish it to have the scope sign it.",
-                |call| async move {
-                    let signer =
-                        call.convert(0, |value| convert::optional(value, convert::signer))?;
-                    call.app::<Listed>()?
-                        .0
-                        .finalize(signer.as_ref())
-                        .await
-                        .map(|event| Value::Native(Native::Event(Box::new(event))))
-                        .map_err(|error| Failure::call(&error))
-                },
-            ),
         ],
     ))
 }
@@ -126,8 +109,11 @@ impl AppObject for Listed {
     }
 
     fn render(&self) -> serde_json::Value {
-        let mut list = self.0.clone();
-        serde_json::to_value(&*list.draft()).expect("a draft serializes")
+        serde_json::to_value(self.0.draft_ref()).expect("a draft serializes")
+    }
+
+    fn builder(&self) -> Option<fava_event_builder::EventBuilder> {
+        Some(self.0.clone().into())
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -20,6 +20,7 @@ rust_doc_test(
     name = "doc",
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava:lib",
         "//crates/fava-event-builder:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-test-support:lib",

@@ -131,16 +131,24 @@ future returns one result; dropping it abandons the request.
 
 ## Publish an event
 
-`publish(event)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits the
-`Arc<Event>` and returns its `PublicationId`. An event with an absent
-signature is admitted when the session's signer is its author (`PublishError::NoSigner` and
-`PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
-relay delivery. Signing adds the signature; id, author, creation time,
-kind, tags and content stay as published. A signed event is published as the session whoever
-authored it, which is how you republish someone else's event.
+`publish(draft)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits it
+and returns its `PublicationId`. The draft is an `EventBuilder` or a draft type that converts into
+one, such as `fava-profile`'s `Profile` or `fava-follows`' `FollowList`; `.start()` finalizes it as the
+session's key (a `pubkey` set on the draft wins), and a draft with no kind fails with
+`PublishError::Build`. An `Event` or `Arc<Event>` is published as it is instead (`fava::Publishable`),
+which is how you republish someone else's event or one you signed with `fava.sign`. A new event from an existing one is
+`fava.publish(EventBuilder::from(&event))`.
+
+An event with an absent signature is admitted when the session's signer is its author
+(`PublishError::NoSigner` and `PublishError::SignerMismatch` otherwise); the event is retained and
+signed with that signer before relay delivery. Signing adds the signature; id, author, creation
+time, kind, tags and content stay as published. A signed event is published as the session
+whoever authored it.
 
 ```rust,ignore
-let publication = fava.publish(event).start()?;
+fava.log_in(signer);
+let publication = fava.publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")).start()?;
+let copy = fava.publish(seen_event).only_on_relays([archive]).start()?;
 let progress = fava.publication(publication).expect("admitted publication");
 println!("targets: {:?}", progress.snapshot().record.targets);
 ```

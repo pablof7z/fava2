@@ -2211,6 +2211,9 @@ The user on gaps in this work (2026-11-02):
 - An app can publish any exact signed event as it is, including someone else's, to a relay it
   chooses (2026-07-28, predecessor); a publish takes an event builder or an already signed event
   (2026-08-17, predecessor).
+- Asked whether `fava.publish()`, which took only an event, should change, the user answered:
+  "fava.publish() is supposed to take an event builder and finalize it... and this should be
+  based on an event builder..." (2026-11-05).
 - fava-routing keeps working "at publish time, including after a crash" and when coming back online
   (2026-07-28, predecessor). By default a publish is routed, and an app can give exact relays (see
   fava-routing).

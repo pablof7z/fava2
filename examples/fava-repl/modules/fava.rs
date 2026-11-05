@@ -575,14 +575,14 @@ fn fava_type() -> TypeBinding {
             Function::sync(
                 "publish",
                 Some(Receiver::Ref),
-                params![("event", "Arc<Event>")],
-                "pub fn publish(&self, event: Arc<Event>) -> PublishBuilder",
-                "A PublishBuilder for the event; relay settings are chained on it and `.start()` starts publishing it, signing an unsigned event with the logged-in signer (or the one given to with_session). Nothing runs before `.start()`.",
+                params![("event", "impl Into<Publishable>")],
+                "pub fn publish(&self, event: impl Into<Publishable>) -> PublishBuilder",
+                "A PublishBuilder for an EventBuilder (or a FollowList), which `.start()` finalizes as the logged-in session (or the one given to with_session), or for an Event, published as it is; an unsigned event is signed by that session's signer. Relay settings are chained on it. Nothing runs before `.start()`.",
                 |call| {
-                    let event = call.event(0)?.clone();
+                    let event = call.convert(0, convert::publishable)?;
                     Ok(native!(
                         PublishBuilder,
-                        Box::new(this!(call, Fava).publish(Arc::new(event)))
+                        Box::new(this!(call, Fava).publish(event))
                     ))
                 },
             ),
@@ -626,7 +626,7 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("draft", "impl Into<EventBuilder>")],
                 "pub fn sign(&self, draft: impl Into<EventBuilder>) -> impl Future<Output = Result<Event, SignError>>",
-                "Finalizes the EventBuilder (its explicit fields are kept) or Event (becomes a fresh draft: author, creation time, id and signature replaced) as the logged-in signer and returns it signed; NoSigner when nobody, or a read-only session, is logged in.",
+                "Finalizes the EventBuilder (its explicit fields are kept) or Event (as &Event: a fresh draft, author, creation time, id and signature replaced) as the logged-in signer and returns it signed; NoSigner when nobody, or a read-only session, is logged in.",
                 |call| async move {
                     let draft = call.convert(0, convert::draft)?;
                     let signing = this!(call, Fava).sign(draft);

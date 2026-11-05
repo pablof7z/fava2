@@ -217,8 +217,9 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 
 `$fava.subscribe(filters)` is Rust's `subscribe(..)` builder, with the relay settings
 `.on_relays([..])`, `.only_on_relays([..])` and `.use_relays(bool)`, `.with_session(..)`,
-`.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(event)` takes the
-same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
+`.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(draft)` takes an
+`EventBuilder` or a `FollowList`, which `.start()` finalizes as the session, or an `Event`,
+published as it is; it takes the same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
 A statement whose value is a query runs it: `$fava.query({ kinds: 1 })` shows the known events and
 `$events = $fava.query($f)` binds them. `.get()` does the same, as in Rust. There is no relay default: a relay is chained on each, or routers choose it,
 and an `AppRouter` listed in `Fava::new` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
@@ -241,7 +242,7 @@ numbers that follows the value while you type other lines; the variable's name s
 the chip is focused:
 
 ```text
-$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).with_session($k).only_on_relays(["ws://127.0.0.1:9"]).start())
+$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello")).with_session($k).only_on_relays(["ws://127.0.0.1:9"]).start())
 $sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["ws://127.0.0.1:9"]).start()
 $pool = $fava.relays().relays()
 ```
@@ -407,7 +408,7 @@ is from.
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
-| `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
+| `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`; `$fava.publish` takes it) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |

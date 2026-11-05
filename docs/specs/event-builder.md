@@ -435,6 +435,13 @@ above are plain numbers): the builder's `kind` takes a `u16`, and kind names are
   caller imports `fava_event_builder::Draft` to call any setter; `fava` re-exports it, so an app
   writes `use fava::Draft;` with the rest of its `fava` imports ([fava](fava.md) A28). The
   alternative, the setters on `EventBuilder` as well, would be a second set of setters.
+- A25. **`Publishable` lives here (2026-11-05, agent decision).** The publish input,
+  `enum Publishable { Builder(EventBuilder), Event(Arc<Event>) }`, converts from any
+  `T: Draft + Into<EventBuilder>`, from `Event` and from `Arc<Event>`. It is defined in this crate
+  because the compiler accepts that blanket conversion beside the two event conversions only
+  where `EventBuilder` and `Draft` are local. The `Draft` bound excludes `&Event`, which A19
+  turns into a new draft. Publishing owns what it means ([fava-publications](publications.md)
+  A43); this crate only names the two inputs.
 
 ## Design
 

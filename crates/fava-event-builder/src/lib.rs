@@ -209,6 +209,58 @@ impl From<Event> for EventBuilder {
     }
 }
 
+/// What a publication starts from: an event builder, which publishing finalizes for the publishing
+/// session's key, or an event, published as it is with its id and signature (signed or not).
+///
+/// A [`Draft`] that converts into an [`EventBuilder`] is a builder: an `EventBuilder` or a type that
+/// wraps one (a profile, say). An `Event` or an `Arc<Event>` is the event itself. An `&Event` is
+/// neither, so it cannot be re-authored by mistake: a new event from it is
+/// `EventBuilder::from(&event)`.
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use fava_event_builder::{Draft, EventBuilder, Publishable};
+/// # use fava_primitives::PublicKey;
+/// # let me = PublicKey::from_byte_array([1; 32]);
+/// let draft = EventBuilder::new().kind(1).set_content("hello");
+/// let event = draft.finalize(me).unwrap();
+/// assert!(matches!(Publishable::from(draft), Publishable::Builder(_)));
+/// assert!(matches!(Publishable::from(EventBuilder::from(&event)), Publishable::Builder(_)));
+/// assert!(matches!(Publishable::from(event.clone()), Publishable::Event(_)));
+/// assert!(matches!(Publishable::from(Arc::new(event)), Publishable::Event(_)));
+/// ```
+///
+/// ```compile_fail
+/// # use fava_event_builder::{Draft, EventBuilder, Publishable};
+/// # let event = EventBuilder::new().kind(1).finalize(fava_primitives::PublicKey::from_byte_array([1; 32])).unwrap();
+/// let derived = Publishable::from(&event);
+/// ```
+#[derive(Clone, Debug)]
+pub enum Publishable {
+    /// A draft, finalized when it is published.
+    Builder(EventBuilder),
+    /// An event, published as it is.
+    Event(std::sync::Arc<Event>),
+}
+
+impl<T: Draft + Into<EventBuilder>> From<T> for Publishable {
+    fn from(builder: T) -> Self {
+        Self::Builder(builder.into())
+    }
+}
+
+impl From<Event> for Publishable {
+    fn from(event: Event) -> Self {
+        Self::Event(std::sync::Arc::new(event))
+    }
+}
+
+impl From<std::sync::Arc<Event>> for Publishable {
+    fn from(event: std::sync::Arc<Event>) -> Self {
+        Self::Event(event)
+    }
+}
+
 impl EventBuilder {
     /// Starts a draft with empty content, no tags, and every other field unset.
     pub fn new() -> Self {

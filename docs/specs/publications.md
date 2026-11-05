@@ -958,6 +958,11 @@ reads through [fava-subscriptions](subscriptions.md) (A21).
   read; the user answered "well simplify all this garbage, delete unneeded machinery -- don't leave
   shit behind" (2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`) (A21).
 
+> fava.publish() is supposed to take an event builder and finalize it... and this should be based on an event builder...
+
+2026-11-05, relayed by the orchestrating Claude Code session when asked whether `Fava::publish`,
+which then took only an `Arc<Event>`, should change. Built as A43.
+
 ### Storage and retention
 
 > once the write intent has been executed across the relays it was meant to go to (including a GaveUp because one of the relays was not reachable, etc) it should be deleted
@@ -1453,6 +1458,29 @@ signer to use is the signer of that key; a publication whose author has no signe
   republishing someone else's signed event is done as your own account. The record stores nothing else of the
   scope: whether routers run is already `routing_finished` and the destinations are `targets`.
 
+- A43. **Publish takes a builder or an event (2026-11-05, agent design of the user's ruling).**
+  `Fava::publish` and `FavaPublications::publish` take `impl Into<Publishable>`, the
+  `fava-event-builder` enum `Builder(EventBuilder) | Event(Arc<Event>)`, the two input kinds of
+  2026-08-17. A builder is any `Draft` that is `Into<EventBuilder>`: an `EventBuilder` or a
+  protocol crate's draft such as `fava-profile`'s `Profile` or `fava-follows`' `FollowList`. An
+  `Event` or `Arc<Event>` is published as it is, id and signature kept, so republishing someone's
+  signed event (2026-07-28) and `fava.publish(fava.sign(builder).await?)` (2026-09-03 sketch)
+  keep the signature. The `Draft` bound keeps `&Event` out: `EventBuilder: From<&Event>` derives
+  a new event (event-builder A19), so `fava.publish(&event)` would silently re-author what one
+  `&` away is published as it is; it does not compile, and deriving is written
+  `fava.publish(EventBuilder::from(&event))`. The enum lives in `fava-event-builder` because the
+  blanket conversion beside `From<Event>` and `From<Arc<Event>>` is accepted by the compiler only
+  in the crate that owns `EventBuilder` and `Draft`. `FavaPublications::publish` finalizes a builder
+  first, with the scope's session key as the author unless the builder names one; the result is
+  an unsigned `Event` that enters the queue's one existing path (A37), so there is no second
+  signing door. `Fava::publish` resolves its session at `start()`, so `with_session` and a later
+  log-in decide the author. A builder with no session fails with `PublishError::NoSigner`; one
+  with no kind with `PublishError::Build(BuildError)`. `fava-publications` depends on
+  `fava-event-builder` for this. `FollowList::finalize(signer)` is deleted
+  (`From<FollowList> for EventBuilder` replaces it); `fava-nip51`'s `List::finalize(signer)` stays,
+  because encrypted items need the signer before the event exists. `Fava::sign` stays: the user
+  asked for signing on its own (2026-09-03, 2026-09-06).
+
 - A42. **Serialized form (2026-10-28).** `PublicationId` serializes as its `Display` text, 32
   lowercase hex digits, and deserializes only that form. A derived `u128` serialization cannot
   go through `serde_json::Value` (`number out of range`), so `serde_json::to_value` failed on every
@@ -1699,15 +1727,16 @@ signer to use is the signer of that key; a publication whose author has no signe
 
 ### Publishing
 
-An app publishes an `Arc<Event>` through `Fava::publish(..)` and its builder
-([fava-scope](scope.md) A28). The event already has its
-author, fields and ID; it may await a signature. `FavaPublications::publish` receives the event
-and resolved scope, checks its delivery path, the signer of an unsigned event (A37) and the initial store save (A17), then returns a
+An app publishes an event builder, or an event as it is, through `Fava::publish(..)` and its
+builder ([fava-scope](scope.md) A28, A43). `FavaPublications::publish` receives it and the
+resolved scope, checks its delivery path, finalizes a builder with the session's key (A43), checks
+the signer of an unsigned event (A37) and the initial store save (A17), then returns a
 `PublicationId`. Delivery proceeds as signing, routing and connections permit. The facade's
 `publication(id)` read forwards the owner's live progress view (A39).
 
 ```rust,ignore
-let id = fava.publish(event).start()?;
+let id = fava.publish(EventBuilder::new().kind(1).set_content("hello")).start()?;
+let copy = fava.publish(seen_event).only_on_relays([archive]).start()?; // as it is
 let mut progress = fava.publication(id).expect("admitted publication");
 let state = progress.snapshot();
 println!("{:?}", state.record.answers);

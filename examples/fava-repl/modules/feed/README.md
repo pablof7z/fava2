@@ -95,7 +95,7 @@ feed's authors are that set. `.start()` reads the set itself (`.live`). Alice's 
 Bob; `$fava.current_pubkey()` is live, so logging in as someone else changes whose list it reads:
 
 ```text
-$first_list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
+$first_list = FollowList::new().follow($bob).created_at(1700000001)
 $first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
 $following = follows($fava, $fava.current_pubkey()).start()
 wait!($following.live == [$bob])
@@ -109,7 +109,7 @@ from the list the cache holds. Her note joins the feed:
 
 ```text
 $current = $fava.query({ kinds: 3, authors: $alice }).get()
-$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002).finalize($alice_signer)
+$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002)
 $with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
 wait!($feed.event_count == 2)
 assert_eq!($feed.events.0.id, $carol_note.id)
@@ -118,7 +118,7 @@ assert_eq!($feed.events.0.id, $carol_note.id)
 Unfollowing Bob removes his note; logging out follows nobody and empties the feed:
 
 ```text
-$without_bob = FollowList::from($current.0).unfollow($bob).created_at(1700000003).finalize($alice_signer)
+$without_bob = FollowList::from($current.0).unfollow($bob).created_at(1700000003)
 $without_bob_published = $fava.publish($without_bob).only_on_relays([$relay]).start()
 wait!($feed.events == [$carol_note])
 $fava.log_out()
