@@ -19,9 +19,9 @@ let event = List::new()
     .kind(12345)
     .add_item(Tag::public_key(alice), false) // a tag, applied at once
     .add_item(Tag::public_key(bob), true)    // in the encrypted content, applied by finalize
-    .finalize(scope.signer())
+    .finalize(Some(&signer)) // the signer the app logged in with
     .await?;
-scope.publish(Arc::new(event)).start()?;
+fava.publish(event).start()?;           // published as it is: unsigned, so signed in the queue
 ```
 
 `List::from(&event)` starts from an existing list; its author, creation time, id and signature are
@@ -91,6 +91,10 @@ pub struct Mutes(fava_nip51::List);
 impl Draft for Mutes {
     fn draft(&mut self) -> &mut EventBuilder {
         self.0.draft()
+    }
+
+    fn draft_ref(&self) -> &EventBuilder {
+        self.0.draft_ref()
     }
 }
 

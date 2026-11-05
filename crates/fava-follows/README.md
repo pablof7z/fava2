@@ -40,11 +40,10 @@ let notes = fava
 ```rust
 # use std::sync::{Arc, Mutex};
 # use fava::{Fava, Filter};
-# use fava_follows::follows;
+# use fava_follows::{FollowList, follows};
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 # use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-# use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};
-# use fava_event_builder::{Draft, EventBuilder};
+# use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
 # use fava_test_support::TestAccount;
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -77,13 +76,12 @@ let notes = fava
 # .unwrap();
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
-# let list = EventBuilder::new().kind(KIND_CONTACT_LIST)
-#     .tag(Tag::public_key(followed))
-#     .created_at(Timestamp::from_secs(1))
-#     .finalize(viewer.public_key()).unwrap();
-# fava.publish(Arc::new(viewer.sign(list).await)).start().unwrap();
+fava.log_in(viewer.signer());
+fava.publish(FollowList::new().follow(followed)).start().unwrap();
 
 let following = follows(&fava, viewer.public_key()).start();
+# let mut live = following.live();
+# while live.snapshot().is_empty() { live.changed().await.unwrap(); }
 assert_eq!(*following.live().snapshot(), [followed].into());
 
 // The same query goes into a field of another filter; the notes subscription starts it.
@@ -138,10 +136,10 @@ impl FollowList {
     pub fn new() -> Self;
     pub fn follow(self, key: PublicKey) -> Self;
     pub fn unfollow(self, key: PublicKey) -> Self;
-    pub async fn finalize(&self, signer: Option<&Arc<dyn Signer>>) -> Result<Event, fava_nip51::Error>;
 }
 impl From<&Event> for FollowList { .. }   // also From<Event>
 impl Draft for FollowList { .. }          // created_at, tag and the other event-builder setters
+impl From<FollowList> for EventBuilder { .. }  // fava.publish(list) finalizes it
 ```
 
 `FollowList` is the typed kind-3 list of [`fava-nip51`](../fava-nip51/README.md). `new()` is the
@@ -154,28 +152,22 @@ order, including unreadable `p` rows, hinted rows and duplicate unrelated rows.
 - A row is "for `key`" when it is `["p", key]` or starts with those two values. The key is compared
   as lowercase hex text, the form NIP-01 writes; `followed_keys` and `follows` read only that form,
   so a row the edits cannot name is not a followed key either.
-- `finalize(Some(&signer))` builds the unsigned kind-3 event authored by the signer's key (a
-  `pubkey` set on the list wins) and publishing it is `Fava::publish`. Kind 3 is never
-  encrypted: the signer only gives the author, and the edits are always public.
+- `fava.publish(list).start()` publishes it: publishing finalizes the draft with the publishing
+  session's key (a `pubkey` set on the list wins) and signs it. Kind 3 is never encrypted, so
+  the edits are always public and the list is an ordinary event builder.
 
 ```rust
-use std::sync::Arc;
-
-use fava::Signer;
+use fava_event_builder::EventBuilder;
 use fava_follows::{FollowList, followed_keys};
 use fava_test_support::TestAccount;
 
-# #[tokio::main]
-# async fn main() {
-let author = TestAccount::new("author");
+let author = TestAccount::new("author").public_key();
 let alice = TestAccount::new("alice").public_key();
-let signer: Arc<dyn Signer> = author.signer();
 
-// With `scope.signer()` in an app; here the signer is passed directly.
-let first = FollowList::new().follow(alice).finalize(Some(&signer)).await.unwrap();
+// In an app this is `fava.publish(list).start()?`; finalized here to read the event back.
+let first = EventBuilder::from(FollowList::new().follow(alice)).finalize(author).unwrap();
 assert_eq!(followed_keys(&first), vec![alice]);
 
-let next = FollowList::from(&first).unfollow(alice).finalize(Some(&signer)).await.unwrap();
+let next = EventBuilder::from(FollowList::from(&first).unfollow(alice)).finalize(author).unwrap();
 assert!(followed_keys(&next).is_empty());
-# }
 ```

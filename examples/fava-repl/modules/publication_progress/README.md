@@ -95,7 +95,7 @@ no environment and post to two relays that will not answer, so it stays up:
 
 ```text
 $k = LocalSigner::generate()
-$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).with_session($k).only_on_relays(["wss://relay.example", "ws://127.0.0.1:9"]).start())
+$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello")).with_session($k).only_on_relays(["wss://relay.example", "ws://127.0.0.1:9"]).start())
 ```
 
 Option+Down moves into the bar and Up from the chip selects a row of the card: `s` cancels, and `r`

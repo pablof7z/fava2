@@ -1380,7 +1380,9 @@ The app lists its routers in `Fava::new` (A49). A router that reads, such as
   `Scoped`, `scoped`, `default`, `apply` and `defaults` are history): `sign`, `publish`, `query` and
   `subscribe` are on `Fava` itself. `subscribe`, `publish` and `query` return builders whose relay
   settings are chained on them (`on_relays`, `only_on_relays`, `use_relays`, `with_session`;
-  `query` has only `only_on_relays`) and resolve when they start. `Fava::sign(draft)` runs
+  `query` has only `only_on_relays`) and resolve when they start. `publish` takes an event
+  builder, which its `start` finalizes as the resolved session, or an event, published as it is
+  ([fava-publications](publications.md) A43). `Fava::sign(draft)` runs
   `Signer::sign` on the logged-in session's signer; nobody logged in, or a read-only session,
   fails with `NoSigner` ([fava-signer](signer.md)).
 - Session: `log_in`, `log_out` and `current_pubkey()` (fava-scope A28).

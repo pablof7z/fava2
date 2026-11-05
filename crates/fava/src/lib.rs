@@ -15,8 +15,8 @@ mod values;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-pub use fava_event_builder::Draft;
 use fava_event_builder::EventBuilder;
+pub use fava_event_builder::{Draft, Publishable};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Input, Live, Value};
@@ -323,12 +323,15 @@ impl Fava {
         let draft = draft.into();
         async move { signer.ok_or(SignError::NoSigner)?.sign(draft).await }
     }
-    /// Begins publishing `event`. Nothing is sent until [`PublishBuilder::start`].
-    pub fn publish(&self, event: Arc<Event>) -> PublishBuilder {
+    /// Begins publishing `event`: an event builder (an `EventBuilder` or a protocol crate's draft
+    /// that converts into one), which [`PublishBuilder::start`] finalizes with the publishing
+    /// session's key, or an `Event` or `Arc<Event>`, published as it is ([`Publishable`]).
+    /// Nothing is sent until [`PublishBuilder::start`].
+    pub fn publish(&self, event: impl Into<Publishable>) -> PublishBuilder {
         PublishBuilder {
             ops: self.ops(),
             settings: Settings::default(),
-            event,
+            event: event.into(),
         }
     }
     /// The current state of a publication, by its id.
@@ -386,10 +389,12 @@ impl QueryBuilder {
 ///
 /// ```no_run
 /// # use std::sync::Arc;
-/// # use fava::Fava;
+/// # use fava::{Draft, Fava};
+/// # use fava_event_builder::EventBuilder;
 /// # use fava_primitives::{Event, RelayUrl};
-/// # fn demo(fava: Fava, event: Arc<Event>, relay1: RelayUrl) {
-/// let id = fava.publish(event).only_on_relays([relay1]).start();
+/// # fn demo(fava: Fava, seen: Arc<Event>, relay1: RelayUrl) {
+/// let note = fava.publish(EventBuilder::new().kind(1).set_content("hello")).start();
+/// let copy = fava.publish(seen).only_on_relays([relay1]).start();
 /// # }
 /// ```
 #[derive(Clone)]
@@ -397,7 +402,7 @@ impl QueryBuilder {
 pub struct PublishBuilder {
     ops: Ops,
     settings: Settings,
-    event: Arc<Event>,
+    event: Publishable,
 }
 
 impl PublishBuilder {
@@ -429,10 +434,11 @@ impl PublishBuilder {
     }
 
     /// Starts publishing to the chained relays, plus routers' incremental picks unless
-    /// `only_on_relays` was set. An unsigned event is signed by the session's signer, which must
-    /// be its author's: otherwise `PublishError::NoSigner` or `PublishError::SignerMismatch`. A
-    /// signed event is published as the session whoever authored it. The session is the chained
-    /// one, or the one logged in now.
+    /// `only_on_relays` was set. A builder is finalized now, authored by the session's key unless
+    /// it names an author (no session: `PublishError::NoSigner`; no kind: `PublishError::Build`).
+    /// An unsigned event is signed by the session's signer, which must be its author's: otherwise
+    /// `PublishError::NoSigner` or `PublishError::SignerMismatch`. A signed event is published as
+    /// the session whoever authored it. The session is the chained one, or the one logged in now.
     pub fn start(self) -> Result<PublicationId, PublishError> {
         let scope = self.settings.resolve(&self.ops);
         self.ops.publications.publish(self.event, scope)
@@ -957,6 +963,50 @@ mod tests {
         assert_eq!(fava.sign(note_draft(alice)).await, Err(SignError::NoSigner));
     }
 
+    #[tokio::test]
+    async fn a_builder_is_finalized_at_start_as_the_publishing_session() {
+        let fava = quiet_fava();
+        let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let publish = |builder: EventBuilder| fava.publish(builder).only_on_relays([relay.clone()]);
+        let note = || {
+            EventBuilder::new()
+                .kind(KIND_TEXT_NOTE)
+                .set_content("hello")
+        };
+        let author = |id| fava.publication(id).unwrap().snapshot().record.event.pubkey;
+
+        assert!(matches!(
+            publish(note()).start(),
+            Err(fava_publications::PublishError::NoSigner)
+        ));
+        let early = publish(note());
+        fava.log_in(alice.signer());
+        assert_eq!(author(early.start().unwrap()), alice.public_key());
+        let as_bob = publish(note()).with_session(bob.signer()).start().unwrap();
+        assert_eq!(author(as_bob), bob.public_key());
+    }
+
+    #[tokio::test]
+    async fn an_event_is_published_as_it_is() {
+        let fava = quiet_fava();
+        let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
+        fava.log_in(alice.signer());
+        let signed = bob.sign(note_draft(bob.public_key())).await;
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+
+        let owned = fava.publish(signed.clone()).only_on_relays([relay.clone()]);
+        let shared = fava
+            .publish(Arc::new(signed.clone()))
+            .only_on_relays([relay]);
+        for id in [owned.start().unwrap(), shared.start().unwrap()] {
+            assert_eq!(
+                *fava.publication(id).unwrap().snapshot().record.event,
+                signed
+            );
+        }
+    }
+
     fn key(scope: &Scope) -> Option<PublicKey> {
         scope.session().map(Session::public_key)
     }
@@ -1115,9 +1165,7 @@ mod tests {
         drop(fava);
         let event = TestAccount::new("alice").note("still observed", 1).await;
         let id = event.id;
-        producer
-            .publish(Arc::new(event), Default::default())
-            .unwrap();
+        producer.publish(event, Default::default()).unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1139,7 +1187,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
-            .publish(Arc::new(event))
+            .publish(event)
             .only_on_relays([relay.clone()])
             .start()
             .unwrap();
@@ -1208,7 +1256,7 @@ mod tests {
             .start();
         let event = TestAccount::new("alice").note("forwarded", 1).await;
         let id = event.id;
-        fava.publish(Arc::new(event)).start().unwrap();
+        fava.publish(event).start().unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1228,7 +1276,7 @@ mod tests {
         subscription.close();
         let first = TestAccount::new("alice").note("after close", 1).await;
         let first_id = first.id;
-        fava.publish(Arc::new(first)).start().unwrap();
+        fava.publish(first).start().unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1245,7 +1293,7 @@ mod tests {
         subscription.stop();
         subscription.stop();
         let second = TestAccount::new("alice").note("after stop", 2).await;
-        fava.publish(Arc::new(second)).start().unwrap();
+        fava.publish(second).start().unwrap();
         let next =
             tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
         assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");

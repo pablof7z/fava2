@@ -27,17 +27,17 @@ $following = $fava.subscribe({ kinds: 3, authors: $alice }).on_relays([$relay]).
 wait!($following.events == [$base])
 ```
 
-She taps Follow on Dave. `FollowList` starts from the list on screen and `finalize` returns the
-next one as an unsigned event: Dave's row is added, Bob is followed already, and every other row
-and the content stay as they were. No time was chosen, so it is stamped now and replaces the list
-it edits; publishing as Alice's session has her signer sign it:
+She taps Follow on Dave. `FollowList` starts from the list on screen: Dave's row is added, Bob is
+followed already, and every other row and the content stay as they were. Publishing it as Alice's
+session finalizes it as her event and has her signer sign it; no time was chosen, so it is stamped
+now and replaces the list it edits:
 
 ```text
 $edit = FollowList::from($following.events.0).follow($bob).follow($dave)
-$update = $edit.finalize($alice_signer)
-assert_eq!($update.tags.0.3, "bob")
-assert_eq!($update.tags.4.1, $dave.pubkey)
-$update_id = $fava.publish($update).with_session($alice_signer).only_on_relays([$relay]).start()
+assert_eq!($edit.tags.0.3, "bob")
+assert_eq!($edit.tags.4.1, $dave.pubkey)
+$update_id = $fava.publish($edit).with_session($alice_signer).only_on_relays([$relay]).start()
+$update = $fava.publication($update_id).snapshot().record.event
 wait!($following.events.0.id == $update.id)
 ```
 
@@ -47,7 +47,7 @@ Carol unfollows Mallory on her laptop, and the edit is stamped when she tapped. 
 publishes it, her phone replaces the list with a newer one:
 
 ```text
-$unfollow = FollowList::from($carols_following.events.0).unfollow($mallory).created_at(1700000001).finalize($carol_signer)
+$unfollow = FollowList::from($carols_following.events.0).unfollow($mallory).created_at(1700000001)
 $from_phone = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
 $from_phone_id = $fava.publish($from_phone).with_session($carol_signer).only_on_relays([$relay]).start()
 wait!($carols_following.events == [$from_phone])

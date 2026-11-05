@@ -168,9 +168,11 @@ user answered "I agree with all this" (12:26, same session). *Adjacent*
   the `encrypted` choice from the caller and passes it on.
 - A12. **`fava-follows`. Done (2026-11-02).** `FollowList` is the typed kind-3 list of A11:
   `follow(key)` and `unfollow(key)` are `add_item` and `remove_item` of the public
-  `Tag::public_key(key)`, and the old free `follow` and `unfollow` are deleted. The price is paid:
-  the app finishes with the async `finalize(scope.signer())`, though kind 3 never encrypts. A
-  synchronous public-only finish would be a second door, so there is none. Matching is A3's, on
+  `Tag::public_key(key)`, and the old free `follow` and `unfollow` are deleted. The app first
+  finished with the async `finalize(scope.signer())`, though kind 3 never encrypts; since
+  2026-11-05 `FollowList` has no `finalize` and converts into an `EventBuilder`, which
+  `fava.publish(list)` finalizes ([fava-publications](publications.md) A43), so it is one door
+  again. Matching is A3's, on
   text: the old edits compared parsed keys, which differed only for an uppercase hex `p` row (not
   valid in NIP-01). `fava-follows` now reads only lowercase hex, so a followed key is always one
   the edits can name ([Protocols](protocols.md) A5a). Moving it showed that A3 as first written
@@ -201,7 +203,7 @@ let event = List::new()
     .add_item(Tag::public_key(alice), false)
     .finalize(scope.signer())
     .await?;
-scope.publish(Arc::new(event))?;
+scope.publish(event)?;
 
 // Edit the best-known simple-groups list, adding an encrypted group. (How fava-simple-groups
 // hands the app this filter is its own design; the app spells no 10009 once it exists.)
@@ -217,7 +219,7 @@ let event = list
     .created_at(now)           // any event-builder setter, through Draft
     .finalize(scope.signer())
     .await?;
-scope.publish(Arc::new(event))?;
+scope.publish(event)?;
 
 // Read a list: public items, then the decrypted ones.
 if let Some(event) = scope.query(Filter::new().kinds(12345).authors(me)).first() {
@@ -238,6 +240,10 @@ pub struct List(fava_nip51::List);
 impl Draft for List {
     fn draft(&mut self) -> &mut EventBuilder {
         self.0.draft()
+    }
+
+    fn draft_ref(&self) -> &EventBuilder {
+        self.0.draft_ref()
     }
 }
 

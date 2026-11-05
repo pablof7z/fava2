@@ -1,7 +1,7 @@
 # Protocols
 
 The protocol boundaries for Nostr values, decoders and event builders an app uses.
-`fava-follows` (NIP-02) and `fava-nip19` are implemented; the NIP-29 design below remains
+`fava-follows` (NIP-02), `fava-profile` ([kind 0](profile.md)) and `fava-nip19` are implemented; the NIP-29 design below remains
 unimplemented. Protocol crates that need subscriptions use `fava` the way an app does.
 fava-live are in [fava-live](live-values.md), subscriptions in
 [fava-subscriptions](subscriptions.md), publishing in [fava-publications](publications.md), operation

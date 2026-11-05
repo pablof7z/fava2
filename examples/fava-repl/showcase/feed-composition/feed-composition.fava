@@ -15,7 +15,7 @@ $carol = $carol_signer.public_key()
 # `follows($fava, $fava.current_pubkey())` is, written out.
 $bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'bob: good morning' --ts 1700000010 ${relay}")
 $carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'carol: hello' --ts 1700000011 ${relay}")
-$list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
+$list = FollowList::new().follow($bob).created_at(1700000001)
 $list_published = $fava.publish($list).only_on_relays([$relay]).start()
 $lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })
 $following = $lists.flat_map(public_keys)
@@ -40,7 +40,7 @@ wait!($groups.events == [$meta1])
 
 # She follows Carol: Carol's group joins, and the group nobody she follows administers stays out.
 $current = $fava.query({ kinds: 3, authors: $alice }).get()
-$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002).finalize($alice_signer)
+$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002)
 $with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
 wait!($groups.event_count == 2)
 assert_eq!($groups.events.0.id, $meta2.id)

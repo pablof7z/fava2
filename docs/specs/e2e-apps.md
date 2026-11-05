@@ -1839,7 +1839,7 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
   | `/publication wait N` | `wait!` on the condition the next line checks |
   | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]}).start()` and `wait!($w.events == [$e])` (A82) |
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = FollowList::from($w.events.0).follow(k1).follow(k2)`; `FollowList::from($w.events.0).unfollow(k1)` (A94) |
-  | `/follow publish N --relay R [--created-at T]` | `$e = $edit.finalize($signer)`, `$s.publish($e)`; `--created-at T` is `$edit.created_at(T)` before `finalize` (A94) |
+  | `/follow publish N --relay R [--created-at T]` | `$fava.publish($edit)`; `--created-at T` is `$edit.created_at(T)` before publishing (A94) |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
   | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5; deleted, A109) |
@@ -2434,7 +2434,10 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
   `Option<&Arc<dyn Signer>>`, as `Scoped::signer` shows only a public key here. `finalize`
   returns the unsigned event, so the script stamps no time at `Scoped::sign` (which restamps an
   event) and publishes the finalized event: the scope's signer signs it and keeps its time. The
-  list is an `AppObject`; one key per call, chained for several.
+  list is an `AppObject`; one key per call, chained for several. Changed 2026-11-05
+  ([fava-publications](publications.md) A43): `finalize` is gone; `$fava.publish($list)` takes the
+  list through `AppObject::builder`, the REPL's `From<FollowList> for EventBuilder`, and finalizes
+  it as the publishing session.
 - A95. **A signed-in "Following" feed from REPL lines (2026-11-02, agent decision; the user's
   question: "can I do something on repl where I login with my nsec and get a feed of people I
   follow in a reactive way? such that if I follow someone new it will include their events, and

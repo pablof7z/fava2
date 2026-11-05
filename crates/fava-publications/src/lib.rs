@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fava_event_builder::{BuildError, Publishable};
 use fava_event_model::{EventCallback, EventStopCallback, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl};
@@ -251,6 +252,8 @@ pub enum PublishError {
     NoDeliveryPath,
     /// The event is unsigned and the scope has no signer to sign it.
     NoSigner,
+    /// The builder cannot be finalized: it has no kind.
+    Build(BuildError),
     /// The event is unsigned and the scope's signer is not its author, so that signer could not
     /// sign it.
     SignerMismatch {
@@ -271,6 +274,7 @@ impl fmt::Display for PublishError {
         match self {
             Self::NoDeliveryPath => formatter.write_str("publication has no delivery path"),
             Self::NoSigner => formatter.write_str("unsigned event and no signer to sign it"),
+            Self::Build(error) => error.fmt(formatter),
             Self::SignerMismatch { signer, author } => write!(
                 formatter,
                 "signer {signer} cannot sign an event authored by {author}"
@@ -491,7 +495,9 @@ impl FavaPublications {
     }
 
     /// Retains one event and the resolved scope that directed it, admitting a new
-    /// publication intent. Returns the new [`PublicationId`] on success. Makes every relay in
+    /// publication intent. Returns the new [`PublicationId`] on success. A builder is finalized
+    /// first, its author the scope's session key unless it has one ([`Publishable`]); an event is
+    /// retained as it is. Makes every relay in
     /// `scope`'s exclusive/work relay set a target, saves it through the configured
     /// [`PublicationStore`], pushes the event (with no relays yet) through the `EventCallback`,
     /// and — on a [`FavaPublications`] opened with delivery — starts its delivery task.
@@ -499,15 +505,27 @@ impl FavaPublications {
     /// # Errors
     ///
     /// Returns [`PublishError::NoDeliveryPath`] if the scope has nowhere to deliver to (checked
-    /// before the store is touched), [`PublishError::NoSigner`] or
-    /// [`PublishError::SignerMismatch`] if the event is unsigned and the scope's signer is
-    /// missing or is not its author, or [`PublishError::Store`] if the first `save` itself fails.
+    /// before the store is touched), [`PublishError::Build`] if the builder has no kind,
+    /// [`PublishError::NoSigner`] or [`PublishError::SignerMismatch`] if the event is unsigned and
+    /// the scope's signer is missing or is not its author (a builder with no session to author it
+    /// is `NoSigner` too), or [`PublishError::Store`] if the first `save` itself fails.
     /// Either way, nothing is retained and no id is returned. See [`FavaPublications::open`] for a
     /// full example exercising this method.
-    pub fn publish(&self, event: Arc<Event>, scope: Scope) -> Result<PublicationId, PublishError> {
+    pub fn publish(
+        &self,
+        event: impl Into<Publishable>,
+        scope: Scope,
+    ) -> Result<PublicationId, PublishError> {
         if !scope.has_delivery_path() {
             return Err(PublishError::NoDeliveryPath);
         }
+        let event = match event.into() {
+            Publishable::Event(event) => event,
+            Publishable::Builder(builder) => {
+                let author = scope.session().ok_or(PublishError::NoSigner)?.public_key();
+                Arc::new(builder.finalize(author).map_err(PublishError::Build)?)
+            }
+        };
         let signer = if event.sig.is_none() {
             let signer = scope.signer().ok_or(PublishError::NoSigner)?;
             if signer.public_key() != event.pubkey {
@@ -1979,6 +1997,47 @@ mod tests {
             Some(signer) => scope.with_session(signer),
             None => scope,
         }
+    }
+
+    #[tokio::test]
+    async fn a_builder_is_finalized_as_the_scope_session_unless_it_names_an_author() {
+        let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
+        let store = MemoryStore::default();
+        let publications = open(store.clone(), discarded()).unwrap();
+        let note = || {
+            EventBuilder::new()
+                .kind(KIND_TEXT_NOTE)
+                .set_content("hello")
+        };
+
+        let id = publications
+            .publish(note(), scope_with(Some(alice.signer())))
+            .unwrap();
+        let event = &publications
+            .publication(id)
+            .unwrap()
+            .snapshot()
+            .record
+            .event;
+        assert_eq!(event.pubkey, alice.public_key());
+        assert_eq!(event.content, "hello");
+
+        assert!(matches!(
+            publications.publish(note(), scope_with(None)),
+            Err(PublishError::NoSigner)
+        ));
+        assert!(matches!(
+            publications.publish(
+                note().pubkey(bob.public_key()),
+                scope_with(Some(alice.signer()))
+            ),
+            Err(PublishError::SignerMismatch { author, .. }) if author == bob.public_key()
+        ));
+        assert!(matches!(
+            publications.publish(EventBuilder::new(), scope_with(Some(alice.signer()))),
+            Err(PublishError::Build(BuildError::MissingKind))
+        ));
+        assert_eq!(store.load().unwrap().len(), 1);
     }
 
     #[tokio::test]

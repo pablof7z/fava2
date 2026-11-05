@@ -2211,6 +2211,9 @@ The user on gaps in this work (2026-11-02):
 - An app can publish any exact signed event as it is, including someone else's, to a relay it
   chooses (2026-07-28, predecessor); a publish takes an event builder or an already signed event
   (2026-08-17, predecessor).
+- Asked whether `fava.publish()`, which took only an event, should change, the user answered:
+  "fava.publish() is supposed to take an event builder and finalize it... and this should be
+  based on an event builder..." (2026-11-05).
 - fava-routing keeps working "at publish time, including after a crash" and when coming back online
   (2026-07-28, predecessor). By default a publish is routed, and an app can give exact relays (see
   fava-routing).
@@ -3408,6 +3411,23 @@ fava-scope).
   "as-is to the app" (2026-08-26). A required limit on group content queries is rejected (see
   fava-subscriptions). Read and write limits an agent added are "made up and arbitrary", though the user
   was "ok with that" if some limit is needed as a shortcut (2026-08-24).
+- The user asked for a kind 0 profile crate (2026-11-05): "I want to have a fava-profile crate that
+  gives me a nice dsl around reading someone's profile and editing my profile, something like
+  `let myProfile = fava_profile::new().name("Pablo").image("<some-url>").banner("<some-url>")`;
+  it should be possible to edit my profile like with
+  `let myProfile = fava_profile::from(some_existing_event)`, `myProfile.bio("my new bio")`,
+  `fava.publish(myProfile)`; it should be based on event builder so it inherits the same properties
+  it does; to read the profile ideally I would be able to do something like
+  `let profile = fava_profile::wrap(some_profile_event)`, `println(profile.name)`; explore, and
+  propose a dsl that is rust idiomatic and coherent." The spellings are his examples; the DSL is
+  the agent's to propose. He then asked to "add a generic get/set". Asked whether to name fields
+  `about`/`picture` or `bio`/`image`, he answered "whatever the nip says, I think it is
+  about/picture, yes". Asked whether `set_nip05("f7z.io")` should store `_@f7z.io`, he answered
+  "yeah". On wrappers such as `Profile` he asked: "can't it like inherit from EventBuilder so that
+  if a new method is added to it `Profile` automatically gets it?" (2026-11-05, see
+  fava-event-builder). He then said (2026-11-05): "btw, there was a PR on the nips repo proposing
+  putting the json contents of kind:0s as tags as well in the event since that is more correct. I
+  want the fava-profile to read/write both as json-stringified content as well as tags".
 
 ## End-to-end apps
 

@@ -142,7 +142,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"hello subscription card\").finalize($k.public_key())).with_session($k).only_on_relays([\"{}\"]).start())",
+            "$p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content(\"hello subscription card\")).with_session($k).only_on_relays([\"{}\"]).start())",
             relay.url
         ),
     );

@@ -1061,6 +1061,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-profile"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-primitives",
+ "fava-test-support",
+ "serde_json",
+]
+
+[[package]]
 name = "fava-publications"
 version = "0.1.0"
 dependencies = [

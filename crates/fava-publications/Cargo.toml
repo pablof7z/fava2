@@ -7,6 +7,7 @@ license.workspace = true
 description = "Durable publication intents and their retained event records"
 
 [dependencies]
+fava-event-builder.workspace = true
 fava-signer.workspace = true
 fava-primitives.workspace = true
 fava-event-model.workspace = true
@@ -19,6 +20,5 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-fava-event-builder.workspace = true
 fava-test-support.workspace = true
 serde_json.workspace = true
