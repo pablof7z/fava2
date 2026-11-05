@@ -142,6 +142,12 @@ the setters and named the readers `get_tags()`/`get_content()`. A23.
 above are plain numbers): the builder's `kind` takes a `u16`, and kind names are the
 `fava-primitives` `KIND_*` constants.
 
+> can't it like inherit from EventBuilder so that if a new method is added to it `Profile` automatically gets it?
+
+2026-11-05 14:31, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`, about
+[fava-profile](profile.md). An agent answered that `Draft` is that inheritance and moved the
+`tags` and `content` readers onto it (A22).
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -411,8 +417,11 @@ above are plain numbers): the builder's `kind` takes a `u16`, and kind names are
   inner builder and gets every setter returning the wrapper. There is no second, inherent set of
   setters. A caller imports `fava_event_builder::Draft` to call them. The new setter
   `retain_tags(impl FnMut(&Tag) -> bool)` removes the rows it rejects, keeping the others in
-  order. `EventBuilder::tags(&self) -> &[Tag]` and `content(&self) -> &str` read the draft.
-  `draft()` is `#[doc(hidden)]`: it is for implementing the trait, not for callers. Constructors
+  order. The readers `tags(&self) -> &[Tag]` and `content(&self) -> &str` are provided methods of
+  `Draft` too, over a second required method, `fn draft_ref(&self) -> &EventBuilder`; there is no
+  inherent copy. The rule: every builder method a wrapper should have lives on `Draft`, so a method
+  added to the builder reaches every wrapper at once. `draft()` and `draft_ref()` are
+  `#[doc(hidden)]`: they are for implementing the trait, not for callers. Constructors
   (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: `finalize`
   belongs to each type, since a list's is async ([fava-nip51](nip51.md) A6). No list support
   lives here: `fava-signer` depends on this crate, so it cannot use a signer's encryption.

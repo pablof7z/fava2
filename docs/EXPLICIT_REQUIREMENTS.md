@@ -3408,6 +3408,21 @@ fava-scope).
   "as-is to the app" (2026-08-26). A required limit on group content queries is rejected (see
   fava-subscriptions). Read and write limits an agent added are "made up and arbitrary", though the user
   was "ok with that" if some limit is needed as a shortcut (2026-08-24).
+- The user asked for a kind 0 profile crate (2026-11-05): "I want to have a fava-profile crate that
+  gives me a nice dsl around reading someone's profile and editing my profile, something like
+  `let myProfile = fava_profile::new().name("Pablo").image("<some-url>").banner("<some-url>")`;
+  it should be possible to edit my profile like with
+  `let myProfile = fava_profile::from(some_existing_event)`, `myProfile.bio("my new bio")`,
+  `fava.publish(myProfile)`; it should be based on event builder so it inherits the same properties
+  it does; to read the profile ideally I would be able to do something like
+  `let profile = fava_profile::wrap(some_profile_event)`, `println(profile.name)`; explore, and
+  propose a dsl that is rust idiomatic and coherent." The spellings are his examples; the DSL is
+  the agent's to propose. He then asked to "add a generic get/set". Asked whether to name fields
+  `about`/`picture` or `bio`/`image`, he answered "whatever the nip says, I think it is
+  about/picture, yes". Asked whether `set_nip05("f7z.io")` should store `_@f7z.io`, he answered
+  "yeah". On wrappers such as `Profile` he asked: "can't it like inherit from EventBuilder so that
+  if a new method is added to it `Profile` automatically gets it?" (2026-11-05, see
+  fava-event-builder).
 
 ## End-to-end apps
 

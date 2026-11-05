@@ -1,0 +1,15 @@
+[package]
+name = "fava-profile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NIP-01 kind 0 profiles for fava2: reading and editing"
+
+[dependencies]
+fava-event-builder.workspace = true
+fava-primitives.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+fava-test-support.workspace = true

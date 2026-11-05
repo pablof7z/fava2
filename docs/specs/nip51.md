@@ -239,6 +239,10 @@ impl Draft for List {
     fn draft(&mut self) -> &mut EventBuilder {
         self.0.draft()
     }
+
+    fn draft_ref(&self) -> &EventBuilder {
+        self.0.draft_ref()
+    }
 }
 
 impl List {

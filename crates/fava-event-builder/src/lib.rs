@@ -215,16 +215,6 @@ impl EventBuilder {
         Self::default()
     }
 
-    /// The draft's tags, in order.
-    pub fn tags(&self) -> &[Tag] {
-        &self.tags
-    }
-
-    /// The draft's content string.
-    pub fn content(&self) -> &str {
-        &self.content
-    }
-
     /// A reply to `parent`, tagged for its kind. A kind 1 parent gets a kind 1 note with NIP-10
     /// tags; any other parent gets a kind 1111 NIP-22 comment. Content and creation time stay unset
     /// and every setter still applies; a later [`Self::kind`] replaces the kind and keeps the tags.
@@ -380,13 +370,28 @@ impl EventBuilder {
 /// Every setter of an event draft, written once over [`Draft::draft`], so [`EventBuilder`] and any
 /// type that wraps one (a list, say) share the same setters, each returning its own type.
 ///
-/// Implement it by handing out the inner builder; import it to call the setters.
-/// `finalize` and the readers [`EventBuilder::tags`] and [`Draft::set_content`] belong to
-/// the types themselves.
+/// Every method a wrapper should have lives here, readers [`Draft::tags`] and [`Draft::content`]
+/// included, so a method added to the builder reaches every wrapper. Implement it by handing out
+/// the inner builder; import it to call the methods. Constructors and `finalize` belong to the
+/// types themselves.
 pub trait Draft: Sized {
     /// The builder the setters edit. For implementing the trait, not for callers.
     #[doc(hidden)]
     fn draft(&mut self) -> &mut EventBuilder;
+
+    /// The builder the readers read. For implementing the trait, not for callers.
+    #[doc(hidden)]
+    fn draft_ref(&self) -> &EventBuilder;
+
+    /// The draft's tags, in order.
+    fn tags(&self) -> &[Tag] {
+        &self.draft_ref().tags
+    }
+
+    /// The draft's content string.
+    fn content(&self) -> &str {
+        &self.draft_ref().content
+    }
 
     /// Sets the event kind.
     fn kind(mut self, kind: u16) -> Self {
@@ -490,6 +495,10 @@ pub trait Draft: Sized {
 
 impl Draft for EventBuilder {
     fn draft(&mut self) -> &mut EventBuilder {
+        self
+    }
+
+    fn draft_ref(&self) -> &EventBuilder {
         self
     }
 }

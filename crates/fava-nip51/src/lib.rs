@@ -30,6 +30,10 @@ impl Draft for List {
     fn draft(&mut self) -> &mut EventBuilder {
         &mut self.builder
     }
+
+    fn draft_ref(&self) -> &EventBuilder {
+        &self.builder
+    }
 }
 
 /// The list to edit from an existing event: its kind, tags and content, with the author, creation

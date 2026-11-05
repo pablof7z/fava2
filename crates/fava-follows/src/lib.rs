@@ -109,6 +109,10 @@ impl Draft for FollowList {
     fn draft(&mut self) -> &mut EventBuilder {
         self.0.draft()
     }
+
+    fn draft_ref(&self) -> &EventBuilder {
+        self.0.draft_ref()
+    }
 }
 
 /// The list to edit from an existing contact list: its content and every tag, with the author,
