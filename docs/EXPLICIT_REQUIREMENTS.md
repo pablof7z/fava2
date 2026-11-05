@@ -94,7 +94,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   to "even consider completely deleting all ffi/swift/kotlin code" so it can come back in pieces
   (2026-08-19), and on the same day: "I still want all the stuff, cross platform, delta based
   publishing" — the deletions were because the code was broken, "not because I dont want the
-  features". On 2026-11-06 the user greenlit Swift bindings and an iOS app (see Swift bindings).
+  features". On 2026-11-06 the user asked for Swift bindings and an iOS app (see Swift bindings).
 - Architecture: "favour state machines or some thing that makes state transition very explicit" and
   "favour signals over cross-domain knowledge"; the user asked, as a question, for local state with
   clear transitions and single ownership, strong primitives, "possibly state machines … with derived
@@ -4124,16 +4124,14 @@ because the 2026-11-06 request asks for them to be read and followed.
   make an ios app that showcases that things work", and: "ensure we don't end up repeating mistakes
   done in previous attempts of building this stuff -- ensure we don't end up with a ton of
   duplicated code that was supposed to be in rust to be duplicated in swift, and that performance
-  is correct, etc, etc". This is the greenlight the 2026-08-19 "Until I greenlight this" waited for
-  (see Product, Platforms).
+  is correct, etc, etc".
 - Binding technology: the user asked whether JSON hurts and "why not binary?", then "how about
   UniFFI?" and "and flatbuffers?" (2026-05-26); asked to replace the JSON lane with FlatBuffers
   entirely, with no debug fallback (2026-05-26); to remove the FlatBuffers verifier, "why verify
   what we just created?" (2026-06-13); "why isn't it UniFFI for everything? shouldn't iit be?" and
   "we already decided on going with the uniffi universal approach" (2026-06-29); to abandon the C
   ABI "in favour of uniffi-support" (2026-07-02); and asked "why is there json being decoded? we
-  are supposed to use flatbuffers for passing things through the ffi" (2026-07-10). Whether UniFFI
-  replaces FlatBuffers payloads was never said.
+  are supposed to use flatbuffers for passing things through the ffi" (2026-07-10).
 - No polling: "I HATE polling" (2026-05-17); polling from Swift "is completely cheating … that
   would be business logic that all other apps need to replicate" (2026-05-19); "why does this need
   to happen in ticks? why can't this architecture be event-driven?" (2026-05-17).
@@ -4178,7 +4176,7 @@ because the 2026-11-06 request asks for them to be read and followed.
   iterates on the simulator itself (2026-07-10), driving it with Xcode tooling (2026-05-25).
 - Where an app lives: "apps/app-name/{ios,android,desktop,tui,web} and the core and other assisting
   crates should be in apps/app-name/crates" (2026-05-29); on 2026-06-28 he moved the app out of the
-  library repository. fava2's example apps are placed under `examples/` (see End-to-end apps).
+  library repository.
 
 ## Miscellaneous
 
