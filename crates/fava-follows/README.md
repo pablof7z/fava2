@@ -154,7 +154,7 @@ order, including unreadable `p` rows, hinted rows and duplicate unrelated rows.
   so a row the edits cannot name is not a followed key either.
 - `fava.publish(list).start()` publishes it: publishing finalizes the draft with the publishing
   session's key (a `pubkey` set on the list wins) and signs it. Kind 3 is never encrypted, so
-  the edits are always public and the list is an ordinary event builder.
+  `FollowList` has no private edits.
 
 ```rust
 use fava_event_builder::EventBuilder;

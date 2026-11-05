@@ -131,20 +131,20 @@ impl FollowList {
 
     /// Appends `["p", key]` at the end unless the list already has a row for `key`.
     pub fn follow(self, key: PublicKey) -> Self {
-        Self(self.0.add_item(Tag::public_key(key), false))
+        Self(self.0.add_item(Tag::public_key(key)))
     }
 
     /// Removes every `p` row for `key`, hinted ones included.
     pub fn unfollow(self, key: PublicKey) -> Self {
-        Self(self.0.remove_item(Tag::public_key(key), false))
+        Self(self.0.remove_item(Tag::public_key(key)))
     }
 }
 
 /// The list's event draft, to publish with `Fava::publish`, which finalizes it as the publishing
-/// session. Kind 3 is never encrypted, so the list's edits are all in the draft already.
+/// session.
 impl From<FollowList> for EventBuilder {
-    fn from(mut list: FollowList) -> Self {
-        std::mem::take(list.draft())
+    fn from(list: FollowList) -> Self {
+        Self::from(list.0)
     }
 }
 

@@ -1241,7 +1241,7 @@ no domain state of its own ([fava](fava.md)).
 | `fava-follows` | NIP-02 follow lists as live values, and follow edits |
 | `fava-profile` | Kind 0 profiles: reading and editing, an event draft |
 | `fava-simple-groups` (pending implementation) | NIP-29 simple groups as live values, and builders |
-| `fava-nip51` | The list primitive: public and encrypted items of any kind, an event draft with its own async `finalize` |
+| `fava-nip51` | The list primitive: public and encrypted items of any kind, an event draft whose private edits are encrypted before it is published |
 
 A crate exists for one of the reasons in A5. The crates sit flat under `crates/`; the user settled
 on directories grouped by purpose (2026-09-07 08:58), which [fava](fava.md) records as not met by

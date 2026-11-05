@@ -41,89 +41,99 @@ fn rows(event: &Event) -> Vec<Tag> {
     event.tags.iter().cloned().collect()
 }
 
-async fn finalized(list: &List, signer: &Arc<dyn Signer>) -> Event {
-    list.finalize(Some(signer)).await.unwrap()
+/// The event `list` publishes as `signer`'s key.
+fn event(list: List, signer: &Arc<dyn Signer>) -> Event {
+    EventBuilder::from(list)
+        .finalize(signer.public_key())
+        .unwrap()
 }
 
-#[tokio::test]
-async fn a_public_list_takes_its_author_from_the_signer() {
-    let signer = signer();
-    let event = finalized(&list().add_item(p(1), false), &signer).await;
+async fn encrypted(pending: PendingList, signer: &Arc<dyn Signer>) -> Event {
+    event(pending.encrypt(signer).await.unwrap(), signer)
+}
 
-    assert_eq!(event.pubkey, signer.public_key());
+#[test]
+fn a_public_list_is_an_event_builder_with_its_kind_tags_and_empty_content() {
+    let signer = signer();
+    let event = event(list().add_item(p(1)), &signer);
+
     assert_eq!(event.kind, KIND);
     assert_eq!(rows(&event), vec![p(1)]);
     assert_eq!(event.content, "");
 }
 
 #[tokio::test]
-async fn a_preset_author_wins_over_the_signer() {
+async fn encrypting_makes_the_signer_the_author() {
     let signer = signer();
-    let event = finalized(&list().pubkey(key(9)), &signer).await;
+    let list = list()
+        .pubkey(key(9))
+        .add_private_item(p(1))
+        .encrypt(&signer)
+        .await
+        .unwrap();
+    let event = EventBuilder::from(list).finalize(key(8)).unwrap();
 
-    assert_eq!(event.pubkey, key(9));
+    assert_eq!(event.pubkey, signer.public_key());
 }
 
 #[tokio::test]
-async fn a_list_without_a_signer_is_refused_and_stays_editable() {
-    let list = list().add_item(p(1), true);
-    assert_eq!(list.finalize(None).await.unwrap_err(), Error::NoSigner);
+async fn a_refused_encryption_leaves_the_pending_list_editable() {
+    let plain: Arc<dyn Signer> = Arc::new(NoEncryptionSigner(LocalSigner::generate()));
+    let pending = list().add_private_item(p(1));
+    assert_eq!(
+        pending.encrypt(&plain).await.unwrap_err(),
+        Error::NoEncryption
+    );
 
-    let event = finalized(&list, &signer()).await;
-    assert!(!event.content.is_empty());
+    let signer = signer();
+    let event = encrypted(pending.add_private_item(p(2)), &signer).await;
+    assert_eq!(
+        private_items(&event, Some(&signer)).await.unwrap(),
+        vec![p(1), p(2)]
+    );
 }
 
-#[tokio::test]
-async fn adding_an_item_twice_adds_it_once_and_a_longer_row_matches_a_shorter_one() {
+#[test]
+fn adding_an_item_twice_adds_it_once_and_a_longer_row_matches_a_shorter_one() {
     let hinted = Tag::custom("p", [key(1).to_hex(), "wss://hint".to_owned()]);
     let signer = signer();
-    let event = finalized(
-        &list()
-            .add_item(p(1), false)
-            .add_item(p(1), false)
-            .add_item(hinted.clone(), false),
+    let first = event(
+        list()
+            .add_item(p(1))
+            .add_item(p(1))
+            .add_item(hinted.clone()),
         &signer,
-    )
-    .await;
+    );
+    assert_eq!(rows(&first), vec![p(1)]);
 
-    assert_eq!(rows(&event), vec![p(1)]);
-
-    let event = finalized(
-        &list().add_item(hinted.clone(), false).add_item(p(1), false),
-        &signer,
-    )
-    .await;
-    assert_eq!(rows(&event), vec![hinted]);
+    let second = event(list().add_item(hinted.clone()).add_item(p(1)), &signer);
+    assert_eq!(rows(&second), vec![hinted]);
 }
 
-#[tokio::test]
-async fn removing_a_public_item_removes_matches_and_keeps_other_rows() {
+#[test]
+fn removing_a_public_item_removes_matches_and_keeps_other_rows() {
     let hinted = Tag::custom("p", [key(1).to_hex(), "wss://hint".to_owned()]);
     let title = Tag::custom("title", ["mine"]);
-    let signer = signer();
-    let event = finalized(
-        &list()
+    let event = event(
+        list()
             .tag(title.clone())
             .add_tags([hinted, p(2)])
-            .remove_item(p(1), false),
-        &signer,
-    )
-    .await;
+            .remove_item(p(1)),
+        &signer(),
+    );
 
     assert_eq!(rows(&event), vec![title, p(2)]);
 }
 
-#[tokio::test]
-async fn a_public_edit_keeps_the_content_byte_for_byte_and_asks_the_signer_nothing() {
-    let signer: Arc<dyn Signer> = Arc::new(NoEncryptionSigner(LocalSigner::generate()));
-    let event = finalized(
-        &list()
+#[test]
+fn a_public_edit_keeps_the_content_byte_for_byte() {
+    let event = event(
+        list()
             .set_content("not decryptable \u{0} at all")
-            .add_item(p(1), false)
-            .remove_item(p(2), false),
-        &signer,
-    )
-    .await;
+            .add_item(p(1))
+            .remove_item(p(2)),
+        &signer(),
+    );
 
     assert_eq!(event.content, "not decryptable \u{0} at all");
 }
@@ -131,11 +141,11 @@ async fn a_public_edit_keeps_the_content_byte_for_byte_and_asks_the_signer_nothi
 #[tokio::test]
 async fn encrypted_items_are_read_back_and_public_ones_stay_in_the_tags() {
     let signer = signer();
-    let event = finalized(
-        &list()
-            .add_item(p(1), false)
-            .add_item(p(2), true)
-            .add_item(p(3), true),
+    let event = encrypted(
+        list()
+            .add_item(p(1))
+            .add_private_item(p(2))
+            .add_private_item(p(3)),
         &signer,
     )
     .await;
@@ -149,16 +159,42 @@ async fn encrypted_items_are_read_back_and_public_ones_stay_in_the_tags() {
 }
 
 #[tokio::test]
+async fn public_edits_on_a_pending_list_apply_at_once() {
+    let signer = signer();
+    let event = encrypted(
+        list()
+            .add_item(p(1))
+            .add_private_item(p(2))
+            .add_item(p(3))
+            .remove_item(p(1))
+            .created_at(Timestamp::from_secs(7)),
+        &signer,
+    )
+    .await;
+
+    assert_eq!(rows(&event), vec![p(3)]);
+    assert_eq!(event.created_at, Timestamp::from_secs(7));
+    assert_eq!(
+        private_items(&event, Some(&signer)).await.unwrap(),
+        vec![p(2)]
+    );
+}
+
+#[tokio::test]
 async fn encrypted_edits_apply_in_order_to_the_existing_encrypted_items() {
     let signer = signer();
-    let first = finalized(&list().add_item(p(1), true).add_item(p(2), true), &signer).await;
+    let first = encrypted(
+        list().add_private_item(p(1)).add_private_item(p(2)),
+        &signer,
+    )
+    .await;
 
-    let second = finalized(
-        &List::from(&first)
-            .remove_item(p(1), true)
-            .add_item(p(3), true)
-            .add_item(p(1), true)
-            .remove_item(p(3), true),
+    let second = encrypted(
+        List::from(&first)
+            .remove_private_item(p(1))
+            .add_private_item(p(3))
+            .add_private_item(p(1))
+            .remove_private_item(p(3)),
         &signer,
     )
     .await;
@@ -172,13 +208,13 @@ async fn encrypted_edits_apply_in_order_to_the_existing_encrypted_items() {
 #[tokio::test]
 async fn an_encrypted_edit_does_not_touch_the_public_section_and_the_reverse() {
     let signer = signer();
-    let first = finalized(&list().add_item(p(1), false).add_item(p(1), true), &signer).await;
+    let first = encrypted(list().add_item(p(1)).add_private_item(p(1)), &signer).await;
 
-    let removed_private = finalized(&List::from(&first).remove_item(p(1), true), &signer).await;
+    let removed_private = encrypted(List::from(&first).remove_private_item(p(1)), &signer).await;
     assert_eq!(rows(&removed_private), vec![p(1)]);
     assert_eq!(removed_private.content, "");
 
-    let removed_public = finalized(&List::from(&first).remove_item(p(1), false), &signer).await;
+    let removed_public = event(List::from(&first).remove_item(p(1)), &signer);
     assert!(removed_public.tags.is_empty());
     assert_eq!(removed_public.content, first.content);
 }
@@ -186,8 +222,8 @@ async fn an_encrypted_edit_does_not_touch_the_public_section_and_the_reverse() {
 #[tokio::test]
 async fn removing_the_last_encrypted_item_empties_the_content() {
     let signer = signer();
-    let first = finalized(&list().add_item(p(1), true), &signer).await;
-    let second = finalized(&List::from(&first).remove_item(p(1), true), &signer).await;
+    let first = encrypted(list().add_private_item(p(1)), &signer).await;
+    let second = encrypted(List::from(&first).remove_private_item(p(1)), &signer).await;
 
     assert_eq!(second.content, "");
     assert_eq!(
@@ -208,16 +244,16 @@ async fn an_old_nip04_list_is_read_and_becomes_nip44_on_an_encrypted_edit_only()
         .unwrap();
     assert!(old.contains("?iv="));
     let signer: Arc<dyn Signer> = Arc::new(local);
-    let event = finalized(&list().set_content(old.clone()), &signer).await;
+    let stored = event(list().set_content(old.clone()), &signer);
     assert_eq!(
-        private_items(&event, Some(&signer)).await.unwrap(),
+        private_items(&stored, Some(&signer)).await.unwrap(),
         vec![p(1)]
     );
 
-    let public_edit = finalized(&List::from(&event).add_item(p(5), false), &signer).await;
+    let public_edit = event(List::from(&stored).add_item(p(5)), &signer);
     assert_eq!(public_edit.content, old);
 
-    let upgraded = finalized(&List::from(&event).add_item(p(2), true), &signer).await;
+    let upgraded = encrypted(List::from(&stored).add_private_item(p(2)), &signer).await;
     assert!(!upgraded.content.contains("?iv="));
     assert_eq!(
         private_items(&upgraded, Some(&signer)).await.unwrap(),
@@ -229,7 +265,7 @@ async fn an_old_nip04_list_is_read_and_becomes_nip44_on_an_encrypted_edit_only()
 async fn rows_that_are_not_arrays_of_strings_are_skipped_when_read_and_kept_when_written() {
     let local = LocalSigner::generate();
     let own = local.public_key();
-    let stored = local
+    let content = local
         .nip44()
         .unwrap()
         .encrypt(
@@ -239,13 +275,13 @@ async fn rows_that_are_not_arrays_of_strings_are_skipped_when_read_and_kept_when
         .await
         .unwrap();
     let signer: Arc<dyn Signer> = Arc::new(local);
-    let event = finalized(&list().set_content(stored), &signer).await;
+    let stored = event(list().set_content(content), &signer);
     assert_eq!(
-        private_items(&event, Some(&signer)).await.unwrap(),
+        private_items(&stored, Some(&signer)).await.unwrap(),
         vec![p(1)]
     );
 
-    let edited = finalized(&List::from(&event).add_item(p(2), true), &signer).await;
+    let edited = encrypted(List::from(&stored).add_private_item(p(2)), &signer).await;
     let text = signer
         .nip44()
         .unwrap()
@@ -262,23 +298,23 @@ async fn rows_that_are_not_arrays_of_strings_are_skipped_when_read_and_kept_when
 async fn encrypted_content_that_is_not_a_json_array_is_refused() {
     let local = LocalSigner::generate();
     let own = local.public_key();
-    let stored = local
+    let content = local
         .nip44()
         .unwrap()
         .encrypt(own, "{\"a\":1}")
         .await
         .unwrap();
     let signer: Arc<dyn Signer> = Arc::new(local);
-    let event = finalized(&list().set_content(stored), &signer).await;
+    let stored = event(list().set_content(content), &signer);
 
     assert_eq!(
-        private_items(&event, Some(&signer)).await.unwrap_err(),
+        private_items(&stored, Some(&signer)).await.unwrap_err(),
         Error::Content
     );
     assert_eq!(
-        List::from(&event)
-            .add_item(p(1), true)
-            .finalize(Some(&signer))
+        List::from(&stored)
+            .add_private_item(p(1))
+            .encrypt(&signer)
             .await
             .unwrap_err(),
         Error::Content
@@ -288,70 +324,50 @@ async fn encrypted_content_that_is_not_a_json_array_is_refused() {
 #[tokio::test]
 async fn reading_encrypted_items_needs_a_signer_unless_the_content_is_empty() {
     let signer = signer();
-    let empty = finalized(&list(), &signer).await;
+    let empty = event(list(), &signer);
     assert!(private_items(&empty, None).await.unwrap().is_empty());
 
-    let encrypted = finalized(&list().add_item(p(1), true), &signer).await;
+    let stored = encrypted(list().add_private_item(p(1)), &signer).await;
     assert_eq!(
-        private_items(&encrypted, None).await.unwrap_err(),
+        private_items(&stored, None).await.unwrap_err(),
         Error::NoSigner
     );
 }
 
 #[tokio::test]
-async fn a_signer_without_the_needed_encryption_is_refused() {
+async fn reading_needs_the_encryption_the_content_was_written_with() {
     let plain: Arc<dyn Signer> = Arc::new(NoEncryptionSigner(LocalSigner::generate()));
-    assert_eq!(
-        list()
-            .add_item(p(1), true)
-            .finalize(Some(&plain))
-            .await
-            .unwrap_err(),
-        Error::NoEncryption
-    );
-
     let local = signer();
-    let encrypted = finalized(&list().add_item(p(1), true), &local).await;
+    let stored = encrypted(list().add_private_item(p(1)), &local).await;
     assert_eq!(
-        private_items(&encrypted, Some(&plain)).await.unwrap_err(),
+        private_items(&stored, Some(&plain)).await.unwrap_err(),
         Error::NoEncryption
     );
 }
 
-#[tokio::test]
-async fn a_list_without_a_kind_cannot_be_finalized() {
-    assert_eq!(
-        List::new().finalize(Some(&signer())).await.unwrap_err(),
-        Error::Build(BuildError::MissingKind)
-    );
-}
-
-#[tokio::test]
-async fn a_list_from_an_event_keeps_kind_tags_and_content_and_drops_the_rest() {
+#[test]
+fn a_list_from_an_event_keeps_kind_tags_and_content_and_drops_the_rest() {
     let signer = signer();
-    let event = finalized(
-        &list()
-            .created_at(Timestamp::from_secs(7))
-            .add_item(p(1), false),
+    let stored = event(
+        list().created_at(Timestamp::from_secs(7)).add_item(p(1)),
         &signer,
-    )
-    .await;
-    let again = finalized(&List::from(&event), &signer).await;
+    );
+    let again = event(List::from(&stored), &signer);
 
-    assert_eq!(again.kind, event.kind);
-    assert_eq!(again.tags, event.tags);
+    assert_eq!(again.kind, stored.kind);
+    assert_eq!(again.tags, stored.tags);
     assert_ne!(again.created_at, Timestamp::from_secs(7));
 }
 
-#[tokio::test]
-async fn a_row_that_is_only_a_tag_name_matches_no_item() {
+#[test]
+fn a_row_that_is_only_a_tag_name_matches_no_item() {
     let bare = Tag::parse(["p".to_owned()]).unwrap();
     let signer = signer();
-    let base = finalized(&list().add_item(bare.clone(), false), &signer).await;
+    let base = event(list().add_item(bare.clone()), &signer);
 
-    let added = finalized(&List::from(&base).add_item(p(1), false), &signer).await;
+    let added = event(List::from(&base).add_item(p(1)), &signer);
     assert_eq!(rows(&added), vec![bare.clone(), p(1)]);
 
-    let removed = finalized(&List::from(&added).remove_item(p(1), false), &signer).await;
+    let removed = event(List::from(&added).remove_item(p(1)), &signer);
     assert_eq!(rows(&removed), vec![bare]);
 }

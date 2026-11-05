@@ -1477,8 +1477,10 @@ signer to use is the signer of that key; a publication whose author has no signe
   log-in decide the author. A builder with no session fails with `PublishError::NoSigner`; one
   with no kind with `PublishError::Build(BuildError)`. `fava-publications` depends on
   `fava-event-builder` for this. `FollowList::finalize(signer)` is deleted
-  (`From<FollowList> for EventBuilder` replaces it); `fava-nip51`'s `List::finalize(signer)` stays,
-  because encrypted items need the signer before the event exists. `Fava::sign` stays: the user
+  (`From<FollowList> for EventBuilder` replaces it). `fava-nip51`'s `List::finalize(signer)` is
+  deleted too (2026-11-06): `List` converts into an `EventBuilder`, and a list with private edits
+  is a `PendingList`, which is not one, until `encrypt(signer)` returns the `List`
+  ([fava-nip51](nip51.md) A6, A7). `Fava::sign` stays: the user
   asked for signing on its own (2026-09-03, 2026-09-06).
 
 - A42. **Serialized form (2026-10-28).** `PublicationId` serializes as its `Display` text, 32

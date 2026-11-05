@@ -910,8 +910,8 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   an ordinary `fava-primitives` `Event`, and forces kind 3. `follow(key)` is `add_item` and
   `unfollow(key)` is `remove_item` of the public `["p", key]` item. It never encrypts: kind 3 has
   no encrypted section here. `FollowList` is a `Draft`, so `created_at` stays unset unless the app
-  sets it, and `finalize(scope.signer())` (async, the one finish) sets the author and, when unset,
-  the time; `Scoped::publish` signs it (fava-publications A3). The earlier
+  sets it, and `fava.publish(list)` finalizes it as the publishing session, setting the author and,
+  when unset, the time, and signs it ([fava-publications](publications.md) A43). The earlier
   `max(now, base.created_at + 1)` stamp was an agent mechanism carried from an earlier question,
   not a settled human requirement, and is withdrawn (2026-10 review): leaving `created_at` unset
   is an ordinary implementation decision, not a human demand needing its own gate. Rows match by
@@ -1159,7 +1159,8 @@ fava.scoped(scope([&a, &b]))?.publish(event)?;
 `leave_request` build the NIP-29 moderation and membership events (A19).
 
 **Saved-group list edits.** `fava_simple_groups::List` is kind 10009 on `fava_nip51::List`:
-`add_group`, `remove_group`, `add_relay` and `remove_relay`, each public or encrypted, writing
+`add_group`, `remove_group`, `add_relay` and `remove_relay`, each with a private variant for
+encrypted rows (`add_private_group` and the rest, [fava-nip51](nip51.md) A6), writing
 `["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A11).
 
 **Not built.** NIP-29 `previous` tags and LiveKit work.

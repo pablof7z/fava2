@@ -133,7 +133,7 @@ future returns one result; dropping it abandons the request.
 
 `publish(draft)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits it
 and returns its `PublicationId`. The draft is an `EventBuilder` or a draft type that converts into
-one, such as `fava-profile`'s `Profile` or `fava-follows`' `FollowList`; `.start()` finalizes it as the
+one, such as `fava-profile`'s `Profile`, `fava-follows`' `FollowList` or `fava-nip51`'s `List`; `.start()` finalizes it as the
 session's key (a `pubkey` set on the draft wins), and a draft with no kind fails with
 `PublishError::Build`. An `Event` or `Arc<Event>` is published as it is instead (`fava::Publishable`),
 which is how you republish someone else's event or one you signed with `fava.sign`. A new event from an existing one is

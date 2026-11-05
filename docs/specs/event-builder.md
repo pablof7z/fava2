@@ -422,8 +422,9 @@ above are plain numbers): the builder's `kind` takes a `u16`, and kind names are
   inherent copy. The rule: every builder method a wrapper should have lives on `Draft`, so a method
   added to the builder reaches every wrapper at once. `draft()` and `draft_ref()` are
   `#[doc(hidden)]`: they are for implementing the trait, not for callers. Constructors
-  (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: `finalize`
-  belongs to each type, since a list's is async ([fava-nip51](nip51.md) A6). No list support
+  (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: a wrapper
+  that publishes converts into an `EventBuilder` (A25), and a list's encryption is its own async
+  step before that ([fava-nip51](nip51.md) A6). No list support
   lives here: `fava-signer` depends on this crate, so it cannot use a signer's encryption.
 - A23. **Readers take the plain names (2026-11-02, the user's "option B").** A reader and a
   setter of the same name would each win or lose depending on whether the receiver is owned or

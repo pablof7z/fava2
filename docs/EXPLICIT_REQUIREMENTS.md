@@ -446,6 +446,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   and list support kept out of the event builder itself. The user answered "I agree with all
   this" (12:26).
 
+- On 2026-11-06 (relayed by the orchestrating Claude Code session; exact session and UTC time
+  unavailable), once `fava.publish` took an event builder and a list was still finished with
+  `List::finalize(signer)`:
+
+  > fava.publish(mute_list) sounds like a good idea to me; any reason why its not?
+
+  > perhaps for things that need encrypting we require using list.encrypt()? so like list.finalize() could check "do I need to encrypt anything?" so that only of if the encrypted part was modified of the event then we need to call upon list.encrypt()
+
+  > yeah, the other option would be something like a chain like list.add_private_item(tag).remove_private_item(tag).... and that it must finish with .encrypt(signer) — I don't have a preference for either one; choose whatever makes most sense
+
 ## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds

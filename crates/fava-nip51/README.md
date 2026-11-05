@@ -5,23 +5,29 @@ the edits and reads both need, for an event of any kind. `fava-nip51` owns no ki
 A crate for one list concept (simple groups, mutes, bookmarks) spells its kind and its rows and
 wraps `List` in its own type.
 
-## Edit and finish a list
+## Edit and publish a list
 
 `List` is an event draft. It implements `fava_event_builder::Draft` (also `fava::Draft`), so every
-event-builder setter works on it: `kind`, `created_at`, `tag` and the rest. It adds
-`add_item(tag, encrypted)` and `remove_item(tag, encrypted)`, and its own async `finalize`.
+event-builder setter works on it: `kind`, `created_at`, `tag` and the rest. It converts into an
+`EventBuilder`, so `fava.publish(list)` publishes it, finalized as the publishing session, like any
+other draft. It adds `add_item(tag)` and `remove_item(tag)` for the public items, and
+`add_private_item(tag)` and `remove_private_item(tag)` for the encrypted ones.
 
 ```rust,ignore
 use fava::Draft;
 use fava_nip51::List;
 
-let event = List::new()
-    .kind(12345)
-    .add_item(Tag::public_key(alice), false) // a tag, applied at once
-    .add_item(Tag::public_key(bob), true)    // in the encrypted content, applied by finalize
-    .finalize(Some(&signer)) // the signer the app logged in with
-    .await?;
-fava.publish(event).start()?;           // published as it is: unsigned, so signed in the queue
+// Public items: a tag each, applied at once. Publishes offline too, as an unsigned event.
+let list = List::new().kind(12345).add_item(Tag::public_key(alice));
+fava.publish(list).start()?;
+
+// A private edit returns a PendingList, which cannot be published until it is encrypted.
+let list = List::from(&current)
+    .add_private_item(Tag::public_key(bob))
+    .remove_item(Tag::public_key(carol)) // public edits still apply at once
+    .encrypt(&signer)                    // the signer the app logged in with
+    .await?;                             // a List again
+fava.publish(list).start()?;
 ```
 
 `List::from(&event)` starts from an existing list; its author, creation time, id and signature are
@@ -30,18 +36,19 @@ same call.
 
 - An item matches a tag when the values of one start with all the values of the other:
   `["p", alice]` and `["p", alice, "wss://hint"]` match each other. A row that is only a tag
-  name, such as a stray `["p"]`, matches only an identical tag. `add_item` does nothing when
-  its section already has a match; `remove_item` removes every match. Each call touches only the
-  section `encrypted` names; other tags, such as a set's `d`, stay.
-- A public edit does not read the content: it stays byte for byte, whatever it holds.
-- `finalize(signer)` takes the signer as it comes and returns the unsigned `Event`
-  authored by the signer's public key (a `pubkey` set on the list wins). Publish it with
-  `Fava::publish`. It borrows the list, so a refusal leaves the list editable.
-- With encrypted edits, `finalize` decrypts the content when there is any, applies the edits in
-  call order, and writes the result back encrypted to the author's own key. When no encrypted item
-  is left the content is empty.
-- There is no conversion from `List` to `EventBuilder`: it would drop the encrypted edits that
-  `finalize` has not applied.
+  name, such as a stray `["p"]`, matches only an identical tag. An add does nothing when its
+  section already has a match; a removal removes every match. Each call touches only its own
+  section; other tags, such as a set's `d`, stay.
+- A public edit does not read the content: it stays byte for byte, whatever it holds, and a
+  published `List` carries it as it is.
+- `add_private_item` and `remove_private_item` return a `PendingList`: it takes the same four
+  edits and every event-builder setter, but it is not an event builder, so `fava.publish(pending)`
+  and `fava.sign(pending)` do not compile.
+- `PendingList::encrypt(&signer)` is async and returns the `List`. It decrypts the content when
+  there is any, applies the private edits in call order, and writes the result back encrypted to
+  the signer's own key; when no encrypted item is left the content is empty. The signer's key
+  becomes the list's author, so publishing it as another session fails with a signer mismatch.
+  It borrows the pending list, so a refusal leaves it editable.
 
 ## Read a list
 
@@ -73,17 +80,19 @@ list, before it is asked anything.
 
 | Variant | Meaning |
 | --- | --- |
-| `NoSigner` | no signer to finalize with, or to read encrypted items |
+| `NoSigner` | no signer to read encrypted items |
 | `NoEncryption` | the signer lacks NIP-44 (write) or NIP-04 (read an old list) |
 | `Signer(SignerError)` | the signer refused, or the text does not decrypt |
 | `Content` | the decrypted text is not a JSON array |
-| `Build(BuildError)` | the draft cannot be finalized, such as a missing kind |
+
+A list with no kind fails when it is published, with `PublishError::Build`.
 
 ## A typed list
 
 A list concept's crate wraps `List`: a constructor that sets its kind, `From<&Event>`, `Draft`
 through one accessor to the inner builder, its domain edits as `add_item` and `remove_item`
-calls, and a `finalize` that forwards.
+calls, and `From<Mutes> for EventBuilder`. A crate with private rows also wraps `PendingList` the
+same way, with an `encrypt` that returns its list; the first such crate settles that shape.
 
 ```rust,ignore
 pub struct Mutes(fava_nip51::List);
@@ -103,8 +112,14 @@ impl Mutes {
         Self(fava_nip51::List::new().kind(10000))
     }
 
-    pub fn mute_pubkey(self, pubkey: PublicKey, encrypted: bool) -> Self {
-        Self(self.0.add_item(Tag::public_key(pubkey), encrypted))
+    pub fn mute_pubkey(self, pubkey: PublicKey) -> Self {
+        Self(self.0.add_item(Tag::public_key(pubkey)))
+    }
+}
+
+impl From<Mutes> for EventBuilder {
+    fn from(mutes: Mutes) -> Self {
+        Self::from(mutes.0)
     }
 }
 ```
