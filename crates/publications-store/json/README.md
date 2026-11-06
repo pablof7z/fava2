@@ -58,4 +58,4 @@ let publications = FavaPublications::open(store)?;
 ## Swift
 
 With the `uniffi` feature `jsonPublicationStore(directory:)` returns the store as an
-`AnyPublicationStore`. See [Swift bindings](../../docs/specs/swift-bindings.md).
+`AnyPublicationStore`. See [Swift bindings](../../../docs/specs/swift-bindings.md).

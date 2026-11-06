@@ -10,7 +10,7 @@ rust_doc_test(
         "//crates/fava-event-store:lib",
         "//crates/event-store/memory:lib",
         "//crates/fava-primitives:lib",
-        "//crates/fava-publications-store-json:lib",
+        "//crates/publications-store/json:lib",
         "//crates/fava-relay:lib",
         "//crates/fava-relay-pools:lib",
         "//crates/fava-test-support:lib",

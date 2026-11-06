@@ -17,7 +17,7 @@ rust_library(
         "//crates/fava-nip19:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-profile:lib",
-        "//crates/fava-publications-store-json:lib",
+        "//crates/publications-store/json:lib",
         "//crates/fava-relay-pools:lib",
         "//crates/fava-signer-local:lib",
         "//crates/fava-transport-websocket:lib",
