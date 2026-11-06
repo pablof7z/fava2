@@ -104,30 +104,26 @@ pub fn listen(mut changes: Changes, listener: Arc<dyn LiveListener>) -> Arc<List
     })
 }
 
-/// Declares the UniFFI object that projects one `Live<$value>`.
+/// Declares the UniFFI object that projects one live value, `Live<$value>` or
+/// `Live<Option<$value>>`.
 ///
-/// `snapshot()` is the current value, a handle; `listen(listener)` pushes a wake after each
-/// change (`LiveListener`). `$value` is a UniFFI object. The object has no constructor: the
-/// projected function that returns a `Live` wraps it with `$name::new`.
-///
-/// ```ignore
-/// fava_uniffi::live!(
-///     /// The current profile of one key.
-///     pub LiveProfile, Profile
-/// );
-/// ```
+/// `snapshot()` is the current value, a handle (`nil` in Swift when the value is `None`);
+/// `listen(listener)` pushes a wake after each change (`LiveListener`). `$value` is a UniFFI
+/// object; in the `Option` form it is also `Clone`, because the snapshot hands Swift an object
+/// where Rust holds an `Option`. The object has no constructor: the projected function that
+/// returns a `Live` wraps it with `$name::new`. The crate documentation has an example.
 #[macro_export]
 macro_rules! live {
-    ($(#[$meta:meta])* $vis:vis $name:ident, $value:ty) => {
+    (@declare [$(#[$meta:meta])*] $vis:vis $name:ident, $live:ty, $snapshot:ty, $view:ident => $read:expr) => {
         $(#[$meta])*
         #[derive(::uniffi::Object)]
         $vis struct $name {
-            live: $crate::Live<$value>,
+            live: $crate::Live<$live>,
         }
 
         impl $name {
             /// Wraps the live value for the foreign side.
-            $vis fn new(live: $crate::Live<$value>) -> ::std::sync::Arc<Self> {
+            $vis fn new(live: $crate::Live<$live>) -> ::std::sync::Arc<Self> {
                 ::std::sync::Arc::new(Self { live })
             }
         }
@@ -135,8 +131,9 @@ macro_rules! live {
         #[$crate::export]
         impl $name {
             /// The current value.
-            pub fn snapshot(&self) -> ::std::sync::Arc<$value> {
-                self.live.snapshot()
+            pub fn snapshot(&self) -> $snapshot {
+                let $view = &self.live;
+                $read
             }
 
             /// Wakes `listener` after each change until the returned `Listening` drops.
@@ -147,6 +144,22 @@ macro_rules! live {
                 $crate::listen(self.live.changes(), listener)
             }
         }
+    };
+    ($(#[$meta:meta])* $vis:vis $name:ident, Option<$value:ty>) => {
+        $crate::live!(
+            @declare [$(#[$meta])*] $vis $name,
+            ::std::option::Option<$value>,
+            ::std::option::Option<::std::sync::Arc<$value>>,
+            live => live.snapshot().as_ref().as_ref().map(|value| ::std::sync::Arc::new(value.clone()))
+        );
+    };
+    ($(#[$meta:meta])* $vis:vis $name:ident, $value:ty) => {
+        $crate::live!(
+            @declare [$(#[$meta])*] $vis $name,
+            $value,
+            ::std::sync::Arc<$value>,
+            live => live.snapshot()
+        );
     };
 }
 

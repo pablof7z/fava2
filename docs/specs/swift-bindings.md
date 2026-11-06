@@ -313,11 +313,15 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `#[cfg(feature = "uniffi")] mod uniffi;` that holds the exported functions and methods, the
   custom types and `::uniffi::setup_scaffolding!()` at the crate root. A crate's types carry
   their UniFFI derive where they are defined, as
-  `#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]`: UniFFI's `#[uniffi::remote]` form
-  fits only the crate that writes it, so another projected crate (`fava-nip19` taking an `Event`)
-  could not use a type declared remote in `uniffi`. A type with a field UniFFI cannot carry
-  (`Nip19::Nsec([u8; 32])`) is declared remote in the `uniffi` module of the one crate that uses
-  it. No separate binding crate per crate and no central crate projecting the others. A crate's
+  `#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]` (`Enum`, `Record` or `Error` for
+  the other shapes): the derive is the one declaration of the type's shape, and a type declared
+  twice (a `#[uniffi::remote]` copy of the definition) drifts. UniFFI's `#[uniffi::remote]` form
+  is for a type whose definition cannot carry the derive, and it fits an object only in the
+  crate that writes it (another projected crate, `fava-nip19` taking an `Event`, could not use an
+  object declared remote in `uniffi`). A field UniFFI cannot carry (`Nip19::Nsec([u8; 32])`) is
+  carried by a custom type that `fava-uniffi` declares once (`PrivateKeyBytes`, A9) and the
+  crate takes in with `uniffi::use_remote_type!`. No separate binding crate per crate and no
+  central crate projecting the others. A crate's
   change and its projection's change land together, and a third-party crate projects itself the
   same way. A Rust app that does not turn the feature on compiles and sees none of it. The app's
   native crate turns it on for each crate it lists (A10). Cargo's feature unification means a
@@ -332,8 +336,13 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   projected second (A13). The projection items live in the crate's feature-gated `uniffi` module,
   with Rust names prefixed `uniffi_` and renamed for Swift
   (`#[fava_uniffi::export(name = "profile")] fn uniffi_profile(fava: &Arc<Fava>, key: PublicKey)
-  -> Arc<LiveProfile>` beside the Rust `profile(&fava, key) -> Live<Option<Profile>>`). With the
-  feature off they do not exist, so a Rust app sees one door.
+  -> Arc<LiveProfile>` beside the Rust `profile(&fava, key) -> Live<Option<Profile>>`). Every
+  `uniffi_*` item is private to that module, including the methods of an `impl Event { … }` block
+  there: an inherent method is visible wherever its type is, so a `pub fn uniffi_id` on `Event`
+  would be a second door for a Rust app with the feature on. UniFFI's generated glue is written
+  in the same module and reaches private items. A projection type that exists only for Swift
+  (`LiveProfile`) lives in that module and is not re-exported. With the feature off the module
+  does not exist, and with it on a Rust app still sees one door.
 - A3. **No payload format.** Events, profiles, lists and live values cross as UniFFI objects:
   a handle to the Rust value, whose fields Swift reads one call at a time. Nothing is serialized
   ahead of being read, so FlatBuffers, JSON and UniFFI records of events are all unused. Small

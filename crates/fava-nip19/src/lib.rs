@@ -10,6 +10,7 @@ mod uniffi;
 
 /// A decoded NIP-19 value. Relay hints keep their original spelling and order.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum Nip19 {
     /// A decoded public key, encoded as `npub` in Bech32 text.
     Npub(PublicKey),

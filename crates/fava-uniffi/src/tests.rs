@@ -7,10 +7,11 @@ use tokio::sync::Notify;
 
 use crate::{LiveListener, PrivateKeyBytes, UniFfiTag};
 
-#[derive(uniffi::Object)]
+#[derive(Clone, uniffi::Object)]
 struct Counter(u64);
 
 live!(LiveCounter, Counter);
+live!(LiveMaybeCounter, Option<Counter>);
 
 #[crate::export]
 fn spawn_and_wait() -> u64 {
@@ -28,7 +29,10 @@ async fn sleep_then_spawn() -> u64 {
 #[crate::export]
 impl Counter {
     fn spawn_and_wait(&self) -> u64 {
-        tokio::spawn(async {}).abort_handle().is_finished() as u64
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let value = self.0;
+        tokio::spawn(async move { sender.send(value + 7).unwrap() });
+        receiver.recv().unwrap()
     }
 }
 
@@ -62,7 +66,7 @@ impl LiveListener for Wakes {
 fn exported_functions_run_with_the_runtime_entered() {
     // A plain thread has no Tokio context of its own.
     assert_eq!(spawn_and_wait(), 7);
-    assert_eq!(Counter(0).spawn_and_wait(), 0);
+    assert_eq!(Counter(1).spawn_and_wait(), 8);
 }
 
 #[tokio::test]
@@ -82,6 +86,23 @@ async fn a_change_wakes_the_listener_and_the_snapshot_is_the_new_value() {
     value.set(Counter(2)).unwrap();
     wakes.woken.notified().await;
     assert_eq!(live.snapshot().0, 2);
+}
+
+#[tokio::test]
+async fn an_optional_live_value_snapshots_as_nothing_then_the_object() {
+    let value = Value::new(None);
+    let live = LiveMaybeCounter::new(value.live());
+    assert!(live.snapshot().is_none());
+
+    let wakes = Wakes::new(Duration::ZERO);
+    let _listening = live.listen(wakes.clone());
+    value.set(Some(Counter(5))).unwrap();
+    wakes.woken.notified().await;
+    assert_eq!(live.snapshot().expect("the value arrived").0, 5);
+
+    value.set(None).unwrap();
+    wakes.woken.notified().await;
+    assert!(live.snapshot().is_none());
 }
 
 #[tokio::test]
