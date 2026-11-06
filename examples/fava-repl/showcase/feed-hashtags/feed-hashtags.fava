@@ -3,7 +3,7 @@
 # are shown (hex).
 #   tools/fava-repl examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
 
-run!("showcase/real-relays")
+run!("real-relays")
 
 # 1. Who the person follows: the keys of their newest kind 3 list. Live.
 $follows = $fava.follows($pubkey).start()

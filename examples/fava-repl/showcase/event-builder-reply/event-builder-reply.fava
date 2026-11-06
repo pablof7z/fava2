@@ -1,12 +1,11 @@
 # A thread: Alice asks Bob and Carol, Bob replies, Carol answers Bob. EventBuilder::reply chooses
 # the kind and the NIP-10 tags; the client writes the words and signs.
+# $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
+# new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
-$carol_signer = LocalSigner::generate()
-$carol = $carol_signer.public_key()
+run!("alice")
+run!("bob")
+run!("carol")
 
 $note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
 

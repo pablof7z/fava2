@@ -4884,7 +4884,18 @@ as directions on how agents work with the user.
 
   > can't we do a composition using the `run!()` thing so that each showcase can know what it's going to get insetad of repeating the same thing over and over?
 
-  Recorded in [e2e-apps](specs/e2e-apps.md) A118.
+  Recorded in [e2e-apps](specs/e2e-apps.md) A120.
+
+- The user asked why the setups are showcases and not commands, and for people as commands
+  (2026-11-06; session id and exact UTC message times unavailable), about `showcase/plain`,
+  `showcase/plain-sqlite`, `showcase/debounced`, `showcase/routed`, `showcase/real-relays` and a
+  proposed `run!("showcase/people")`:
+
+  > but why are those "showcases" and not "commands"?
+  >
+  > I think it would ber better to have run!("commands/alice") and then the same for bob, carol, etc
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A120.
 
 - The user asked for an `input!` macro that asks for a variable a script needs (2026-11-06; session
   id unavailable), then corrected its operator:

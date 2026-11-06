@@ -1,10 +1,11 @@
 # Signing is separate from publication: Alice signs a post, a publish with no signer publishes
 # that exact event, and a read on the relay returns it. Run through the ordinary fixture profile
 # with `--var relay={relay}`: $relay is the ordinary relay.
+# $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
+# its public key as `$alice`.
 
-run!("showcase/plain")
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
+run!("plain")
+run!("alice")
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 assert_eq!($walk.verify(), null)
 $id = $fava.publish($walk).only_on_relays([$relay]).start()

@@ -2112,7 +2112,7 @@ pub(crate) mod tests {
             &other,
             false,
             &[
-                "$a = run!(\"showcase/plain\")",
+                "$a = run!(\"plain\")",
                 "assert_eq!($fava.current_pubkey(), null)",
             ],
         )

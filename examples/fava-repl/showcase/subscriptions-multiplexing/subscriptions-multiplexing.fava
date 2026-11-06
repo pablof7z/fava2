@@ -3,12 +3,12 @@
 # are subscriptions. Run through the ordinary fixture profile with `--var relay={relay}`: $relay is
 # the ordinary relay. The 2 second REQ debounce holds the first REQ until all four subscriptions
 # below are started, so they are folded together before anything is written.
+# $alice and $bob come from the bundled commands `alice` and `bob`: each binds a new LocalSigner as
+# `$<name>_signer` and its public key as `$<name>`.
 
-run!("showcase/debounced")
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
+run!("debounced")
+run!("alice")
+run!("bob")
 $on_relay = [$relay]
 
 # Four events on the relay, written by a client that shares no cache with `$fava`.
