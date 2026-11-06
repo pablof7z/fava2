@@ -148,6 +148,17 @@ above are plain numbers): the builder's `kind` takes a `u16`, and kind names are
 [fava-profile](profile.md). An agent answered that `Draft` is that inheritance and moved the
 `tags` and `content` readers onto it (A22).
 
+> what if event builder supports encryption itself? … finalize() // doesnt work because something wants to be encrypted but encrypt() wasnt used … that way List could just use this kind of thing internally too?
+
+> fava.publish wouldn't know about encryption itself, right? it would just try to finalize the event and event builder would bitch about it?
+
+> encrypting inside tags is probably yagni
+
+2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
+unavailable. The orchestrating session put the outline to him (pending content, `finalize`
+refusing, `draft.encrypt(&encryptor)`, an encryptor implemented by `Fava` and by a signer); he
+answered "ok, go ahead". This changes A22's "no list support lives here". A26.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -423,9 +434,8 @@ above are plain numbers): the builder's `kind` takes a `u16`, and kind names are
   added to the builder reaches every wrapper at once. `draft()` and `draft_ref()` are
   `#[doc(hidden)]`: they are for implementing the trait, not for callers. Constructors
   (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: a wrapper
-  that publishes converts into an `EventBuilder` (A25), and a list's encryption is its own async
-  step before that ([fava-nip51](nip51.md) A6). No list support
-  lives here: `fava-signer` depends on this crate, so it cannot use a signer's encryption.
+  that publishes converts into an `EventBuilder` (A25). `encrypt` is a `Draft` method too (A26), so
+  a list encrypts like any draft.
 - A23. **Readers take the plain names (2026-11-02, the user's "option B").** A reader and a
   setter of the same name would each win or lose depending on whether the receiver is owned or
   borrowed, so the setters give way. The appending `tags(iter)` becomes `add_tags(iter)`, the
@@ -443,6 +453,29 @@ above are plain numbers): the builder's `kind` takes a `u16`, and kind names are
   where `EventBuilder` and `Draft` are local. The `Draft` bound excludes `&Event`, which A19
   turns into a new draft. Publishing owns what it means ([fava-publications](publications.md)
   A43); this crate only names the two inputs.
+- A26. **Pending encryption (2026-11-06, the user's outline).** `Encrypted::to_self(text)` and
+  `Encrypted::to(peer, text)` are content values: `set_content` takes them (`From<Encrypted> for
+  Content`; `Content` carries the value beside its text and tags). The draft keeps the value apart
+  from its content string, which is empty meanwhile, so `content()` reads `""` and the serialized
+  draft shows `""`, never the plaintext. `finalize` refuses with `BuildError::Unencrypted` while a
+  value is pending, after the missing-kind check. `Draft::encrypt(self, &E) -> impl Future<Output =
+  Result<Self, E::Error>> + Send` asks the encryptor once for the pending value, sets the
+  ciphertext as the content and sets the author to the key the encryptor encrypted from, replacing
+  a preset one: the content is readable by that key and the peer only, so a publish as another
+  session fails with that session's signer mismatch instead of publishing content its author
+  cannot read ([fava-nip51](nip51.md) A6 had the same rule). A draft with nothing pending is
+  returned untouched and the encryptor is not asked. It takes the draft by value, as every setter
+  does; a refusal drops the draft. A later `set_content` of text replaces a pending value. There
+  is one pending value, the content: no tag value is encrypted (the user's "probably yagni").
+  `Encryptor: Sync` has `type Error` and one method,
+  `encrypt(&self, peer: Option<PublicKey>, plaintext: &str) -> impl Future<Output =
+  Result<(PublicKey, String), Self::Error>> + Send`: `None` is the encryptor's own key, and it
+  returns the key it encrypted from with the NIP-44 ciphertext. Returning the key, rather than a
+  separate `public_key()`, resolves `to_self` and the author from one answer and keeps the method
+  names apart from `Signer::public_key`. `Arc<E>` forwards. `fava` implements it for `Fava` (its
+  logged-in signer) and `fava-signer` for `dyn Signer` ([fava-signer](signer.md) A15); the orphan
+  rule allows no impl for every `S: Signer`, so a signer is passed as `Arc<dyn Signer>`. Agent
+  design, reviewed by Opus.
 
 ## Design
 
@@ -463,6 +496,15 @@ A14).
 
 The setters are written once, in the `Draft` trait, so a type that wraps a builder, such as a
 list, takes all of them by handing out its builder (A22).
+
+Content can wait to be encrypted (A26). Publishing knows nothing of encryption: it finalizes, and
+the builder refuses.
+
+```rust
+let draft = EventBuilder::new().kind(4).tag_pubkey(bob).set_content(Encrypted::to(bob, "hi"));
+fava.publish(draft.clone()).start(); // Err(PublishError::Build(BuildError::Unencrypted))
+fava.publish(draft.encrypt(&fava).await?).start()?; // NIP-44 from the logged-in key to bob
+```
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.

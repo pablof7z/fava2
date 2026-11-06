@@ -97,6 +97,16 @@ impl Event {
     }
 }
 
+/// An event and the plaintext of its encrypted content, as `fava.decrypt` returns it. The event is
+/// left as it is: its content stays the ciphertext.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decrypted {
+    /// The event, its content still the ciphertext.
+    pub event: Event,
+    /// The decrypted content.
+    pub plaintext: String,
+}
+
 /// SHA-256 over the NIP-01 serialization `[0, pubkey, created_at, kind, tags, content]`.
 pub fn compute_id(
     pubkey: &PublicKey,

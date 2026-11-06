@@ -9,9 +9,4 @@ description = "The NIP-51 list primitive that typed list crates build on"
 [dependencies]
 fava-event-builder.workspace = true
 fava-primitives.workspace = true
-fava-signer.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-fava-signer-local.workspace = true
-tokio.workspace = true

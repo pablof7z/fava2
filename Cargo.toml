@@ -12,6 +12,8 @@ members = [
     "crates/fava-event-builder",
     "crates/fava-nip19",
     "crates/fava-nip51",
+    "crates/fava-encryption-store",
+    "crates/encryption-store/fs",
     "crates/fava-nip49",
     "crates/fava-event-store",
     "crates/fava-test-support",
@@ -100,6 +102,8 @@ fava-primitives = { path = "crates/fava-primitives" }
 fava-event-builder = { path = "crates/fava-event-builder" }
 fava-nip19 = { path = "crates/fava-nip19" }
 fava-nip51 = { path = "crates/fava-nip51" }
+fava-encryption-store = { path = "crates/fava-encryption-store" }
+fava-encryption-store-fs = { path = "crates/encryption-store/fs" }
 fava-nip49 = { path = "crates/fava-nip49" }
 fava-event-store = { path = "crates/fava-event-store" }
 fava-test-support = { path = "crates/fava-test-support" }

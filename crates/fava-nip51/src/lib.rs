@@ -1,69 +1,48 @@
 //! The NIP-51 list primitive: public items in an event's tags, encrypted items in its content.
 #![doc = include_str!("../README.md")]
 
-use std::fmt;
-use std::sync::Arc;
-
-use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Event, Tag};
-use fava_signer::{Encryption, Signer, SignerError};
+use fava_event_builder::{Draft, Encrypted, EventBuilder};
+use fava_primitives::{Decrypted, Event, Tag};
 use serde_json::Value;
 
 /// A list of any kind: an event draft whose tags are the public items and whose content holds
-/// the encrypted ones, already encrypted.
+/// the encrypted ones.
 ///
-/// Public edits apply to the draft at once. A private edit returns a [`PendingList`], which
-/// [`PendingList::encrypt`] turns back into a `List`. A `List` converts into an
-/// [`EventBuilder`], so `fava.publish(list)` publishes it; its content is kept as it is.
+/// Every edit is a data edit and decrypts nothing. A list edited from a [`Decrypted`] event knows
+/// its encrypted items; a private edit sets them as the content to encrypt
+/// ([`Encrypted::to_self`]), so the list is published after `list.encrypt(&fava).await?`. A list
+/// whose encrypted items were not edited keeps its content byte for byte. A `List` converts into
+/// an [`EventBuilder`], so `fava.publish(list)` publishes it.
 ///
 /// ```
-/// # use fava_event_builder::{Publishable, Draft};
+/// # use fava_event_builder::{BuildError, Draft, EventBuilder, Publishable};
 /// # use fava_primitives::{PublicKey, Tag};
+/// # let me = PublicKey::from_byte_array([1; 32]);
 /// let list = fava_nip51::List::new()
 ///     .kind(10000)
-///     .add_item(Tag::public_key(PublicKey::from_byte_array([1; 32])));
-/// let publishable = Publishable::from(list);
+///     .add_item(Tag::public_key(PublicKey::from_byte_array([2; 32])));
+/// let publishable = Publishable::from(list.clone());
+///
+/// let private = list.add_private_item(Tag::public_key(PublicKey::from_byte_array([3; 32])));
+/// assert_eq!(EventBuilder::from(private).finalize(me).unwrap_err(), BuildError::Unencrypted);
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct List {
     builder: EventBuilder,
+    /// The encrypted section's rows, `None` when the content was not decrypted.
+    private: Option<Vec<Value>>,
 }
 
-/// A list with private edits not yet encrypted. It takes every edit a [`List`] takes, and the
-/// event-builder setters through [`Draft`], but it is not an event builder: it cannot be
-/// published or signed until [`PendingList::encrypt`] returns the `List`.
-///
-/// ```compile_fail
-/// # use fava_event_builder::{Publishable, Draft};
-/// # use fava_primitives::{PublicKey, Tag};
-/// let pending = fava_nip51::List::new()
-///     .kind(10000)
-///     .add_private_item(Tag::public_key(PublicKey::from_byte_array([1; 32])));
-/// let publishable = Publishable::from(pending);
-/// ```
-#[derive(Clone, Debug)]
-pub struct PendingList {
-    builder: EventBuilder,
-    edits: Vec<Edit>,
-}
-
-#[derive(Clone, Debug)]
-enum Edit {
-    Add(Tag),
-    Remove(Tag),
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            builder: EventBuilder::new(),
+            private: Some(Vec::new()),
+        }
+    }
 }
 
 impl Draft for List {
-    fn draft(&mut self) -> &mut EventBuilder {
-        &mut self.builder
-    }
-
-    fn draft_ref(&self) -> &EventBuilder {
-        &self.builder
-    }
-}
-
-impl Draft for PendingList {
     fn draft(&mut self) -> &mut EventBuilder {
         &mut self.builder
     }
@@ -81,12 +60,14 @@ impl From<List> for EventBuilder {
     }
 }
 
-/// The list to edit from an existing event: its kind, tags and content, with the author, creation
-/// time, id and signature unset.
+/// The list to edit from an existing event without decrypting it: its kind, tags and content, with
+/// the author, creation time, id and signature unset. Its encrypted items are unknown unless the
+/// content is empty; edit them from a [`Decrypted`] event instead.
 impl From<&Event> for List {
     fn from(event: &Event) -> Self {
         Self {
             builder: EventBuilder::from(event),
+            private: event.content.is_empty().then(Vec::new),
         }
     }
 }
@@ -97,163 +78,100 @@ impl From<Event> for List {
     }
 }
 
+/// The list to edit from a decrypted event: as [`From<&Event>`](#impl-From%3C%26Event%3E-for-List),
+/// and its encrypted items are the decrypted rows. Plaintext that is not a JSON array leaves them
+/// unknown.
+impl From<&Decrypted> for List {
+    fn from(decrypted: &Decrypted) -> Self {
+        let private = if decrypted.plaintext.is_empty() {
+            Some(Vec::new())
+        } else {
+            match serde_json::from_str(&decrypted.plaintext) {
+                Ok(Value::Array(rows)) => Some(rows),
+                _ => None,
+            }
+        };
+        Self {
+            builder: EventBuilder::from(&decrypted.event),
+            private,
+        }
+    }
+}
+
 impl List {
     /// Starts an empty list. Set its kind with [`Draft::kind`].
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// The encrypted items, `None` when they are unknown: the list came from an event that was
+    /// not decrypted. A row that is not an array of strings is skipped.
+    pub fn private_items(&self) -> Option<Vec<Tag>> {
+        Some(self.private.as_ref()?.iter().filter_map(row_tag).collect())
+    }
+
     /// Adds `tag` to the public items unless one already matches it. Items match when the values
     /// of one start with all the values of the other.
     pub fn add_item(self, tag: Tag) -> Self {
-        Self {
-            builder: add_public(self.builder, tag),
-        }
+        let builder = if self.builder.tags().iter().any(|item| matches(item, &tag)) {
+            self.builder
+        } else {
+            self.builder.tag(tag)
+        };
+        Self { builder, ..self }
     }
 
-    /// Removes every public item that matches `tag`. The content is not read.
+    /// Removes every public item that matches `tag`. The content is not touched.
     pub fn remove_item(self, tag: Tag) -> Self {
         Self {
-            builder: remove_public(self.builder, tag),
+            builder: self.builder.retain_tags(|item| !matches(item, &tag)),
+            ..self
         }
     }
 
-    /// Adds `tag` to the encrypted items, unless one already matches it, when the list is
-    /// encrypted.
-    pub fn add_private_item(self, tag: Tag) -> PendingList {
-        self.pending().add_private_item(tag)
-    }
-
-    /// Removes every encrypted item that matches `tag` when the list is encrypted.
-    pub fn remove_private_item(self, tag: Tag) -> PendingList {
-        self.pending().remove_private_item(tag)
-    }
-
-    fn pending(self) -> PendingList {
-        PendingList {
-            builder: self.builder,
-            edits: Vec::new(),
-        }
-    }
-}
-
-impl PendingList {
-    /// [`List::add_item`]: applied to the public items at once.
-    pub fn add_item(mut self, tag: Tag) -> Self {
-        self.builder = add_public(self.builder, tag);
-        self
-    }
-
-    /// [`List::remove_item`]: applied to the public items at once.
-    pub fn remove_item(mut self, tag: Tag) -> Self {
-        self.builder = remove_public(self.builder, tag);
-        self
-    }
-
-    /// [`List::add_private_item`], after the private edits already chained.
-    pub fn add_private_item(mut self, tag: Tag) -> Self {
-        self.edits.push(Edit::Add(tag));
-        self
-    }
-
-    /// [`List::remove_private_item`], after the private edits already chained.
-    pub fn remove_private_item(mut self, tag: Tag) -> Self {
-        self.edits.push(Edit::Remove(tag));
-        self
-    }
-
-    /// The list with its private edits applied: it decrypts the content when there is any,
-    /// applies the edits in call order and encrypts the result with NIP-44 to the signer's own
-    /// key. When no encrypted item is left the content is empty. The signer's key becomes the
-    /// list's author, replacing any preset one: the encrypted items are the author's, so a publish
-    /// as another session fails with that session's signer mismatch.
-    ///
-    /// The signer is refused before it is asked anything when it lacks an encryption part the work
-    /// needs. The pending list is borrowed, so a refusal leaves it editable.
-    pub async fn encrypt(&self, signer: &Arc<dyn Signer>) -> Result<List, Error> {
-        let write = signer.nip44().ok_or(Error::NoEncryption)?;
-        let mut entries = read_entries(self.builder.content(), signer).await?;
-        for edit in &self.edits {
-            match edit {
-                Edit::Add(tag) => {
-                    if !entries.iter().any(|entry| entry_matches(entry, tag)) {
-                        entries.push(Value::from(tag.as_slice()));
-                    }
-                }
-                Edit::Remove(tag) => entries.retain(|entry| !entry_matches(entry, tag)),
+    /// Adds `tag` to the encrypted items unless one already matches it, and sets them as the
+    /// content to encrypt. On a list whose encrypted items are unknown, they start empty: the
+    /// content is replaced by this item alone.
+    pub fn add_private_item(self, tag: Tag) -> Self {
+        self.edit_private(|rows| {
+            if !rows.iter().any(|row| row_matches(row, &tag)) {
+                rows.push(Value::from(tag.as_slice()));
             }
-        }
-        let content = if entries.is_empty() {
-            String::new()
-        } else {
-            write
-                .encrypt(signer.public_key(), &Value::Array(entries).to_string())
-                .await?
-        };
-        Ok(List {
-            builder: self
-                .builder
-                .clone()
-                .set_content(content)
-                .pubkey(signer.public_key()),
         })
     }
-}
 
-fn add_public(builder: EventBuilder, tag: Tag) -> EventBuilder {
-    if builder.tags().iter().any(|item| matches(item, &tag)) {
-        builder
-    } else {
-        builder.tag(tag)
+    /// Removes every encrypted item that matches `tag` and sets the rest as the content to
+    /// encrypt; the content becomes empty when none is left. On a list whose encrypted items are
+    /// unknown, they start empty.
+    pub fn remove_private_item(self, tag: Tag) -> Self {
+        self.edit_private(|rows| rows.retain(|row| !row_matches(row, &tag)))
     }
-}
 
-fn remove_public(builder: EventBuilder, tag: Tag) -> EventBuilder {
-    builder.retain_tags(|item| !matches(item, &tag))
-}
-
-/// The encrypted items of `event`, decrypted with `signer`: an empty vector for empty content,
-/// which needs no signer. The content is read as NIP-04 when it contains `?iv=` and as NIP-44
-/// otherwise. A row that is not an array of strings is skipped.
-pub async fn private_items(
-    event: &Event,
-    signer: Option<&Arc<dyn Signer>>,
-) -> Result<Vec<Tag>, Error> {
-    if event.content.is_empty() {
-        return Ok(Vec::new());
-    }
-    let signer = signer.ok_or(Error::NoSigner)?;
-    let entries = read_entries(&event.content, signer).await?;
-    Ok(entries.iter().filter_map(entry_tag).collect())
-}
-
-/// The JSON rows of the encrypted section; empty content has none.
-async fn read_entries(content: &str, signer: &Arc<dyn Signer>) -> Result<Vec<Value>, Error> {
-    if content.is_empty() {
-        return Ok(Vec::new());
-    }
-    let read: &dyn Encryption = if content.contains("?iv=") {
-        signer.nip04()
-    } else {
-        signer.nip44()
-    }
-    .ok_or(Error::NoEncryption)?;
-    let text = read.decrypt(signer.public_key(), content).await?;
-    match serde_json::from_str(&text) {
-        Ok(Value::Array(entries)) => Ok(entries),
-        _ => Err(Error::Content),
+    fn edit_private(self, edit: impl FnOnce(&mut Vec<Value>)) -> Self {
+        let mut rows = self.private.unwrap_or_default();
+        edit(&mut rows);
+        let builder = if rows.is_empty() {
+            self.builder.set_content("")
+        } else {
+            self.builder
+                .set_content(Encrypted::to_self(Value::Array(rows.clone()).to_string()))
+        };
+        Self {
+            builder,
+            private: Some(rows),
+        }
     }
 }
 
 /// The tag a row holds, `None` for a row that is not a non-empty array of strings.
-fn entry_tag(entry: &Value) -> Option<Tag> {
-    let values = entry.as_array()?;
+fn row_tag(row: &Value) -> Option<Tag> {
+    let values = row.as_array()?;
     let strings: Option<Vec<&str>> = values.iter().map(Value::as_str).collect();
     Tag::parse(strings?).ok()
 }
 
-fn entry_matches(entry: &Value, tag: &Tag) -> bool {
-    entry_tag(entry).is_some_and(|item| matches(&item, tag))
+fn row_matches(row: &Value, tag: &Tag) -> bool {
+    row_tag(row).is_some_and(|item| matches(&item, tag))
 }
 
 /// One matching rule for both sections: the values of one start with all the values of the other.
@@ -262,39 +180,6 @@ fn entry_matches(entry: &Value, tag: &Tag) -> bool {
 fn matches(item: &Tag, tag: &Tag) -> bool {
     let (item, tag) = (item.as_slice(), tag.as_slice());
     item.starts_with(tag) || (item.len() > 1 && tag.starts_with(item))
-}
-
-/// Why a list could not be encrypted or read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
-    /// There is no signer to read encrypted items.
-    NoSigner,
-    /// The signer lacks the encryption the content needs: NIP-44 to write, and NIP-04 to read
-    /// an old list.
-    NoEncryption,
-    /// The signer refused, or the text does not decrypt.
-    Signer(SignerError),
-    /// The decrypted text is not a JSON array.
-    Content,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoSigner => formatter.write_str("no signer for the list"),
-            Self::NoEncryption => formatter.write_str("the signer lacks the encryption needed"),
-            Self::Signer(error) => error.fmt(formatter),
-            Self::Content => formatter.write_str("the encrypted content is not a JSON array"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<SignerError> for Error {
-    fn from(error: SignerError) -> Self {
-        Self::Signer(error)
-    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,10 @@
+[package]
+name = "fava-encryption-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The EncryptionStore trait: decrypted payloads kept so each is decrypted once"
+
+[dependencies]
+fava-primitives.workspace = true

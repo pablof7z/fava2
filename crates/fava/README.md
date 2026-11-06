@@ -144,6 +144,31 @@ A signer that cannot answer right now (a remote signer that is offline) keeps th
 and owns that waiting; `Err` is its final refusal. A later log-in cannot retarget the event. The
 future returns one result; dropping it abandons the request.
 
+## Encrypt and decrypt
+
+```rust,ignore
+let fava = Fava::new(publications, cache, pool, routers)?
+    .with_encryption_store(FsEncryptionStore::new(app_dir.join("decrypted"))); // optional
+
+let dm = EventBuilder::new().kind(4).tag_pubkey(bob).set_content(Encrypted::to(bob, "hi"));
+fava.publish(dm.encrypt(&fava).await?).start()?; // NIP-44 from the logged-in key
+
+let Decrypted { event, plaintext } = fava.decrypt(&received).await?;
+let ciphertext = fava.encrypt(bob, "raw text").await?;
+```
+
+- `fava.decrypt(&event)` returns the event, untouched, with its plaintext. The other party is the
+  author, or, for an event the logged-in key wrote, the `p` tag it was sent to (its own key for a
+  list or setting). The encryption store answers first; on a miss the logged-in signer decrypts
+  NIP-04 or NIP-44 and the store records it. Empty content is empty plaintext.
+- `fava.encrypt(peer, plaintext)` and `draft.encrypt(&fava)` encrypt with NIP-44 from the logged-in
+  signer and record the plaintext in the store.
+- Without a store every decryption asks the signer. With one, a payload decrypted before reads
+  without a signer, a read-only session included.
+- Nobody logged in fails with `EncryptionError::NoSigner`, as does a read-only session that needs
+  the signer. Publishing a draft whose content waits for `encrypt` fails with
+  `PublishError::Build(BuildError::Unencrypted)`.
+
 ## Publish an event
 
 `publish(draft)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits it

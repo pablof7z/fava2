@@ -53,11 +53,13 @@ macro_rules! content {
     }};
 }
 
-/// The value [`Draft::set_content`] sets: text, and the tags its [`content!`] mentions add.
+/// The value [`Draft::set_content`] sets: text, and the tags its [`content!`] mentions add, or an
+/// [`Encrypted`] value waiting for [`Draft::encrypt`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
     text: String,
     tags: Vec<Tag>,
+    pending: Option<Encrypted>,
 }
 
 impl<T: Into<String>> From<T> for Content {
@@ -65,7 +67,92 @@ impl<T: Into<String>> From<T> for Content {
         Self {
             text: text.into(),
             tags: Vec::new(),
+            pending: None,
         }
+    }
+}
+
+/// Content still to be encrypted: plaintext and who reads it. Set it with [`Draft::set_content`];
+/// [`EventBuilder::finalize`] refuses with [`BuildError::Unencrypted`] until [`Draft::encrypt`]
+/// replaces it with NIP-44 ciphertext.
+///
+/// ```
+/// # use fava_event_builder::{BuildError, Draft, Encrypted, EventBuilder};
+/// # let me = fava_primitives::PublicKey::from_byte_array([1; 32]);
+/// let draft = EventBuilder::new().kind(30078).set_content(Encrypted::to_self("secret"));
+/// assert_eq!(draft.finalize(me).unwrap_err(), BuildError::Unencrypted);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Encrypted {
+    peer: Option<PublicKey>,
+    plaintext: String,
+}
+
+impl Encrypted {
+    /// Plaintext only the encrypting key reads: encrypted to the encryptor's own key.
+    ///
+    /// # Arguments
+    ///
+    /// * `plaintext` - the text to encrypt
+    pub fn to_self(plaintext: impl Into<String>) -> Self {
+        Self {
+            peer: None,
+            plaintext: plaintext.into(),
+        }
+    }
+
+    /// Plaintext for `peer`: encrypted between the encryptor's key and `peer`'s.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - the other party
+    /// * `plaintext` - the text to encrypt
+    pub fn to(peer: PublicKey, plaintext: impl Into<String>) -> Self {
+        Self {
+            peer: Some(peer),
+            plaintext: plaintext.into(),
+        }
+    }
+}
+
+impl From<Encrypted> for Content {
+    fn from(encrypted: Encrypted) -> Self {
+        Self {
+            text: String::new(),
+            tags: Vec::new(),
+            pending: Some(encrypted),
+        }
+    }
+}
+
+/// What [`Draft::encrypt`] encrypts with: `fava::Fava` (its logged-in signer) or a signer.
+pub trait Encryptor: Sync {
+    /// Why encrypting failed.
+    type Error;
+
+    /// The key the encryptor encrypted from, and the NIP-44 ciphertext of `plaintext` from that
+    /// key to `peer`.
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - the other party, `None` for the encryptor's own key
+    /// * `plaintext` - the text to encrypt
+    fn encrypt(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> impl std::future::Future<Output = Result<(PublicKey, String), Self::Error>> + Send;
+}
+
+impl<E: Encryptor + ?Sized + Send> Encryptor for std::sync::Arc<E> {
+    type Error = E::Error;
+
+    fn encrypt(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> impl std::future::Future<Output = Result<(PublicKey, String), Self::Error>> + Send {
+        (**self).encrypt(peer, plaintext)
     }
 }
 
@@ -161,6 +248,9 @@ pub struct EventBuilder {
     tags: Vec<Tag>,
     content: String,
     sig: Option<Signature>,
+    /// Content waiting for [`Draft::encrypt`]; `content` is empty meanwhile.
+    #[serde(skip)]
+    pending: Option<Encrypted>,
 }
 
 /// A draft from a JSON object the caller has already constructed. Recognized fields are the
@@ -399,8 +489,14 @@ impl EventBuilder {
     /// has is kept as it is; finalization fills only the unset ones: the author with `pubkey`,
     /// the creation time with the current time, and the id with the hash of the event's fields.
     /// The signature stays `None` unless the draft has one.
+    ///
+    /// A draft whose content is an [`Encrypted`] value still to encrypt fails with
+    /// [`BuildError::Unencrypted`]; [`Draft::encrypt`] encrypts it.
     pub fn finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError> {
         let kind = self.kind.ok_or(BuildError::MissingKind)?;
+        if self.pending.is_some() {
+            return Err(BuildError::Unencrypted);
+        }
         let pubkey = self.pubkey.unwrap_or(pubkey);
         let created_at = self.created_at.unwrap_or_else(Timestamp::now);
         let tags = Tags::from_list(self.tags.clone());
@@ -440,7 +536,8 @@ pub trait Draft: Sized {
         &self.draft_ref().tags
     }
 
-    /// The draft's content string.
+    /// The draft's content string; empty while the content is an [`Encrypted`] value still to
+    /// encrypt.
     fn content(&self) -> &str {
         &self.draft_ref().content
     }
@@ -453,11 +550,18 @@ pub trait Draft: Sized {
 
     /// Sets the content, and adds each tag its mentions need unless the draft references it.
     /// Text sets the content string and nothing else; a [`Content`] from [`content!`] also adds
-    /// its tags. A second call replaces the text and leaves earlier tags in place.
+    /// its tags. An [`Encrypted`] value is kept for [`Draft::encrypt`], and the draft does not
+    /// finalize until then. A second call replaces the text or the value and leaves earlier tags
+    /// in place.
     fn set_content(mut self, content: impl Into<Content>) -> Self {
-        let Content { text, tags } = content.into();
+        let Content {
+            text,
+            tags,
+            pending,
+        } = content.into();
         let draft = self.draft();
         draft.content = text;
+        draft.pending = pending;
         for tag in tags {
             if !draft.references(&tag) {
                 draft.tags.push(tag);
@@ -542,6 +646,39 @@ pub trait Draft: Sized {
     fn sig(mut self, sig: Signature) -> Self {
         self.draft().sig = Some(sig);
         self
+    }
+
+    /// Encrypts content set as an [`Encrypted`] value with `encryptor`'s NIP-44 and sets the
+    /// ciphertext as the content. The key it encrypted from becomes the author, replacing a preset
+    /// one: only that key and the peer read the content, so publishing it as another session
+    /// fails instead of publishing content its author cannot read. A draft with nothing to
+    /// encrypt is returned as it is and the encryptor is not asked.
+    ///
+    /// ```text
+    /// let draft = EventBuilder::new().kind(30078).set_content(Encrypted::to_self(settings));
+    /// fava.publish(draft.encrypt(&fava).await?).start()?;
+    /// ```
+    ///
+    /// # Arguments
+    ///
+    /// * `encryptor` - `fava::Fava` or a signer
+    fn encrypt<E: Encryptor + ?Sized>(
+        mut self,
+        encryptor: &E,
+    ) -> impl std::future::Future<Output = Result<Self, E::Error>> + Send
+    where
+        Self: Send,
+    {
+        let pending = self.draft().pending.take();
+        async move {
+            if let Some(Encrypted { peer, plaintext }) = pending {
+                let (author, ciphertext) = encryptor.encrypt(peer, &plaintext).await?;
+                let draft = self.draft();
+                draft.content = ciphertext;
+                draft.pubkey = Some(author);
+            }
+            Ok(self)
+        }
     }
 }
 
@@ -646,12 +783,15 @@ impl ThreadRoot {
 pub enum BuildError {
     /// The draft needs an event kind.
     MissingKind,
+    /// The content is an [`Encrypted`] value that [`Draft::encrypt`] has not encrypted.
+    Unencrypted,
 }
 
 impl fmt::Display for BuildError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingKind => formatter.write_str("event builder is missing required kind"),
+            Self::Unencrypted => formatter.write_str("event builder content is not encrypted yet"),
         }
     }
 }

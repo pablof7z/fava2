@@ -15,13 +15,15 @@ mod values;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use fava_event_builder::EventBuilder;
-pub use fava_event_builder::{Draft, Publishable};
+use fava_encryption_store::EncryptionStore;
+pub use fava_event_builder::{Draft, Encrypted, Publishable};
+use fava_event_builder::{Encryptor, EventBuilder};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Input, Live, Value};
 pub use fava_observations::{By, Items, ObservationChange, ObservationChangeCallback, Seen};
 use fava_observations::{FavaObservations, Observation};
+pub use fava_primitives::Decrypted;
 use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
@@ -31,7 +33,7 @@ use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
 use fava_routing::{FavaRouting, Router, Routers};
 use fava_scope::Scope;
 pub use fava_scope::Session;
-pub use fava_signer::{SignError, Signer, SignerError};
+pub use fava_signer::{EncryptionError, SignError, Signer, SignerError};
 pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 pub use filter::{Filter, snapshot};
@@ -137,6 +139,7 @@ pub struct Fava {
     inner: Arc<Inner>,
     subscriptions: FavaSubscriptions,
     publications: FavaPublications,
+    encryption_store: Option<Arc<dyn EncryptionStore>>,
 }
 
 impl Fava {
@@ -189,6 +192,7 @@ impl Fava {
             inner,
             subscriptions,
             publications,
+            encryption_store: None,
         };
         let routers = routers
             .into_iter()
@@ -331,6 +335,89 @@ impl Fava {
         let draft = draft.into();
         async move { signer.ok_or(SignError::NoSigner)?.sign(draft).await }
     }
+    /// Keeps decrypted payloads in `store`: [`decrypt`](Self::decrypt) reads it before asking the
+    /// signer and records what the signer decrypted, and [`encrypt`](Self::encrypt) records what
+    /// it encrypted. Without one, every decryption asks the signer. Call it right after
+    /// construction: a router that took a `Fava` clone while `new` built it has no store.
+    #[must_use]
+    pub fn with_encryption_store(mut self, store: impl EncryptionStore) -> Self {
+        self.encryption_store = Some(Arc::new(store));
+        self
+    }
+    /// The plaintext of `event`'s encrypted content for the logged-in session, beside the event,
+    /// which is left as it is. The other party is [`fava_signer::peer`]'s; the encryption store
+    /// answers first, so a payload it holds needs no signer (a read-only session reads it too);
+    /// otherwise the logged-in signer decrypts NIP-04 or NIP-44 ([`Signer::decrypt`]) and the
+    /// store records the result. Empty content is empty plaintext and asks nothing. Nobody logged
+    /// in fails with `EncryptionError::NoSigner`, as does a read-only session on a store miss.
+    pub fn decrypt(
+        &self,
+        event: &Event,
+    ) -> impl std::future::Future<Output = Result<Decrypted, EncryptionError>> + Send + 'static
+    {
+        let event = event.clone();
+        let session = (*self.inner.session.snapshot()).clone();
+        let store = self.encryption_store.clone();
+        async move {
+            if event.content.is_empty() {
+                return Ok(Decrypted {
+                    event,
+                    plaintext: String::new(),
+                });
+            }
+            let session = session.ok_or(EncryptionError::NoSigner)?;
+            let me = session.public_key();
+            let peer = fava_signer::peer(&event, me);
+            let kept = store
+                .as_ref()
+                .and_then(|store| store.plaintext(me, peer, &event.content));
+            if let Some(plaintext) = kept {
+                return Ok(Decrypted { event, plaintext });
+            }
+            let signer = session.signer().ok_or(EncryptionError::NoSigner)?;
+            let plaintext = signer.decrypt(peer, &event.content).await?;
+            if let Some(store) = &store {
+                store.record(me, peer, &event.content, &plaintext);
+            }
+            Ok(Decrypted { event, plaintext })
+        }
+    }
+    /// The NIP-44 ciphertext of `plaintext` from the logged-in signer to `peer`, recorded in the
+    /// encryption store. To encrypt a draft's content, set it as an [`Encrypted`] value and call
+    /// `draft.encrypt(&fava)`. Nobody logged in, or a read-only session, fails with
+    /// `EncryptionError::NoSigner`; a signer without NIP-44 with `EncryptionError::NoEncryption`.
+    pub fn encrypt(
+        &self,
+        peer: PublicKey,
+        plaintext: &str,
+    ) -> impl std::future::Future<Output = Result<String, EncryptionError>> + Send + 'static {
+        let encrypted = self.encrypt_from_session(Some(peer), plaintext);
+        async move { Ok(encrypted.await?.1) }
+    }
+
+    /// The logged-in signer's NIP-44 encryption to `peer` (`None`: its own key), recorded in the
+    /// store, with the key it encrypted from.
+    fn encrypt_from_session(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> impl std::future::Future<Output = Result<(PublicKey, String), EncryptionError>> + Send + 'static
+    {
+        let signer = (*self.inner.session.snapshot())
+            .as_ref()
+            .and_then(Session::signer)
+            .cloned();
+        let store = self.encryption_store.clone();
+        let plaintext = plaintext.to_owned();
+        async move {
+            let signer = signer.ok_or(EncryptionError::NoSigner)?;
+            let (me, ciphertext) = Encryptor::encrypt(&signer, peer, &plaintext).await?;
+            if let Some(store) = &store {
+                store.record(me, peer.unwrap_or(me), &ciphertext, &plaintext);
+            }
+            Ok((me, ciphertext))
+        }
+    }
     /// Begins publishing `event`: an event builder (an `EventBuilder` or a protocol crate's draft
     /// that converts into one), which [`PublishBuilder::start`] finalizes with the publishing
     /// session's key, or an `Event` or `Arc<Event>`, published as it is ([`Publishable`]).
@@ -349,6 +436,21 @@ impl Fava {
     /// Stops this publication's remaining delivery work, retaining its readable progress.
     pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure> {
         self.publications.stop(id)
+    }
+}
+
+/// Drafts encrypt with the logged-in signer: `draft.encrypt(&fava)`, through
+/// [`Fava::encrypt`]'s recording.
+impl Encryptor for Fava {
+    type Error = EncryptionError;
+
+    fn encrypt(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> impl std::future::Future<Output = Result<(PublicKey, String), EncryptionError>> + Send
+    {
+        self.encrypt_from_session(peer, plaintext)
     }
 }
 
@@ -959,6 +1061,108 @@ mod tests {
         let event = fava.sign(note_draft(public_key)).await.unwrap();
 
         assert_eq!(event.pubkey, public_key);
+    }
+
+    type Kept = Arc<Mutex<std::collections::HashMap<(PublicKey, PublicKey, String), String>>>;
+
+    /// An encryption store in memory, shared with the test.
+    #[derive(Clone, Default)]
+    struct MemoryEncryptionStore(Kept);
+
+    impl EncryptionStore for MemoryEncryptionStore {
+        fn plaintext(
+            &self,
+            reader: PublicKey,
+            peer: PublicKey,
+            ciphertext: &str,
+        ) -> Option<String> {
+            let key = (reader, peer, ciphertext.to_owned());
+            self.0.lock().unwrap().get(&key).cloned()
+        }
+
+        fn record(&self, reader: PublicKey, peer: PublicKey, ciphertext: &str, plaintext: &str) {
+            let key = (reader, peer, ciphertext.to_owned());
+            self.0.lock().unwrap().insert(key, plaintext.to_owned());
+        }
+    }
+
+    async fn message(fava: &Fava, from: &TestAccount, to: PublicKey, text: &str) -> Event {
+        fava.log_in(from.signer());
+        let draft = EventBuilder::new()
+            .kind(4)
+            .tag_pubkey(to)
+            .set_content(Encrypted::to(to, text));
+        fava.sign(draft.encrypt(fava).await.unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_message_decrypts_for_its_recipient_and_its_author() {
+        let fava = quiet_fava();
+        let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
+        let sent = message(&fava, &alice, bob.public_key(), "hi bob").await;
+        assert_eq!(sent.pubkey, alice.public_key());
+
+        let as_alice = fava.decrypt(&sent).await.unwrap();
+        assert_eq!(as_alice.plaintext, "hi bob");
+        assert_eq!(as_alice.event, sent);
+        fava.log_in(bob.signer());
+        assert_eq!(fava.decrypt(&sent).await.unwrap().plaintext, "hi bob");
+    }
+
+    #[tokio::test]
+    async fn content_to_self_is_authored_by_the_encrypting_key() {
+        let fava = quiet_fava();
+        let alice = TestAccount::new("alice");
+        fava.log_in(alice.signer());
+        let draft = EventBuilder::new()
+            .kind(30078)
+            .pubkey(TestAccount::new("bob").public_key())
+            .set_content(Encrypted::to_self("settings"));
+
+        let signed = fava
+            .sign(draft.encrypt(&fava).await.unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(signed.pubkey, alice.public_key());
+        assert_eq!(fava.decrypt(&signed).await.unwrap().plaintext, "settings");
+    }
+
+    #[tokio::test]
+    async fn the_store_answers_before_the_signer_and_keeps_what_was_decrypted_or_encrypted() {
+        let kept = MemoryEncryptionStore::default();
+        let fava = quiet_fava().with_encryption_store(kept.clone());
+        let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
+        let sent = message(&fava, &alice, bob.public_key(), "hi bob").await;
+        let by_alice = (alice.public_key(), bob.public_key(), sent.content.clone());
+        assert_eq!(kept.0.lock().unwrap()[&by_alice], "hi bob");
+
+        fava.log_in(bob.public_key());
+        assert_eq!(fava.decrypt(&sent).await, Err(EncryptionError::NoSigner));
+        fava.log_in(bob.signer());
+        assert_eq!(fava.decrypt(&sent).await.unwrap().plaintext, "hi bob");
+        let by_bob = (bob.public_key(), alice.public_key(), sent.content.clone());
+        kept.0.lock().unwrap().insert(by_bob, "kept".to_owned());
+
+        assert_eq!(fava.decrypt(&sent).await.unwrap().plaintext, "kept");
+        fava.log_in(bob.public_key());
+        assert_eq!(fava.decrypt(&sent).await.unwrap().plaintext, "kept");
+    }
+
+    #[tokio::test]
+    async fn empty_content_decrypts_to_nothing_without_a_signer() {
+        let fava = quiet_fava();
+        let empty = note_draft(TestAccount::new("alice").public_key());
+        let empty = Event {
+            content: String::new(),
+            ..empty
+        };
+
+        assert_eq!(fava.decrypt(&empty).await.unwrap().plaintext, "");
+        assert_eq!(
+            fava.encrypt(empty.pubkey, "x").await,
+            Err(EncryptionError::NoSigner)
+        );
     }
 
     #[tokio::test]

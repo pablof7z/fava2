@@ -1,0 +1,12 @@
+[package]
+name = "fava-encryption-store-fs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Decrypted payloads as files in one directory, an EncryptionStore for fava2"
+
+[dependencies]
+fava-encryption-store.workspace = true
+fava-primitives.workspace = true
+sha2.workspace = true

@@ -946,6 +946,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "fava"
 version = "0.1.0"
 dependencies = [
+ "fava-encryption-store",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -998,6 +999,22 @@ dependencies = [
  "fava-primitives",
  "fava-test-support",
  "tokio",
+]
+
+[[package]]
+name = "fava-encryption-store"
+version = "0.1.0"
+dependencies = [
+ "fava-primitives",
+]
+
+[[package]]
+name = "fava-encryption-store-fs"
+version = "0.1.0"
+dependencies = [
+ "fava-encryption-store",
+ "fava-primitives",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -1148,10 +1165,7 @@ version = "0.1.0"
 dependencies = [
  "fava-event-builder",
  "fava-primitives",
- "fava-signer",
- "fava-signer-local",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

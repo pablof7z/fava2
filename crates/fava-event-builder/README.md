@@ -213,6 +213,29 @@ Encoding can fail: an addressable event whose `d` value is over 255 bytes cannot
 in `builder.set_content(content!(…)?)` returns from the caller's function and takes the draft with
 it; bind the result first, `let content = content!(…)?;`, to keep the draft.
 
+## Encrypt the content
+
+Set plaintext as an `Encrypted` value and call `encrypt` with an encryptor before finalizing:
+
+```rust,ignore
+let note = EventBuilder::new().kind(30078).set_content(Encrypted::to_self(settings));
+assert_eq!(note.finalize(me), Err(BuildError::Unencrypted));
+let note = note.encrypt(&fava).await?; // NIP-44 to the logged-in key
+fava.publish(note).start()?;
+
+let dm = EventBuilder::new().kind(4).tag_pubkey(bob).set_content(Encrypted::to(bob, "hi"));
+let dm = dm.encrypt(&signer).await?; // an Arc<dyn Signer>; NIP-44 from its key to bob
+```
+
+- `finalize`, and so publishing, fails with `BuildError::Unencrypted` while a value waits.
+  `content()` reads `""` meanwhile and the shown draft never holds the plaintext.
+- `encrypt` sets the ciphertext as the content and the encrypting key as the author, replacing a
+  preset one. A draft with nothing to encrypt comes back as it is.
+- An encryptor implements `Encryptor`: one `encrypt(peer, plaintext)` that returns the key it
+  encrypted from and the ciphertext, `peer` `None` meaning its own key. `fava::Fava` and
+  `Arc<dyn Signer>` implement it.
+- Only the content is encrypted; tag values are not.
+
 ## Start from a JSON object
 
 `EventBuilder::try_from` takes a `serde_json::Value` object, such as one built with `json!` or

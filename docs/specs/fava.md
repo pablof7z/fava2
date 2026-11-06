@@ -603,7 +603,62 @@ Same session and day, his answer to an agent's proposal of named mapping functio
 `By` enum in place of a string order (A47). Also in [fava-primitives](primitives.md#requested)
 (A22) and [fava-observations](observations.md#requested) (A22).
 
+### Decrypting once, and the encryption store
+
+> once a payload has been decrypted, have the possibility of decrypting it once, store the decrypted payload
+
+> I'm inclined to think this deserves its own encryption-store with its own backing; some apps might choose to use device biometrics to open the decrypted stores
+
+> perhaps fava.encrypt() and fava.decrypt() could check if a encryption-store has been provided
+
+> fava.publish wouldn't know about encryption itself, right? it would just try to finalize the event and event builder would bitch about it?
+
+> add support for the encryption store with a simple fs adapter that simply stores in [store-path]/[encrypted-hash].raw the decrypted payloads -- KISS
+
+> we'll have other adapters, so let's put the fava-encryption-store-fs in crates/encryption-store/ directory
+
+2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
+unavailable. The first is the DMs need. The orchestrating session's outline: `fava.decrypt(&event)
+-> Decrypted { event, plaintext }` with the event untouched, `fava.encrypt(peer, plaintext)`, both
+delegating to `fava-signer` plus the store check; the store optional, none by default, with
+`Fava::new` unchanged; a crate `fava-encryption-store` with the trait and the fs adapter; the hash
+covering the reader's key, the peer's key and the ciphertext, so a second account on the device
+cannot read the first one's plaintext by decrypting the same public event. He answered "ok, go
+ahead". A50, A51.
+
 ## Assumptions
+
+- A50. **`fava.decrypt` and `fava.encrypt` delegate (2026-11-06, the user's outline).**
+  `fava.decrypt(&event)` returns `Decrypted { event, plaintext }` (`fava_primitives::Decrypted`,
+  re-exported; both `fava` and `fava-nip51` name it), the event a clone left as it is. Empty
+  content is empty plaintext and asks nothing, so an empty list reads without a signer. Otherwise
+  the reader is the logged-in session's key, the peer is `fava_signer::peer(&event, reader)`, the
+  encryption store answers first, and on a miss the session's signer decrypts
+  (`Signer::decrypt`, NIP-04 or NIP-44 by the text) and the store records the result. A store hit
+  needs no signer, so a read-only session reads what was decrypted before. Nobody logged in, or a
+  read-only session on a miss, is `EncryptionError::NoSigner`. `fava.encrypt(peer, plaintext)`
+  returns the NIP-44 ciphertext from the logged-in signer and records it. `impl Encryptor for
+  Fava` is the same operation with `None` for its own key, so `draft.encrypt(&fava)` records too
+  ([fava-event-builder](event-builder.md) A26). The session is read when the call is made, as for
+  `fava.sign`. `Encrypted` is re-exported with `Draft`. `fava.publish` knows nothing of encryption:
+  a pending draft fails its finalization with `PublishError::Build(BuildError::Unencrypted)`.
+  Agent design, reviewed by Opus.
+- A51. **The encryption store (2026-11-06).** `fava-encryption-store` holds only
+  `trait EncryptionStore: Send + Sync + 'static` with `plaintext(reader, peer, ciphertext) ->
+  Option<String>` and `record(reader, peer, ciphertext, plaintext)`, both synchronous and without
+  errors: a store that cannot keep a payload drops it and the next decryption asks the signer
+  again. How a store is opened (a directory, a keychain, biometrics) is the adapter's.
+  `Fava::with_encryption_store(store) -> Self` gives one, like `with_recent_check_capacity`, right
+  after construction; there is none by default and `Fava::new` is unchanged. Adapters sit under
+  `crates/encryption-store/<adapter>` (the user's words), the trait crate beside them at
+  `crates/fava-encryption-store`, as `fava-routing` sits beside `crates/routers/`.
+  `fava-encryption-store-fs` (`crates/encryption-store/fs`) is `FsEncryptionStore::new(directory)`:
+  each payload is `<directory>/<hash>.raw` holding the plaintext, the hash the lowercase hex
+  SHA-256 of the reader's key bytes, the peer's key bytes and the ciphertext's bytes (one hash, the
+  user's `[encrypted-hash].raw`, keyed per account as the outline asked). The directory is created
+  on the first record; a record writes a temporary file and renames it into place, so a read never
+  sees half a payload. An Opus review proposed hashing the ciphertext alone, so a hit needs no key;
+  the outline's per-account key was kept.
 
 - A47. **`.flat_map(f).sorted(by)` gives a query whose started result is a list in an order, each
   entry with numbers (2026-11-04, the user's words above).** `LiveQuery::sorted(by: By) ->

@@ -456,6 +456,32 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   > yeah, the other option would be something like a chain like list.add_private_item(tag).remove_private_item(tag).... and that it must finish with .encrypt(signer) — I don't have a preference for either one; choose whatever makes most sense
 
+- Later on 2026-11-06 (Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC
+  times unavailable), the user moved decryption out of lists. This supersedes the chain chosen
+  from the entry above (`PendingList` and `.encrypt(signer)` on a list):
+
+  > adding/removing shouldn't decrypt anything; the list that comes in from() should be assumed to have the decrypted content right away; … it shouldn't be up to high level order components like List to own decrypting their underlying payload
+
+  > once a payload has been decrypted, have the possibility of decrypting it once, store the decrypted payload
+
+  > I'm inclined to think this deserves its own encryption-store with its own backing; some apps might choose to use device biometrics to open the decrypted stores
+
+  > perhaps fava.encrypt() and fava.decrypt() could check if a encryption-store has been provided
+
+  > what if event builder supports encryption itself? … finalize() // doesnt work because something wants to be encrypted but encrypt() wasnt used … that way List could just use this kind of thing internally too?
+
+  > fava.publish wouldn't know about encryption itself, right? it would just try to finalize the event and event builder would bitch about it?
+
+  > encrypting inside tags is probably yagni
+
+  > add support for the encryption store with a simple fs adapter that simply stores in [store-path]/[encrypted-hash].raw the decrypted payloads -- KISS
+
+  > we'll have other adapters, so let's put the fava-encryption-store-fs in crates/encryption-store/ directory
+
+  The orchestrating session then put the outline to him: pending encryption in the event builder
+  with `finalize` refusing until `encrypt`, `fava.decrypt` and `fava.encrypt`, lists built from
+  decrypted events, an optional encryption store with an fs adapter. He answered "ok, go ahead".
+
 ## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds
