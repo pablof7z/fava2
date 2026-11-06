@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use fava::Filter;
 use fava::uniffi::LiveCurrentPubkey;
-use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
+use fava_primitives::KIND_TEXT_NOTE;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 use fava_test_support::TestAccount;
+use fava_transport_mock::MockTransport;
 
 use super::*;
 use crate::FollowList;
@@ -23,21 +23,6 @@ impl PublicationStore for NoStore {
     }
 }
 
-struct NoTransport;
-
-impl Transport for NoTransport {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("no test connection")) })
-    }
-
-    fn document(
-        &self,
-        _: RelayUrl,
-    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("no test document")) })
-    }
-}
-
 /// What `follows` returns goes in a filter's `authors` as it is, and the logged-in key as
 /// `PublicKeyValues::Live` is what it reads the lists of.
 #[tokio::test]
@@ -50,7 +35,7 @@ async fn a_follows_query_filters_by_the_keys_the_logged_in_contact_list_names() 
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+            fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
             [],
         )
         .unwrap(),

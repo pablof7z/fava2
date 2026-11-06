@@ -1101,6 +1101,7 @@ dependencies = [
  "fava-relay",
  "fava-relay-pools",
  "fava-test-support",
+ "fava-transport-mock",
  "fava-uniffi",
  "serde_json",
  "tokio",

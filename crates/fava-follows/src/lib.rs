@@ -178,10 +178,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use fava_primitives::RelayUrl;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-    use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
     use fava_test_support::TestAccount;
+    use fava_transport_mock::MockTransport;
 
     use super::*;
 
@@ -201,21 +200,6 @@ mod tests {
         }
     }
 
-    struct NoTransport;
-
-    impl Transport for NoTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            Box::pin(async { Err(TransportError::new("no test connection")) })
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Err(TransportError::new("no test document")) })
-        }
-    }
-
     /// `follows` reads kind 3 through `followed_keys`: only contact lists, only readable rows. The
     /// query machinery (nesting, settings, replacement, teardown) is `fava`'s to test.
     #[tokio::test]
@@ -227,7 +211,7 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+            fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
             [],
         )
         .unwrap();

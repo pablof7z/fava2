@@ -32,3 +32,4 @@ fava-relay-pools.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 fava-test-support.workspace = true
+fava-transport-mock.workspace = true

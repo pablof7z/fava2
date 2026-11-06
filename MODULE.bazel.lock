@@ -600,7 +600,7 @@
           "FILE:@@//crates/routers/outbox/Cargo.toml b8c16e8a87f0e818788e088b2008e3d80ea1afeac5d70e952ca0039635714f79",
           "FILE:@@//crates/fava-feed/Cargo.toml a195a53bf9d297171f5ae82c93cad66d82be35fc970045dabf31cdb8646ed076",
           "FILE:@@//crates/fava-transport-mock/Cargo.toml a55247609f1cb3dc6eb3a7069d647261beceaffe42a8349c3478ca9c5be60e4e",
-          "FILE:@@//crates/fava-follows/Cargo.toml d3680e3100b1b8be853a498435c2cafaef232ae33bc2465495f6f43180ec85e1",
+          "FILE:@@//crates/fava-follows/Cargo.toml 80cfc928557d8b1cc2c60b8dbb1cfe2d8607032c1e4a6979d4bc38e5f8416c7c",
           "FILE:@@//crates/fava-nip51/Cargo.toml c24e3504264dde972cd99915a56f3c870979af505cad27a7ee8fce9a5e5e855d",
           "FILE:@@//crates/fava-nip49/Cargo.toml d4c11c6cea32fd885ab9e45ea49e0c27893bc8ebf9bb297788a7a05e1b67a3b9",
           "FILE:@@//crates/publications-store/memory/Cargo.toml 50fc8df05175de84859508b59f042fe3c331c09879c16acdb425591025150561",

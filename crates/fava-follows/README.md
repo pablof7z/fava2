@@ -44,9 +44,9 @@ let notes = fava
 # use fava::{Fava, Filter};
 # use fava_follows::{FavaFollows, FollowList};
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-# use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-# use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
+# use fava_primitives::KIND_TEXT_NOTE;
 # use fava_test_support::TestAccount;
+# use fava_transport_mock::MockTransport;
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
 # impl PublicationStore for MemoryStore {
@@ -58,21 +58,12 @@ let notes = fava
 #         Ok(())
 #     }
 # }
-# struct NoTransport;
-# impl Transport for NoTransport {
-#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("no connection")) })
-#     }
-#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("no document")) })
-#     }
-# }
 # #[tokio::main]
 # async fn main() {
 # let fava = Fava::new(
 #     MemoryStore::default(),
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-#     fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+#     fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
 #     [],
 # )
 # .unwrap();
