@@ -2,8 +2,9 @@
 
 How a Swift app uses fava2: each app-facing crate projects its own public API through UniFFI, a
 Rust command packages an app's chosen crates as one Swift package, and an iOS app in `examples/`
-proves it with real relays and real signed events. Nothing here is on master yet
-([Product](product.md) A1).
+proves it with real relays and real signed events. The pipeline exists for `fava-primitives` and
+`fava-nip19` (build step 2); the other projections and the app are not built yet (Build order,
+[Product](product.md) A1).
 
 ## Requested
 
@@ -289,13 +290,21 @@ agent asked three questions with options and a recommendation each:
 
 - A1. **One projection per crate, behind its `uniffi` feature** (the user's choice, 2026-11-06).
   Each app-facing crate exports its own public API through UniFFI, in the crate, compiled only
-  with the crate's `uniffi` Cargo feature: `uniffi` is an optional dependency, and the projection
-  is one `#[cfg(feature = "uniffi")] mod uniffi;`. No separate binding crate per crate and no
-  central crate projecting the others. A crate's change and its projection's change land together,
-  and a third-party crate projects itself the same way. A Rust app that does not turn the feature
-  on compiles and sees none of it. The app's native crate turns it on for each crate it lists
-  (A10). Cargo's feature unification means a workspace-wide `cargo build` with that native crate
-  selected compiles the projections too; a per-crate build does not.
+  with the crate's `uniffi` Cargo feature: `uniffi` is an optional dependency, the feature also
+  turns on the feature of every projected crate it depends on, and the projection is one
+  `#[cfg(feature = "uniffi")] mod uniffi;` that holds the exported functions and methods, the
+  custom types and `::uniffi::setup_scaffolding!()` at the crate root. A crate's types carry
+  their UniFFI derive where they are defined, as
+  `#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]`: UniFFI's `#[uniffi::remote]` form
+  fits only the crate that writes it, so another projected crate (`fava-nip19` taking an `Event`)
+  could not use a type declared remote in `uniffi`. A type with a field UniFFI cannot carry
+  (`Nip19::Nsec([u8; 32])`) is declared remote in the `uniffi` module of the one crate that uses
+  it. No separate binding crate per crate and no central crate projecting the others. A crate's
+  change and its projection's change land together, and a third-party crate projects itself the
+  same way. A Rust app that does not turn the feature on compiles and sees none of it. The app's
+  native crate turns it on for each crate it lists (A10). Cargo's feature unification means a
+  workspace-wide `cargo build` with that native crate selected compiles the projections too; a
+  per-crate build does not.
 - A2. **The projection is the Rust API, not a second product.** A projected type, method or error
   has the Rust name (Swift casing aside) and the Rust meaning. A projection adds no behavior, no
   default, no convenience and no state: it makes generics concrete (`Live<Option<Profile>>`
@@ -317,9 +326,16 @@ agent asked three questions with options and a recommendation each:
   5,000 1.0 ms. A row that shows author, time and content costs about 0.2 µs of crossing; a UniFFI
   record copies every field of every event, 4.5 µs each, whether it is shown or not. FlatBuffers
   was not measured: it reads lazily on the Swift side, but Rust still encodes every field of every
-  event into the buffer, a cost a handle never pays. These are Mac microbenchmarks from a scratch
-  crate; build step 2 lands them in the repo, beside `fava-delivery-bench`, so they can be rerun
-  on a device. The user chose handles over FlatBuffers (2026-11-06).
+  event into the buffer, a cost a handle never pays. These are Mac microbenchmarks. They are now
+  the repo bench [`fava-uniffi-bench`](../../crates/fava-uniffi-bench/README.md), which also runs
+  the export attribute's runtime entry on every call, and which reruns on a device once an app
+  hosts it. Rerun on the development Mac on 2026-11-06 through `fava-cli swift` (release, median
+  of runs, two runs): an object handle 28 to 32 ns, a `u64` field 10 ns, a 280-byte `content`
+  85 to 89 ns, a hex public key 77 ns, a whole event as a record 4,490 to 4,520 ns, 5,000 events
+  as records 21.4 to 21.6 ms, 5,000 event handles with nothing read 1.16 to 1.19 ms and with one
+  field read each 1.54 ms, a `Vec<u64>` of 5,000 1.0 to 1.1 ms. The `u64` field costs 5 ns more
+  than the scratch figure: the export attribute enters the runtime on each call. The user chose
+  handles over FlatBuffers (2026-11-06).
 - A4. **Push through a listener.** A projected live value has `snapshot()` (the current value, a
   handle) and `listen(listener) -> Listening`. `listen` takes the `Changes` cursor before it
   returns, then starts one task on the projection runtime (A6) that awaits `Changes::changed` and
@@ -379,9 +395,13 @@ agent asked three questions with options and a recommendation each:
   `#[uniffi::export]` by every projection, runs each exported function and method inside the
   runtime's context, so no projection enters it by hand and none can forget to; a call that spawns
   (`Fava::new`, `SubscribeBuilder::start`, `PublishBuilder::start`, `Feed::new`) finds a runtime as
-  it does in a Rust app. Listener tasks (A4) run on it; projected async calls (`Fava::sign`) spawn
-  onto it and await the task. UniFFI's own `async_runtime = "tokio"` is not used: it polls on a
-  second runtime of its own. Swift sees no runtime.
+  it does in a Rust app. Listener tasks (A4) run on it. A projected async call (`Fava::sign`) is
+  polled with the runtime entered on every poll, from whichever thread Swift resumes it on: it is
+  not spawned, because a method's future borrows `&self` and a spawned task must own its data. A
+  future that spawns or sleeps inside still reaches the runtime. UniFFI's own
+  `async_runtime = "tokio"` is not used: it polls on a second runtime of its own. Swift sees no
+  runtime. The attribute is a proc macro, so it lives in `fava-uniffi-macros`, which `fava-uniffi`
+  re-exports (A11).
 - A7. **Swift that is not generated** is limited to platform idiom and lives with the crate it
   serves, in that crate's `swift/` directory: `fava-uniffi`'s adapter that turns a live value into
   an `@Observable` read on the main actor; `fava-feed`'s `FeedRows`, which applies `FeedChange`s
@@ -395,10 +415,16 @@ agent asked three questions with options and a recommendation each:
   that changes the Rust API first and Swift follows. None of it branches on Nostr data, names a kind, tag or relay,
   keeps state other than the current handle, or holds a timer. A line that would is a missing Rust
   API. Estimated size: about 80 lines in all.
-- A8. **Errors.** Each Rust error type derives `uniffi::Error` where it is defined and reaches
-  Swift as a thrown enum with the Rust variant names and the `Display` text; no mirror enum.
-  Failures that happen later live in state, as in Rust: a signing failure is the publication's
-  `signing_error`, a relay's refusal its answer text. A Rust panic crashes the app, as the user
+- A8. **Errors.** A Rust error enum derives `uniffi::Error` where it is defined, flat
+  (`#[uniffi(flat_error)]`), and reaches Swift as a thrown enum with the Rust variant names and the
+  `Display` text as each case's `message` (`VerifyError.Unsigned(message:)`); no mirror enum. An
+  error that is a struct with only a message (`fava_primitives::ParseError`,
+  `fava_nip19::Error`) has no variants to carry: it derives `uniffi::Object` where it is defined,
+  the projected function returns `Result<T, Arc<E>>`, and Swift throws the object, which has
+  `description()`. `fava_nip19::Error` is `Nip19Error` in Swift, where `Error` is the standard
+  protocol; the export impl names the type by an alias of that name. Failures that happen later
+  live in state, as in Rust: a signing failure is the publication's `signing_error`, a relay's
+  refusal its answer text. A Rust panic crashes the app, as the user
   wants for bugs ("LET IT EXPLODE", 2026-08-15, [Product](product.md)): `fava-cli` builds the
   native library with `panic = "abort"`. Without it UniFFI turns a panic in a call into a catchable
   Swift error and Tokio swallows one in a task, so a dead listener would stop pushing silently.
@@ -406,25 +432,33 @@ agent asked three questions with options and a recommendation each:
   key, through `Fava::log_in`. Where the key is kept is the app's: the showcase writes the 32
   private-key bytes (`LocalSigner::private_key_bytes`) to a file in its Application Support
   directory and logs in from them at launch (`TryFrom<[u8; 32]>`, projected as a constructor), so a
-  relaunch is still logged in. The seed account is a real npub in source, as the user asked
+  relaunch is still logged in. Private-key bytes cross as `Data` of exactly 32 bytes, through
+  `fava_uniffi::PrivateKeyBytes`, one type for every projection that carries them
+  (`Nip19::Nsec` today). The seed account is a real npub in source, as the user asked
   ("real, hardcoded bech32 entities", 2026-07-12), decoded at the edge with `fava_nip19::decode`;
   a short npub is `fava_nip19::encode(&Nip19::Npub(key))`. Swift does not implement `Signer` until a signer needs an Apple API;
   Secure Enclave keys are P-256 and cannot sign Nostr events, so no such signer is planned.
 - A10. **Layout.** The iOS app is `examples/fava-showcase/`: `ios/` holds the SwiftUI app and its
   declarative project (`project.yml` for XcodeGen; the `.xcodeproj` is generated, not committed),
   and `crates/fava-showcase-native/` holds the app's native library: a `Cargo.toml` that lists the
-  fava2 crates the app uses and a `lib.rs` of `pub use` lines that link them. That manifest is the
-  app's feature declaration (2026-08-11); there is no other config file. XcodeGen is one tool
+  fava2 crates the app uses, each with `features = ["uniffi"]`, and a `lib.rs` of `pub use` lines
+  that link them. That manifest is the app's feature declaration (2026-08-11); there is no other
+  config file. XcodeGen is one tool
   outside Rust, against the user's dislike of required tools ("why is python required at all?",
   2026-08-12); the alternatives are committing the `.xcodeproj` (merge noise on every change) or
   `fava-cli` writing the project (Xcode's format inside the CLI). XcodeGen is installed here and
   the choice can change without touching anything else.
 - A11. **New crates.** `fava-uniffi` owns what every projection shares: the runtime and export
-  attribute (A6), the live-value projection (A4), and its Swift adapter. `fava-cli` is the Rust
-  command that packages a native library for Swift (2026-08-12 "first-class … cli (in rust)"; no
-  Python). The user's choice of a Cargo feature per crate (A1) settles where projections live;
-  that these two crates exist follows from it, since every feature-gated projection needs the
-  shared runtime and something must package them.
+  attribute (A6), the live-value projection (A4), `PrivateKeyBytes` (A9) and its Swift adapter.
+  `fava-uniffi-macros` holds the export attribute, because a proc macro needs a crate of its own;
+  `fava-uniffi` re-exports it and nothing else uses it directly. `fava-cli` is the Rust command
+  that packages a native library for Swift (2026-08-12 "first-class … cli (in rust)"; no Python).
+  The user's choice of a Cargo feature per crate (A1) settles where projections live; that these
+  crates exist follows from it, since every feature-gated projection needs the shared runtime and
+  something must package them. Two native crates outside `crates/` use the pipeline:
+  `fixtures/swift-pipeline` (the macOS `swift test`, with its `Package.swift`, tests and the
+  `LiveSource` conformance of its live value in `swift/`) and `crates/fava-uniffi-bench` (the
+  crossing bench, A3). Neither is an app; both are what `fava-cli swift` is run on.
 - A12. **Decided: deltas** (2026-11-06). A5 is the design.
 - A13. **Rust API changes the bindings need**, each in its owning crate, specified and tested there:
   - Done: `fava-profile`'s `profile(fava: &Fava, key) -> Live<Option<Profile>>` (master
@@ -442,27 +476,37 @@ agent asked three questions with options and a recommendation each:
     20:50, [Product](product.md)). It needs its own design (what a follow does before the latest
     list has arrived) and is not in the first showcase.
   - None for `fava-live`: a pull plus a wake-only cursor is the shape FFI wants (A4).
-- A14. **Build.** `fava-cli` builds the native library with Cargo for `aarch64-apple-ios` and
-  `aarch64-apple-ios-sim`, generates Swift with `uniffi_bindgen` in library mode, writes one
-  module map that declares one C module per crate, and emits a Swift package: `FavaFFI.xcframework`
-  (the static libraries and headers) and a `Fava` target with every generated file and every linked
-  crate's `swift/` files. Generated files are build output, never committed. The generated Swift
-  compiles in Swift 5 language mode (Swift 6 mode rejects UniFFI 0.32.2's async callback code);
-  the app itself uses Swift 6. `fava-cli` turns no feature on itself: it builds the app's native
-  crate, whose `Cargo.toml` turns `uniffi` on for each crate it lists, so the feature set is
-  declared once, in that manifest.
+- A14. **Build.** `fava-cli swift <native crate> --out <dir>` builds the native library with Cargo
+  in release for each `--target` (default `aarch64-apple-ios` and `aarch64-apple-ios-sim`; the
+  macOS `swift test` and the bench pass `aarch64-apple-darwin`), with `panic = "abort"` (A8) and
+  the deployment targets the package declares (iOS 17, macOS 14, the least `@Observable` needs).
+  It generates Swift with `uniffi_bindgen`'s Swift generator from the first library, writes one
+  module map that declares one C module per crate (`<crate>FFI`, over `<crate>FFI.h`), and emits a
+  Swift package named `Fava`: `FavaFFI.xcframework` (the static libraries and headers) and a `Fava`
+  target with every generated file and the top-level `swift/*.swift` files of every linked crate
+  whose `uniffi` feature is on or that has none (`fava-uniffi`); two files of one name are an
+  error. Generated files are build output, never committed. The generated Swift compiles in
+  Swift 5 language mode (Swift 6 mode rejects UniFFI 0.32.2's async callback code); the app itself
+  uses Swift 6. `fava-cli` turns no feature on itself: it builds the app's native crate, whose
+  `Cargo.toml` turns `uniffi` on for each crate it lists, so the feature set is declared once, in
+  that manifest.
 
-  Bazel keeps one `:lib` target per crate. Its `crate_features` and its optional `uniffi`
-  dependency are a `select` on one repository flag, `--//:uniffi`, so a crate has the same two
-  configurations under Bazel as under Cargo, with one name: `bazel test //...` builds and tests
-  without the projections, and `bazel test --//:uniffi //...` builds them on the host and runs
-  their Rust tests. Verification runs both; Cargo's equivalent is `--features uniffi`. Build step
-  2 confirms how `crate_universe` reports the optional dependency, since the workspace's feature
-  unification may list it as an ordinary dependency, and the `select` covers either. The iOS
-  libraries come from Cargo through `fava-cli`, since Bazel here builds only
-  `aarch64-apple-darwin`. `rust-toolchain.toml` lists the two iOS targets. Checked on 2026-11-06:
-  every app-facing crate cross-builds for `aarch64-apple-ios-sim`; two UniFFI crates linked into
-  one static library and compiled into one Swift module with per-crate module maps ran on macOS.
+  Bazel keeps one `:lib` target per crate. Its `crate_features` and its optional dependencies are
+  a `select` on one repository flag, `--//:uniffi`, written with the three helpers in
+  `tools/uniffi.bzl`, so a crate has the same two configurations under Bazel as under Cargo, with
+  one name: `bazel test //...` builds and tests without the projections, and
+  `bazel test --//:uniffi //...` builds them on the host and runs their Rust tests. Verification
+  runs both; Cargo's equivalent is `--features uniffi`. `crate_universe` lists the optional
+  `uniffi` crate as an ordinary dependency in `all_crate_deps(normal = True)`, so
+  `without_uniffi` removes it and `uniffi_deps` adds it back under the flag; it does not list the
+  workspace's own `fava-uniffi`, which a BUILD file names by label as it does every local crate.
+  A native crate's own `rust_library` carries `target_compatible_with` on the flag, because it
+  needs the projections. The iOS libraries come from Cargo through `fava-cli`, since Bazel here
+  builds only `aarch64-apple-darwin`. `rust-toolchain.toml` lists the two iOS targets. Checked on
+  2026-11-06: every app-facing crate cross-builds for `aarch64-apple-ios-sim`; `fava-cli swift`
+  builds `fixtures/swift-pipeline` for both iOS targets into one XCFramework; four UniFFI crates
+  linked into one static library compile into one Swift module with per-crate module maps and run
+  on macOS.
 - A15. **The showcase seeds real data.** It starts read-only as one real, hardcoded npub with a
   large follow list, routes through `OutboxRouter` with only `wss://purplepag.es` and
   `wss://relay.primal.net` as indexers (2026-07-12) and `FallbackRouter`, and shows that account's
@@ -512,17 +556,17 @@ The app's native library (A10):
 crate-type = ["staticlib"]
 
 [dependencies]
-fava.workspace = true
-fava-event-store-sqlite.workspace = true
-fava-publications-store-json.workspace = true
-fava-transport-websocket.workspace = true
-fava-router-outbox.workspace = true
-fava-router-fallback.workspace = true
-fava-signer-local.workspace = true
-fava-feed.workspace = true
-fava-profile.workspace = true
-fava-follows.workspace = true
-fava-nip19.workspace = true
+fava = { workspace = true, features = ["uniffi"] }
+fava-event-store-sqlite = { workspace = true, features = ["uniffi"] }
+fava-publications-store-json = { workspace = true, features = ["uniffi"] }
+fava-transport-websocket = { workspace = true, features = ["uniffi"] }
+fava-router-outbox = { workspace = true, features = ["uniffi"] }
+fava-router-fallback = { workspace = true, features = ["uniffi"] }
+fava-signer-local = { workspace = true, features = ["uniffi"] }
+fava-feed = { workspace = true, features = ["uniffi"] }
+fava-profile = { workspace = true, features = ["uniffi"] }
+fava-follows = { workspace = true, features = ["uniffi"] }
+fava-nip19 = { workspace = true, features = ["uniffi"] }
 ```
 
 `fava-cli swift examples/fava-showcase/crates/fava-showcase-native --out examples/fava-showcase/ios/build`
@@ -631,20 +675,24 @@ public final class Observed<Source: LiveSource> {
     @ObservationIgnored private let source: Source
     @ObservationIgnored private var listening: Listening?
     public init(_ source: Source) {
-        self.source = source
         let wake = Wake<Source>()
-        listening = source.listen(listener: wake)   // cursor first, so no change is lost (A4)
-        value = source.snapshot()
+        let listening = source.listen(listener: wake)   // cursor first, so no change is lost (A4)
+        self.source = source
+        self.value = source.snapshot()
+        self.listening = listening
         wake.observed = self
     }
     fileprivate func reread() { value = source.snapshot() }
 }
 
 private final class Wake<Source: LiveSource>: LiveListener, @unchecked Sendable {
-    weak var observed: Observed<Source>?
+    @MainActor weak var observed: Observed<Source>?
     func changed() async { await MainActor.run { observed?.reread() } }
 }
 ```
+
+This file is built and tested (`fixtures/swift-pipeline`). A wake that lands before `observed` is set
+hops to the main actor behind `init`, so it finds `observed` set.
 
 `fava`'s `swift/` adds `@Held` and `@Live` (each a `DynamicProperty` with `@State` storage and the
 `fava` from the environment; in `update()` it runs its closure only when it holds nothing yet or
@@ -730,28 +778,47 @@ on the Mac's CPU and says little about a phone.
   joins requests made together into one REQ.
 - **No device attached**: the same tests run in the simulator and the results are recorded as
   simulator numbers, not as a pass; the device run is then still owed, and the report says so.
-- **FFI costs**: the crossing microbenchmark (A3) is a repo bench beside `fava-delivery-bench` and
-  runs on the Mac and on the iPhone.
+- **FFI costs**: the crossing microbenchmark (A3) is the repo bench `fava-uniffi-bench`, beside
+  `fava-delivery-bench`. It runs on the Mac now; on the iPhone it runs once an app hosts it (step 7).
 - **No polling, no Swift logic**: the review checks the generated package's hand-written files
   against A7 and the app's Swift for timers, sleeps and Nostr data branching.
 - **Rust owners**: each Rust API change (A13) has its own tests in its crate; the projections
   compile and run under Bazel with `--//:uniffi` and under Cargo with `--features uniffi` on the
-  host, and a macOS `swift test` crosses an event, a live wake and a scripted `FeedChange` run
-  whose `FeedRows` must equal `events()`.
+  host, and a macOS `swift test` crosses an event, a live wake and (from step 4) a scripted
+  `FeedChange` run whose `FeedRows` must equal `events()`. The pipeline's whole proof today:
+
+  ```sh
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo test -p fava-primitives -p fava-nip19 -p fava-uniffi -p fava-cli                 # without the feature
+  cargo test -p fava-primitives -p fava-nip19 -p fava-uniffi --features fava-primitives/uniffi,fava-nip19/uniffi
+  tools/bazelw test //...
+  tools/bazelw test --//:uniffi //...
+  cargo run -p fava-cli -- swift fixtures/swift-pipeline --out fixtures/swift-pipeline/build --target aarch64-apple-darwin
+  swift test --package-path fixtures/swift-pipeline
+  ```
 
 Results go in `docs/measurements/` with the device, build and date. Instruments' Time Profiler on
 the device is the diagnostic when a mark fails.
 
-### Build order (not met by master)
+### Build order (steps 1 and 2 are on master)
 
 Each step lands on master on its own.
 
 1. Done (master `ee34447e`): `fava-profile`'s `profile(&fava, key)`, with tests and README (A13).
    `Event: Hash` is pending and built only when a step needs it.
-2. `fava-uniffi` (runtime, export attribute, live projection), the `uniffi` feature and the
+2. Done: `fava-uniffi` (runtime, export attribute, live projection), the `uniffi` feature and the
    `--//:uniffi` Bazel flag, projections of `fava-primitives` and `fava-nip19`, `fava-cli swift`,
-   and the crossing bench; a macOS `swift test` crosses an event and a live wake. Proves the
-   pipeline on one thing first.
+   and the crossing bench (`fava-uniffi-bench`); a macOS `swift test` (`fixtures/swift-pipeline`)
+   crosses an event, errors, NIP-19 values and a live wake. It proves the pipeline on one thing
+   first. The projection covers: the key, id, signature, timestamp and relay URL values, `Event`
+   (every field, `coordinate`, `computeId`, `verify`), `Coordinate`, the three kind rules, the
+   `FromHex`/`RelayUrl` parsers, and `fava-nip19`'s `Nip19`, `encode`, `decode`, `encodeEvent` and
+   `encodePubkey`. Left out until an app needs them: `Tag` and `Tags` as arguments, the
+   `KIND_*` constants (UniFFI exports no constants), `FilterSnapshot`, `PreparedEvent`,
+   `matches_filter` and the `event_ids`-style mapping functions, which exist to feed Rust's
+   `flat_map`. Run it with the commands in
+   [`fixtures/swift-pipeline/README.md`](../../fixtures/swift-pipeline/README.md) and
+   [`crates/fava-uniffi-bench/README.md`](../../crates/fava-uniffi-bench/README.md).
 3. Projections of `fava` (construction, sessions, filters, subscribe, publish, publications) and
    the backends it is built from: `fava-event-store-sqlite`, `fava-publications-store-json`,
    `fava-transport-websocket`, the routers, `fava-signer-local`.

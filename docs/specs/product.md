@@ -1134,10 +1134,11 @@ quotations and third-party API identifiers retain their original spelling.
   required cache owns matching stored reads and storage behavior. fava assembles synchronous
   callbacks. The configurable memory LRU is one adapter, not a retention-mode framework.
 
-- A1. fava2 is a Rust library with a Swift side designed and not yet built: each app-facing crate
+- A1. fava2 is a Rust library with a Swift side under construction: each app-facing crate
   projects its own API through UniFFI behind its `uniffi` Cargo feature, a Rust command packages an app's chosen crates as one Swift
-  package, and an iOS app in `examples/` proves it ([Swift bindings](swift-bindings.md)). Master has
-  no FFI, Swift or Kotlin code yet. Kotlin uses the same projections when it is built; it is not
+  package, and an iOS app in `examples/` proves it ([Swift bindings](swift-bindings.md)). The
+  pipeline and the projections of `fava-primitives` and `fava-nip19` are on master; the other
+  projections and the app are not. Kotlin uses the same projections when it is built; it is not
   requested yet beyond "cross platform".
 - A2. "Consumers" of fava2 are apps. No app outside this repository depends on it yet, and no
   compatibility path is kept. The user gave two reasons, no consumers and clean design regardless
