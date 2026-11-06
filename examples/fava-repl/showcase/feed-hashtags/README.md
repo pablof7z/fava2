@@ -18,8 +18,8 @@ tools/fava-repl examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava
 ```
 
 At a terminal the statements run as if typed and leave you at the prompt, where `$follows.live`,
-`$tags.live` and `$feed.events` keep changing as lists arrive. `wait!` compares for equality only
-and the counts here are unknown, so the script sleeps between steps. The chain:
+`$tags.live` and `$feed.events` keep changing as lists arrive. Each step waits only until its first
+values arrive (`wait!(... != 0)`); the counts it prints are what had arrived by then. The chain:
 
 ```text
 $follows = $fava.follows($pubkey).start()

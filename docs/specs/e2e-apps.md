@@ -1291,9 +1291,9 @@ The user then corrected the operator, which changes the first request's `||`:
   `"#t": $tags.set`. `showcase/feed-hashtags-reactive` runs it on the ordinary fixture and shows a
   follow-list change and a follow's interests-list change each updating the ranking and the feed.
   The one binding added is `hashtags` (text, for `#t`) in `fava_primitives`, the Rust
-  `fava_primitives::hashtags`; A103's deferral of it is lifted. Agent decision: the live script
-  sleeps between steps, because `wait!` compares for equality only and the counts on real relays
-  are unknown.
+  `fava_primitives::hashtags`; A103's deferral of it is lifted. The live script waits at each
+  step until its first values arrive (`wait!(… != 0)`), since the counts on real relays are
+  unknown; it does not sleep (the user asked "why is there a sleep 10???", 2026-11-06).
 - A116. **`tools/fava-repl` runs the REPL in the caller's directory (2026-11-06; built).** The
   user asked "why such a crazy command line to simply run fava-repl? "tools/bazelw run
   //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?". `tools/fava-repl` is a
