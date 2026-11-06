@@ -12,3 +12,7 @@ fava-primitives.workspace = true
 fava-relay.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+fava-event-model.workspace = true
+fava-test-support.workspace = true

@@ -314,7 +314,7 @@ async fn a_page_closes_after_eose_and_a_paged_event_can_still_be_deleted() {
         .into_iter()
         .filter_map(|sent| match sent {
             Sent::Req { id, .. } => Some(id),
-            Sent::Close { .. } => None,
+            Sent::Close { .. } | Sent::Event { .. } => None,
         })
         .collect();
 
