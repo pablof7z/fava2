@@ -818,6 +818,10 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `fava-cli` rewrites nothing. The `Fava` target, where the extension lives, is in the same
   package and sees it; an app, in another package, does not (checked: a line in the fixture's
   test target that names `packageProfile` fails with "cannot find 'packageProfile' in scope").
+  `bazel test --//:uniffi //crates/fava-cli:swift_visibility` keeps it so: it generates the Swift
+  of `fixtures/swift-fava`'s static library and asserts `package func packageProfile` and
+  `package func packageFollows` are declared and no `public func package*` is, so a UniFFI
+  upgrade that drops the patch, or a `uniffi.toml` that loses its key, fails there.
   The generated declaration would otherwise be a second door next to the extension, with the
   `fava:` argument that the user asked to remove. The rule is in `fava-uniffi`'s README.
   **The UniFFI patch.** `third_party/uniffi_bindgen` is uniffi_bindgen 0.32.2 as published, plus

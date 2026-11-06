@@ -19,3 +19,29 @@ rust_test(
     deps = all_crate_deps(normal_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )
+
+# UniFFI cannot make a top-level function package-visible, so the repository's patched
+# `uniffi_bindgen` does (swift-bindings A20). This test generates the Swift of
+# `fixtures/swift-fava` and fails if the patch is gone, or a crate's `uniffi.toml` no longer
+# lists its function.
+rust_test(
+    name = "swift_visibility",
+    srcs = ["swift_visibility_test.rs"],
+    crate_root = "swift_visibility_test.rs",
+    edition = crate_edition(),
+    deps = all_crate_deps(normal = True) + all_crate_deps(normal_dev = True),
+    data = [
+        "//crates/fava-follows:uniffi.toml",
+        "//crates/fava-profile:uniffi.toml",
+        "//fixtures/swift-fava:staticlib",
+    ],
+    env = {
+        "SWIFT_FAVA_STATICLIB": "$(rootpath //fixtures/swift-fava:staticlib)",
+        "FAVA_FOLLOWS_TOML": "$(rootpath //crates/fava-follows:uniffi.toml)",
+        "FAVA_PROFILE_TOML": "$(rootpath //crates/fava-profile:uniffi.toml)",
+    },
+    target_compatible_with = select({
+        "//:uniffi_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)

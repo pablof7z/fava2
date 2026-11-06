@@ -1,35 +1,54 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library")
+
+_DEPS = [
+    "//crates/fava:lib",
+    "//crates/fava-event-builder:lib",
+    "//crates/event-store/sqlite:lib",
+    "//crates/fava-feed:lib",
+    "//crates/fava-follows:lib",
+    "//crates/fava-nip19:lib",
+    "//crates/fava-primitives:lib",
+    "//crates/fava-profile:lib",
+    "//crates/publications-store/json:lib",
+    "//crates/fava-relay-pools:lib",
+    "//crates/fava-signer-local:lib",
+    "//crates/fava-transport-websocket:lib",
+    "//crates/fava-uniffi:lib",
+    "//crates/routers/app:lib",
+    "//crates/routers/fallback:lib",
+    "//crates/routers/outbox:lib",
+]
 
 # The native crate needs the projections, so it exists only with `--//:uniffi`.
+_UNIFFI_ONLY = select({
+    "//:uniffi_enabled": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 rust_library(
     name = "native",
     crate_name = "swift_fava_native",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + [
-        "//crates/fava:lib",
-        "//crates/fava-event-builder:lib",
-        "//crates/event-store/sqlite:lib",
-        "//crates/fava-feed:lib",
-        "//crates/fava-follows:lib",
-        "//crates/fava-nip19:lib",
-        "//crates/fava-primitives:lib",
-        "//crates/fava-profile:lib",
-        "//crates/publications-store/json:lib",
-        "//crates/fava-relay-pools:lib",
-        "//crates/fava-signer-local:lib",
-        "//crates/fava-transport-websocket:lib",
-        "//crates/fava-uniffi:lib",
-        "//crates/routers/app:lib",
-        "//crates/routers/fallback:lib",
-        "//crates/routers/outbox:lib",
-    ],
+    deps = all_crate_deps(normal = True) + _DEPS,
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
-    target_compatible_with = select({
-        "//:uniffi_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = _UNIFFI_ONLY,
+)
+
+# The library `fava-cli swift` reads UniFFI's metadata from, as Cargo's `staticlib` is for the
+# app: `//crates/fava-cli:swift_visibility` generates this fixture's Swift from it.
+rust_static_library(
+    name = "staticlib",
+    crate_name = "swift_fava_native",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + _DEPS,
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    target_compatible_with = _UNIFFI_ONLY,
+    visibility = ["//crates/fava-cli:__pkg__"],
 )
