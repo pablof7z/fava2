@@ -1,0 +1,34 @@
+# feed-hashtags
+
+The hashtags the people a person follows have subscribed to, and a feed of notes under them, all
+live: a person's follows (kind 3), their NIP-51 interests lists (kind 10015, `t` rows), the hashtags
+ranked by how many follows list each, and kind 1 notes under those hashtags. How an app builds a
+feed is in the [`fava_feed` module README](../../modules/fava_feed/README.md).
+
+## Run
+
+Needs the public internet. The script reads `$pubkey`, the person whose follows are shown, and
+reads every list from `wss://relay.primal.net`, `wss://relay.damus.io`, `wss://nos.lol` and, for
+outbox relay lists, `wss://purplepag.es`:
+
+```sh
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null \
+  --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52 \
+  "$PWD/examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava"
+```
+
+At a terminal the statements run as if typed and leave you at the prompt, where `$follows.live`,
+`$tags.live` and `$feed.events` keep changing as lists arrive. `wait!` compares for equality only
+and the counts here are unknown, so the script sleeps between steps. The chain:
+
+```text
+$follows = $fava.follows($pubkey).start()
+$interests = $fava.subscribe({ kinds: 10015, authors: $fava.follows($pubkey) })
+$tags = $interests.flat_map(hashtags).sorted(By::Count).start()
+$feed = Feed::new([$fava.subscribe({ kinds: 1, "#t": $tags.set, limit: 50 })])
+```
+
+Each query is a field of the next, so a change in the follow list changes whose interests lists are
+read, and a change in one of those lists changes the feed's hashtags. Real relays cannot be made to
+change on cue, so [`feed-hashtags-reactive`](../feed-hashtags-reactive/) runs the same chain on the
+fixture relay with every change made by the script.

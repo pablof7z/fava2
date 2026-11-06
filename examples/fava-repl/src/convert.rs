@@ -365,7 +365,7 @@ pub(crate) fn mapping(value: &Value) -> Converted<crate::query::Mapping> {
     match value {
         Value::Native(Native::Mapping(mapping)) => Ok(mapping.clone()),
         other => expected(
-            "a function named, not called (`public_keys`, `event_ids`, `identifier`, `ids`, `authors`, `followed_keys`)",
+            "a function named, not called (`public_keys`, `event_ids`, `identifier`, `hashtags`, `ids`, `authors`, `followed_keys`)",
             other,
         ),
     }

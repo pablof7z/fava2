@@ -1097,7 +1097,21 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     example.
   - `showcase/<slug>/README.md` says what the script shows, how to run it, and, in "How it works",
     how that fava behavior works inside, then links to the module README for the app's side.
-
+- A115. **Hashtags of the follows' interests, as a showcase (2026-11-06; built).** The user asked
+  "what would it look like to make a subscription that shows a feed of hashtags the people that
+  the user follows have subscribed to? everything should be reactive such that a change in my
+  follow list and/or the lists of my follows would make the thing change" and then "no, it's ok
+  to read the 1xxxx for now from the normal relays; I want to see a fava repl showcase showing
+  this; can we have that? use fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
+  as the pubkey to show follows from". `showcase/feed-hashtags` runs the chain against real
+  relays for that key (`--var pubkey`): `follows`, a kind 10015 subscription whose authors are the
+  follows query, `flat_map(hashtags).sorted(By::Count)`, and a `Feed` over kind 1 with
+  `"#t": $tags.set`. `showcase/feed-hashtags-reactive` runs it on the ordinary fixture and shows a
+  follow-list change and a follow's interests-list change each updating the ranking and the feed.
+  The one binding added is `hashtags` (text, for `#t`) in `fava_primitives`, the Rust
+  `fava_primitives::hashtags`; A103's deferral of it is lifted. Agent decision: the live script
+  sleeps between steps, because `wait!` compares for equality only and the counts on real relays
+  are unknown.
 - A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
   (2026-11-06; built; the stories part is superseded by A114).** The user asked of `fava-repl`: "follows is defined in the repl as its own
   thing instead of using fava-follows?" It is not: `fava_follows` was bound in
@@ -2692,7 +2706,8 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   call: `$fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).flat_map(followed_keys)`.
   The grammar gains a path with no call as an argument (`Path::function`, `function`; at the start of a statement or after `=` it is still an error), which evaluates to a
   function only where a binding marked it a mapping (`Function::mapping`); naming any other
-  function without `(` is an error that gives its signature. Six are bound: `public_keys`
+  function without `(` is an error that gives its signature. Seven are bound (`hashtags`, text for
+  `#t`, added by A114): `public_keys`
   (`PublicKey`, for `authors` and `#p`), `authors` (`PublicKey`), `event_ids` (`EventId`, for `ids`
   and `#e`), `ids` (`EventId`), `identifier` (text, for `#d` and any `#<letter>`) in
   `fava_primitives`, and `followed_keys` in `fava_follows`. Each is a plain function from `&Event`

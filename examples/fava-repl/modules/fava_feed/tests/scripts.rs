@@ -35,6 +35,11 @@ fn composition_script_runs_against_the_ordinary_fixture() {
 }
 
 #[test]
+fn hashtags_script_runs_against_the_ordinary_fixture() {
+    support::against_the_fixture("ordinary", "feed-hashtags-reactive", &["relay={relay}"]);
+}
+
+#[test]
 fn lists_script_runs_against_the_ordinary_fixture() {
     support::against_the_fixture("ordinary", "feed-lists", &["relay={relay}"]);
 }

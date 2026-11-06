@@ -1,0 +1,71 @@
+# The same chain as `feed-hashtags`, on the ordinary fixture's relay, so every change is one this
+# script makes: the follows of a person, the interests lists (kind 10015) of those follows, the
+# hashtags ranked by how many follows list each, and a feed of notes under those hashtags. A change
+# in the follow list and a change in a follow's interests list each update the output. Run through
+# the ordinary fixture profile with `--var relay={relay}`.
+
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$fava.log_in($alice_signer)
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+$dave_signer = LocalSigner::generate()
+
+# Bob lists bitcoin and art, Carol lists art and nostr. Dave, whom nobody follows, writes one note
+# under each hashtag and one under a hashtag nobody lists.
+$bob_list = cmd!("nak event --sec ${bob_signer.private_key} -k 10015 -c '' -t t=bitcoin -t t=art --ts 1700000001 ${relay}")
+$carol_list = cmd!("nak event --sec ${carol_signer.private_key} -k 10015 -c '' -t t=art -t t=nostr --ts 1700000002 ${relay}")
+$bitcoin_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'a bitcoin note' -t t=bitcoin --ts 1700000010 ${relay}")
+$art_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'an art note' -t t=art --ts 1700000011 ${relay}")
+$nostr_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'a nostr note' -t t=nostr --ts 1700000012 ${relay}")
+$cats_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'a cats note' -t t=cats --ts 1700000013 ${relay}")
+
+# Alice follows Bob.
+$first_list = FollowList::new().follow($bob).created_at(1700000001)
+$first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
+
+# The chain, started once. Every query takes the one before it as a field.
+$follows = $fava.follows($fava.current_pubkey()).start()
+$interests = $fava.subscribe({ kinds: 10015, authors: $fava.follows($fava.current_pubkey()) }).only_on_relays([$relay])
+$tags = $interests.flat_map(hashtags).sorted(By::Count).start()
+$feed = Feed::new([$fava.subscribe({ kinds: 1, "#t": $tags.set }).only_on_relays([$relay])])
+
+# Only Bob is followed, so only his hashtags count, and Dave's cats note is not in the feed.
+wait!($follows.live == [$bob])
+wait!($tags.live.count == 2)
+wait!($feed.event_count == 2)
+assert_eq!($feed.events.0.id, $art_note.id)
+assert_eq!($feed.events.1.id, $bitcoin_note.id)
+
+# She follows Carol. Art is now listed by two follows and ranks first, nostr joins, and the nostr
+# note joins the feed.
+$current = $fava.query({ kinds: 3, authors: $alice }).get()
+$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002)
+$with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
+wait!($tags.live.count == 3)
+wait!($feed.event_count == 3)
+assert_eq!($tags.live.0.value, "art")
+assert_eq!($tags.live.0.events, 2)
+assert_eq!($feed.events.0.id, $nostr_note.id)
+
+# Bob drops bitcoin from his interests: a newer list replaces his old one. Bitcoin leaves the
+# ranking and its note leaves the feed.
+$bob_newer = cmd!("nak event --sec ${bob_signer.private_key} -k 10015 -c '' -t t=art --ts 1700000003 ${relay}")
+wait!($tags.live.count == 2)
+wait!($feed.event_count == 2)
+assert_eq!($tags.live.0.value, "art")
+assert_eq!($tags.live.0.events, 2)
+assert_eq!($tags.live.1.value, "nostr")
+assert_eq!($feed.events.0.id, $nostr_note.id)
+assert_eq!($feed.events.1.id, $art_note.id)
+
+# She unfollows Bob. Only Carol's list counts, and art is listed once.
+$current = $fava.query({ kinds: 3, authors: $alice }).get()
+$without_bob = FollowList::from($current.0).unfollow($bob).created_at(1700000004)
+$without_bob_published = $fava.publish($without_bob).only_on_relays([$relay]).start()
+wait!($follows.live == [$carol])
+wait!($tags.live == [{ value: "art", events: 1, newest: 1700000002, oldest: 1700000002 }, { value: "nostr", events: 1, newest: 1700000002, oldest: 1700000002 }])
