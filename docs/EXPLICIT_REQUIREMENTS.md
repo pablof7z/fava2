@@ -4832,3 +4832,15 @@ as directions on how agents work with the user.
 
   Applied as `crates/publications-store/json`, package name unchanged. Recorded in
   [fava](specs/fava.md) A13.
+
+- The user asked for a subscription over the hashtags the user's follows have subscribed to
+  (2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > what would it look like to make a subscription that shows a feed of hashtags the people that the user follows have subscribed to? everything should be reactive such that a change in my follow list and/or the lists of my follows would make the thing change
+
+  and then, on where to read the lists from and for a showcase:
+
+  > no, it's ok to read the 1xxxx for now from the normal relays; I want to see a fava repl showcase showing this; can we have that? use fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52 as the pubkey to show follows from
+
+  Built as `examples/fava-repl/showcase/feed-hashtags` and `feed-hashtags-reactive`. Recorded in
+  [e2e-apps](specs/e2e-apps.md) A115.

@@ -1,6 +1,6 @@
 //! `fava_primitives`: `PublicKey` and `Event`.
 
-use fava_primitives::{authors, event_ids, identifier, ids, public_keys};
+use fava_primitives::{authors, event_ids, hashtags, identifier, ids, public_keys};
 
 use super::{params, this};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
@@ -31,8 +31,8 @@ fn public_key_type() -> TypeBinding {
     }
 }
 
-/// The functions from an event to the values it names, for `flat_map`. `coordinates` and
-/// `hashtags` wait for a REPL `Coordinate` value and a borrowed-text field (A41).
+/// The functions from an event to the values it names, for `flat_map`. `coordinates`
+/// waits for a REPL `Coordinate` value.
 fn mappings() -> Vec<Function> {
     vec![
         Function::mapping(
@@ -69,6 +69,13 @@ fn mappings() -> Vec<Function> {
             "pub fn identifier(event: &Event) -> Option<String>",
             "The value of the event's first `d` row, if it has one. Passed by name to `flat_map`.",
             Mapping::texts(identifier),
+        ),
+        Function::mapping(
+            "hashtags",
+            params![("event", "&Event")],
+            "pub fn hashtags(event: &Event) -> Vec<String>",
+            "The values of the event's `t` rows, whatever its kind. Passed by name to `flat_map`, for a filter's `#t` field: `$fava.subscribe($f).flat_map(hashtags)`.",
+            Mapping::texts(hashtags),
         ),
     ]
 }

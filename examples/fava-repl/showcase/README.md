@@ -40,6 +40,8 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 
 | [`event-builder-tampering`](event-builder-tampering/) | Altered events fail `verify()`, each with its reason; no relay. |
 | [`feed-composition`](feed-composition/) | Queries composed by hand with a named mapping function. Needs the test harness's relay. |
 | [`feed-following`](feed-following/) | A "Following" feed: follow adds a person's notes, unfollow removes them. Needs the test harness's relay. |
+| [`feed-hashtags`](feed-hashtags/) | The hashtags a person's follows list in their kind 10015 interests, ranked by how many follows list each, and a feed of notes under them. Reads real relays; needs the public internet and `--var pubkey`. |
+| [`feed-hashtags-reactive`](feed-hashtags-reactive/) | The same chain on the fixture relay: a follow-list change and a follow's interests-list change each update the ranking and the feed. Needs the test harness's relay. |
 | [`feed-lists`](feed-lists/) | A filter field takes a list of live, fixed and query parts. Needs the test harness's relay. |
 | [`feed-load-older`](feed-load-older/) | One feed over two relays, newest first, extended by `load_older`. Needs the test harness's relays. |
 | [`feed-relay-cases`](feed-relay-cases/) | A feed with an offline relay, `CLOSED`, reversed order, a capped `limit` and an ended history. Needs the harness's `feed` profile. |
