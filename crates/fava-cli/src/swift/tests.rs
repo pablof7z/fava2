@@ -5,9 +5,10 @@ use serde_json::json;
 
 use super::*;
 
-/// A resolved graph `native -> {projected, plain, shared}`: `projected` declares a `uniffi`
-/// feature that is on, `plain` declares it and it is off, `shared` declares none. Each has a
-/// `swift/` directory under `root`.
+/// The packages `native`, `projected`, `unprojected` and `shared`, each with a `swift/` directory
+/// under `root` in the tests that write one. `unprojected` declares a `uniffi` feature that
+/// Cargo's workspace-wide resolution shows as on, as it does for a crate that another workspace
+/// member turns it on for.
 fn metadata(root: &std::path::Path) -> Metadata {
     let package = |name: &str, features: serde_json::Value| {
         json!({
@@ -53,16 +54,16 @@ fn metadata(root: &std::path::Path) -> Metadata {
         "packages": [
             package("native", json!({})),
             package("projected", json!({"uniffi": []})),
-            package("plain", json!({"uniffi": []})),
+            package("unprojected", json!({"uniffi": []})),
             package("shared", json!({})),
         ],
         "workspace_members": ["native"],
         "workspace_default_members": ["native"],
         "resolve": {
             "nodes": [
-                node("native", &["projected", "plain", "shared"], &[]),
+                node("native", &["projected", "unprojected", "shared"], &[]),
                 node("projected", &[], &["uniffi"]),
-                node("plain", &[], &[]),
+                node("unprojected", &[], &["uniffi"]),
                 node("shared", &[], &[]),
             ],
             "root": "native",
@@ -82,13 +83,16 @@ fn write(root: &std::path::Path, relative: &str) {
     fs::write(path, "").unwrap();
 }
 
+fn modules(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
 #[test]
-fn a_crates_swift_files_are_linked_unless_its_uniffi_feature_is_off() {
+fn a_crates_swift_files_are_packaged_when_the_library_has_its_module() {
     let root = tempfile::tempdir().unwrap();
     for file in [
         "native/swift/Native.swift",
         "projected/swift/Projected.swift",
-        "plain/swift/Plain.swift",
         "shared/swift/Shared.swift",
         "projected/swift/Tests/Nested.swift",
         "projected/swift/notes.txt",
@@ -96,11 +100,32 @@ fn a_crates_swift_files_are_linked_unless_its_uniffi_feature_is_off() {
         write(root.path(), file);
     }
 
-    let files = linked_swift_files(&metadata(root.path())).unwrap();
+    let files = swift_files(
+        &metadata(root.path()),
+        &modules(&["nativeFFI", "projectedFFI", "sharedFFI"]),
+    )
+    .unwrap();
 
     assert_eq!(
         files.keys().map(String::as_str).collect::<Vec<_>>(),
         ["Native.swift", "Projected.swift", "Shared.swift"]
+    );
+}
+
+#[test]
+fn a_crate_the_library_was_built_without_is_left_out_though_cargo_shows_its_feature_on() {
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "projected/swift/Projected.swift");
+    // Its `uniffi` feature is on in the workspace's resolution, but the native crate's own build
+    // left it off: the library has no module for it, and its Swift would name generated types
+    // that do not exist.
+    write(root.path(), "unprojected/swift/Unprojected.swift");
+
+    let files = swift_files(&metadata(root.path()), &modules(&["projectedFFI"])).unwrap();
+
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["Projected.swift"]
     );
 }
 
@@ -110,7 +135,11 @@ fn two_crates_with_one_swift_file_name_are_refused() {
     write(root.path(), "projected/swift/Live.swift");
     write(root.path(), "shared/swift/Live.swift");
 
-    let error = linked_swift_files(&metadata(root.path())).unwrap_err();
+    let error = swift_files(
+        &metadata(root.path()),
+        &modules(&["projectedFFI", "sharedFFI"]),
+    )
+    .unwrap_err();
 
     assert!(
         error.to_string().contains("are both named Live.swift"),

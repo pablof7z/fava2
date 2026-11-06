@@ -1,11 +1,11 @@
 //! `fava-cli swift`: an app's native crate as a Swift package.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
-use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package, PackageId};
+use cargo_metadata::{Metadata, MetadataCommand, Package};
 use uniffi_bindgen::bindings::{SwiftBindingsOptions, generate_swift_bindings};
 
 /// The name of the Swift package, its library and the target that holds the Swift files.
@@ -28,7 +28,6 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         .root_package()
         .with_context(|| format!("{manifest} is not a package manifest"))?;
     let library_file = format!("lib{}.a", staticlib_name(native)?.replace('-', "_"));
-    let swift_files = linked_swift_files(&metadata)?;
 
     let libraries = targets
         .iter()
@@ -44,11 +43,11 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
     std::fs::create_dir_all(&headers).with_context(|| format!("creating {headers}"))?;
 
     // Every slice carries the same UniFFI metadata, so the first one describes the API.
-    let namespaces = generate(&libraries[0], &sources, &headers)?;
-    for (name, file) in &swift_files {
+    let modules = generate(&libraries[0], &sources, &headers)?;
+    for (name, file) in &swift_files(&metadata, &modules)? {
         std::fs::copy(file, sources.join(name)).with_context(|| format!("copying {file}"))?;
     }
-    std::fs::write(headers.join("module.modulemap"), module_map(&namespaces))?;
+    std::fs::write(headers.join("module.modulemap"), module_map(&modules))?;
     create_xcframework(
         &libraries,
         &headers,
@@ -210,46 +209,17 @@ let package = Package(
     )
 }
 
-/// The Swift files of the crates the native crate links, other than those whose `uniffi` feature
-/// is off, by file name. A crate's `swift/` directory holds the Swift that belongs to it beside
-/// what UniFFI generates.
-fn linked_swift_files(metadata: &Metadata) -> Result<BTreeMap<String, Utf8PathBuf>> {
-    let resolve = metadata
-        .resolve
-        .as_ref()
-        .context("cargo resolved no dependencies")?;
-    let root = resolve
-        .root
-        .clone()
-        .context("the manifest is not a package")?;
-    let nodes: BTreeMap<&PackageId, _> =
-        resolve.nodes.iter().map(|node| (&node.id, node)).collect();
-    let packages: BTreeMap<&PackageId, &Package> = metadata
-        .packages
-        .iter()
-        .map(|package| (&package.id, package))
-        .collect();
-
-    let mut seen = BTreeSet::from([root.clone()]);
-    let mut queue = VecDeque::from([root]);
+/// The Swift files of the crates whose API the built library projects, by file name. A crate's
+/// `swift/` directory holds the Swift that belongs to it beside what UniFFI generates, so it goes
+/// in the package exactly when the library has that crate's UniFFI module: `modules` is what
+/// [`generate`] found in the library Cargo built, which is the one place that says which crates
+/// were linked with their projection. Cargo's metadata cannot say it: it unifies features across
+/// the whole workspace, so a crate can show `uniffi` on that the native crate's own build left off.
+fn swift_files(metadata: &Metadata, modules: &[String]) -> Result<BTreeMap<String, Utf8PathBuf>> {
     let mut files = BTreeMap::new();
-    while let Some(id) = queue.pop_front() {
-        let node = nodes[&id];
-        for dependency in &node.deps {
-            let linked = dependency
-                .dep_kinds
-                .iter()
-                .any(|kind| kind.kind == DependencyKind::Normal);
-            if linked && seen.insert(dependency.pkg.clone()) {
-                queue.push_back(dependency.pkg.clone());
-            }
-        }
-        let package = packages[&id];
-        let projected = node
-            .features
-            .iter()
-            .any(|feature| feature.as_str() == "uniffi");
-        if package.features.contains_key("uniffi") && !projected {
+    for package in &metadata.packages {
+        let module = format!("{}FFI", package.name.replace('-', "_"));
+        if !modules.contains(&module) {
             continue;
         }
         let directory = package

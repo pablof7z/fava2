@@ -31,9 +31,10 @@ The command:
 2. generates the Swift API of every projected crate in the library with `uniffi_bindgen`, one Swift
    file and one C module per crate;
 3. writes `<out>/FavaFFI.xcframework` (the libraries and headers), `<out>/Sources/Fava/` (the
-   generated files, and the `swift/*.swift` files of every linked crate whose `uniffi` feature is
-   on or that has none) and `<out>/Package.swift`, a package named `Fava` that compiles the
-   generated code in Swift 5 language mode.
+   generated files, and the `swift/*.swift` files of each crate whose UniFFI module the built
+   library has, which is read from the library and not from Cargo's feature resolution) and
+   `<out>/Package.swift`, a package named `Fava` that compiles the generated code in Swift 5
+   language mode.
 
 `<out>` is replaced on every run and is build output: do not commit it. Nothing else is
 configurable: another tool, a second module layout or another output shape is another

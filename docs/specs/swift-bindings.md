@@ -513,9 +513,11 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   It generates Swift with `uniffi_bindgen`'s Swift generator from the first library, writes one
   module map that declares one C module per crate (`<crate>FFI`, over `<crate>FFI.h`), and emits a
   Swift package named `Fava`: `FavaFFI.xcframework` (the static libraries and headers) and a `Fava`
-  target with every generated file and the top-level `swift/*.swift` files of every linked crate
-  whose `uniffi` feature is on or that has none (`fava-uniffi`); two files of one name are an
-  error. Generated files are build output, never committed. The generated Swift compiles in
+  target with every generated file and the top-level `swift/*.swift` files of each crate whose
+  UniFFI module the library has; two files of one name are an error. The set comes from the
+  library `generate` read, not from Cargo's metadata: the metadata unifies features across the
+  workspace, so a crate can show `uniffi` on that the native crate's own build left off, and its
+  Swift would name types that were never generated. Generated files are build output, never committed. The generated Swift compiles in
   Swift 5 language mode (Swift 6 mode rejects UniFFI 0.32.2's async callback code); the app itself
   uses Swift 6. `fava-cli` turns no feature on itself: it builds the app's native crate, whose
   `Cargo.toml` turns `uniffi` on for each crate it lists, so the feature set is declared once, in
