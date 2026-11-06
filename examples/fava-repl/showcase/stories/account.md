@@ -3,18 +3,18 @@
 A client keeps its user's keys and signs as whoever is signed in. Here Alice joins: she gets a
 key, keeps its backup, signs in and posts. She adds a second account for her project, posts as
 it without switching, then switches, and her "my posts" column follows her to the project
-account. `modules/account` binds `fava_signer_local` (`LocalSigner`).
+account. `fava_signer_local` is bound (`LocalSigner`).
 
 The lines are [`fava-repl`](../../README.md)'s language; key formats are in
-[`fava-signer-local`'s README](../../../../crates/fava-signer-local/README.md). [`account-accounts`](../../showcase/account-accounts/)
+[`fava-signer-local`'s README](../../../../crates/fava-signer-local/README.md). [`account-accounts`](../account-accounts/)
 needs no relay:
 
 ```sh
 tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/account-accounts/account-accounts.fava"
 ```
 
-[`account-events`](../../showcase/account-events/) and
-[`account-publish`](../../showcase/account-publish/) publish to the ordinary fixture's relay, which the launcher
+[`account-events`](../account-events/) and
+[`account-publish`](../account-publish/) publish to the ordinary fixture's relay, which the launcher
 gives them as `$relay` (`--var relay={relay}`):
 
 ```sh
@@ -61,7 +61,7 @@ assert_eq!($first.pubkey, $alice.pubkey)
 ```
 
 Signing and publishing are separate steps: the signed event is what goes out, so a publish with
-no signer publishes it as it is ([`account-publish`](../../showcase/account-publish/)):
+no signer publishes it as it is ([`account-publish`](../account-publish/)):
 
 ```text
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
@@ -115,5 +115,5 @@ wait!($mine.events == [$announcement])
 ```
 
 `$fava.current_pubkey()` is a live value, and a `Filter` field follows a live value, so the one
-subscription changes its author when the session changes. [`account-events`](../../showcase/account-events/) is this column. A
-column of the people the signed-in user follows is [`feed`](../feed/README.md)'s.
+subscription changes its author when the session changes. [`account-events`](../account-events/) is this column. A
+column of the people the signed-in user follows is [`feed`](feed.md)'s.

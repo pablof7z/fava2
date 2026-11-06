@@ -2,9 +2,9 @@
 
 An app reads events by keeping a subscription: it subscribes with filters, chains the relays on
 the builder, and reads `events` and `heard` as they change. `Fava::subscribe`, its builder and
-`Subscription` are the `fava` module every showcase uses; `modules/subscriptions` holds the card a
+`Subscription` are the `fava` module every showcase uses; `modules/fava/subscription_card.rs` holds the card a
 `Subscription` is drawn as. A read whose authors change is a live `Filter`, shown in
-[`feed`](../feed/README.md). The language is [`fava-repl`](../../README.md)'s.
+[`feed`](feed.md). The language is [`fava-repl`](../../README.md)'s.
 
 ```sh
 tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
@@ -59,14 +59,14 @@ $sub = $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
 $sub.heard.eose
 ```
 
-[`subscriptions-req-debounce`](../../showcase/subscriptions-req-debounce/) runs it with a 5 second wait.
+[`subscriptions-req-debounce`](../subscriptions-req-debounce/) runs it with a 5 second wait.
 
 ## Many subscriptions, few REQs
 
 Subscriptions with different and overlapping filters can be open at once; each reads only the
 events its filter matches, and the relay is sent fewer REQs than there are subscriptions
 (`$fava.relays().relays().snapshot().0.subscriptions` lists them, with their `holders`).
-[`subscriptions-multiplexing`](../../showcase/subscriptions-multiplexing/) opens four, backfills and
+[`subscriptions-multiplexing`](../subscriptions-multiplexing/) opens four, backfills and
 pushes live events to them, and counts the REQs on the relay.
 
 ## Skip relays checked recently
@@ -90,7 +90,7 @@ assert_eq!($mixed.requests().0.filters.0.authors, [$bob])   # relay A is asked f
 ```
 
 A filter that names anything but replaceable or addressable kinds and authors is sent whole. The
-check memory holds 100,000 keys by default; the REPL does not configure it. [`subscriptions-staleness`](../../showcase/subscriptions-staleness/)
+check memory holds 100,000 keys by default; the REPL does not configure it. [`subscriptions-staleness`](../subscriptions-staleness/)
 runs this. The design is [`docs/specs/subscriptions.md`](../../../../docs/specs/subscriptions.md)
 (A38 to A43).
 
@@ -121,7 +121,7 @@ $sub.stop()                           # later matching events no longer reach $s
 drop($sub)
 ```
 
-[`subscriptions-subscribe`](../../showcase/subscriptions-subscribe/) covers the backfill of an event another client published earlier, a live
+[`subscriptions-subscribe`](../subscriptions-subscribe/) covers the backfill of an event another client published earlier, a live
 arrival pushed by the relay, EOSE, a subscription exclusive to relay B not admitting an event seen only
 on relay A (the check follows `wait!`, so the relay had finished answering), a NIP-09 deletion
 removing a held event, `close()`, `stop()`, `limit` as backfill only, and `drop`. Not covered:

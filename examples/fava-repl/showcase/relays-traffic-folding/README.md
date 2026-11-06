@@ -50,5 +50,5 @@ capture and keeps the history available.
 The terminal test drives it against the ordinary fixture's relay:
 
 ```sh
-tools/bazelw test //examples/fava-repl:relays_terminal --test_arg=traffic_is_a_live_widget_with_complete_navigable_history
+tools/bazelw test //examples/fava-repl:fava_relay_terminal --test_arg=traffic_is_a_live_widget_with_complete_navigable_history
 ```

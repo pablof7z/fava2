@@ -1,14 +1,14 @@
-# event_builder
+# event-builder
 
 A Nostr client turns what its user types into events, and checks the events it receives. Here
 Alice, Bob and Carol share one client: Alice posts a note, Bob replies, Carol joins the thread,
 Alice publishes an article that Bob comments on and shares, and the client catches a note someone
 altered. The client writes the words; `fava-event-builder` writes every tag. Nothing is
-published here: [`publication_progress`](../publication_progress/) sends events to relays.
+published here: [`publication-progress`](publication-progress.md) sends events to relays.
 
 The lines are [`fava-repl`](../../README.md)'s language, and each method is in
 [`fava-event-builder`'s README](../../../../crates/fava-event-builder/README.md). Each section
-below is one of the `event-builder-*` scripts in [`showcase/`](../../showcase/), which you can
+below is one of the `event-builder-*` scripts in [`showcase/`](../), which you can
 replay:
 
 ```sh
@@ -27,7 +27,7 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 ```
 
-Signing in and switching accounts are [`account`](../account/)'s story.
+Signing in and switching accounts are [`account`](account.md)'s story.
 
 ## Post a note
 

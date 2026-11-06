@@ -3,7 +3,7 @@
 A timeline shows one list of notes that come from several places: here relays, each read on its
 own. `fava_feed::Feed` merges the subscriptions it is given into one list, newest first, each
 event once, loads older events when the person reaches the end, and says where each relay stands.
-`modules/feed` binds `fava_feed` (`Feed`); the crate's
+`fava_feed` is bound (`Feed`); the crate's
 [README](../../../../crates/fava-feed/README.md) describes the feed. The lines are
 [`fava-repl`](../../README.md)'s language.
 
@@ -51,7 +51,7 @@ wait!($feed.event_count == 6)
 assert_eq!($feed.events.4.id, $b11.id)
 ```
 
-A live arrival joins the head of the list. [`feed-load-older`](../../showcase/feed-load-older/) runs this against the fixture's two
+A live arrival joins the head of the list. [`feed-load-older`](../feed-load-older/) runs this against the fixture's two
 relays.
 
 ## Where each relay stands
@@ -67,7 +67,7 @@ $feed.load_older(1)
 wait!($feed.relays.0.pages == 1)
 ```
 
-[`feed-relay-cases`](../../showcase/feed-relay-cases/) runs the `feed` fixture profile, which adds an unreachable relay and three
+[`feed-relay-cases`](../feed-relay-cases/) runs the `feed` fixture profile, which adds an unreachable relay and three
 scripted relays that misbehave. It shows the feed filling while one relay is offline, a relay that
 sends `CLOSED` (row `closed`, message `rate-limited: slow down`), a relay that sends events oldest
 first (pages repeat, nothing is skipped), a relay that caps `limit` below the page, and a relay
@@ -76,7 +76,7 @@ reaching the end of its history (row `ended`, no cursor).
 ## Notes from the people you follow
 
 A signed-in user's "Following" feed: kind 1 notes from the people the user follows, which follows
-changes as the user follows and unfollows. [`feed-following`](../../showcase/feed-following/) runs these lines against the
+changes as the user follows and unfollows. [`feed-following`](../feed-following/) runs these lines against the
 ordinary fixture's relay; for your own relays, list an `AppRouter` for them in `Fava::new` in your init file (the shipped
 one does) so the contact list and the notes are asked there. Bob and Carol each have a note on `$relay`, and
 Alice signs in with her nsec:
@@ -130,7 +130,7 @@ and what arrives afterwards (`$fava.subscribe($notes).skip_cache().only_on_relay
 
 `follows` is a subscription of kind-3 lists with a mapping on it. Write the mapping by naming a Rust
 function, not a closure: `flat_map(public_keys)` turns each list's `p` rows into the set, and
-the set goes into any filter field of its type. [`feed-composition`](../../showcase/feed-composition/) runs these lines:
+the set goes into any filter field of its type. [`feed-composition`](../feed-composition/) runs these lines:
 
 ```text
 $lists = $fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() })

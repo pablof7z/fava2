@@ -2,7 +2,7 @@
 
 Four subscriptions with different and overlapping filters open on one `$fava`. Each holds exactly
 the events its filter matches, backfilled and live, and the relay holds three REQs for them, not
-four. The story is told in [`subscriptions`](../../modules/subscriptions/README.md); the REQ frames
+four. The story is told in [`subscriptions`](../stories/subscriptions.md); the REQ frames
 themselves are in [`relays-traffic-folding`](../relays-traffic-folding/).
 
 ## Run
@@ -12,5 +12,5 @@ passes it with `--var`. The script puts its events on the relay with `nak event`
 on `PATH`. Run it through the harness:
 
 ```sh
-tools/bazelw test //examples/fava-repl:subscriptions --test_arg=multiplexing_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:fava_scripts --test_arg=multiplexing_script_runs_against_the_ordinary_fixture
 ```

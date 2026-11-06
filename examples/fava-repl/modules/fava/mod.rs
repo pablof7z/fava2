@@ -2,15 +2,25 @@
 
 use std::sync::Arc;
 
-use fava::Filter;
+use fava::{Fava, Filter};
+use fava_router_app::AppRouter;
+use fava_router_fallback::FallbackRouter;
+use fava_router_outbox::OutboxRouter;
 use fava_primitives::RelayUrl;
 
-use super::{SubscriptionCard, native, params, this};
+mod subscription_card;
+
+use super::e2e_support::PublicationStoreObject;
+use super::fava_event_store::EventCacheObject;
+use super::fava_relay_pools::PoolBuilderObject;
+use super::objects::{PreparedRouterObject, take};
+use super::{native, params, this};
+pub(crate) use subscription_card::{Ending, SubscriptionCard};
 use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::{Mapping, Query};
-use crate::value::{Collected, LiveView, Value, request_json};
+use crate::value::{Collected, LiveView, Native, Value, request_json};
 
 pub fn fava() -> Module {
     Module {
@@ -499,7 +509,7 @@ fn fava_type() -> TypeBinding {
         name: "Fava",
         widget: None,
         functions: vec![
-            super::assembly::fava_new(),
+            fava_new(),
             Function::sync(
                 "log_in",
                 Some(Receiver::Ref),
@@ -544,7 +554,7 @@ fn fava_type() -> TypeBinding {
                 "The installed router of type R, named as text: \"AppRouter\", \"OutboxRouter\" or \"FallbackRouter\"; null when none is installed. It is a handle: its relays() are read, and add, remove and set change them.",
                 |call| {
                     let name = call.convert(0, convert::text)?;
-                    super::routing::router(this!(call, Fava), &name)
+                    router(this!(call, Fava), &name)
                 },
             ),
             Function::sync(
@@ -707,5 +717,62 @@ fn query_builder_type() -> TypeBinding {
                 },
             ),
         ],
+    }
+}
+
+/// `Fava::new`, a function of the `fava` module's `Fava`.
+pub(super) fn fava_new() -> Function {
+    Function::sync(
+        "new",
+        None,
+        params![
+            ("publication_store", "impl PublicationStore"),
+            ("event_cache", "Arc<dyn EventCache>"),
+            ("pool", "FavaRelayPoolsBuilder"),
+            ("routers", "impl IntoIterator<Item = PreparedRouter>")
+        ],
+        "pub fn new(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, pool: FavaRelayPoolsBuilder, routers: impl IntoIterator<Item = PreparedRouter>) -> Result<Fava, StoreFailure>",
+        "Assembles a Fava: the relay pool, then the routers in the order listed (`[]` for none), then it starts delivering the restored publications. Nobody is logged in. It consumes the publication store, the pool builder and the routers; the event cache can serve another Fava.",
+        |call| {
+            let store = call
+                .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?
+                .0
+                .clone();
+            let cache = Arc::clone(&call.app_arg::<EventCacheObject>(1, "EventStore")?.0);
+            let pool = call.app_arg::<PoolBuilderObject>(2, "FavaRelayPoolsBuilder")?;
+            let routers = call.convert(3, |value| {
+                convert::list(value, |router| {
+                    convert::app_object::<PreparedRouterObject>(router, "PreparedRouter")
+                })
+            })?;
+            // Every argument converted: the call runs, and moves what it takes.
+            let pool = take(pool.0.take())?;
+            let routers = routers
+                .into_iter()
+                .map(|router| take(router.0.take()))
+                .collect::<Result<Vec<_>, _>>()?;
+            fava::Fava::new(store, cache, pool, routers)
+                .map(|fava| Value::Native(Native::Fava(fava)))
+                .map_err(|error| Failure::call(&error))
+        },
+    )
+}
+
+/// `Fava::router::<R>()`, `R` named as text: `$fava.router("AppRouter")`. Null when that router
+/// is not installed. A name that is not one of the router types is the line's error.
+pub(super) fn router(fava: &Fava, name: &str) -> Result<Value, Failure> {
+    match name {
+        "AppRouter" => Ok(fava
+            .router::<AppRouter>()
+            .map_or(Value::Null, |router| native!(AppRouter, router))),
+        "OutboxRouter" => Ok(fava
+            .router::<OutboxRouter>()
+            .map_or(Value::Null, |router| native!(OutboxRouter, router))),
+        "FallbackRouter" => Ok(fava
+            .router::<FallbackRouter>()
+            .map_or(Value::Null, |router| native!(FallbackRouter, router))),
+        other => Err(Failure::repl(format!(
+            "`{other}` is not a router type: AppRouter, OutboxRouter or FallbackRouter"
+        ))),
     }
 }

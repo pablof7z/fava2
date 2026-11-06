@@ -2,7 +2,8 @@
 
 An app that reads without naming relays lets routers choose them: fava-router-outbox sends an
 author's read to the write relays of the author's NIP-65 list, found on an indexer, and
-fava-router-fallback covers authors meanwhile. `modules/routing` binds the three routers
+fava-router-fallback covers authors meanwhile. `modules/fava_router_app.rs`, `modules/fava_router_outbox/` and
+`modules/fava_router_fallback.rs` bind the three routers
 (`AppRouter`, `OutboxRouter`, `FallbackRouter`). `Fava::new` takes the routers, in the order
 listed, and installs them; `[]` installs none:
 

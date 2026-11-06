@@ -61,23 +61,24 @@ scripts build their own `$fava` in their opening lines, so they run with `-c /de
 
 ## Showcases
 
-Each directory under [`modules/`](modules/) is one thing an app does: the code that gives it to the
-REPL (if it needs any), a README that tells it in runnable lines, and its scripts in
-[`showcase/`](showcase/), checked by Bazel against real local relays. The crates' own READMEs are the reference for each method.
+Each story in [`showcase/stories/`](showcase/stories/) is one thing an app does, told in runnable
+lines; its scripts are in [`showcase/`](showcase/), checked by Bazel against real local relays.
+The code that gives the REPL a crate is in [`modules/`](modules/), one file or directory per crate,
+named after it. The crates' own READMEs are the reference for each method.
 
-| Showcase | What an app does |
+| Story | What an app does |
 | --- | --- |
-| [`account`](modules/account/) | A user joins, keeps a key backup, signs in, posts, adds a second account and switches; a "my posts" column follows the signed-in account. Binds `fava_signer_local`. |
-| [`event_builder`](modules/event_builder/) | A client posts a note, replies in a thread, comments on and shares an article, restores a saved draft, and catches an altered note. Binds `fava_event_builder`. |
-| [`nip19`](modules/nip19/) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19`. |
-| [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
-| [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
-| [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). Queries composed by hand with `flat_map`: the follows written out, and the groups whose admins the user follows. |
-| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; several overlapping subscriptions share fewer relay REQs; a `Subscription` is drawn as a card. |
-| [`relays`](modules/relays/) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`relays-traffic-folding`](showcase/relays-traffic-folding/) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
-| [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
+| [`account`](showcase/stories/account.md) | A user joins, keeps a key backup, signs in, posts, adds a second account and switches; a "my posts" column follows the signed-in account. Binds `fava_signer_local` (`modules/fava_signer_local/`). |
+| [`event-builder`](showcase/stories/event-builder.md) | A client posts a note, replies in a thread, comments on and shares an article, restores a saved draft, and catches an altered note. Binds `fava_event_builder` (`modules/fava_event_builder/`). |
+| [`nip19`](showcase/stories/nip19.md) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19` (`modules/fava_nip19/`). |
+| [`publication-progress`](showcase/stories/publication-progress.md) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` (`modules/fava_publications/`) and draws a live publication as a card. |
+| [`replaceable-update`](showcase/stories/replaceable-update.md) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows` (`modules/fava_follows/`). |
+| [`feed`](showcase/stories/feed.md) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a query in a `Filter` field). Queries composed by hand with `flat_map`: the follows written out, and the groups whose admins the user follows. |
+| [`subscriptions`](showcase/stories/subscriptions.md) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`; several overlapping subscriptions share fewer relay REQs; a `Subscription` is drawn as a card. |
+| [`relays`](showcase/stories/relays.md) | Reads the relay pool, REQs and NIP-11 documents, and watches raw connection traffic in a live card. [`relays-traffic-folding`](showcase/relays-traffic-folding/) shows incremental backfill and REQ consolidation through ordinary REPL statements. Binds `fava_relay_pools` and `fava_relay` (`modules/fava_relay_pools.rs`, `modules/fava_relay/`) and draws them as cards. |
+| [`routing`](showcase/stories/routing.md) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds the routers `fava_router_app`, `fava_router_outbox` and `fava_router_fallback`. |
 
-`fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are
+`fava`, `fava_primitives` and `fava_live` (`modules/fava/`, `primitives.rs`, `live.rs`) are
 what every showcase uses. A script that needs an event on a relay publishes it with `cmd!` and
 `nak event ..` (see [Macros](#macros)).
 
@@ -225,7 +226,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 published as it is; it takes the same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
 A statement whose value is a query runs it: `$fava.query({ kinds: 1 })` shows the known events and
 `$events = $fava.query($f)` binds them. `.get()` does the same, as in Rust. There is no relay default: a relay is chained on each, or routers choose it,
-and an `AppRouter` listed in `Fava::new` adds its relays to every one ([`routing`](modules/routing/README.md)). The REPL has no closures, so the callbacks are the collector
+and an `AppRouter` listed in `Fava::new` adds its relays to every one ([`routing`](showcase/stories/routing.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -309,7 +310,7 @@ wrapped messages and earlier observations while capture continues. Select the ex
 to browse with PageUp/PageDown, reach the beginning with Home, or follow arrivals with End.
 `$traffic.entries` reads the entire ordered history; `$traffic.stop()` awaits callback removal
 and leaves the card and history available.
-The [relay showcase](modules/relays/README.md#watch-raw-traffic-and-a-growing-filter) walks through
+The [relay story](showcase/stories/relays.md#watch-raw-traffic-and-a-growing-filter) walks through
 the complete scenario.
 
 A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped on the spot, as in
@@ -379,14 +380,14 @@ whose last holder closes its REQs, names the value the screen holds instead (`Wi
 
 ## A module of the REPL's own
 
-A function that is not fava's (`routing`) is a module built
+A function that is not fava's is a module built
 with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.event(1)?`,
 `call.public_key(2)?`). The session has no state a function can reach: a function that needs the
 `Fava` or the event cache takes it as an argument. A value of a
 type the module defines is an `AppObject`, whose methods are its `TypeBinding`;
-`modules/feed/mod.rs`'s `FeedObject` is the example, and `modules/assembly.rs` defines the values
+`modules/fava_feed/mod.rs`'s `FeedObject` is the example, and `modules/objects.rs` defines the values
 `Fava::new` is built from the same way.
 
 ## Modules

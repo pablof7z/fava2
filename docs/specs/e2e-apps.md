@@ -938,7 +938,7 @@ design. Answered by [routing](routing.md) A29 and, in the REPL, `$outbox_router.
 2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`, in this order; exact
 UTC message times unavailable. Between the second and the third, an agent proposed
 `examples/fava-repl/`: one binary mounting every module, with `modules/<name>/{mod.rs,
-README.md, scripts/}`. The third accepts it, with showcases that are things an app does rather
+README.md, scripts/}` (the layout of A113 replaced it). The third accepts it, with showcases that are things an app does rather
 than one per crate. This changes the 2026-09-03 direction of a separate app per vertical under
 `examples/e2e` (A1, A2). Answered by A87.
 
@@ -1076,6 +1076,31 @@ launches, removing the Cargo wrapper and Cargo-specific fixture discovery; the u
 The illustrative Cargo invocation in the earlier showcase request is replaced by this direction.
 
 ## Assumptions
+
+- A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
+  (2026-11-06; built).** The user asked of `fava-repl`: "follows is defined in the repl as its own
+  thing instead of using fava-follows?" It is not: `fava_follows` was bound in
+  `modules/replaceable_update/`, a name taken from a showcase script. He answered "yes, and any
+  other modules that had the same showcase-naming issue should also be fixed". Every file or
+  directory of `modules/` is now the module it exports: `fava_signer_local/`,
+  `fava_event_builder/`, `fava_feed/`, `fava_follows/`, `fava_nip19/`, `fava_publications/`,
+  `fava_relay/`, `fava_router_outbox/`, `fava_relay_pools.rs`, `fava_router_app.rs`,
+  `fava_router_fallback.rs`, `fava_event_store.rs`, `fava_event_store_memory.rs`,
+  `fava_event_store_sqlite.rs`, `fava_transport_websocket.rs`, `e2e_support.rs`, `fava/`,
+  `primitives.rs` and `live.rs` (agent decision: the last two keep their short names, which the
+  user left as they were). The old `assembly.rs` is split by crate; the shared pieces are
+  `objects.rs` (the values `Fava.new` takes and the pool builder's moved handle) and
+  `relay_list.rs` (the relay list the three routers have alike). A directory holds what is drawn
+  or tested only through its crate: `fava/` holds `Subscription`'s card and the subscription
+  tests, `fava_relay/` the cards of the pool and of a relay and the relay pty tests (one card
+  file, since the two cards share their state words), `fava_router_outbox/` the routing
+  script test. A module `README.md` told a story of an app, not the binding, so each moved to
+  `showcase/stories/<story>.md` (`account`, `event-builder`, `feed`, `nip19`,
+  `publication-progress`, `relays`, `replaceable-update`, `routing`, `subscriptions`), beside the
+  scripts it runs. Test targets are `<crate>_scripts` and `<crate>_terminal`
+  (`//examples/fava-repl:fava_feed_scripts`). There is no REPL-own `routing` module: its
+  `Fava::router` binding is in `fava/`. Earlier assumptions below that name `modules/account`,
+  `modules/relays` and the like record history.
 
 - A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
   `tools/bazelw run //examples/fava-repl:fava-repl`. The `:with-relay` target takes the existing
@@ -1220,7 +1245,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   A57–A60). The app changes the filter it supplied; the library retains and updates its `Req`.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
-  [`examples/fava-repl/modules/nip19/README.md`](../../examples/fava-repl/modules/nip19/README.md) (A87). The app mounts shared
+  [`examples/fava-repl/showcase/stories/nip19.md`](../../examples/fava-repl/showcase/stories/nip19.md) (A87). The app mounts shared
   account and event commands and owns only NIP-19 input projections and result records.
   A42 to A47 were the 2026-10-27 design in the slash-command language, which A67 deleted; A93
   records what replaced each. No second object registry or variable language was introduced.
@@ -1260,7 +1285,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
-  ([README](../../examples/fava-repl/modules/event_builder/README.md), A87) builds, edits, signs, validates and
+  ([story](../../examples/fava-repl/showcase/stories/event-builder.md), A87) builds, edits, signs, validates and
   inspects events by name. It defines no command: on master it mounts the shared `/key`,
   `/account`, `/event` and `/inspect`; under A72 it mounts `fava_signer_local`,
   `fava_event_builder` and `fava`, and is the first app converted (A77). It replaces the earlier proposed `/builder` and `/set` interface. Its
@@ -1281,7 +1306,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   run an example.
 - A1. **Changed by A87.** One package, `fava-repl` in `examples/fava-repl`, a root workspace
   member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are in
-  `examples/fava-repl/modules/<showcase>`. There is no `examples/e2e`. Example-only shared crates
+  `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`. Example-only shared crates
   live in `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal
   with a screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
@@ -1290,7 +1315,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
   `relays` and `routing`.
 - A3. **Changed by A87 and A112.** Every checked showcase script has an automated Bazel run
-  (`//examples/fava-repl:<showcase>`)
+  (`//examples/fava-repl:<crate>_scripts`, A113)
   that runs the `fava-repl` binary through the shared launcher against local relays; a showcase
   whose scripts need no relay (`event_builder`, `nip19`, `account`'s `account-accounts`) starts the
   binary directly.
@@ -1464,8 +1489,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
   the REPL with `tools/bazelw run //examples/fava-repl:fava-repl`; a showcase's script drives the same binary, piped
-  into the launcher's fixture profile, and its test (`modules/<showcase>/tests/scripts.rs`, one
-  file per showcase, A87) asserts the script exits 0, that every statement was echoed, so a
+  into the launcher's fixture profile, and its test (`modules/<crate>/tests/scripts.rs`, A113) asserts the script exits 0, that every statement was echoed, so a
   script that stops early fails, and that nothing was printed on standard error.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
   same-second ID ordering. `/scope apply
@@ -2138,7 +2162,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   - `publication-progress` starts with no environment (A83):
     `tools/bazelw run //examples/fava-repl:fava-repl`, then `$fallback_router.add(..)` or exclusive
     relays in a scope.
-  - The pty tests (`examples/fava-repl/modules/publication_progress/tests/pty.rs` since A87) run the REPL with no
+  - The pty tests (`examples/fava-repl/modules/fava_publications/tests/pty.rs` since A113) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
     and its live redraw, the summary's place and scroll, selection and stop by key, the retry
     line, `/show` and `/hide`, the last rows and a resize (A89 rewrote them for the bar). The
@@ -2183,13 +2207,13 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
     holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
     holds a REQ closes it, and both cards follow.
-  - The pty test (`examples/fava-repl/modules/relays/tests/pty.rs` since A87) runs the REPL with no
+  - The pty test (`examples/fava-repl/modules/fava_relay/tests/pty.rs` since A113) runs the REPL with no
     environment, against an ordinary relay of its own and a port nothing listens on: the empty
     pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
     name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
     `x hide` collapsing a card to its chip (A89).
 - A88. **Subscription card (2026-10-28; the user's words are under "Live widgets", Requested).**
-  The third card of A85/A86, `Subscription`'s widget (`modules/subscriptions/subscription_card.rs`),
+  The third card of A85/A86, `Subscription`'s widget (`modules/fava/subscription_card.rs`),
   bound on the `fava` module's `Subscription` type. It draws only what fava exposes:
   - A badge from `Subscription::eose` (`waiting for eose`, `eose received`, `closed by relay` with
     the relay and its `CLOSED` message, `no relay requests` while it holds none), the number of
@@ -2218,7 +2242,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   - Not shown, because fava exposes none: whether `close()` or `stop()` was called (after
     `close()` the card reads `no relay requests`; `stop()` leaves nothing to read), the
     filter as the caller gave it, a subscription's age, and per-relay event counts.
-  - The pty test (`examples/fava-repl/modules/subscriptions/tests/pty.rs`) runs the REPL against
+  - The pty test (`examples/fava-repl/modules/fava/tests/pty.rs`) runs the REPL against
     an ordinary relay of its own: an unassigned `subscribe` is dropped and says so, a bound one is
     a chip with EOSE, a published note arrives, `o open` reads the relay, and `drop($sub)` closes
     the REQ, empties the relay card's REQs and leaves the summary.
@@ -2286,11 +2310,11 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   showcases", Requested).** The six e2e apps had become lists of mounted modules plus a little
   app code, so they are one binary, `fava-repl` (`examples/fava-repl`), and the units the apps
   were are showcases.
-  - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava.rs`,
-    `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one directory per
-    showcase. A showcase directory holds the binding that gives the REPL its
-    feature (`mod.rs`, when it has one), a `README.md` that tells what an app does with it in
-    runnable lines (A7), its scripts in `showcase/` (A107), and `tests/`, its Bazel tests.
+  - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava/`,
+    `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one file or directory
+    per bound crate, named after it (A113). A directory holds the binding (`mod.rs`), what is
+    drawn through it and its `tests/`. What an app does with a crate is told in runnable lines
+    in `showcase/stories/` (A7), and the scripts are in `showcase/` (A107).
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
@@ -2734,8 +2758,9 @@ feature allows, or carry state (such as the current account) fava2 already has.
 
 ### The showcases
 
-Each is a directory of `examples/fava-repl/modules/` with its binding, README, scripts and tests
-(A87). Its README is the consumer description.
+Each is a story in `examples/fava-repl/showcase/stories/` with its scripts in
+`examples/fava-repl/showcase/`; the bindings and tests are in `examples/fava-repl/modules/`, named
+after their crates (A87, A113). The story is the consumer description.
 
 | Showcase | What it proves |
 | --- | --- |

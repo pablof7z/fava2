@@ -2,8 +2,8 @@
 
 An app that shows its connections reads the relay pool: which relays fava holds, whether each is
 connected, the REQs on each relay's wire with their holders and EOSE, and a relay's NIP-11
-document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap`) and
-`fava_relay` (`Relay`), and draws both as chips and live cards at a terminal.
+document. `fava_relay_pools` (`FavaRelayPools`, `RelayMap`, in `modules/fava_relay_pools.rs`) and
+`fava_relay` (`Relay`, in `modules/fava_relay/`) are bound, and both are drawn as chips and live cards at a terminal.
 
 ```sh
 tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
@@ -43,7 +43,7 @@ fetched, then `{"Ok": document}` or `{"Err": reason}` (the removed `query.txt` s
 
 ## Watch raw traffic and a growing filter
 
-[`relays-traffic-folding`](../../showcase/relays-traffic-folding/) prepares a live traffic inspection
+[`relays-traffic-folding`](../relays-traffic-folding/) prepares a live traffic inspection
 session. Supply an existing relay URL as `$relay` and run it at a terminal through the ordinary
 init-file option:
 
@@ -145,5 +145,5 @@ $sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.damu
 $damus = $fava.relays().relay("wss://relay.damus.io")
 ```
 
-`tests/pty.rs` drives both cards through a pseudo-terminal against an ordinary relay of its own
+`modules/fava_relay/tests/pty.rs` drives both cards through a pseudo-terminal against an ordinary relay of its own
 and a port nothing listens on.

@@ -1,9 +1,9 @@
-# publication_progress
+# publication-progress
 
 When Alice taps Post, her client shows the post going out: signed, then each relay's answer, a
 retry for a relay that refused, and a cancel button. A publication is that record, and
-`$scope.publication(id)` keeps it live. `modules/publication_progress` binds `fava_publications`
-(`PublicationState`, `PublicationRecord`) and draws a live publication as a card at a terminal.
+`$scope.publication(id)` keeps it live. `fava_publications`
+is bound (`PublicationState`, `PublicationRecord`) and draws a live publication as a card at a terminal.
 
 The lines are [`fava-repl`](../../README.md)'s language; what each field means is in
 [`fava-publications`' README](../../../../crates/fava-publications/README.md). The script runs
@@ -55,7 +55,7 @@ assert_eq!($retry.record.event.id, $refused.record.event.id)
 
 ## Let the routers choose
 
-A post with no relays named goes where the session's routers send it ([`routing`](../routing/)).
+A post with no relays named goes where the session's routers send it ([`routing`](routing.md)).
 fava-router-outbox looks Alice's relay list up on the indexer, finds none, and
 fava-router-fallback's two relays are the targets. The post is done once both have answered:
 
@@ -100,5 +100,5 @@ $p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("he
 Option+Down moves into the bar and Up from the chip selects a row of the card: `s` cancels, and `r`
 on a refused relay retries it into `$p_retry`, which gets a chip of its own. When the post is over
 the chip leaves a summary, such as `$p: stopped after 1 of 2 relays answered`.
-[`fava-repl`'s README](../../README.md#live-widgets) shows the card; `tests/pty.rs` drives it
+[`fava-repl`'s README](../../README.md#live-widgets) shows the card; `modules/fava_publications/tests/pty.rs` drives it
 through a pseudo-terminal.

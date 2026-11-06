@@ -1,10 +1,10 @@
-# replaceable_update
+# replaceable-update
 
 A follow list is one replaceable event: following someone means publishing the whole list again
 with one more row. A client's "Following" screen edits the list it shows. Here Alice follows Dave
 and keeps everything another client left in her list, and Carol's unfollow, built on her laptop
-before her phone replaced her list, does not overwrite the newer list. `modules/replaceable_update`
-binds `fava_follows` (`FollowList`, `follows`, and `followed_keys`, named to `flat_map` as in [feed](../feed/README.md)).
+before her phone replaced her list, does not overwrite the newer list. `fava_follows`
+binds (`FollowList`, `follows`, and `followed_keys`, named to `flat_map` as in [feed](feed.md)).
 
 The lines are [`fava-repl`](../../README.md)'s language; the rules for the edits are in
 [`fava-follows`' README](../../../../crates/fava-follows/README.md). The script runs against the

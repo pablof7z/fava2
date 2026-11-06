@@ -1,10 +1,8 @@
-//! `fava_relay_pools`: `FavaRelayPools` and its `RelayMap`, and `fava_relay`: `Relay`. A live
-//! `RelayMap` and a `Relay` are drawn as cards (A85, A86).
+//! `fava_relay`: `Relay`, drawn as a card when live (A85, A86). `relay_cards` also draws the
+//! `RelayMap` of `fava_relay_pools`: the two cards share their state words and their links.
 
 use std::sync::Arc;
 
-use fava_live::Live;
-use fava_relay_pools::RelayMap;
 use serde_json::json;
 
 mod relay_cards;
@@ -14,65 +12,11 @@ mod traffic;
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
 use crate::value::{
-    LiveView, Native, Value, connection_name, relay_changes, relay_subscription_json,
+    LiveView, Native, Value, connection_name, relay_subscription_json,
 };
 pub(crate) use relay_cards::open_line;
-use relay_cards::{PoolCard, RelayCard};
-
-pub fn fava_relay_pools() -> Module {
-    Module::new("fava_relay_pools")
-        .with_type(TypeBinding::new("RelayMap", Vec::new()).with_widget(PoolCard))
-        .with_type(TypeBinding::new(
-            "FavaRelayPoolsBuilder",
-            vec![super::assembly::req_debounce_method()],
-        ))
-        .with_type(TypeBinding::new(
-        "FavaRelayPools",
-        vec![
-            super::assembly::pool_builder(),
-            Function::sync(
-                "relays",
-                Some(Receiver::Ref),
-                params![],
-                "pub fn relays(&self) -> Live<Arc<RelayMap>>",
-                "Every relay the pool holds, by URL, each with its connection state, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
-                |call| {
-                    Ok(native!(
-                        Live,
-                        pool_view(&this!(call, RelayPools).relays())
-                    ))
-                },
-            ),
-            Function::sync(
-                "relay",
-                Some(Receiver::Ref),
-                params![("url", "RelayUrl")],
-                "pub fn relay(&self, url: RelayUrl) -> Relay",
-                "The relay for this URL, created on first use.",
-                |call| {
-                    let url = call.relay_url(0)?;
-                    Ok(native!(Relay, this!(call, RelayPools).relay(url)))
-                },
-            ),
-        ],
-    ))
-}
-
-/// The pool's relays, which print as a list ordered as the pool orders them. A relay's own
-/// `Live` fields wake `wait!` and the pool's card too.
-fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
-    let watched = live.clone();
-    LiveView::new(live.clone(), |relays| {
-        Value::Native(Native::RelayMap(Arc::clone(relays)))
-    })
-    .also_watching(move || {
-        watched
-            .snapshot()
-            .values()
-            .flat_map(relay_changes)
-            .collect()
-    })
-}
+use relay_cards::RelayCard;
+pub(crate) use relay_cards::PoolCard;
 
 pub fn fava_relay() -> Module {
     Module::new("fava_relay")

@@ -11,62 +11,62 @@ autotests = false
 name = "fava-repl"
 path = "src/main.rs"
 
-# The REPL's terminal, and each showcase's scripts (`modules/<showcase>/tests`).
+# The REPL's terminal, and the scripts of the showcases of each binding (`modules/<crate>/tests`).
 [[test]]
 name = "terminal"
 path = "tests/terminal.rs"
 
 [[test]]
-name = "account"
-path = "modules/account/tests/scripts.rs"
+name = "fava_signer_local_scripts"
+path = "modules/fava_signer_local/tests/scripts.rs"
 
 [[test]]
-name = "event_builder"
-path = "modules/event_builder/tests/scripts.rs"
+name = "fava_event_builder_scripts"
+path = "modules/fava_event_builder/tests/scripts.rs"
 
 [[test]]
-name = "feed"
-path = "modules/feed/tests/scripts.rs"
+name = "fava_feed_scripts"
+path = "modules/fava_feed/tests/scripts.rs"
 
 [[test]]
-name = "feed_terminal"
-path = "modules/feed/tests/terminal.rs"
+name = "fava_feed_terminal"
+path = "modules/fava_feed/tests/terminal.rs"
 
 [[test]]
-name = "nip19"
-path = "modules/nip19/tests/scripts.rs"
+name = "fava_nip19_scripts"
+path = "modules/fava_nip19/tests/scripts.rs"
 
 [[test]]
-name = "publication_progress"
-path = "modules/publication_progress/tests/scripts.rs"
+name = "fava_publications_scripts"
+path = "modules/fava_publications/tests/scripts.rs"
 
 [[test]]
-name = "publication_progress_terminal"
-path = "modules/publication_progress/tests/terminal.rs"
+name = "fava_publications_terminal"
+path = "modules/fava_publications/tests/terminal.rs"
 
 [[test]]
-name = "relays"
-path = "modules/relays/tests/scripts.rs"
+name = "fava_relay_scripts"
+path = "modules/fava_relay/tests/scripts.rs"
 
 [[test]]
-name = "relays_terminal"
-path = "modules/relays/tests/terminal.rs"
+name = "fava_relay_terminal"
+path = "modules/fava_relay/tests/terminal.rs"
 
 [[test]]
-name = "replaceable_update"
-path = "modules/replaceable_update/tests/scripts.rs"
+name = "fava_follows_scripts"
+path = "modules/fava_follows/tests/scripts.rs"
 
 [[test]]
-name = "routing"
-path = "modules/routing/tests/scripts.rs"
+name = "fava_router_outbox_scripts"
+path = "modules/fava_router_outbox/tests/scripts.rs"
 
 [[test]]
-name = "subscriptions"
-path = "modules/subscriptions/tests/scripts.rs"
+name = "fava_scripts"
+path = "modules/fava/tests/scripts.rs"
 
 [[test]]
-name = "subscriptions_terminal"
-path = "modules/subscriptions/tests/terminal.rs"
+name = "fava_terminal"
+path = "modules/fava/tests/terminal.rs"
 
 [dependencies]
 e2e-support.workspace = true

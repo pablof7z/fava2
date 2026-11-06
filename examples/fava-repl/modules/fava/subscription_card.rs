@@ -25,7 +25,7 @@ use crate::bindings::card::{
     AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, count, event_rows, host,
     pad, row, styled,
 };
-use crate::bindings::relays::open_line;
+use crate::bindings::fava_relay::open_line;
 use crate::collect::{Conversation, Heard};
 use crate::value::{AppObject, Collected, Native, Value};
 use crate::widget::{Action, Pulse, Row, Widget};
