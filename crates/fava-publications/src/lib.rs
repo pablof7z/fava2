@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fava_event_builder::{BuildError, Publishable};
 use fava_event_model::{EventCallback, EventStopCallback, EventWithRelays};
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventId, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Signature};
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::{Scope, Session};
@@ -80,7 +80,6 @@ impl fmt::Display for PublicationId {
 /// call for a relay that already has an answer leaves this value unchanged (see that method's
 /// docs for what it still does on the durable record).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum RelayAnswer {
     /// The relay stored the event. The relay joins the relays the event is emitted with
     /// ([`fava_event_model::EventWithRelays`]).
@@ -93,6 +92,39 @@ pub enum RelayAnswer {
         /// The relay's own human-readable response text.
         message: String,
     },
+}
+
+/// The relay's verdict, then its own text when it sent some: `accepted`, `refused: blocked`.
+impl fmt::Display for RelayAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (verdict, message) = match self {
+            Self::Accepted { message } => ("accepted", message),
+            Self::Refused { message } => ("refused", message),
+        };
+        formatter.write_str(verdict)?;
+        if !message.is_empty() {
+            write!(formatter, ": {message}")?;
+        }
+        Ok(())
+    }
+}
+
+/// One relay of a publication and where delivery to it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayDelivery {
+    /// The relay.
+    pub relay: RelayUrl,
+    /// Its first answer, or `None` while it has not answered.
+    pub answer: Option<RelayAnswer>,
+}
+
+impl RelayDelivery {
+    /// What to tell the user: the answer as [`RelayAnswer`] displays it, or `waiting`.
+    pub fn status(&self) -> String {
+        self.answer
+            .as_ref()
+            .map_or_else(|| "waiting".to_owned(), ToString::to_string)
+    }
 }
 
 /// All durable facts of one independently resumable publication intent.
@@ -153,11 +185,46 @@ impl PublicationRecord {
         }
     }
 
+    /// Each relay of this publication once, in relay order, with its answer if it has one: the
+    /// `targets` and any relay that answered without being a target.
+    pub fn deliveries(&self) -> Vec<RelayDelivery> {
+        let relays: BTreeSet<&RelayUrl> = self.targets.iter().chain(self.answers.keys()).collect();
+        relays
+            .into_iter()
+            .map(|relay| RelayDelivery {
+                relay: relay.clone(),
+                answer: self.answers.get(relay).cloned(),
+            })
+            .collect()
+    }
+
     /// Every target relay with no recorded answer yet: `targets` minus the keys of `answers`.
     pub fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl> {
         self.targets
             .iter()
             .filter(|relay| !self.answers.contains_key(*relay))
+    }
+}
+
+/// Where an event's signature stands, as an app shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignatureState {
+    /// The event is signed.
+    Signed(Signature),
+    /// The signer could not sign it.
+    Failed(SignError),
+    /// No signature yet and no failure.
+    Waiting,
+}
+
+/// The signature in hex, the signing failure's text, or `waiting for the signer`.
+impl fmt::Display for SignatureState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Signed(signature) => write!(formatter, "{signature}"),
+            Self::Failed(error) => write!(formatter, "{error}"),
+            Self::Waiting => formatter.write_str("waiting for the signer"),
+        }
     }
 }
 
@@ -180,6 +247,17 @@ fn serialize_display<T: fmt::Display, S: serde::Serializer>(
     match value {
         Some(value) => serializer.collect_str(value),
         None => serializer.serialize_none(),
+    }
+}
+
+impl PublicationState {
+    /// The signature when the event is signed, else the signing failure, else waiting.
+    pub fn signature_state(&self) -> SignatureState {
+        match (&self.record.event.sig, &self.signing_error) {
+            (Some(signature), _) => SignatureState::Signed(*signature),
+            (None, Some(error)) => SignatureState::Failed(error.clone()),
+            (None, None) => SignatureState::Waiting,
+        }
     }
 }
 
@@ -2720,5 +2798,80 @@ mod tests {
             publications.publication(id).unwrap().snapshot().record.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message }) if message == "late"
         ));
+    }
+
+    #[tokio::test]
+    async fn an_app_reads_each_relay_with_its_status_and_the_signature_state_as_text() {
+        let author = TestAccount::new("alice");
+        let signed = author.note("shown", 1).await;
+        let waiting = Arc::new(
+            EventBuilder::new()
+                .kind(KIND_TEXT_NOTE)
+                .finalize(author.public_key())
+                .unwrap(),
+        );
+        let accepting = RelayUrl::parse("wss://accepts.example").unwrap();
+        let refusing = RelayUrl::parse("wss://refuses.example").unwrap();
+        let silent = RelayUrl::parse("wss://silent.example").unwrap();
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
+        let id = publications
+            .publish(
+                Arc::new(signed.clone()),
+                Scope::default().with_exclusive_relays([accepting.clone(), silent.clone()]),
+            )
+            .unwrap();
+        publications
+            .answer(
+                id,
+                accepting.clone(),
+                RelayAnswer::Accepted {
+                    message: String::new(),
+                },
+            )
+            .unwrap();
+        publications
+            .answer(
+                id,
+                refusing.clone(),
+                RelayAnswer::Refused {
+                    message: "blocked: no".into(),
+                },
+            )
+            .unwrap();
+        let state = publications.publication(id).unwrap().snapshot();
+
+        let rows: Vec<_> = state
+            .record
+            .deliveries()
+            .into_iter()
+            .map(|delivery| (delivery.relay.clone(), delivery.status()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (accepting, "accepted".to_owned()),
+                (refusing, "refused: blocked: no".to_owned()),
+                (silent, "waiting".to_owned()),
+            ]
+        );
+        assert_eq!(
+            state.signature_state().to_string(),
+            signed.sig.unwrap().to_hex()
+        );
+
+        let pending = PublicationState {
+            record: PublicationRecord {
+                event: waiting,
+                ..state.record.clone()
+            },
+            signing_error: None,
+        };
+        assert_eq!(pending.signature_state(), SignatureState::Waiting);
+        let declined = SignError::Signer(SignerError::new("declined by Alice"));
+        let failed = PublicationState {
+            signing_error: Some(declined.clone()),
+            ..pending
+        };
+        assert_eq!(failed.signature_state().to_string(), declined.to_string());
     }
 }

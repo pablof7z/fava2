@@ -1,17 +1,14 @@
 //! The Swift projection of this crate, compiled with the `uniffi` feature.
 //!
 //! A [`PublicationState`] is an object whose [`PublicationRecord`] Swift reads one field at a
-//! time. A publication's signing failure and each relay's answer are state, as in Rust; a failed
-//! `publish` throws [`PublishError`].
+//! time. What an app shows of the signature and of each relay is Rust's text (`signature`,
+//! `deliveries`); a failed `publish` throws [`PublishError`].
 
 use std::sync::Arc;
 
 use fava_primitives::{Event, PublicKey, RelayUrl};
-use fava_signer::SignError;
 
-use crate::{
-    PublicationId, PublicationRecord, PublicationState, PublicationStore, RelayAnswer, StoreFailure,
-};
+use crate::{PublicationId, PublicationRecord, PublicationState, PublicationStore, StoreFailure};
 
 fava_uniffi::by_value!(PublicationId);
 
@@ -23,11 +20,12 @@ fava_uniffi::by_value!(PublicationId);
 #[uniffi::export]
 pub trait AnyPublicationStore: PublicationStore {}
 
-/// One relay's first answer to a publication attempt.
+/// One relay of a publication with the line to show for it: the relay's answer as Rust displays
+/// it, or `waiting`.
 #[derive(uniffi::Record)]
-struct AnswerFromRelay {
+struct DeliveryToRelay {
     relay: RelayUrl,
-    answer: RelayAnswer,
+    status: String,
 }
 
 #[fava_uniffi::export]
@@ -57,20 +55,14 @@ impl PublicationRecord {
         self.session
     }
 
-    /// Every relay this publication is intended to reach.
-    #[uniffi::method(name = "targets")]
-    fn uniffi_targets(&self) -> Vec<RelayUrl> {
-        self.targets.iter().cloned().collect()
-    }
-
-    /// Each relay's first recorded answer.
-    #[uniffi::method(name = "answers")]
-    fn uniffi_answers(&self) -> Vec<AnswerFromRelay> {
-        self.answers
-            .iter()
-            .map(|(relay, answer)| AnswerFromRelay {
-                relay: relay.clone(),
-                answer: answer.clone(),
+    /// Each relay of this publication once, with its answer or `waiting`.
+    #[uniffi::method(name = "deliveries")]
+    fn uniffi_deliveries(&self) -> Vec<DeliveryToRelay> {
+        self.deliveries()
+            .into_iter()
+            .map(|delivery| DeliveryToRelay {
+                status: delivery.status(),
+                relay: delivery.relay,
             })
             .collect()
     }
@@ -109,9 +101,9 @@ impl PublicationState {
         Arc::new(self.record.clone())
     }
 
-    /// Why this delivery attempt could not sign.
-    #[uniffi::method(name = "signingError")]
-    fn uniffi_signing_error(&self) -> Option<Arc<SignError>> {
-        self.signing_error.clone().map(Arc::new)
+    /// The signature in hex, why signing failed, or `waiting for the signer`.
+    #[uniffi::method(name = "signature")]
+    fn uniffi_signature(&self) -> String {
+        self.signature_state().to_string()
     }
 }

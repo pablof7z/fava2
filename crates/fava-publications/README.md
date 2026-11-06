@@ -58,13 +58,18 @@ finished publications. Unknown IDs return `None`.
 - `session`: the publishing scope's session key. It differs from the event's author when you republish someone else's event.
 - `targets` and `answers`: intended destinations and each relay's first `Accepted` or `Refused`
   answer, including its message. `unanswered_relays()` identifies pending targets.
+  `deliveries()` is what an app lists: each relay once, with its answer or none yet, and
+  `RelayDelivery::status()` is the line to show (`accepted`, `refused: <relay's text>`,
+  `waiting`). `RelayAnswer` displays the same way.
 - `routing_finished` and `stopped`: destination discovery has finished, and delivery was
   cancelled.
 
 `PublicationState::signing_error` is an `Option<fava_signer::SignError>`. An unstopped unsigned
 event with no error is awaiting a signature, including while the signing call is running. An error
 reports why that delivery attempt ended. This error is runtime state; `PublicationStore` saves
-the `PublicationRecord`.
+the `PublicationRecord`. `PublicationState::signature_state()` folds the signature and the error
+into one `SignatureState` (`Signed`, `Failed` or `Waiting`) whose `Display` is the signature in
+hex, the failure's text, or `waiting for the signer`.
 
 Read the snapshot first, then await `changed()` and reread it:
 
