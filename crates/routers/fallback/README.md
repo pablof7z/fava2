@@ -27,22 +27,12 @@ use std::sync::Arc;
 
 use fava::{Fava, Filter, PreparedRouter};
 use fava_publications_store_json::JsonPublicationStore;
-use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 use fava_relay_pools::FavaRelayPools;
 use fava_router_fallback::FallbackRouter;
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork};
 use fava_test_support::TestAccount;
+use fava_transport_mock::MockTransport;
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, RelayUrl};
-
-struct OfflineTransport;
-impl Transport for OfflineTransport {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("offline doctest")) })
-    }
-    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("offline doctest")) })
-    }
-}
 
 struct Stub(RouterObservation);
 impl Router for Stub {
@@ -77,7 +67,7 @@ let fava = Fava::new(
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
         std::num::NonZeroUsize::new(1000).unwrap(),
     ))),
-    FavaRelayPools::builder(Arc::new(OfflineTransport)),
+    FavaRelayPools::builder(Arc::new(MockTransport::new())),
     [PreparedRouter::new(move |_| Stub(earlier.clone())), FallbackRouter::build()],
 )
 .unwrap();

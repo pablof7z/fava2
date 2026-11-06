@@ -26,21 +26,11 @@ use std::sync::Arc;
 
 use fava::{Fava, Filter};
 use fava_publications_store_json::JsonPublicationStore;
-use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 use fava_relay_pools::FavaRelayPools;
 use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
 use fava_router_app::AppRouter;
 use fava_test_support::TestAccount;
-
-struct OfflineTransport;
-impl Transport for OfflineTransport {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("offline doctest")) })
-    }
-    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("offline doctest")) })
-    }
-}
+use fava_transport_mock::MockTransport;
 
 let app: RelayUrl = "wss://app.example".parse().unwrap();
 let fava = Fava::new(
@@ -48,7 +38,7 @@ let fava = Fava::new(
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
         std::num::NonZeroUsize::new(1000).unwrap(),
     ))),
-    FavaRelayPools::builder(Arc::new(OfflineTransport)),
+    FavaRelayPools::builder(Arc::new(MockTransport::new())),
     [AppRouter::build([app.clone()])],
 )
 .unwrap();
