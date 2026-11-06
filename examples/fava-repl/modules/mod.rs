@@ -33,8 +33,8 @@ mod primitives;
 mod relay_list;
 
 pub use e2e_support::e2e_support;
-pub use fava::fava;
 pub(crate) use fava::Ending;
+pub use fava::fava;
 pub use fava_event_builder::fava_event_builder;
 pub use fava_event_store::fava_event_store;
 pub use fava_event_store_memory::fava_event_store_memory;

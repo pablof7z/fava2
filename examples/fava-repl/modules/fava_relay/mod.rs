@@ -11,12 +11,10 @@ mod traffic;
 
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{
-    LiveView, Native, Value, connection_name, relay_subscription_json,
-};
-pub(crate) use relay_cards::open_line;
-use relay_cards::RelayCard;
+use crate::value::{LiveView, Native, Value, connection_name, relay_subscription_json};
 pub(crate) use relay_cards::PoolCard;
+use relay_cards::RelayCard;
+pub(crate) use relay_cards::open_line;
 
 pub fn fava_relay() -> Module {
     Module::new("fava_relay")

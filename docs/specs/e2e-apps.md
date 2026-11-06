@@ -1497,9 +1497,8 @@ On building it, the user wrote:
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
   a statement: it is not chained, passed or a method, and only `cmd!` and `run!` are bound (A110,
-  A114), so
-  `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
-  whose members are all JSON literals is JSON; its members may also be any expression
+  A114), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
+  array or object whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
   `"wss://a"`. The one bare path is a function named and not called, passed to `flat_map`
   (A103). A script reads no environment variable; `--var` binds text (A98). The parse result carries the

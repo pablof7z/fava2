@@ -73,7 +73,6 @@ fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
 pub(super) struct PoolBuilderObject(pub(super) Once<FavaRelayPoolsBuilder>);
 moved_object!(PoolBuilderObject, "FavaRelayPoolsBuilder");
 
-
 /// `FavaRelayPools::builder`, a function of the `fava_relay_pools` module's `FavaRelayPools`.
 pub(super) fn pool_builder() -> Function {
     Function::sync(
