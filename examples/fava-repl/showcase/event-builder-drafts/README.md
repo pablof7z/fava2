@@ -16,7 +16,7 @@ no kind was set, and fills the author, the time and the id from the completed fi
 ## Run
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-drafts/event-builder-drafts.fava"
+tools/fava-repl -c /dev/null examples/fava-repl/showcase/event-builder-drafts/event-builder-drafts.fava
 ```
 
 Checked by `tools/bazelw test //examples/fava-repl:fava_event_builder_scripts --test_arg=drafts_script_passes`.

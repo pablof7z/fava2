@@ -5,20 +5,21 @@ writes: calls on fava's own types. Nothing in fava2 depends on this program. It 
 end to end against real relays, and its showcases show what an app writes to do a thing.
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl                          # a person types, after the init file
-tools/bazelw run //examples/fava-repl:fava-repl < some-script.fava       # a script runs, after the init file
-tools/bazelw run //examples/fava-repl:fava-repl -- -c "$PWD/work.fava"    # run this init file instead of the default one
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null < some-script.fava   # run no init file: the script builds its own $fava
-tools/bazelw run //examples/fava-repl:fava-repl -- --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
-tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava"   # run a file, then stay at the prompt
+tools/fava-repl                                  # a person types, after the init file
+tools/fava-repl < some-script.fava               # a script runs, after the init file
+tools/fava-repl -c work.fava                     # run this init file instead of the default one
+tools/fava-repl -c /dev/null < some-script.fava  # run no init file: the script builds its own $fava
+tools/fava-repl --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
+tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava   # run a file, then stay at the prompt
 ```
+
+`tools/fava-repl` builds with `tools/bazelw run //examples/fava-repl:fava-repl` and runs the binary
+in the directory you call it from, so relative paths and redirections mean what they say.
 
 `fava-repl <file>` makes that file the session's input in place of standard input, after the init
 file. At a terminal its statements run as if typed (echoed after the prompt, widgets and chips
 drawn), the first failing one stops the file, and you are left at the prompt. When standard output
-is not a terminal it runs exactly as the file piped on standard input would. Run these commands
-from the repository root and pass absolute file arguments; shell redirections use the invoking
-directory. The runnable files are in
+is not a terminal it runs exactly as the file piped on standard input would. The runnable files are in
 [`showcase/`](showcase/).
 
 ## The init file

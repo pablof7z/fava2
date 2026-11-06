@@ -1112,6 +1112,13 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   `fava_primitives::hashtags`; A103's deferral of it is lifted. Agent decision: the live script
   sleeps between steps, because `wait!` compares for equality only and the counts on real relays
   are unknown.
+- A116. **`tools/fava-repl` runs the REPL in the caller's directory (2026-11-06; built).** The
+  user asked "why such a crazy command line to simply run fava-repl? "tools/bazelw run
+  //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?". `tools/fava-repl` is a
+  launcher like `tools/bazelw`: it runs `tools/bazelw run //examples/fava-repl:fava-repl` with
+  `--run_under="cd <caller>"`, so relative file arguments and redirections resolve where the
+  person is. Showcase run lines use it. Agent decision: `-c /dev/null` stays in the showcase run
+  lines; how showcases share setup instead of fighting the init file is a separate change.
 - A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
   (2026-11-06; built; the stories part is superseded by A114).** The user asked of `fava-repl`: "follows is defined in the repl as its own
   thing instead of using fava-follows?" It is not: `fava_follows` was bound in
@@ -1138,7 +1145,8 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   `modules/relays` and the like record history.
 
 - A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
-  `tools/bazelw run //examples/fava-repl:fava-repl`. The `:with-relay` target takes the existing
+  `tools/fava-repl` (a launcher over `tools/bazelw run //examples/fava-repl:fava-repl` that runs the
+  binary in the caller's directory, so file arguments are relative; A116). The `:with-relay` target takes the existing
   fixture profile as its first argument and the REPL's arguments after it; it supplies the REPL,
   ordinary relay and existing supervisor as declared runfiles. The supervisor owns the fixture
   lifecycle and substitutes the profile's addresses as before. File arguments are absolute;
@@ -1237,8 +1245,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     standard input would (echo `> line`, JSON results, exit 1 at the first failure), and standard
     input is not read. A file that cannot be read is a usage error (exit 2). A second file is a
     usage error. No flag (agent decision: the user named none).
-  - **Invocation.** `tools/bazelw run //examples/fava-repl:fava-repl -- <absolute-path>` passes
-    the file to the REPL (A112).
+  - **Invocation.** `tools/fava-repl <path>` passes the file to the REPL (A112, A116).
   - **Showcase scripts.** Each builds its own `$fava`, so it runs with the default init file or
     `-c /dev/null`. `relay-pool-states` drives the pool through every `Relay::connection()` state
     ([Relays](relays.md) A51) with real public relays and `ws://127.0.0.1:9`, with `$pool` bound
@@ -1524,7 +1531,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   value of its own type (`Native::App`, A72). The engine keeps no app-specific field and no
   session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
-  the REPL with `tools/bazelw run //examples/fava-repl:fava-repl`; a showcase's script drives the same binary, piped
+  the REPL with `tools/fava-repl`; a showcase's script drives the same binary, piped
   into the launcher's fixture profile, and its test (`modules/<crate>/tests/scripts.rs`, A113) asserts the script exits 0, that every statement was echoed, so a
   script that stops early fails, and that nothing was printed on standard error.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
@@ -2196,7 +2203,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     as the bound `PublicationId` and `Event` (A68's field rule), so they pass where fava takes
     them. No fava change.
   - `publication-progress` starts with no environment (A83):
-    `tools/bazelw run //examples/fava-repl:fava-repl`, then `$fallback_router.add(..)` or exclusive
+    `tools/fava-repl`, then `$fallback_router.add(..)` or exclusive
     relays in a scope.
   - The pty tests (`examples/fava-repl/modules/fava_publications/tests/pty.rs` since A113) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
@@ -2873,7 +2880,7 @@ publication profile supplies accepting/refusing destinations and an indexer for 
 progress. The support package retains its own fixture checks separately.
 
 Each checked script runs the same binary a person uses. A person opens the REPL on a terminal
-with `tools/bazelw run //examples/fava-repl:fava-repl` (without relay fixtures: no `--var` names a relay). To use
+with `tools/fava-repl` (without relay fixtures: no `--var` names a relay). To use
 the fixture relays, a person runs the binary under the launcher, for example
 `tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'`
 (profile `publication-progress` for that showcase), with the script on standard input to replay it;

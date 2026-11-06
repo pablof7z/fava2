@@ -5,18 +5,17 @@ detail, such as a subscription whose filter changes with the session, how REQs f
 how an event is built and checked, and its README says what the script shows and, at a high level,
 how that part of fava works inside. How an app uses a fava feature, with Rust samples, is in the
 README of the module that gives the REPL that crate, in [`../modules/`](../modules/). Each
-script builds its own `$fava`. Run one from the repository root:
+script builds its own `$fava`. Run one from anywhere (add `-c /dev/null` to skip your init file):
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/<slug>/<slug>.fava"
+tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.fava
 ```
 
 At a terminal the statements run as if typed and leave you at the prompt; piped, they run as a script.
 
 Scripts that read a relay take its address from `--var` (`$relay` and the like). The test harness
 starts the relays and passes them (`run-supervised.py ... --var relay={relay}`); each README names
-the Bazel target that runs its script. File arguments are absolute because Bazel runs the binary
-from its runfiles directory; shell redirections resolve in the invoking directory.
+the command that runs its script.
 
 To run such a script by hand, `with-relay` starts the fixture relays of a profile and fills in their
 addresses (`{relay}`, `{fallback}`, `{indexer}`, ...):

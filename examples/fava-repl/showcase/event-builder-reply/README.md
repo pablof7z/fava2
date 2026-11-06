@@ -16,7 +16,7 @@ once, which is how Carol, tagged in Alice's first note, is still notified of Bob
 ## Run
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava"
+tools/fava-repl -c /dev/null examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava
 ```
 
 Checked by `tools/bazelw test //examples/fava-repl:fava_event_builder_scripts --test_arg=replying_to_events_yields_nip10_tags`.

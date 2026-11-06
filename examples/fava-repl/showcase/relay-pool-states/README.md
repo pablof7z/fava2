@@ -21,12 +21,10 @@ of those states over `fava.pool().relays()`.
 ## Run
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava"
+tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava
 ```
 
-Run from the repository root. `--` separates Bazel's arguments from the REPL's; the file path is
-absolute because Bazel runs the binary from its runfiles directory. Add `-c /dev/null` after `--`
-to skip your init file.
+Add `-c /dev/null` after `tools/fava-repl` to skip your init file.
 
 At a terminal the statements run as if you typed them: each is echoed after the prompt, the chip
 and cards are drawn, and you stay at the prompt when the file ends. Piped (`| cat`) or redirected,

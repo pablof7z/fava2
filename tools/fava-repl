@@ -1,0 +1,10 @@
+#!/bin/sh
+# Builds and runs fava-repl from the directory you call it in, so relative file arguments and
+# redirections mean what they say: `tools/fava-repl path/to/script.fava --var name=text`.
+set -eu
+
+caller=$PWD
+workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$workspace"
+exec "$workspace/tools/bazelw" run --noshow_progress --ui_event_filters=-info \
+  "--run_under=cd '$caller' &&" //examples/fava-repl:fava-repl -- "$@"

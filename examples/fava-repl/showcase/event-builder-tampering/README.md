@@ -18,7 +18,7 @@ set and fills only what is not.
 ## Run
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-tampering/event-builder-tampering.fava"
+tools/fava-repl -c /dev/null examples/fava-repl/showcase/event-builder-tampering/event-builder-tampering.fava
 ```
 
 Checked by `tools/bazelw test //examples/fava-repl:fava_event_builder_scripts --test_arg=built_events_fail_verification_by_name`.

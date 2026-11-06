@@ -21,7 +21,7 @@ The script reads `$relay`, an existing relay URL. Start any relay (for example
 script stores its notes with `nak event`, so `nak` must be on `PATH`:
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c "$PWD/examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava" --var relay=ws://127.0.0.1:7777
+tools/fava-repl -c examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava --var relay=ws://127.0.0.1:7777
 ```
 
 The script opens the traffic card and leaves you at the prompt. It uses a two-second REQ
