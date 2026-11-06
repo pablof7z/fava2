@@ -4934,3 +4934,9 @@ as directions on how agents work with the user.
   `$relay ?? input!(..)` holds: the question and the option labels are shown when `$relay` is not
   set, and the person can pick one or type something else. Recorded in
   [e2e-apps](specs/e2e-apps.md) A119.
+
+- The user asked for an offline simulator in the REPL (2026-11-06; session id unavailable):
+
+  > I want to be able to have an "offline" simulator on the repl. the idea would be to be able to easily play with the offline-first featues of fava.
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A122.

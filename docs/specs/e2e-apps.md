@@ -1298,6 +1298,21 @@ The user then corrected the operator, which changes the first request's `||`:
   - The cards' `x hide` action runs `/hide $x`, so it removes the widget and no longer collapses
     the card; collapsing a card is Down to its chip, then Enter. This supersedes the statements
     in A85, A86, A89 and A105 that `/show` expands and `/hide` or `x hide` collapses.
+- A122. **`Network` is a transport the REPL can take offline (2026-11-06; built).** The user
+  asked: "I want to be able to have an "offline" simulator on the repl. the idea would be to be able
+  to easily play with the offline-first featues of fava." ([EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)).
+  The REPL gets `modules/network/`, its own module that binds no fava crate and changes none:
+  `Network::new(transport)` wraps any `fava_relay::Transport`, `$net.offline()` closes every open
+  connection and fails every later connect and NIP-11 fetch with "offline", `$net.online()` lets
+  them through. The pool takes it where it takes a transport
+  (`FavaRelayPools::builder($net)`), so fava sees an ordinary failing network. The bundled
+  `init.fava` builds `$net`, so it is there in every session, and its widget is a status bar chip
+  next to the pool's (`● online`, `✕ offline`). Agent decisions: (1) the name `Network` clashed
+  with nothing in the REPL's bindings or the specs. (2) Per-relay offline is not built: it was
+  not asked. (3) After a long outage `online()` can take minutes to take effect: `fava-relay`
+  waits 200 ms after a first failed connect, doubling to 5 minutes, and `online()` does not
+  shorten it (measured: 40 s offline, 11 s more to reconnect). The `offline-first` showcase runs
+  the sequence against a local relay.
 - A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
   rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
   as expected from a human perspective it could just use zellij instead of remaking a terminal
