@@ -43,7 +43,9 @@ pub struct Hooks {
     /// when only matches matter. Not called for an event that is invalid, deleted or expired.
     pub on_event_seen: Option<EventSeenHook>,
     /// A relay sent `EOSE` on one of this subscription's requests, on the current connection. A
-    /// request that joins one that already had it hears this at once. Can repeat per connection.
+    /// request that joins one that already had it hears this at once. While a request is held it can
+    /// repeat per connection; with [`SubscribeInput::close_on_eose`] the request is released after
+    /// its first `EOSE` (and this hook), so that relay does not repeat it.
     pub on_eose: Option<RelayHook>,
     /// A relay closed one of this subscription's requests with this `CLOSED` message. Not terminal:
     /// a reconnect rewrites the request, and this can run again.
@@ -259,23 +261,33 @@ pub struct RelayRequest {
 type RelayFor = dyn Fn(&RelayUrl) -> Relay + Send + Sync;
 struct HeldRequest {
     relay: Relay,
-    /// What the route (or scope) wants from this relay, before `accepted_staleness` narrows it.
-    wanted: Arc<[FilterSnapshot]>,
-    /// What was sent: `wanted` less the authors a recent check covers.
+    /// What was sent: what is wanted from the relay less the authors a recent check covers.
     filters: Arc<[FilterSnapshot]>,
     request: Arc<Req>,
-    /// With `close_on_eose`: one token per `Req`, set once its `on_eose` ran the user's hook. A
-    /// `Req`'s filters never change, so the token always means one question.
-    heard: Option<Arc<AtomicBool>>,
+    /// Only with `close_on_eose`.
+    completion: Option<Completion>,
+}
+/// What `close_on_eose` keeps on a request to tell when it finished.
+struct Completion {
+    /// What the route (or scope) wants from the relay, before `accepted_staleness` narrows it.
+    wanted: Arc<[FilterSnapshot]>,
+    /// One token per `Req`, set once its `on_eose` ran the user's hook. A `Req`'s filters never
+    /// change, so the token always means one question.
+    heard: Arc<AtomicBool>,
+}
+/// With `close_on_eose`: the relays that sent `EOSE` for the current filters.
+#[derive(Default)]
+struct Done {
+    /// The sendable filters of the subscription these answers belong to.
+    revision: Vec<FilterSnapshot>,
+    /// Each finished relay and what was wanted from it then.
+    relays: BTreeMap<RelayUrl, Arc<[FilterSnapshot]>>,
 }
 /// What a subscription holds, under one lock.
 #[derive(Default)]
 struct Held {
     requests: BTreeMap<RelayUrl, HeldRequest>,
-    /// With `close_on_eose`: the relays that sent `EOSE` and the filters that were wanted from
-    /// them then. Only a relay still wanted with equal filters stays: any other change asks it
-    /// again.
-    done: BTreeMap<RelayUrl, Arc<[FilterSnapshot]>>,
+    done: Done,
 }
 struct Requests {
     /// `None` once closed.
@@ -303,10 +315,10 @@ impl Requests {
         let _ = self.live.set(current);
     }
 
-    /// Lets go of `relay`'s request when it is the one `heard` belongs to, the user heard its
-    /// `EOSE` and its progress has it: the relay is done for the filters wanted from it. Anything
-    /// else (closed, another `Req`, a reconnect that reset the `EOSE`) changes nothing. Returns
-    /// the released request, to drop outside the lock.
+    /// Takes `relay`'s request out of `held` when it is the one `heard` belongs to, the user heard
+    /// its `EOSE` and its progress has it: the relay is done for the filters wanted from it.
+    /// Anything else (another `Req`, a reconnect that reset the `EOSE`) changes nothing. Returns
+    /// the released request, to drop outside the lock; the caller publishes `requests()`.
     fn finish(
         &self,
         held: &mut Held,
@@ -314,10 +326,8 @@ impl Requests {
         heard: &Arc<AtomicBool>,
     ) -> Option<HeldRequest> {
         let entry = held.requests.get(relay)?;
-        if !entry
-            .heard
-            .as_ref()
-            .is_some_and(|own| Arc::ptr_eq(own, heard))
+        let completion = entry.completion.as_ref()?;
+        if !Arc::ptr_eq(&completion.heard, heard)
             || !heard.load(Ordering::Acquire)
             || !entry.request.progress().snapshot().eose
         {
@@ -325,12 +335,16 @@ impl Requests {
         }
         let entry = held.requests.remove(relay)?;
         release(&self.checks, relay, &entry, Instant::now());
-        held.done.insert(relay.clone(), Arc::clone(&entry.wanted));
-        self.publish(&held.requests);
+        if let Some(completion) = &entry.completion {
+            held.done
+                .relays
+                .insert(relay.clone(), Arc::clone(&completion.wanted));
+        }
         Some(entry)
     }
 
-    /// A request's `EOSE` hook ran: ends that relay's request, if it is still the held one.
+    /// A request's `EOSE` hook ran: ends that relay's request, if it is still the held one. A
+    /// subscription already closed has no map and nothing to end.
     fn eose_heard(&self, relay: &RelayUrl, heard: &Arc<AtomicBool>) {
         heard.store(true, Ordering::Release);
         let released = {
@@ -338,9 +352,11 @@ impl Requests {
                 .held
                 .lock()
                 .expect("subscription demands lock poisoned");
-            guard
-                .as_mut()
-                .and_then(|held| self.finish(held, relay, heard))
+            guard.as_mut().and_then(|held| {
+                let released = self.finish(held, relay, heard)?;
+                self.publish(&held.requests);
+                Some(released)
+            })
         };
         drop(released);
     }
@@ -398,7 +414,6 @@ impl Callbacks {
                     });
                     // After the user's hook, which may have closed the subscription.
                     if let Some(heard) = &heard
-                        && !callbacks.closed.load(Ordering::Acquire)
                         && let Some(owner) = callbacks.owner.upgrade()
                     {
                         owner.demands.eose_heard(&relay, heard);
@@ -653,19 +668,30 @@ fn refresh(
     let Some(state) = guard.as_mut() else {
         return;
     };
-    // What each relay is wanted for, before `accepted_staleness` narrows what is sent.
-    let routed: BTreeMap<RelayUrl, Arc<[FilterSnapshot]>> = wanted
-        .iter()
-        .map(|(relay, filters)| (relay.clone(), Arc::from(filters.as_slice())))
-        .collect();
-    if demand_set.close_on_eose {
-        // A relay that finished stays finished only for the filters it finished: a relay no
-        // longer wanted, or wanted for other filters, is new work when it comes back. A finished
-        // relay is neither asked nor skipped.
+    // With `close_on_eose`: what each relay is wanted for, before `accepted_staleness` narrows
+    // what is sent.
+    let routed: Option<BTreeMap<RelayUrl, Arc<[FilterSnapshot]>>> =
+        demand_set.close_on_eose.then(|| {
+            wanted
+                .iter()
+                .map(|(relay, filters)| (relay.clone(), Arc::from(filters.as_slice())))
+                .collect()
+        });
+    if let Some(routed) = &routed {
+        // Answers belong to the filters they answered: other filters start over, so A, B, A asks
+        // for A both times. A route-only refresh keeps them. Within one set of filters a relay
+        // wanted for other filters than it finished is asked again, and one the route dropped
+        // stays finished for when it returns with the same ones. A finished relay is neither
+        // asked nor skipped.
+        if state.done.revision != filters {
+            state.done.revision = filters.to_vec();
+            state.done.relays.clear();
+        }
         state
             .done
-            .retain(|relay, done| routed.get(relay).is_some_and(|wanted| wanted == done));
-        wanted.retain(|relay, _| !state.done.contains_key(relay));
+            .relays
+            .retain(|relay, done| routed.get(relay).is_none_or(|wanted| wanted == done));
+        wanted.retain(|relay, _| !state.done.relays.contains_key(relay));
     }
     let held = &mut state.requests;
     // Relays wanted but not asked because a recent check covers everything wanted from them.
@@ -707,7 +733,7 @@ fn refresh(
     // one's late hooks find no matching token, so they cannot finish the new filters.
     let mut replaced = Vec::new();
     for (relay, filters) in wanted {
-        let wanted_from = Arc::clone(&routed[&relay]);
+        let wanted_from = routed.as_ref().map(|routed| Arc::clone(&routed[&relay]));
         if let Some(existing) = held.get_mut(&relay) {
             let moved = existing.filters.as_ref() != filters.as_slice();
             if moved {
@@ -717,7 +743,11 @@ fn refresh(
                 replaced.extend(held.remove(&relay));
                 opens.push((relay, filters, wanted_from));
             } else {
-                existing.wanted = wanted_from;
+                if let (Some(completion), Some(wanted_from)) =
+                    (&mut existing.completion, wanted_from)
+                {
+                    completion.wanted = wanted_from;
+                }
                 moves.push((Arc::clone(&existing.request), filters.clone()));
                 existing.filters = filters.into();
             }
@@ -733,23 +763,27 @@ fn refresh(
         .into_iter()
         .map(|(relay, filters, wanted)| {
             let connection = relay_for(&relay);
-            let heard = demand_set
-                .close_on_eose
-                .then(|| Arc::new(AtomicBool::new(false)));
+            let completion = wanted.map(|wanted| Completion {
+                wanted,
+                heard: Arc::new(AtomicBool::new(false)),
+            });
             let request = connection.request(
                 filters.clone(),
-                demand_set
-                    .callbacks
-                    .options(&relay, demand_set.groupable, heard.clone()),
+                demand_set.callbacks.options(
+                    &relay,
+                    demand_set.groupable,
+                    completion
+                        .as_ref()
+                        .map(|completion| completion.heard.clone()),
+                ),
             );
             (
                 relay,
                 HeldRequest {
                     relay: connection,
-                    wanted,
                     filters: filters.into(),
                     request: Arc::new(request),
-                    heard,
+                    completion,
                 },
             )
         })
@@ -771,17 +805,16 @@ fn refresh(
     // the event worker before it was stored) finds nothing to finish there: finish it now. One
     // whose hook has not run stays, and its hook finishes it.
     let mut finished = Vec::new();
-    if demand_set.close_on_eose {
-        for relay in &opened_relays {
-            let Some(heard) = state
-                .requests
-                .get(relay)
-                .and_then(|entry| entry.heard.clone())
-            else {
-                continue;
-            };
-            finished.extend(demand_set.finish(state, relay, &heard));
-        }
+    for relay in &opened_relays {
+        let Some(heard) = state
+            .requests
+            .get(relay)
+            .and_then(|entry| entry.completion.as_ref())
+            .map(|completion| completion.heard.clone())
+        else {
+            continue;
+        };
+        finished.extend(demand_set.finish(state, relay, &heard));
     }
     demand_set.publish(&state.requests);
     drop(guard);
@@ -1971,9 +2004,100 @@ mod tests {
         );
     }
 
+    type Table = Vec<(PublicKey, Vec<RelayUrl>)>;
+
+    /// Which relays each author is on, and a signal that wakes the routes when a test changes it.
+    #[derive(Clone)]
+    struct Placement {
+        table: Arc<Mutex<Table>>,
+        changed: Value<u64>,
+    }
+
+    impl Placement {
+        fn new(table: Table) -> Self {
+            Self {
+                table: Arc::new(Mutex::new(table)),
+                changed: Value::new(0),
+            }
+        }
+
+        /// Moves the authors, which wakes the routes without touching the subscription's filters.
+        fn set(&self, table: Table) {
+            *self.table.lock().unwrap() = table;
+            self.changed.set(*self.changed.snapshot() + 1).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_eose_callback_of_replaced_filters_does_not_finish_the_new_request() {
+        let mocked = Mocked::new(FavaRouting::new(), true);
+        let r1 = url("r1");
+        let scope = Scope::default().with_exclusive_relays([r1.clone()]);
+        let metadata = Value::new(vec![FilterSnapshot::new().kind(KIND_METADATA)]);
+
+        // A wire REQ for kind 0 that already has its EOSE, held by a plain subscription.
+        let live = mocked
+            .owner
+            .subscribe(SubscribeInput::new(metadata.live(), scope.clone()));
+        until(|| {
+            mocked.run_queued();
+            live.requests()
+                .snapshot()
+                .first()
+                .is_some_and(|request| request.progress.snapshot().eose)
+        })
+        .await;
+
+        // The closing subscription asks for notes. Its request is answered, but the worker has
+        // not run the hooks yet (`run_queued` is the worker).
+        let (heard, hooks) = listening();
+        let filters = notes();
+        let closing_subscription = mocked.owner.subscribe(closing(&filters, scope, hooks));
+        let stale = {
+            let held = closing_subscription.owner.demands.held.lock().unwrap();
+            let held = held.as_ref().unwrap();
+            held.requests[&r1]
+                .completion
+                .as_ref()
+                .unwrap()
+                .heard
+                .clone()
+        };
+        until(|| mocked.transport.reqs().len() == 2).await;
+
+        // Its filters change to kind 0: a new request joins the wire REQ that has its EOSE, so
+        // its progress reads `eose` while its own hook is still queued.
+        filters.set(metadata.snapshot().to_vec()).unwrap();
+        until(|| {
+            closing_subscription
+                .requests()
+                .snapshot()
+                .first()
+                .is_some_and(|request| {
+                    request.filters.as_ref() == metadata.snapshot().as_slice()
+                        && request.progress.snapshot().eose
+                })
+        })
+        .await;
+        assert!(heard.lock().unwrap().is_empty(), "its hook has not run");
+
+        // The old request's callback arrives now. It belongs to other filters and finishes nothing.
+        closing_subscription.owner.demands.eose_heard(&r1, &stale);
+        assert_eq!(asked(&closing_subscription), BTreeSet::from([r1.clone()]));
+
+        // The new request's own hook then runs once and finishes it.
+        until(|| {
+            mocked.run_queued();
+            asked(&closing_subscription).is_empty()
+        })
+        .await;
+        assert_eq!(*heard.lock().unwrap(), [format!("eose {r1}")]);
+        assert_eq!(asked(&live), BTreeSet::from([r1]));
+    }
+
     /// Sends each author the read names to that author's relays.
-    struct ByAuthor(Vec<(PublicKey, Vec<RelayUrl>)>);
-    struct ByAuthorWork(Vec<(PublicKey, Vec<RelayUrl>)>, Vec<FilterSnapshot>);
+    struct ByAuthor(Placement);
+    struct ByAuthorWork(Placement, Vec<FilterSnapshot>);
     impl fava_routing::Router for ByAuthor {
         fn open(&self, request: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
             let filters = request.as_read().unwrap().filters().to_vec();
@@ -1981,10 +2105,15 @@ mod tests {
         }
     }
     impl fava_routing::RouterWork for ByAuthorWork {
+        fn changes(&self) -> Option<fava_live::Changes> {
+            Some(self.0.changed.live().changes())
+        }
+
         fn routes(&self, _: &[fava_routing::Destination]) -> fava_routing::RouterObservation {
             let named = self.1[0].authors.clone().unwrap_or_default();
+            let table = self.0.table.lock().unwrap().clone();
             let mut by_relay = BTreeMap::<RelayUrl, BTreeSet<PublicKey>>::new();
-            for (author, relays) in self.0.iter().filter(|(author, _)| named.contains(author)) {
+            for (author, relays) in table.iter().filter(|(author, _)| named.contains(author)) {
                 for relay in relays {
                     by_relay.entry(relay.clone()).or_default().insert(*author);
                 }
@@ -2006,55 +2135,59 @@ mod tests {
         }
     }
 
-    fn routed(table: Vec<(PublicKey, Vec<RelayUrl>)>) -> FavaRouting {
+    fn routed(table: Table) -> (FavaRouting, Placement) {
         let routing = FavaRouting::new();
-        routing.install(fava_routing::Routers::new().with(ByAuthor(table)));
-        routing
+        let placement = Placement::new(table);
+        routing.install(fava_routing::Routers::new().with(ByAuthor(placement.clone())));
+        (routing, placement)
     }
 
     #[tokio::test]
-    async fn routing_asks_new_and_changed_relays_and_leaves_finished_unchanged_ones() {
+    async fn a_route_change_asks_new_and_changed_relays_and_keeps_finished_ones_for_these_filters()
+    {
         let (alice, bob, carol) = (key(1), key(2), key(3));
         let (r1, r2, r3) = (url("r1"), url("r2"), url("r3"));
-        let mocked = Mocked::new(
-            routed(vec![
-                (alice, vec![r1.clone()]),
-                (bob, vec![r2.clone()]),
-                (carol, vec![r1.clone(), r3.clone()]),
-            ]),
-            false,
-        );
+        let (routing, placement) = routed(vec![
+            (alice, vec![r1.clone()]),
+            (bob, vec![r2.clone()]),
+            (carol, vec![]),
+        ]);
+        let mocked = Mocked::new(routing, false);
         let filters = Value::new(vec![
             FilterSnapshot::new()
                 .kind(KIND_METADATA)
-                .authors([alice, bob]),
+                .authors([alice, bob, carol]),
         ]);
         let subscription =
             mocked
                 .owner
                 .subscribe(closing(&filters, Scope::default(), Hooks::default()));
-        until(|| mocked.transport.reqs().len() == 2 && asked(&subscription).is_empty()).await;
-
-        // carol joins: r1 now wants {alice, carol} (changed, asked again), r3 is new, r2 is
-        // unchanged and finished.
-        filters
-            .set(vec![
-                FilterSnapshot::new()
-                    .kind(KIND_METADATA)
-                    .authors([alice, bob, carol]),
-            ])
-            .unwrap();
-        until(|| mocked.transport.reqs().len() == 4 && asked(&subscription).is_empty()).await;
-        assert_eq!(
+        let counts = || {
             (
                 mocked.reqs_to(&r1),
                 mocked.reqs_to(&r2),
-                mocked.reqs_to(&r3)
-            ),
-            (2, 1, 1)
-        );
+                mocked.reqs_to(&r3),
+            )
+        };
+        until(|| counts() == (1, 1, 0) && asked(&subscription).is_empty()).await;
 
-        // carol leaves: r1 wants {alice} again, which is new work; r3 is no longer wanted.
+        // carol is routed to r3: a new relay is asked, r1 and r2 want what they finished.
+        placement.set(vec![
+            (alice, vec![r1.clone()]),
+            (bob, vec![r2.clone()]),
+            (carol, vec![r3.clone()]),
+        ]);
+        until(|| counts() == (1, 1, 1) && asked(&subscription).is_empty()).await;
+
+        // carol is also routed to r1, which now wants more than it finished: asked again.
+        placement.set(vec![
+            (alice, vec![r1.clone()]),
+            (bob, vec![r2.clone()]),
+            (carol, vec![r1.clone(), r3.clone()]),
+        ]);
+        until(|| counts() == (2, 1, 1) && asked(&subscription).is_empty()).await;
+
+        // Other filters are new work for every relay, so nothing finished before is kept.
         filters
             .set(vec![
                 FilterSnapshot::new()
@@ -2062,29 +2195,61 @@ mod tests {
                     .authors([alice, bob]),
             ])
             .unwrap();
-        until(|| mocked.transport.reqs().len() == 5 && asked(&subscription).is_empty()).await;
+        until(|| counts() == (3, 2, 1) && asked(&subscription).is_empty()).await;
+    }
+
+    #[tokio::test]
+    async fn a_relay_dropped_and_wanted_again_with_the_same_filters_stays_finished() {
+        let (r1, r2) = (url("r1"), url("r2"));
+        let mocked = Mocked::new(FavaRouting::new(), false);
+        let filters = notes();
+        let wanted = |relays: &[&RelayUrl]| {
+            Scope::default().with_exclusive_relays(relays.iter().map(|relay| (*relay).clone()))
+        };
+        let subscription =
+            mocked
+                .owner
+                .subscribe(closing(&filters, wanted(&[&r1, &r2]), Hooks::default()));
+        until(|| mocked.transport.reqs().len() == 2 && asked(&subscription).is_empty()).await;
+
+        // Only the scope the refresh is given changes, as a route would: the same filters.
+        let refresh_for = |scope: &Scope| {
+            refresh(
+                &filters.snapshot(),
+                scope,
+                None,
+                &mocked.owner.relay_for,
+                &subscription.owner.demands,
+                None,
+            );
+        };
+        refresh_for(&wanted(&[&r1]));
+        refresh_for(&wanted(&[&r1, &r2]));
+        tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(
-            (
-                mocked.reqs_to(&r1),
-                mocked.reqs_to(&r2),
-                mocked.reqs_to(&r3)
-            ),
-            (3, 1, 1)
+            mocked.transport.reqs().len(),
+            2,
+            "r2 finished these filters"
         );
+        assert!(asked(&subscription).is_empty());
+
+        // Other filters are new work: both are asked.
+        filters
+            .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
+            .unwrap();
+        until(|| mocked.transport.reqs().len() == 4 && asked(&subscription).is_empty()).await;
     }
 
     #[tokio::test]
     async fn a_finished_relay_narrowed_by_staleness_is_not_asked_or_skipped_by_a_later_refresh() {
         let (alice, bob, carol) = (key(1), key(2), key(3));
         let (r1, r2, r3) = (url("r1"), url("r2"), url("r3"));
-        let mocked = Mocked::new(
-            routed(vec![
-                (alice, vec![r1.clone()]),
-                (bob, vec![r1.clone(), r2.clone()]),
-                (carol, vec![r3.clone()]),
-            ]),
-            false,
-        );
+        let (routing, placement) = routed(vec![
+            (alice, vec![r1.clone()]),
+            (bob, vec![r1.clone(), r2.clone()]),
+            (carol, vec![]),
+        ]);
+        let mocked = Mocked::new(routing, false);
         let profile = |author| FilterSnapshot::new().kind(KIND_METADATA).author(author);
         mocked
             .owner
@@ -2093,7 +2258,7 @@ mod tests {
         let filters = Value::new(vec![
             FilterSnapshot::new()
                 .kind(KIND_METADATA)
-                .authors([alice, bob]),
+                .authors([alice, bob, carol]),
         ]);
         let (heard, hooks) = listening();
         let subscription = mocked.owner.subscribe(SubscribeInput {
@@ -2111,13 +2276,11 @@ mod tests {
         assert_eq!(sent_to_r1[0].authors, Some(BTreeSet::from([alice])));
 
         // carol is routed to r3. r1 wants what it wanted: finished, so neither asked nor skipped.
-        filters
-            .set(vec![
-                FilterSnapshot::new()
-                    .kind(KIND_METADATA)
-                    .authors([alice, bob, carol]),
-            ])
-            .unwrap();
+        placement.set(vec![
+            (alice, vec![r1.clone()]),
+            (bob, vec![r1.clone(), r2.clone()]),
+            (carol, vec![r3.clone()]),
+        ]);
         until(|| mocked.transport.reqs().len() == 3 && asked(&subscription).is_empty()).await;
         assert_eq!((mocked.reqs_to(&r1), mocked.reqs_to(&r2)), (1, 1));
         assert!(

@@ -1087,13 +1087,14 @@ already owns the per-relay requests and their reconciliation, with `fava` passin
     keeps its reconnect recovery), and a reconnect before `EOSE` retries the unfinished request while a finished one is
     not recreated. The observation stays open: only the relay demand ends, and `stop` stays
     explicit.
-  - **Finished work.** The subscription remembers, per relay, the filters it wanted from that relay
-    (routed, before `accepted_staleness` narrows them) when the relay finished. A refresh does not
-    ask a finished relay again, and does not tell `on_skipped`, when it is still wanted with equal
-    filters. A relay wanted for different filters is asked again, and a relay that stopped being
-    wanted is forgotten, so A, then B, then A asks for A both times, and a relay the route drops and
-    brings back is asked. A refresh that leaves a relay's wanted filters as they were (another relay
-    joins, the filters change in a way the route sends elsewhere) keeps it finished.
+  - **Finished work.** The subscription remembers the filters it holds now (the revision) and, per
+    finished relay, what it wanted from that relay (routed, before `accepted_staleness` narrows it).
+    Other filters start the memory over, so A, then B, then A asks for A both times; no history of
+    earlier filters is kept. Within one revision a refresh (a route change, a scope relay change)
+    does not ask a finished relay again, and does not tell `on_skipped`, when it is wanted with
+    equal filters, including a relay the route dropped and brings back. A relay wanted for
+    different filters than it finished is asked again, and a relay not yet wanted is asked when it
+    appears. Without the option none of this is kept.
   - **`requests()`** lists the relays still being asked; it has no completed state and the crate
     adds no global "everything finished" signal.
   - Known limit: the memory is in the subscription, not shared; a second subscription with the

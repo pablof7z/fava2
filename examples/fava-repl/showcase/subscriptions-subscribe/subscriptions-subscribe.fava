@@ -124,9 +124,9 @@ $offline = $fava.subscribe({ authors: $writer, kinds: 1 }).use_relays(false).sta
 wait!($offline.event_count == 4)
 assert_eq!($offline.requests(), [])
 
-# `close_on_eose()` ends each relay's request at its EOSE: the backfill arrives, `requests()` is
-# empty once relay A answered, and the subscription stays open, so it still reads what reaches the
-# cache another way.
+# `close_on_eose()` ends each relay's request at its EOSE: `requests()` is empty once relay A
+# answered. The session already holds this author's four events in its cache, so they show at
+# once; the point here is the released request. The subscription stays open until `stop()`.
 $one_shot = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays($on_a).close_on_eose().start()
 wait!($one_shot.heard.eose == [$relay])
 wait!($one_shot.requests().count == 0)
