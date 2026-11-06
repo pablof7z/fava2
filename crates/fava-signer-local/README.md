@@ -61,3 +61,10 @@ let legacy = signer.nip04().unwrap().encrypt(peer, "hello").await?;
 - `peer` is the other party's public key; pass `signer.public_key()` for content only this key
   reads. A peer key that is not a point on the curve is refused.
 - Nonces and IVs come from operating system entropy. No conversation key is cached.
+
+## Swift
+
+With the `uniffi` feature `LocalSigner` is a Swift object (`generate()`,
+`fromPrivateKeyBytes(bytes:)`, `privateKeyBytes()`, `publicKey()` and `signer()`, the `AnySigner` a
+session takes) and the key error is `LocalSignerError`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

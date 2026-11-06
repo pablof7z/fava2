@@ -38,6 +38,14 @@ The command:
    Swift 6; `Fava` compiles in Swift 6 mode on top of it and re-exports it, so an app writes
    `import Fava`. A crate's own `swift/` files `import FavaGenerated`.
 
+The command needs a full Xcode (`xcodebuild -create-xcframework`, the iOS SDKs). It builds and
+packages with the developer directory of the first of `DEVELOPER_DIR` and `xcode-select --print-path`
+that holds `usr/bin/xcodebuild`, so a `DEVELOPER_DIR` that names the Command Line Tools (which
+`tools/bazelw` sets for Bazel's own C toolchain) does not stop it, and nobody sets a variable to run it.
+Cargo and `xcodebuild` run with `CC`, `CXX` and `SDKROOT` removed, so a build script that compiles C
+(SQLite's) uses that Xcode's clang and SDK and not the Command Line Tools' clang that `tools/bazelw`
+exports for Bazel.
+
 `<out>` is replaced on every run and is build output: do not commit it. Nothing else is
 configurable: another tool, a second module layout or another output shape is another
 subcommand's job.

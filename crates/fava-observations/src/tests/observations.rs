@@ -616,6 +616,9 @@ impl EventCache for GatedReads {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
         self.cache.is_deleted(id, author)
     }
+    fn count(&self) -> Option<u64> {
+        self.cache.count()
+    }
     fn write(&self, change: &EventChange) {
         self.cache.write(change);
     }

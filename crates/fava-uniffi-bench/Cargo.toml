@@ -11,7 +11,16 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+fava = { workspace = true, features = ["uniffi"] }
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
+fava-feed = { workspace = true, features = ["uniffi"] }
 fava-live.workspace = true
 fava-primitives = { workspace = true, features = ["uniffi"] }
+fava-publications.workspace = true
+fava-relay.workspace = true
+fava-relay-pools.workspace = true
+fava-test-support.workspace = true
 fava-uniffi.workspace = true
+serde_json.workspace = true
 uniffi.workspace = true

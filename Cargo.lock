@@ -946,6 +946,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "fava"
 version = "0.1.0"
 dependencies = [
+ "fava-encryption-store",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -966,8 +967,10 @@ dependencies = [
  "fava-signer-local",
  "fava-subscriptions",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1001,15 +1004,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-encryption-store"
+version = "0.1.0"
+dependencies = [
+ "fava-primitives",
+]
+
+[[package]]
+name = "fava-encryption-store-fs"
+version = "0.1.0"
+dependencies = [
+ "fava-encryption-store",
+ "fava-primitives",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "fava-event-builder"
 version = "0.1.0"
 dependencies = [
  "cucumber",
  "fava-nip19",
  "fava-primitives",
+ "fava-uniffi",
  "serde",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1033,7 +1054,9 @@ dependencies = [
  "fava-event-store-sqlite",
  "fava-primitives",
  "fava-test-support",
+ "fava-uniffi",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1058,9 +1081,11 @@ dependencies = [
  "fava-event-store",
  "fava-primitives",
  "fava-test-support",
+ "fava-uniffi",
  "rusqlite",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1081,6 +1106,7 @@ dependencies = [
 name = "fava-feed"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1091,8 +1117,10 @@ dependencies = [
  "fava-relay",
  "fava-relay-pools",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1109,8 +1137,10 @@ dependencies = [
  "fava-relay",
  "fava-relay-pools",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1148,10 +1178,7 @@ version = "0.1.0"
 dependencies = [
  "fava-event-builder",
  "fava-primitives",
- "fava-signer",
- "fava-signer-local",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1198,8 +1225,10 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1215,10 +1244,12 @@ dependencies = [
  "fava-scope",
  "fava-signer",
  "fava-test-support",
+ "fava-uniffi",
  "serde",
  "serde_json",
  "tokio",
  "tokio-util",
+ "uniffi",
 ]
 
 [[package]]
@@ -1231,8 +1262,10 @@ dependencies = [
  "fava-publications",
  "fava-scope",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1243,8 +1276,10 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1255,8 +1290,10 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-relay",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1311,8 +1348,10 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1330,8 +1369,10 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1350,9 +1391,11 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-test-support",
+ "fava-uniffi",
  "lru 0.19.0",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1373,6 +1416,30 @@ dependencies = [
  "fava-primitives",
  "fava-signer",
  "fava-test-support",
+ "fava-uniffi",
+ "uniffi",
+]
+
+[[package]]
+name = "fava-showcase-native"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-event-store-sqlite",
+ "fava-feed",
+ "fava-follows",
+ "fava-nip19",
+ "fava-primitives",
+ "fava-profile",
+ "fava-publications-store-json",
+ "fava-relay-pools",
+ "fava-router-app",
+ "fava-router-outbox",
+ "fava-signer-local",
+ "fava-transport-websocket",
+ "fava-uniffi",
+ "uniffi",
 ]
 
 [[package]]
@@ -1381,6 +1448,8 @@ version = "0.1.0"
 dependencies = [
  "fava-event-builder",
  "fava-primitives",
+ "fava-uniffi",
+ "uniffi",
 ]
 
 [[package]]
@@ -1395,6 +1464,7 @@ dependencies = [
  "fava-nip19",
  "fava-primitives",
  "fava-signer",
+ "fava-uniffi",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
@@ -1402,6 +1472,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1437,11 +1508,13 @@ dependencies = [
  "fava-event-model",
  "fava-primitives",
  "fava-relay",
+ "fava-uniffi",
  "futures-util",
  "reqwest",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "uniffi",
 ]
 
 [[package]]
@@ -1459,9 +1532,18 @@ dependencies = [
 name = "fava-uniffi-bench"
 version = "0.1.0"
 dependencies = [
+ "fava",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-feed",
  "fava-live",
  "fava-primitives",
+ "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-test-support",
  "fava-uniffi",
+ "serde_json",
  "uniffi",
 ]
 
@@ -3576,6 +3658,29 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "swift-fava-native"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-event-store-sqlite",
+ "fava-feed",
+ "fava-follows",
+ "fava-nip19",
+ "fava-primitives",
+ "fava-profile",
+ "fava-publications-store-json",
+ "fava-relay-pools",
+ "fava-router-app",
+ "fava-router-fallback",
+ "fava-router-outbox",
+ "fava-signer-local",
+ "fava-transport-websocket",
+ "fava-uniffi",
+ "uniffi",
 ]
 
 [[package]]

@@ -1,46 +1,60 @@
 //! The modules a session mounts (`docs/specs/e2e-apps.md`, A72, A86): the bindings of fava's
 //! crates, each a forward per function or method that converts the arguments (A70), calls the
-//! item and renders the result (A68), and the REPL's own `routing` module. No fava crate knows the
-//! REPL.
+//! item and renders the result (A68). No fava crate knows the REPL.
 //!
 //! `fava`, `fava_primitives` and `fava_live` are what every showcase uses, and `card` is the
-//! drawing the live cards share. Every other directory is a showcase: the binding that gives the
-//! REPL a feature, a README that tells what an app does with it, and its scripts.
+//! drawing the live cards share. Every other file or directory is named after the fava crate it
+//! binds and exports that crate's module: `fava_feed/` is `fava_feed`, `fava_relay_pools.rs` is
+//! `fava_relay_pools`. A directory also holds what is drawn or tested only through that crate (its
+//! cards, its pty tests); `objects` holds the values the assembly crates' constructors hand to
+//! `Fava.new`. The showcase scripts and their stories are in `showcase/`.
 
-mod account;
-mod assembly;
 mod card;
-mod event_builder;
+mod e2e_support;
 mod fava;
-mod feed;
+mod fava_event_builder;
+mod fava_event_store;
+mod fava_event_store_memory;
+mod fava_event_store_sqlite;
+mod fava_feed;
+mod fava_follows;
+mod fava_nip19;
+mod fava_publications;
+mod fava_relay;
+mod fava_relay_pools;
+mod fava_router_app;
+mod fava_router_fallback;
+mod fava_router_outbox;
+mod fava_signer_local;
+mod fava_transport_websocket;
 mod live;
-mod nip19;
+mod objects;
 mod primitives;
-mod publication_progress;
-mod relays;
-mod replaceable_update;
-mod routing;
-mod subscriptions;
+mod relay_list;
 
-pub use account::fava_signer_local;
-pub use assembly::{
-    e2e_support, fava_event_store, fava_event_store_memory, fava_event_store_sqlite,
-    fava_transport_websocket,
-};
-pub use event_builder::fava_event_builder;
+pub use e2e_support::e2e_support;
 pub use fava::fava;
-pub use feed::fava_feed;
-pub use live::fava_live;
-pub use nip19::fava_nip19;
-pub(crate) use nip19::render as render_nip19;
-pub use primitives::fava_primitives;
-pub use publication_progress::fava_publications;
+pub(crate) use fava::Ending;
+pub use fava_event_builder::fava_event_builder;
+pub use fava_event_store::fava_event_store;
+pub use fava_event_store_memory::fava_event_store_memory;
+pub use fava_event_store_sqlite::fava_event_store_sqlite;
+pub use fava_feed::fava_feed;
+pub use fava_follows::fava_follows;
+pub use fava_nip19::fava_nip19;
+pub(crate) use fava_nip19::render as render_nip19;
+pub use fava_publications::fava_publications;
 #[cfg(test)]
-pub(crate) use publication_progress::publication_card;
-pub use relays::{fava_relay, fava_relay_pools};
-pub use replaceable_update::fava_follows;
-pub use routing::{fava_router_app, fava_router_fallback, fava_router_outbox};
-pub(crate) use subscriptions::{Ending, SubscriptionCard};
+pub(crate) use fava_publications::publication_card;
+pub use fava_relay::fava_relay;
+pub use fava_relay_pools::fava_relay_pools;
+pub use fava_router_app::fava_router_app;
+pub use fava_router_fallback::fava_router_fallback;
+pub use fava_router_outbox::fava_router_outbox;
+pub use fava_signer_local::fava_signer_local;
+pub use fava_transport_websocket::fava_transport_websocket;
+pub use live::fava_live;
+pub use primitives::fava_primitives;
 
 use crate::app::App;
 use crate::module::Module;
@@ -126,6 +140,7 @@ mod tests {
             let functions = module
                 .types
                 .iter()
+                .chain(&module.extensions)
                 .flat_map(|binding| &binding.functions)
                 .chain(&module.functions);
             for function in functions {

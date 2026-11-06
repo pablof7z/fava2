@@ -268,6 +268,21 @@ order values were named; the second answers an agent's proposal of a tally (poin
 exchange, with the ledger's other words, is in
 [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
 
+### Peeking at the subscriptions the app opened
+
+> things I thing we should be able to peek
+>
+> * total events in event store
+> * total connections and subscriptions
+> * total known relays
+>
+> we don't need live values if it's hard or has perfromance implications
+
+2026-11-02. Asked on 2026-11-06 whether "subscriptions" means REQs on the wire, subscriptions the
+app opened, or both, he answered "1. both, depends on the context". The app-opened count is this
+crate's: it holds one observation for each subscription (A23). The rest is
+[fava](fava.md#peeking-at-totals).
+
 ## Assumptions
 
 - A22. **`mapped` also says how often and when each value was named (2026-11-04, the user's words
@@ -638,6 +653,14 @@ exchange, with the ledger's other words, is in
   `FavaEvents` on an in-memory SQLite cache. Getters and constructors refer to the relevant entry-point
   example instead of repeating setup. README samples and those doctests compile through the
   crate's Bazel `doc` target. [Verification](verification.md) A24–A26 govern the broader rollout.
+- A23. **How many observations are open (2026-11-06, agent decision, for "total ... subscriptions",
+  quoted in Requested).** `FavaObservations::open(&self) -> usize` counts the observations
+  `observe` returned that are neither closed nor dropped: the registry already holds one view for
+  each and removes it on close. A plain read taken when called, with no new state. It counts every
+  observation, so a live query or a filter field that starts its own subscription adds one. `fava`
+  forwards it as `Fava::subscriptions_open()` ([fava](fava.md) A50). One observation is one
+  subscription in this count; the REQs on the wire a subscription asks for are a separate count
+  ([relays](relays.md) A64).
 
 ## Design
 

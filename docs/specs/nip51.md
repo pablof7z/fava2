@@ -108,27 +108,47 @@ The user asked:
 > yeah, the other option would be something like a chain like list.add_private_item(tag).remove_private_item(tag).... and that it must finish with .encrypt(signer) — I don't have a preference for either one; choose whatever makes most sense
 
 2026-11-06, relayed by the orchestrating Claude Code session; exact session and UTC time
-unavailable. The chain was chosen (A6, A7). *Adjacent* ([fava-publications](publications.md)):
-the offline rule there, "I should be able to publish something while offline and see it as an
-unsigned event because my signer is not available right now", holds for public edits (A13).
+unavailable. The chain was chosen then, and replaced the same day (below). *Adjacent*
+([fava-publications](publications.md)): the offline rule there, "I should be able to publish
+something while offline and see it as an unsigned event because my signer is not available right
+now", holds for public edits (A13).
+
+> adding/removing shouldn't decrypt anything; the list that comes in from() should be assumed to have the decrypted content right away; … it shouldn't be up to high level order components like List to own decrypting their underlying payload
+
+> once a payload has been decrypted, have the possibility of decrypting it once, store the decrypted payload
+
+> what if event builder supports encryption itself? … finalize() // doesnt work because something wants to be encrypted but encrypt() wasnt used … that way List could just use this kind of thing internally too?
+
+2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
+unavailable. The rest of the exchange, about the encryption store and publishing, is in
+[fava](fava.md#requested) and [fava-event-builder](event-builder.md#requested). The orchestrating
+session's outline: `List::from(&Decrypted)` holds the decrypted private items; private edits are
+data edits that set the content as `Encrypted::to_self(rows)`; an unedited private section keeps
+its ciphertext; `PendingList`, `List::encrypt(signer)`, the async `private_items`, this crate's
+crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This supersedes the chain
+(`PendingList`) chosen from the entry above.
 
 ## Assumptions
 
-- A1. **Owner and dependencies.** `fava-nip51` depends on `fava-primitives`, `fava-event-builder`,
-  `fava-signer` and `serde_json`, and on no owner and not on `fava`: it builds and encrypts
-  drafts and reads events, and never queries, signs or publishes. It names no kind and no tag name.
-- A2. **`List`.** `List` holds an `EventBuilder`, its content already encrypted.
-  `List::new()` starts an empty list, as `EventBuilder::new()` starts an empty draft, and the
-  kind is set with the `kind` setter (the user's `fava_nip51::new().kind(12345)`): one way to set
-  a kind. The first list when none exists is "just an empty event" with the additions.
-  `List::from(&event)` (and from an owned `Event`) starts from an existing list through
-  `EventBuilder::from`, so author, creation time, id and signature are unset. `List` implements
-  `Draft` ([fava-event-builder](event-builder.md) A22), so every event-builder setter works on it
-  and returns the `List`. On a list, `set_content` sets the raw encrypted section: what it writes must
-  be the encrypted payload `encrypt` can decrypt (A5). It adds `add_item(tag)` and
-  `remove_item(tag)` for public items and `add_private_item(tag)` and `remove_private_item(tag)`
-  for encrypted ones (A6), and converts into an `EventBuilder` (A7). The user's `list.reset()`
-  (2026-08-12) is not built: `List::new()` is the empty list.
+- A1. **Owner and dependencies.** `fava-nip51` depends on `fava-primitives`, `fava-event-builder`
+  and `serde_json`, and on no owner, not on `fava-signer` and not on `fava`: it edits drafts and
+  reads decrypted events, and never decrypts, encrypts, queries, signs or publishes. It names no
+  kind and no tag name.
+- A2. **`List`.** `List` holds an `EventBuilder` and the encrypted section's rows when they are
+  known. `List::new()` starts an empty list, as `EventBuilder::new()` starts an empty draft, and
+  the kind is set with the `kind` setter (the user's `fava_nip51::new().kind(12345)`): one way to
+  set a kind. The first list when none exists is "just an empty event" with the additions.
+  `List::from(&decrypted)` starts from a `fava_primitives::Decrypted` (what `fava.decrypt`
+  returns): the event through `EventBuilder::from`, so author, creation time, id and signature are
+  unset, and the plaintext's rows as the encrypted items. `List::from(&event)` (and from an owned
+  `Event`) starts from an event that was not decrypted, for public edits; its encrypted items are
+  known only when the content is empty. `List` implements `Draft`
+  ([fava-event-builder](event-builder.md) A22), so every event-builder setter, `encrypt`
+  included, works on it and returns the `List`. On a list, `set_content` sets the raw encrypted
+  section and leaves the known rows as they were. It adds `add_item(tag)` and `remove_item(tag)`
+  for public items and `add_private_item(tag)` and `remove_private_item(tag)` for encrypted ones
+  (A6), and converts into an `EventBuilder` (A7). The user's `list.reset()` (2026-08-12) is not
+  built: `List::new()` is the empty list.
 - A3. **One matching rule.** An item matches a tag when the values of one start with all the
   values of the other: `["p", alice]` and `["p", alice, "wss://hint"]` match each other. A row that
   is only a tag name, such as a stray `["p"]`, is not an item of that name and matches only an
@@ -144,58 +164,55 @@ unsigned event because my signer is not available right now", holds for public e
   byte for byte, whatever it holds, and use no encryption. The removals are split for this reason
   too: removing from both sections would read the content on every removal.
 - A5. **The encrypted section.** The content holds the encrypted items as the NIP-51 JSON array of
-  tags, encrypted to the author's own public key. It is read as NIP-04 when it contains `?iv=`,
-  NIP-04's separator (NIP-51 says to look for "iv"; NIP-44's base64 never has `?`), and as NIP-44
-  otherwise; empty content has no encrypted items. It is always written with NIP-44, so an old
-  NIP-04 list becomes NIP-44 the first time an encrypted item is added or removed. A public-only
-  save leaves it NIP-04: the 2026-08-13 words say a public edit does not read the content, which
-  narrows "when the user .save()s it" (2026-08-12). An array entry that is not an array of strings
-  is skipped when read and kept when written. When no encrypted item is left, the content becomes
-  empty.
-- A6. **Private edits and `encrypt` (2026-11-06, the user's chain).** `add_private_item(tag)` and
-  `remove_private_item(tag)` on a `List` return a `PendingList`: the builder and the private edits
-  in call order. `PendingList` takes the same four edits (public ones applied to its builder at
-  once, private ones queued) and every setter through `Draft`.
-  `PendingList::encrypt(&self, signer: &Arc<dyn Signer>)` is async and returns
-  `Result<List, fava_nip51::Error>`: it decrypts the content when there is any, applies the edits
-  in call order, encrypts the result to the signer's own key and sets it as the content. The
-  signer's key becomes the list's author, replacing a preset `pubkey`, since the encrypted section
-  is the author's (A5); publishing it as another session then fails with the existing
-  `PublishError::SignerMismatch` ([fava-publications](publications.md) A37) instead of publishing
-  content its author cannot read. A missing encryption part is refused before anything is asked of
-  the signer (signer A12). It borrows the pending list, so a refusal leaves it editable. The app
-  passes the signer it logged in with (`fava.log_in(Session::Signer(signer))`); `fava` has no
-  getter for it and none is added. Of the user's two options, `finalize()` checking whether
-  anything needs encrypting would fail at run time; the chain makes "must finish with
-  `.encrypt(signer)`" a compile error instead.
+  tags, encrypted to the author's own public key. Reading either NIP is `fava.decrypt`'s, through
+  `fava-signer` ([fava-signer](signer.md) A14: `?iv=` is NIP-04, NIP-51's "iv"); empty content has
+  no encrypted items. It is always written with NIP-44 (`Draft::encrypt`), so an old NIP-04 list
+  becomes NIP-44 the first time an encrypted item is added or removed. A public-only save leaves
+  it NIP-04: the 2026-08-13 words say a public edit does not read the content, which narrows "when
+  the user .save()s it" (2026-08-12). An array entry that is not an array of strings is skipped
+  when read and kept when written. When no encrypted item is left, the content becomes empty.
+  Plaintext that is not a JSON array leaves the encrypted items unknown, as for an undecrypted
+  event.
+- A6. **Private edits are data edits (2026-11-06, the user's outline).** `add_private_item(tag)`
+  and `remove_private_item(tag)` return the `List`. Each edits the known rows in call order and
+  sets them as the content to encrypt, `Encrypted::to_self(rows)`, or empty content when none is
+  left ([fava-event-builder](event-builder.md) A26). Nothing is decrypted: the rows came with
+  `List::from(&decrypted)`. The list then finalizes only after `list.encrypt(&fava)` or
+  `list.encrypt(&signer)`, which writes NIP-44 and makes the encrypting key the author, so
+  publishing it as another session fails instead of publishing content its author cannot read.
+  A list whose private section was not edited keeps its content byte for byte and needs no
+  `encrypt`. `PendingList`, `PendingList::encrypt(signer)` and `fava_nip51::Error` are deleted:
+  the run-time check the user first proposed ("list.finalize() could check do I need to encrypt
+  anything") is now the builder's, generic for every draft.
+- A6a. **A private edit on unknown items is refused (decided under the ruling quoted above).** On a
+  `List::from(&event)` whose content is not empty, the encrypted items are unknown
+  (`private_items()` is `None`). A public edit adds or removes its tag and leaves the content
+  untouched. A private edit refuses: the list calls `Draft::refuse`, `finalize` (and so `publish`)
+  fails with `BuildError::Refused`, and no private item is dropped. The edit chain stays
+  synchronous and `encrypt` is not asked. `Draft::refuse` and `BuildError::Refused` are the
+  builder's generic refusal state, not nip51 vocabulary. Edit private items from
+  `List::from(&fava.decrypt(&event).await?)`.
 - A7. **One door to publish.** `List` converts into an `EventBuilder` (`From<List> for
   EventBuilder`, its content as it is), so `fava.publish(list)` and `fava.sign(list)` take it like
-  `Profile` or `FollowList`, and publishing finalizes it as the session (publications A43).
-  `PendingList` has no such conversion, so `fava.publish(pending)` and `fava.sign(pending)` do not
-  compile: nothing can drop private edits not yet encrypted. `List::finalize(signer)` and the
-  `encrypted: bool` parameter are deleted. The hidden `Draft::draft()` accessor could still be
-  taken from a `PendingList`; nothing guards against that.
+  `Profile` or `FollowList`, and publishing finalizes it as the session (publications A43). A list
+  with content still to encrypt fails there with `PublishError::Build(BuildError::Unencrypted)`.
+  `List::finalize(signer)` and the `encrypted: bool` parameter are deleted.
 - A8. **Which version is edited.** The caller passes the list to start from, normally the version
   its scope knows best (`Scoped::query` for the kind and author; the cache keeps the newest).
   Nothing rebases the edit onto a newer version found later; merging concurrent edits is out of
   scope ([fava-publications](publications.md) A24).
-- A9. **Reading.** The public items are `event.tags`. `fava_nip51::private_items(&event, signer)`
-  is async and returns the encrypted items as `Vec<Tag>` under A5, an empty vector for empty
-  content.
-- A10. **`fava_nip51::Error`.** `NoSigner` (no signer to read encrypted items), `NoEncryption`
-  (the signer lacks NIP-44, or NIP-04 for an old list's content), `Signer(SignerError)` (the
-  signer refused or the text does not decrypt) and `Content` (the decrypted text is not a JSON
-  array). `Build` is deleted with `finalize`: a list with no kind fails at publish with
-  `PublishError::Build`. It is the crate's own error, as `fava_nip19::Error` is; there is no
-  error per list kind.
+- A9. **Reading.** The public items are `event.tags`. `List::private_items()` is synchronous and
+  returns the encrypted items as `Option<Vec<Tag>>` under A5: `None` when they are unknown, so it
+  never reports "no private items" when it does not know. The async
+  `fava_nip51::private_items(&event, signer)` is deleted.
+- A10. **No error of its own.** `fava_nip51::Error` is deleted with the crate's crypto. A list with
+  no kind, or content still to encrypt, fails at publish with `PublishError::Build`; decrypting
+  fails in `fava.decrypt` with `fava_signer::EncryptionError`.
 - A11. **Typed lists.** A list concept's crate wraps `fava_nip51::List` in its own type: a
-  constructor that sets its kind, `From<&Event>`, `Draft` through one accessor to the inner
-  list's builder, its domain edits written as `add_item` and `remove_item` calls, and
-  `From<its list> for EventBuilder` that forwards. It adds no error of its own and reads with
-  `private_items`. A crate with private rows writes them as `add_private_item` and
-  `remove_private_item` calls and wraps `PendingList` the same way, with an `encrypt` that returns
-  its list; each such domain edit is then written twice, once per type. No crate with private rows
-  exists yet, so the first one settles this shape; nothing generic is built before it.
+  constructor that sets its kind, `From<&Event>` and `From<&Decrypted>`, `Draft` through one
+  accessor to the inner list's builder, its domain edits written as item calls (private ones
+  included: one type, each edit written once), and `From<its list> for EventBuilder` that
+  forwards. It adds no error of its own and reads with `private_items`.
 - A12. **`fava-follows`. Done (2026-11-02).** `FollowList` is the typed kind-3 list of A11:
   `follow(key)` and `unfollow(key)` are `add_item` and `remove_item` of the public
   `Tag::public_key(key)`, and the old free `follow` and `unfollow` are deleted. The app first
@@ -211,16 +228,17 @@ unsigned event because my signer is not available right now", holds for public e
 - A13. **Local first.** A `List` with only public edits publishes like any draft, so offline it
   shows at once as an unsigned event. An edit with encrypted items cannot become an event until
   the signer has decrypted and encrypted, so with an offline remote signer the app sees it only
-  once `encrypt` returns.
+  once `encrypt` returns. With an encryption store, decrypting a list read before needs no signer
+  ([fava](fava.md) A50, A51).
 
 ## Design
 
 `fava-nip51` gives every kind the same list semantics; a list concept's crate adds the meaning of
-its rows. A list is an event draft with two sections: public items are tags, edited at once;
-encrypted items live in the content and are applied by `PendingList::encrypt`, the one async step,
-which needs the author's signer for NIP-04 or NIP-44 (signer A11–A14). Through `Draft` a list takes
-every event-builder setter, and a `List` converts into an `EventBuilder`, so it is published like
-one.
+its rows. A list is an event draft with two sections: public items are tags; encrypted items live
+in the content, read from the decrypted event the list starts from. Every edit is a data edit.
+Decrypting is `fava.decrypt`'s and encrypting is the builder's `encrypt`, the one async step
+([fava-event-builder](event-builder.md) A26). Through `Draft` a list takes every event-builder
+setter, and a `List` converts into an `EventBuilder`, so it is published like one.
 
 ```rust
 use fava::Draft; // fava_event_builder::Draft, re-exported
@@ -236,20 +254,20 @@ fava.publish(list).start()?;
 // hands the app this filter is its own design; the app spells no 10009 once it exists.)
 let current = fava.query(Filter::new().kinds(10009).authors(me)).get();
 let list = match current.first() {
-    Some(event) => fava_simple_groups::List::from(event.as_ref()),
+    Some(event) => fava_simple_groups::List::from(&fava.decrypt(event).await?),
     None => fava_simple_groups::List::new(),
 };
 let list = list
-    .add_group(&group)          // tags now; the content is not read for them
-    .add_private_relay(&relay)  // a PendingList: not publishable yet
+    .add_group(&group)          // a tag
+    .add_private_relay(&relay)  // the encrypted rows, set as content to encrypt
     .created_at(now)            // any event-builder setter, through Draft
-    .encrypt(&signer)           // the signer the app logged in with
-    .await?;                    // decrypted, edited and re-encrypted with NIP-44
+    .encrypt(&fava)             // NIP-44 to the logged-in key, recorded in the encryption store
+    .await?;
 fava.publish(list).start()?;
 
 // Read a list: public items, then the decrypted ones.
 if let Some(event) = fava.query(Filter::new().kinds(12345).authors(me)).get().first() {
-    let private = fava_nip51::private_items(event, Some(&signer)).await?;
+    let private = List::from(&fava.decrypt(event).await?).private_items().unwrap_or_default();
     for item in event.tags.iter().chain(&private) {
         println!("{:?}", item.as_slice());
     }
@@ -257,8 +275,7 @@ if let Some(event) = fava.query(Filter::new().kinds(12345).authors(me)).get().fi
 ```
 
 A typed list is a thin wrapper. Simple groups' kind 10009, as a sketch of how `fava-simple-groups`
-could fit (A11: the first crate with private rows settles the pending half); its NIP-29 design is
-in [Protocols](protocols.md#fava-simple-groups):
+could fit (A11); its NIP-29 design is in [Protocols](protocols.md#fava-simple-groups):
 
 ```rust
 // In fava-simple-groups.
@@ -287,25 +304,20 @@ impl List {
     }
 
     /// An `["r", relay]` row in the encrypted section.
-    pub fn add_private_relay(self, relay: &RelayUrl) -> PendingList {
-        PendingList(self.0.add_private_item(Tag::custom("r", [relay.as_str()])))
-    }
-
-    // The other edits are the same calls; PendingList repeats each one.
-}
-
-/// The list with private edits; the same domain edits, then `encrypt`.
-pub struct PendingList(fava_nip51::PendingList);
-
-impl PendingList {
-    pub async fn encrypt(&self, signer: &Arc<dyn Signer>) -> Result<List, fava_nip51::Error> {
-        Ok(List(self.0.encrypt(signer).await?))
+    pub fn add_private_relay(self, relay: &RelayUrl) -> Self {
+        Self(self.0.add_private_item(Tag::custom("r", [relay.as_str()])))
     }
 }
 
 impl From<List> for EventBuilder {
     fn from(list: List) -> Self {
         Self::from(list.0)
+    }
+}
+
+impl From<&Decrypted> for List {
+    fn from(decrypted: &Decrypted) -> Self {
+        Self(decrypted.into())
     }
 }
 
@@ -326,7 +338,6 @@ Rust has no inheritance, so `List` cannot extend `EventBuilder` and call `super`
 effect from the `Draft` trait: every setter is written once in `fava-event-builder` as a provided
 method over the one accessor `draft(&mut self) -> &mut EventBuilder`, so `EventBuilder`, `List`
 and every typed list share the same setters, each returning its own type. The "own finalize" the
-user pictured is `PendingList::encrypt`, which applies the encrypted edits; `EventBuilder::finalize`
-then runs at publish, as for every draft. List support stays out of `EventBuilder`: `fava-signer`
-depends on `fava-event-builder`, so the builder cannot use a signer's encryption, and every event
-would get an async step it does not need.
+user pictured is the builder's own pending encryption, which every draft has: the builder knows
+only the `Encryptor` trait it defines, which `fava` and `fava-signer` implement, so it needs no
+signer, and a draft with nothing to encrypt never awaits anything.

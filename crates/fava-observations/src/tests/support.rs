@@ -124,6 +124,9 @@ impl EventCache for TestCache {
     fn is_deleted(&self, id: &EventId, author: &fava_primitives::PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
     }
+    fn count(&self) -> Option<u64> {
+        self.store.count()
+    }
     fn write(&self, change: &EventChange) {
         self.store.write(change);
     }

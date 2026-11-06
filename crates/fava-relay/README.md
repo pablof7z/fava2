@@ -784,3 +784,9 @@ assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
 assert!(decode("not json").is_err());
 # }
 ```
+
+## Swift
+
+With the `uniffi` feature the crate exports `AnyTransport`, an empty trait with `Transport` as
+supertrait, which a transport crate implements and hands out as an `Arc<dyn AnyTransport>`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

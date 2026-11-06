@@ -2,7 +2,7 @@
 
 Signing is separate from publishing: Alice signs a post, a publish with no signer publishes that
 exact event, and a read on the relay returns it. The story is told in
-[`account`](../../modules/account/README.md).
+[`account`](../stories/account.md).
 
 ## Run
 
@@ -10,7 +10,7 @@ The script reads `$relay`, the ordinary fixture's relay, which the test harness 
 with `--var relay={relay}`. Run it through the harness:
 
 ```sh
-tools/bazelw test //examples/fava-repl:account --test_arg=publish_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:fava_signer_local_scripts --test_arg=publish_script_runs_against_the_ordinary_fixture
 ```
 
 To run it by hand, start a relay and pass its address:

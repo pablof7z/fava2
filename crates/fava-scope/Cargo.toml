@@ -9,6 +9,12 @@ description = "Immutable operation policy composition for fava2"
 [dependencies]
 fava-primitives.workspace = true
 fava-signer.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi", "fava-signer/uniffi"]
 
 [dev-dependencies]
 fava-test-support.workspace = true

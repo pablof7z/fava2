@@ -70,3 +70,8 @@ for (url, relay) in pools.relays().snapshot().iter() {
 
 The registry retains each created relay until its last `FavaRelayPools` handle is dropped.
 Returned relay handles and their retained work can outlive the registry.
+
+## Swift
+
+With the `uniffi` feature `FavaRelayPoolsBuilder(transport:)` and `reqDebounce(_:)` build the pool's
+configuration for `Fava`. See [Swift bindings](../../docs/specs/swift-bindings.md).

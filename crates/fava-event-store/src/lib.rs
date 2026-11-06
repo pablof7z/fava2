@@ -31,6 +31,10 @@ pub trait StoreBackend {
     fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
+    /// How many events are stored: every version of a replaceable event the backend still holds,
+    /// expired events nothing has found yet included. Deletion markers and coordinate records are
+    /// not events and are not counted.
+    fn count(&self) -> Result<u64, Self::Error>;
 }
 
 /// The limit a filter without one and without `ids` gets in `EventCache::query`; a filter naming
@@ -61,6 +65,10 @@ pub trait EventCache: Send + Sync {
     fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>>;
     /// Exact author-qualified ID marker; coordinate cutoffs are read separately.
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool>;
+    /// How many events are stored, as [`StoreBackend::count`]. `None` is failure. A peek, not a
+    /// query: writes not yet applied are not counted, so just after a write it can disagree with
+    /// `query`.
+    fn count(&self) -> Option<u64>;
     /// Stores `change.event` (skipped if ephemeral) and adds its relays. Makes it its
     /// coordinate's current version unless `superseded`. Marks `deletion_targets(event)`.
     /// Hard-deletes `deletes`.
@@ -503,6 +511,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         self.backend.is_deleted(id, author).ok()
     }
 
+    fn count(&self) -> Option<u64> {
+        self.backend.count().ok()
+    }
+
     fn write(&self, change: &EventChange) {
         let mut change = change.clone();
         if change
@@ -525,3 +537,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         });
     }
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+pub use uniffi::AnyEventCache;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();

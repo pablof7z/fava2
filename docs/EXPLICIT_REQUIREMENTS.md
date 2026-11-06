@@ -456,6 +456,32 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   > yeah, the other option would be something like a chain like list.add_private_item(tag).remove_private_item(tag).... and that it must finish with .encrypt(signer) — I don't have a preference for either one; choose whatever makes most sense
 
+- Later on 2026-11-06 (Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC
+  times unavailable), the user moved decryption out of lists. This supersedes the chain chosen
+  from the entry above (`PendingList` and `.encrypt(signer)` on a list):
+
+  > adding/removing shouldn't decrypt anything; the list that comes in from() should be assumed to have the decrypted content right away; … it shouldn't be up to high level order components like List to own decrypting their underlying payload
+
+  > once a payload has been decrypted, have the possibility of decrypting it once, store the decrypted payload
+
+  > I'm inclined to think this deserves its own encryption-store with its own backing; some apps might choose to use device biometrics to open the decrypted stores
+
+  > perhaps fava.encrypt() and fava.decrypt() could check if a encryption-store has been provided
+
+  > what if event builder supports encryption itself? … finalize() // doesnt work because something wants to be encrypted but encrypt() wasnt used … that way List could just use this kind of thing internally too?
+
+  > fava.publish wouldn't know about encryption itself, right? it would just try to finalize the event and event builder would bitch about it?
+
+  > encrypting inside tags is probably yagni
+
+  > add support for the encryption store with a simple fs adapter that simply stores in [store-path]/[encrypted-hash].raw the decrypted payloads -- KISS
+
+  > we'll have other adapters, so let's put the fava-encryption-store-fs in crates/encryption-store/ directory
+
+  The orchestrating session then put the outline to him: pending encryption in the event builder
+  with `finalize` refusing until `encrypt`, `fava.decrypt` and `fava.encrypt`, lists built from
+  decrypted events, an optional encryption store with an fs adapter. He answered "ok, go ahead".
+
 ## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds
@@ -3144,6 +3170,32 @@ fava-scope).
 
   > yes, keeing the tag count would be useful for the tagged x times thing
 
+### Peeking at totals
+
+- On 2026-11-02 the user asked for three totals an app can peek at, and said live values are not
+  needed if they are hard or costly:
+
+  > things I thing we should be able to peek
+  >
+  > * total events in event store
+  > * total connections and subscriptions
+  > * total known relays
+  >
+  > we don't need live values if it's hard or has perfromance implications
+
+  In the same message, of an agent's proposal for the event store: "fava-event-store getting an
+  "unflushed" assumes all event stores would have such a "flushing" concept; that's specific to
+  the sqlite one".
+
+- On 2026-11-06 an agent asked "subscriptions: REQs on the wire, app-opened, or both?" and "known
+  relays: only relays fava created a connection for, or also those in cached relay lists?". The
+  user answered:
+
+  > 1. both, depends on the context
+  > 2. 1
+
+  The second answer picks the first option: relays fava created a connection for.
+
 ## fava-feed
 
 - The user asked for a feed crate on 2026-10-29: "I want to introduce a fava-feed that is a wrapper
@@ -4033,7 +4085,7 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-The design is A113 in [e2e-apps](specs/e2e-apps.md).
+The design is A114 in [e2e-apps](specs/e2e-apps.md).
 
 ## Verification
 
@@ -4735,3 +4787,26 @@ as directions on how agents work with the user.
   > relays sending in hundreds of events within less than a second
 
   Recorded as A50 in [event-store](specs/event-store.md).
+
+- The user ruled on the directory layout of event cache adapters (2026-11-06, Claude Code session
+  `9417d933-227f-4a70-a9e7-fac540112da7`), after
+  `crates/encryption-store/fs` was laid out as one directory per backend family:
+
+  > event cache adapters should follow the same layout
+
+  Applied as `crates/event-store/memory` and `crates/event-store/sqlite`, with the trait crate
+  staying top-level at `crates/fava-event-store`. Recorded in [fava](specs/fava.md) A13.
+
+- The user objected to the name of the pool accessor and proposed another (2026-11-06, Codex
+  session `01a1b08d-7d4d-7c00-a4e8-7e788bbf22b2`; exact UTC message time unavailable):
+
+  > I dont like the fava.relays().relays() thing
+  >
+  > wouldn it make more sent to be fava.pools().relay("wss://....") ?
+
+  The agents recommended the singular `pool()`, since `Fava` holds one shared pool, giving
+  `fava.pool().relay(url)` and `fava.pool().relays()`. The user approved:
+
+  > do it
+
+  Recorded in [fava](specs/fava.md) A52.

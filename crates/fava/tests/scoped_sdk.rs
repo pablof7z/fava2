@@ -134,6 +134,9 @@ impl StoreBackend for MemoryCache {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
         Ok(self.1.lock().unwrap().contains(&(*id, *author)))
     }
+    fn count(&self) -> Result<u64, Self::Error> {
+        Ok(self.0.lock().unwrap().len() as u64)
+    }
 }
 
 #[derive(Clone)]
@@ -387,7 +390,9 @@ async fn a_restored_publication_starts_delivery_inside_new() {
         store.clone(),
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(TestTransport { connects })),
-        [fava::PreparedRouter::new(move |_| FixedRelay(routed))],
+        [fava::PreparedRouter::new(move |_| {
+            FixedRelay(routed.clone())
+        })],
     )
     .unwrap();
     first.log_in(alice.signer());

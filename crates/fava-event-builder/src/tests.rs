@@ -1,7 +1,7 @@
 use fava_primitives::{EventId, KIND_TEXT_NOTE, PublicKey, Signature, Tag, Timestamp, VerifyError};
 use serde_json::json;
 
-use crate::{BuildError, Draft, EventBuilder};
+use crate::{BuildError, Draft, Encrypted, Encryptor, EventBuilder};
 
 fn author() -> PublicKey {
     PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").unwrap()
@@ -204,4 +204,103 @@ fn readers_show_the_draft_and_retain_tags_removes_rejected_rows() {
         draft.tags(),
         [Tag::hashtag("b"), Tag::identifier("c")].as_slice()
     );
+}
+
+/// Encrypts by reversing the text, from `key`, and records the peer it was asked for.
+struct Reverse {
+    key: PublicKey,
+    asked: std::sync::Mutex<Vec<Option<PublicKey>>>,
+}
+
+impl Reverse {
+    fn new(key: PublicKey) -> Self {
+        Self {
+            key,
+            asked: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Encryptor for Reverse {
+    type Error = &'static str;
+
+    async fn encrypt(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> Result<(PublicKey, String), &'static str> {
+        self.asked.lock().unwrap().push(peer);
+        Ok((self.key, plaintext.chars().rev().collect()))
+    }
+}
+
+/// Drives a future that is ready at once; no runtime is involved.
+fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
+    use std::task::{Context, Poll, Waker};
+    let mut future = std::pin::pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("the encryptor answers on the first poll"),
+    }
+}
+
+#[test]
+fn pending_content_refuses_to_finalize_until_encrypted() {
+    let draft = EventBuilder::new()
+        .kind(30078)
+        .set_content(Encrypted::to_self("secret"));
+    assert_eq!(draft.finalize(author()), Err(BuildError::Unencrypted));
+    assert_eq!(draft.content(), "");
+
+    let encryptor = Reverse::new(author());
+    let event = ready(draft.encrypt(&encryptor))
+        .unwrap()
+        .finalize(other())
+        .unwrap();
+
+    assert_eq!(event.content, "terces");
+    assert_eq!(event.pubkey, author());
+    assert_eq!(*encryptor.asked.lock().unwrap(), [None]);
+}
+
+#[test]
+fn encrypting_to_a_peer_asks_for_that_peer_and_replaces_a_preset_author() {
+    let encryptor = Reverse::new(author());
+    let draft = EventBuilder::new()
+        .kind(4)
+        .pubkey(other())
+        .set_content(Encrypted::to(other(), "hi"));
+    let event = ready(draft.encrypt(&encryptor))
+        .unwrap()
+        .finalize(other())
+        .unwrap();
+
+    assert_eq!(event.pubkey, author());
+    assert_eq!(*encryptor.asked.lock().unwrap(), [Some(other())]);
+}
+
+#[test]
+fn a_draft_with_nothing_to_encrypt_is_returned_as_it_is() {
+    let encryptor = Reverse::new(author());
+    let draft = EventBuilder::new().kind(1).set_content("plain");
+    let event = ready(draft.encrypt(&encryptor))
+        .unwrap()
+        .finalize(other())
+        .unwrap();
+
+    assert_eq!(event.content, "plain");
+    assert_eq!(event.pubkey, other());
+    assert!(encryptor.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn text_set_after_a_pending_value_replaces_it() {
+    let draft = EventBuilder::new()
+        .kind(1)
+        .set_content(Encrypted::to_self("secret"))
+        .set_content("plain");
+    assert_eq!(draft.finalize(author()).unwrap().content, "plain");
 }

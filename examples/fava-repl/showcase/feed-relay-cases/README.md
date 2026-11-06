@@ -2,7 +2,7 @@
 
 What each relay is doing for a feed, and how the feed copes when a relay misbehaves: one offline,
 one that answers `CLOSED`, one that sends events oldest first, one that caps `limit`, and one that
-reaches the end of its history. The story is told in [`feed`](../../modules/feed/README.md).
+reaches the end of its history. The story is told in [`feed`](../stories/feed.md).
 
 ## Run
 
@@ -12,5 +12,5 @@ scripted relays, passed with `--var relay`, `fallback`, `offline`, `closing`, `r
 the relays with `nak event`, so `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
-tools/bazelw test //examples/fava-repl:feed --test_arg=relays_script_runs_against_the_feed_fixture
+tools/bazelw test //examples/fava-repl:fava_feed_scripts --test_arg=relays_script_runs_against_the_feed_fixture
 ```

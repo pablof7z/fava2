@@ -1,0 +1,289 @@
+//! The Swift projection of this crate, compiled with the `uniffi` feature.
+//!
+//! `Fava`, a `Filter` and the subscribe and publish builders are objects. A builder step returns a
+//! changed copy (`Arc<Self> -> Arc<Self>`). A subscribe builder is never started from Swift: its
+//! events reach Swift through `fava-feed`'s `Feed`, which takes it unstarted, and there is no
+//! callback on it.
+//!
+//! The module is public for the three types another crate's projection must name
+//! ([`PublicKeyValues`], [`PublicKeyQuery`], [`LiveCurrentPubkey`]); the exported items stay
+//! private to it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use fava_event_builder::Publishable;
+use fava_event_store::{AnyEventCache, EventCache};
+use fava_primitives::{Coordinate, EventId, PublicKey, RelayUrl, Timestamp};
+use fava_publications::{
+    AnyPublicationStore, PublicationId, PublicationState, PublicationStore, PublishError,
+    StoreFailure,
+};
+use fava_relay_pools::FavaRelayPoolsBuilder;
+use fava_scope::Session;
+
+use crate::filter::FieldValue;
+use crate::{Fava, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Values};
+
+fava_uniffi::live!(
+    /// The logged-in key, live: `nil` when nobody is logged in.
+    pub LiveCurrentPubkey, Option<PublicKey>
+);
+
+fava_uniffi::live!(
+    /// A publication's state, live.
+    LivePublication, PublicationState
+);
+
+/// A set of public keys that changes when the keys it is read from change: what `fava-follows`'
+/// `follows` gives. It is the `LiveQuery<PublicKey>` of Rust, which is generic and so cannot be
+/// exported itself.
+#[derive(uniffi::Object)]
+pub struct PublicKeyQuery {
+    query: LiveQuery<PublicKey>,
+}
+
+impl PublicKeyQuery {
+    /// Wraps the query for the foreign side.
+    pub fn new(query: LiveQuery<PublicKey>) -> Arc<Self> {
+        Arc::new(Self { query })
+    }
+}
+
+/// The values of a filter field that holds public keys: fixed keys, the logged-in key as it
+/// changes, or the keys a query reads.
+///
+/// It is `Values<PublicKey>` as Rust's `impl Values<PublicKey>` parameters take it, so the
+/// functions that project one (`Filter::authors`, `fava-follows`' `follows`) pass it on.
+#[derive(uniffi::Enum)]
+pub enum PublicKeyValues {
+    Keys(Vec<PublicKey>),
+    Live(Arc<LiveCurrentPubkey>),
+    Query(Arc<PublicKeyQuery>),
+}
+
+impl Values<PublicKey> for PublicKeyValues {
+    fn into_field(self) -> FieldValue<PublicKey> {
+        match self {
+            Self::Keys(keys) => keys.into_field(),
+            Self::Live(live) => live.live.clone().into_field(),
+            Self::Query(query) => query.query.clone().into_field(),
+        }
+    }
+}
+
+#[fava_uniffi::export]
+impl Fava {
+    /// Assembles the owners behind reads, signing and publication.
+    #[uniffi::constructor(name = "new")]
+    fn uniffi_new(
+        publication_store: Arc<dyn AnyPublicationStore>,
+        event_cache: Arc<dyn AnyEventCache>,
+        pool: &Arc<FavaRelayPoolsBuilder>,
+        routers: Vec<Arc<PreparedRouter>>,
+    ) -> Result<Arc<Self>, Arc<StoreFailure>> {
+        let publication_store: Arc<dyn PublicationStore> = publication_store;
+        let event_cache: Arc<dyn EventCache> = event_cache;
+        Self::new(
+            publication_store,
+            event_cache,
+            FavaRelayPoolsBuilder::clone(pool),
+            routers.iter().map(|router| PreparedRouter::clone(router)),
+        )
+        .map(Arc::new)
+        .map_err(Arc::new)
+    }
+
+    /// Acts as `session` from now on.
+    #[uniffi::method(name = "logIn")]
+    fn uniffi_log_in(&self, session: &Arc<Session>) {
+        self.log_in(Session::clone(session));
+    }
+
+    #[uniffi::method(name = "logOut")]
+    fn uniffi_log_out(&self) {
+        self.log_out();
+    }
+
+    /// The logged-in key, live.
+    #[uniffi::method(name = "currentPubkey")]
+    fn uniffi_current_pubkey(&self) -> Arc<LiveCurrentPubkey> {
+        LiveCurrentPubkey::new(self.current_pubkey())
+    }
+
+    /// Begins a live observation of `filters`.
+    #[uniffi::method(name = "subscribe")]
+    fn uniffi_subscribe(&self, filters: Vec<Arc<Filter>>) -> Arc<SubscribeBuilder> {
+        let filters: Vec<Filter> = filters.iter().map(|filter| Filter::clone(filter)).collect();
+        Arc::new(self.subscribe(filters))
+    }
+
+    /// Begins publishing `event`.
+    #[uniffi::method(name = "publish")]
+    fn uniffi_publish(&self, event: Publishable) -> Arc<PublishBuilder> {
+        Arc::new(self.publish(event))
+    }
+
+    /// The current state of a publication, by its id.
+    #[uniffi::method(name = "publication")]
+    fn uniffi_publication(&self, id: PublicationId) -> Option<Arc<LivePublication>> {
+        self.publication(id).map(LivePublication::new)
+    }
+
+    /// Stops this publication's remaining delivery work, retaining its readable progress.
+    #[uniffi::method(name = "stopPublication")]
+    fn uniffi_stop_publication(&self, id: PublicationId) -> Result<(), Arc<StoreFailure>> {
+        self.stop_publication(id).map_err(Arc::new)
+    }
+}
+
+#[fava_uniffi::export]
+impl Filter {
+    /// A filter that matches every event.
+    #[uniffi::constructor(name = "new")]
+    fn uniffi_new() -> Arc<Self> {
+        Arc::new(Self::new())
+    }
+
+    #[uniffi::method(name = "ids")]
+    fn uniffi_ids(&self, ids: Vec<EventId>) -> Arc<Self> {
+        Arc::new(self.ids(ids))
+    }
+
+    #[uniffi::method(name = "authors")]
+    fn uniffi_authors(&self, authors: PublicKeyValues) -> Arc<Self> {
+        Arc::new(self.authors(authors))
+    }
+
+    #[uniffi::method(name = "kinds")]
+    fn uniffi_kinds(&self, kinds: Vec<u16>) -> Arc<Self> {
+        Arc::new(self.kinds(kinds))
+    }
+
+    /// Requires an `e` tag with one of these event ids.
+    #[uniffi::method(name = "events")]
+    fn uniffi_events(&self, ids: Vec<EventId>) -> Arc<Self> {
+        Arc::new(self.events(ids))
+    }
+
+    /// Requires a `p` tag with one of these public keys.
+    #[uniffi::method(name = "pubkeys")]
+    fn uniffi_pubkeys(&self, pubkeys: PublicKeyValues) -> Arc<Self> {
+        Arc::new(self.pubkeys(pubkeys))
+    }
+
+    /// Requires a `t` tag with one of these values.
+    #[uniffi::method(name = "hashtags")]
+    fn uniffi_hashtags(&self, hashtags: Vec<String>) -> Arc<Self> {
+        Arc::new(self.hashtags(hashtags))
+    }
+
+    /// Requires a `d` tag with one of these values.
+    #[uniffi::method(name = "identifier")]
+    fn uniffi_identifier(&self, identifier: Vec<String>) -> Arc<Self> {
+        Arc::new(self.identifier(identifier))
+    }
+
+    /// Requires an `a` tag naming one of these coordinates.
+    #[uniffi::method(name = "coordinates")]
+    fn uniffi_coordinates(&self, coordinates: Vec<Coordinate>) -> Arc<Self> {
+        Arc::new(self.coordinates(coordinates))
+    }
+
+    #[uniffi::method(name = "since")]
+    fn uniffi_since(&self, since: Timestamp) -> Arc<Self> {
+        Arc::new(self.since(since))
+    }
+
+    #[uniffi::method(name = "until")]
+    fn uniffi_until(&self, until: Timestamp) -> Arc<Self> {
+        Arc::new(self.until(until))
+    }
+
+    /// Number of events a relay returns, and the cache's backfill bound.
+    #[uniffi::method(name = "limit")]
+    fn uniffi_limit(&self, limit: u64) -> Arc<Self> {
+        Arc::new(self.limit(limit as usize))
+    }
+}
+
+#[fava_uniffi::export]
+impl SubscribeBuilder {
+    #[uniffi::method(name = "onRelays")]
+    fn uniffi_on_relays(&self, relays: Vec<RelayUrl>) -> Arc<Self> {
+        Arc::new(self.clone().on_relays(relays))
+    }
+
+    #[uniffi::method(name = "onlyOnRelays")]
+    fn uniffi_only_on_relays(&self, relays: Vec<RelayUrl>) -> Arc<Self> {
+        Arc::new(self.clone().only_on_relays(relays))
+    }
+
+    #[uniffi::method(name = "useRelays")]
+    fn uniffi_use_relays(&self, use_relays: bool) -> Arc<Self> {
+        Arc::new(self.clone().use_relays(use_relays))
+    }
+
+    #[uniffi::method(name = "withSession")]
+    fn uniffi_with_session(&self, session: &Arc<Session>) -> Arc<Self> {
+        Arc::new(self.clone().with_session(Session::clone(session)))
+    }
+
+    #[uniffi::method(name = "withFilters")]
+    fn uniffi_with_filters(&self, filters: Vec<Arc<Filter>>) -> Arc<Self> {
+        let filters: Vec<Filter> = filters.iter().map(|filter| Filter::clone(filter)).collect();
+        Arc::new(self.clone().with_filters(filters))
+    }
+
+    #[uniffi::method(name = "acceptedStaleness")]
+    fn uniffi_accepted_staleness(&self, staleness: Duration) -> Arc<Self> {
+        Arc::new(self.clone().accepted_staleness(staleness))
+    }
+
+    #[uniffi::method(name = "withoutAcceptedStaleness")]
+    fn uniffi_without_accepted_staleness(&self) -> Arc<Self> {
+        Arc::new(self.clone().without_accepted_staleness())
+    }
+
+    #[uniffi::method(name = "groupable")]
+    fn uniffi_groupable(&self, groupable: bool) -> Arc<Self> {
+        Arc::new(self.clone().groupable(groupable))
+    }
+
+    #[uniffi::method(name = "skipCache")]
+    fn uniffi_skip_cache(&self) -> Arc<Self> {
+        Arc::new(self.clone().skip_cache())
+    }
+}
+
+#[fava_uniffi::export]
+impl PublishBuilder {
+    #[uniffi::method(name = "onRelays")]
+    fn uniffi_on_relays(&self, relays: Vec<RelayUrl>) -> Arc<Self> {
+        Arc::new(self.clone().on_relays(relays))
+    }
+
+    #[uniffi::method(name = "onlyOnRelays")]
+    fn uniffi_only_on_relays(&self, relays: Vec<RelayUrl>) -> Arc<Self> {
+        Arc::new(self.clone().only_on_relays(relays))
+    }
+
+    #[uniffi::method(name = "useRelays")]
+    fn uniffi_use_relays(&self, use_relays: bool) -> Arc<Self> {
+        Arc::new(self.clone().use_relays(use_relays))
+    }
+
+    #[uniffi::method(name = "withSession")]
+    fn uniffi_with_session(&self, session: &Arc<Session>) -> Arc<Self> {
+        Arc::new(self.clone().with_session(Session::clone(session)))
+    }
+
+    /// Starts publishing; the publication's id reads its state (`Fava.publication`).
+    #[uniffi::method(name = "start")]
+    fn uniffi_start(&self) -> Result<PublicationId, PublishError> {
+        self.clone().start()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -628,6 +628,15 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
 2026-09-24 "signer encryption … not to be done yet"; NIP-46 support stays not to be done. The
 2026-09-07 ".can_<x>?" and the 2026-08-13 refusal at once now apply. Specified in A11–A14.
 
+### The NIP and the peer move here
+
+On 2026-11-06 (Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`) the user moved
+decryption out of lists ("it shouldn't be up to high level order components like List to own
+decrypting their underlying payload") and asked for `fava.decrypt` and `fava.encrypt`; the
+orchestrating session's outline, which he approved with "ok, go ahead", put NIP-04 versus NIP-44
+detection and the peer rule in this crate, with `fava` only delegating. The full words are in
+[fava-nip51](nip51.md#requested). This amends A14; A15 is new.
+
 ## Assumptions
 
 - A1. A signer is a public key and an asynchronous signature over a finalized event (the backend
@@ -644,8 +653,9 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
 - A3. A signer signs only events whose `pubkey` equals its own `public_key()`;
   `LocalSigner::signature` compares them and returns a `SignerError` whose message reports a pubkey
   mismatch. Nothing else compares. The error text is an agent choice.
-- A4. `fava-signer` holds only `Signer` (with its provided `sign`, A10), `Encryption` (A11),
-  `SignerFuture`, `SignerError` and `SignError`, and depends on `fava-primitives` and `fava-event-builder`. There is no
+- A4. `fava-signer` holds only `Signer` (with its provided `sign`, A10, and `decrypt`, A14),
+  `Encryption` (A11), `peer` (A14), the signer's `Encryptor` (A15), `SignerFuture`, `SignerError`,
+  `SignError` and `EncryptionError`, and depends on `fava-primitives` and `fava-event-builder`. There is no
   registry, no current signer, no availability and no persistence. The app holds its signers and
   its own list of accounts; it restores them on each start and passes them to `Fava::new`
   ([fava](fava.md)).
@@ -720,10 +730,29 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
   that cannot be decoded or does not decrypt under either NIP; nothing else is checked. No conversation key is cached. Tests use the NIP-44 official vectors, kept as `src/vectors/nip44.vectors.json` (from <https://github.com/paulmillr/nip44>), and a NIP-04 ciphertext made with `openssl`. The protocol
   sources are <https://github.com/nostr-protocol/nips/blob/master/04.md> and
   <https://github.com/nostr-protocol/nips/blob/master/44.md>.
-- A14. **What the signer does not decide.** Which NIP to write with and how to tell a NIP-04 text
-  from a NIP-44 one when reading belong to the code that encrypts or reads the content, such as a
-  list edit that reads either and saves with NIP-44 ([fava-nip51](nip51.md) A5). The signer
-  encrypts and decrypts the text it is given.
+- A14. **Which NIP, and with whom (amended 2026-11-06, the user's outline).** The parts
+  (`Encryption`) encrypt and decrypt the text they are given. The crate also decides, once for
+  every caller, what `fava.decrypt` and a draft's `encrypt` need: `Signer::decrypt(peer,
+  ciphertext)` is a provided method (`where Self: Sized`, like `sign`) that reads a text with
+  `?iv=` (NIP-04's separator; NIP-44's base64 never has `?`) with the NIP-04 part and any other
+  with the NIP-44 part, refusing at once with `EncryptionError::NoEncryption` when the signer lacks
+  that part. Writing is always NIP-44 (A15). `fava_signer::peer(&event, reader)` is the other
+  party of an event's encrypted content: the author when someone else wrote it; when the reader
+  wrote it, the reader itself for a replaceable or addressable kind (a list or setting kept for
+  its owner, whose public `p` rows name other people), else the first `p` tag naming a key (a
+  message the reader sent), else the reader. The user's rule was "the author; the `p` tag when I'm
+  the author"; the kind ranges are the agent's refinement after review: on its own the rule would
+  decrypt my own mute list, whose public items are `p` tags, with the first muted key. Before this
+  the caller decided both ([fava-nip51](nip51.md) read either NIP itself); `fava` now only
+  delegates ([fava](fava.md) A50).
+- A15. **Drafts encrypt with a signer; `EncryptionError`.** `impl Encryptor for dyn Signer`
+  ([fava-event-builder](event-builder.md) A26) encrypts with the NIP-44 part from
+  `public_key()`, to `peer` or to its own key, and returns that key with the ciphertext; a signer
+  without NIP-44 is refused at once. `EncryptionError` is `NoSigner` (no signer to encrypt or
+  decrypt with; `fava`'s logged-out or read-only session), `NoEncryption` (the part is missing)
+  and `Signer(SignerError)` (refused, or does not decrypt), with `From<SignerError>`. It is the
+  error of `Signer::decrypt`, the signer's `Encryptor` and `fava.encrypt`/`fava.decrypt`. Agent
+  design, reviewed by Opus.
 
 ## Design
 
@@ -770,8 +799,15 @@ let items = nip44.decrypt(signer.public_key(), &event.content).await?;
 ```
 
 `EditError::NoNip44` stands for the calling operation's own error. `LocalSigner` has both parts
-and computes them with its key; the cipher code is private to `fava-signer-local` (A13). The
-caller picks the NIP and recognizes which one an existing text uses (A14).
+and computes them with its key; the cipher code is private to `fava-signer-local` (A13).
+
+Most callers use the crate's choices instead of a part (A14, A15):
+
+```rust
+let peer = fava_signer::peer(&event, signer.public_key()); // the author, or the p tag I sent to
+let plaintext = signer.decrypt(peer, &event.content).await?; // NIP-04 or NIP-44, by the text
+let draft = draft.encrypt(&signer).await?; // Arc<dyn Signer>: NIP-44, authored by the signer
+```
 
 ### Who signs
 

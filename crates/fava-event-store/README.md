@@ -66,6 +66,15 @@ counted.
 - `versions(coordinate)` returns every stored version, including replaced ones, newest first.
 - `is_deleted(id, author)` checks an exact author-qualified ID-deletion marker.
 
+- `count()` returns how many events are stored: replaced versions and not-yet-found expired
+  events included; ephemeral events, deletion markers and coordinate records not. It reads the
+  backend, so a write still queued is not counted yet.
+
+```rust,ignore
+let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
+cache.count();  // Some(48_213)
+```
+
 These methods return `None` for failure. A default coordinate state and `Some(false)` are
 successful absent results.
 
@@ -79,9 +88,15 @@ The caller decides whether an event qualifies for stopping and supplies the vers
 
 ## Supply a backend
 
-`StoreBackend` provides `write`, `stop`, `read`, `latest` and `is_deleted`. Physical
+`StoreBackend` provides `write`, `stop`, `read`, `latest`, `is_deleted` and `count`. Physical
 methods return the backend's error type. `write` and `stop` each receive one complete change;
 their transaction and encoding are the backend's responsibility. `read` returns, per
 filter, the newest `limit` matches (every match when a filter has no limit), ordered by
 `created_at` descending so an index can serve the limit; the logical cache selects versions,
 expiry and relays afterward.
+
+## Swift
+
+With the `uniffi` feature the crate exports `AnyEventCache`, an empty trait with `EventCache` as
+supertrait, which a cache crate implements and hands out as an `Arc<dyn AnyEventCache>`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

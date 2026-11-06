@@ -101,7 +101,7 @@ fn fava(relay: &RelayUrl) -> (Fava, Connections) {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(TestTransport(connects))),
-        [PreparedRouter::new(move |_| FixedRelay(relay))],
+        [PreparedRouter::new(move |_| FixedRelay(relay.clone()))],
     )
     .unwrap();
     (fava, awaiting)
@@ -141,7 +141,7 @@ async fn a_profile_requests_the_kind_0_follows_its_replacements_and_closes_when_
     let (fava, mut connects) = fava(&relay);
     let alice = TestAccount::new("alice");
 
-    let live = profile(&fava, alice.public_key());
+    let live = fava.profile(alice.public_key());
     assert!(live.snapshot().is_none());
 
     let session = connects.recv().await.unwrap();
@@ -205,8 +205,8 @@ async fn a_known_kind_0_shows_for_its_author_only() {
         .start()
         .unwrap();
 
-    let known = profile(&fava, alice.public_key());
-    let other = profile(&fava, bob.public_key());
+    let known = fava.profile(alice.public_key());
+    let other = fava.profile(bob.public_key());
     name_is(&known, "Alice").await;
     assert!(other.snapshot().is_none());
 }

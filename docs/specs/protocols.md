@@ -992,7 +992,9 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   its own scoped kind-3 or kind-10009 query; `saved_by` and `followed_keys` skip them in their
   typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
-- A25. `follows(&Fava, authors)` is the DSL over the nested-query primitive ([fava](fava.md) A31,
+- A25. `fava.follows(authors)` (the `FavaFollows` extension trait in `fava-follows`; it was the free
+  function `follows(&Fava, authors)` until the Swift review, [Swift
+  bindings](swift-bindings.md) A20, and the examples below keep the older spelling) is the DSL over the nested-query primitive ([fava](fava.md) A31,
   built 2026-11-03, on the user's "fava-follows should just provide a nicer DSL on top of the
   primitive"): `fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors))
   .flat_map(followed_keys)`, three lines. It returns a `LiveQuery<PublicKey>`, not a live set, and

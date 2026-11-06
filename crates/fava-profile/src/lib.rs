@@ -11,25 +11,39 @@ use serde_json::{Map, Value};
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 
-/// The newest kind 0 of `key` as a live profile, `None` until one is known.
-///
-/// Rendering a name starts the load: this subscribes to `key`'s kind 0 under `fava`'s routing, so
-/// the routers decide where it is asked (with the outbox router installed, the indexers and, once
-/// known, the author's own relays). The events already cached are read before this returns. The
-/// subscription lasts as long as the returned value or a view derived from it is held and ends
-/// when the last is dropped. Several calls for one key group into one request by the same rule
-/// as any subscription. Requires a Tokio runtime.
-///
-/// ```no_run
-/// # use fava::Fava;
-/// # use fava_primitives::PublicKey;
-/// # fn demo(fava: Fava, author: PublicKey) {
-/// let profile = fava_profile::profile(&fava, author);
-/// let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name());
-/// # }
-/// ```
-pub fn profile(fava: &Fava, key: PublicKey) -> Live<Option<Profile>> {
+/// Profiles on [`Fava`]: `use fava_profile::FavaProfile;` and call `fava.profile(key)`.
+pub trait FavaProfile {
+    /// The newest kind 0 of `key` as a live profile, `None` until one is known.
+    ///
+    /// Rendering a name starts the load: this subscribes to `key`'s kind 0 under the routing of
+    /// `self`, so the routers decide where it is asked (with the outbox router installed, the
+    /// indexers and, once known, the author's own relays). The events already cached are read
+    /// before this returns. The subscription lasts as long as the returned value or a view derived
+    /// from it is held and ends when the last is dropped. Several calls for one key group into one
+    /// request by the same rule as any subscription. Requires a Tokio runtime.
+    ///
+    /// ```no_run
+    /// # use fava::Fava;
+    /// # use fava_primitives::PublicKey;
+    /// use fava_profile::FavaProfile;
+    /// # fn demo(fava: Fava, author: PublicKey) {
+    /// let profile = fava.profile(author);
+    /// let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name_to_show());
+    /// # }
+    /// ```
+    fn profile(&self, key: PublicKey) -> Live<Option<Profile>>;
+}
+
+impl FavaProfile for Fava {
+    fn profile(&self, key: PublicKey) -> Live<Option<Profile>> {
+        newest_profile(self, key)
+    }
+}
+
+fn newest_profile(fava: &Fava, key: PublicKey) -> Live<Option<Profile>> {
     let newest = fava_live::Value::new(None::<Arc<Event>>);
     let subscription = fava
         .subscribe(Filter::new().kinds(KIND_METADATA).authors(key))
@@ -91,6 +105,7 @@ pub fn profile(fava: &Fava, key: PublicKey) -> Live<Option<Profile>> {
 /// assert_eq!(edited.about().as_deref(), Some("my new bio"));
 /// ```
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Profile(EventBuilder);
 
 impl Default for Profile {
@@ -254,6 +269,35 @@ impl Profile {
         profile
     }
 
+    /// The name an app draws for this profile: `display_name`, else `name` (NIP-24), skipping a
+    /// value that is empty or only whitespace. `None` when neither has text, so the app draws its
+    /// own placeholder (a shortened npub, say, which is the app's to choose). It reads the content
+    /// once.
+    ///
+    /// ```
+    /// use fava_profile::Profile;
+    ///
+    /// let profile = Profile::new().set_display_name("").set_name("pablo");
+    /// assert_eq!(profile.name_to_show().as_deref(), Some("pablo"));
+    /// assert_eq!(Profile::new().name_to_show(), None);
+    /// ```
+    pub fn name_to_show(&self) -> Option<String> {
+        let fields = match serde_json::from_str::<Value>(self.0.content()) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Map::new(),
+        };
+        ["display_name", "name"].into_iter().find_map(|key| {
+            let text = match self.first_tag_text(key) {
+                Some(text) => text.to_owned(),
+                None => match fields.get(key)? {
+                    Value::String(text) => text.clone(),
+                    _ => return None,
+                },
+            };
+            (!text.trim().is_empty()).then_some(text)
+        })
+    }
+
     /// The `nip05` field as stored text, or `None` if it is absent or not text.
     pub fn nip05(&self) -> Option<String> {
         match self.get("nip05")? {
@@ -274,6 +318,9 @@ impl Profile {
         self.set("nip05", value)
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {
@@ -309,6 +356,21 @@ mod tests {
         assert_eq!(event.kind, KIND_METADATA);
         assert_eq!(event.content, "{}");
         assert_eq!(Profile::default().name(), None);
+    }
+
+    #[test]
+    fn the_name_to_show_is_the_display_name_then_the_name_and_skips_blanks() {
+        let both = Profile::new().set_name("pablo").set_display_name("Pablo F");
+        assert_eq!(both.name_to_show().as_deref(), Some("Pablo F"));
+        let blank_display = Profile::new().set_name("pablo").set_display_name("  ");
+        assert_eq!(blank_display.name_to_show().as_deref(), Some("pablo"));
+        let only_name = Profile::new().set_name("pablo");
+        assert_eq!(only_name.name_to_show().as_deref(), Some("pablo"));
+        assert_eq!(Profile::new().set_name("").name_to_show(), None);
+        let wrong_type = Profile::from(event_with(KIND_METADATA, r#"{"name": 5}"#));
+        assert_eq!(wrong_type.name_to_show(), None);
+        let not_an_object = Profile::from(event_with(KIND_METADATA, "[]"));
+        assert_eq!(not_an_object.name_to_show(), None);
     }
 
     #[test]

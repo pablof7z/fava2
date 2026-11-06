@@ -151,5 +151,10 @@ impl RouterWork for FallbackWork {
     }
 }
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
+
 #[cfg(test)]
 mod tests;

@@ -92,3 +92,8 @@ impl Router for AppRouter { .. }
 ```
 
 See [fava-routing](../../docs/specs/routing.md) (A11) for the built-in router table this belongs to.
+
+## Swift
+
+With the `uniffi` feature `appRouter(relays:)` returns the router for `Fava`'s router list. See
+[Swift bindings](../../../docs/specs/swift-bindings.md).

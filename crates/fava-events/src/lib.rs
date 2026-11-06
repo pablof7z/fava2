@@ -489,6 +489,10 @@ mod tests {
             self.cache.is_deleted(id, author)
         }
 
+        fn count(&self) -> Option<u64> {
+            self.cache.count()
+        }
+
         fn write(&self, change: &EventChange) {
             self.cache.write(change);
         }
@@ -921,6 +925,9 @@ mod tests {
             }
             fn is_deleted(&self, _: &EventId, _: &PublicKey) -> Option<bool> {
                 Some(false)
+            }
+            fn count(&self) -> Option<u64> {
+                panic!("ordinary input counted events");
             }
             fn write(&self, change: &EventChange) {
                 assert!(change.event.is_some());

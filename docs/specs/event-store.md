@@ -685,6 +685,22 @@ registration" plan. It removes arbitrary runtime source attachment while preserv
 constructor cache, ordinary incoming records and existing selection behavior. This records the
 current authorization rather than attributing the agent's plan text to the earlier user.
 
+### Peeking at the total of events
+
+> things I thing we should be able to peek
+>
+> * total events in event store
+> * total connections and subscriptions
+> * total known relays
+>
+> we don't need live values if it's hard or has perfromance implications
+
+2026-11-02. The first bullet is this crate's. Of an agent's proposal for it, in the same message:
+"fava-event-store getting an "unflushed" assumes all event stores would have such a "flushing"
+concept; that's specific to the sqlite one". The other two bullets are
+[relays](relays.md#peeking-at-connections-subscriptions-and-known-relays) and
+[fava](fava.md#peeking-at-totals); A52 is the design.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -1170,6 +1186,38 @@ A50.
   completely. Constructor names, entry-count capacity and recency policy remain design proposals,
   not additional user requirements. Historical A23's unlimited retention describes the earlier
   file cache, not the proposed memory adapter.
+
+- A52. **A total of stored events, answered by every backend (2026-11-06, agent decision, for
+  "total events in event store", quoted in Requested).**
+  ```rust,ignore
+  let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(SqliteStoreBackend::open(path)?));
+  let fava = Fava::new(publication_store, Arc::clone(&cache), pool, routers)?;
+
+  cache.count();  // Some(48_213); None if the backend failed to answer
+  ```
+  - `StoreBackend::count(&self) -> Result<u64, Self::Error>` and
+    `EventCache::count(&self) -> Option<u64>`, with no default body: every backend answers it,
+    and `None` is failure, as for `latest` and `versions`. `EventStore` answers with its backend's
+    count. The app holds the cache, since it builds it and passes it to `Fava::new`, so `Fava`
+    forwards nothing (one door).
+  - **What it counts:** every stored event, replaced versions of a replaceable event included (the
+    store keeps them; `versions` reads them) and expired events no query has found yet (a query
+    that finds one deletes it). It leaves out ephemeral events (never stored), events removed by a
+    deletion or by `stop`, deletion markers and coordinate records (not events).
+  - **Writes on their way:** `EventStore` reads the backend only. A write still queued is in the
+    pending overlay that `query` reads and is not yet in `count`, so just after a write the two can
+    disagree. Counting the overlay needs a backend check of each pending id, which a peek does not
+    justify. A backend that holds a limit on its contents answers for what it holds: the memory
+    store never counts above its capacity.
+  - **Cost:** peeks are plain reads on demand, not live (the user allowed this). SQLite runs
+    `SELECT COUNT(*) FROM events` on the reader connection: SQLite keeps no row count, so it walks
+    the smallest index, linear in stored events, and writes pay nothing. The memory store counts
+    its `Record` entries under its lock, linear in the LRU's capacity; the LRU's own `len()` also
+    holds coordinate records and deletion markers. A counter kept on every write would make reads
+    free at the price of every write (and, in the memory store, of every eviction), which a peek
+    does not justify.
+  - Every fact on the shared traits exists for every backend (the user's words in Requested), so
+    `count` is the only addition.
 
 ## Design
 

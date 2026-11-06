@@ -157,6 +157,39 @@ fn the_module_map_has_one_c_module_per_header() {
 }
 
 #[test]
+fn a_generated_function_named_package_something_is_package_visible_and_no_other_is() {
+    let generated = "public func packageProfile(fava: Fava, key: PublicKey) -> LiveProfile {\n\
+                     \x20   return try! FfiConverter.lift(call())\n\
+                     }\n\
+                     public func packageFollows(fava: Fava) async throws -> Values {\n\
+                     public func packages(count: Int) {\n\
+                     public func profile(key: PublicKey) {\n\
+                     \x20   public func packageNested() {\n";
+    assert_eq!(
+        package_visible(generated),
+        "package func packageProfile(fava: Fava, key: PublicKey) -> LiveProfile {\n\
+         \x20   return try! FfiConverter.lift(call())\n\
+         }\n\
+         package func packageFollows(fava: Fava) async throws -> Values {\n\
+         public func packages(count: Int) {\n\
+         public func profile(key: PublicKey) {\n\
+         \x20   public func packageNested() {\n"
+    );
+}
+
+#[test]
+fn the_bindgen_config_names_every_crate_root_so_a_crates_uniffi_toml_applies() {
+    let root = tempfile::tempdir().unwrap();
+    let config = bindgen_config(&metadata(root.path())).unwrap();
+    assert!(config.starts_with("[crate-roots]\n"));
+    assert_eq!(config.lines().count(), 5);
+    assert!(config.contains(&format!(
+        "\"projected\" = \"{}\"",
+        root.path().join("projected").display()
+    )));
+}
+
+#[test]
 fn the_package_checks_the_hand_written_swift_in_swift_6_mode_on_top_of_the_generated_swift_5_target()
  {
     let package = package_swift();
@@ -192,4 +225,45 @@ fn the_package_checks_the_hand_written_swift_in_swift_6_mode_on_top_of_the_gener
         exports_swift(),
         "// Written by fava-cli.\n@_exported import FavaGenerated\n"
     );
+}
+
+#[test]
+fn a_command_runs_in_the_chosen_xcode_with_its_own_c_compiler() {
+    let command = xcode_command(
+        "cargo",
+        Utf8Path::new("/Applications/Xcode.app/Contents/Developer"),
+    );
+    let envs: std::collections::BTreeMap<_, _> = command
+        .get_envs()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.is_some()))
+        .collect();
+
+    // Set: the developer directory. Removed: the C toolchain `tools/bazelw` exports for Bazel.
+    assert!(envs["DEVELOPER_DIR"]);
+    for name in ["CC", "CXX", "SDKROOT"] {
+        assert!(!envs[name], "{name}");
+    }
+}
+
+#[test]
+fn the_developer_dir_skips_one_without_xcodebuild() {
+    let root = tempfile::tempdir().unwrap();
+    let root = Utf8Path::from_path(root.path()).unwrap();
+    let tools = root.join("CommandLineTools");
+    let xcode = root.join("Xcode");
+    fs::create_dir_all(tools.join("usr/bin")).unwrap();
+    fs::create_dir_all(xcode.join("usr/bin")).unwrap();
+    fs::write(xcode.join("usr/bin/xcodebuild"), "").unwrap();
+
+    // The environment's directory comes first when it can run `xcodebuild`.
+    assert_eq!(
+        choose_developer_dir([xcode.clone(), tools.clone()]),
+        Some(xcode.clone())
+    );
+    // The Command Line Tools that `tools/bazelw` selects have none, so `xcode-select`'s is used.
+    assert_eq!(
+        choose_developer_dir([tools.clone(), xcode.clone()]),
+        Some(xcode)
+    );
+    assert_eq!(choose_developer_dir([tools, root.join("missing")]), None);
 }

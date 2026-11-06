@@ -1,6 +1,7 @@
 # Showcase scripts
 
-Runnable `fava-repl` scripts, each in its own directory with a README that explains it. Each
+Runnable `fava-repl` scripts, each in its own directory with a README that explains it. The stories
+the scripts belong to are in [`stories/`](stories/). Each
 builds its own `$fava`. Run one from the repository root:
 
 ```sh

@@ -85,6 +85,28 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
 }
 
 #[tokio::test]
+async fn count_is_the_backend_count_and_leaves_out_unapplied_and_ephemeral_writes() {
+    let (_backend, store, started, permit, done) = gated(4);
+    let author = TestAccount::new("author");
+    assert_eq!(store.count(), Some(0));
+    store.write(&change(&signed(&author, 20001, 1, vec![]).await));
+    let record = signed(&author, KIND_TEXT_NOTE, 1, vec![]).await;
+    store.write(&change(&record));
+    started.recv().unwrap();
+    // Queryable, but the backend has not applied it yet.
+    assert_eq!(
+        store
+            .query(&[FilterSnapshot::new().id(record.id())], None)
+            .len(),
+        1
+    );
+    assert_eq!(store.count(), Some(0));
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    assert_eq!(store.count(), Some(1));
+}
+
+#[tokio::test]
 async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
     let (backend, store, started, permit, done) = gated(1);
 

@@ -12,11 +12,13 @@ members = [
     "crates/fava-event-builder",
     "crates/fava-nip19",
     "crates/fava-nip51",
+    "crates/fava-encryption-store",
+    "crates/encryption-store/fs",
     "crates/fava-nip49",
     "crates/fava-event-store",
     "crates/fava-test-support",
-    "crates/fava-event-store-sqlite",
-    "crates/fava-event-store-memory",
+    "crates/event-store/sqlite",
+    "crates/event-store/memory",
     "crates/fava-events",
     "crates/fava-observations",
     "crates/fava-feed",
@@ -41,6 +43,8 @@ members = [
     "crates/fava-cli",
     "crates/fava-uniffi-bench",
     "fixtures/swift-pipeline",
+    "fixtures/swift-fava",
+    "examples/fava-showcase/crates/fava-showcase-native",
 ]
 
 [workspace.package]
@@ -100,12 +104,14 @@ fava-primitives = { path = "crates/fava-primitives" }
 fava-event-builder = { path = "crates/fava-event-builder" }
 fava-nip19 = { path = "crates/fava-nip19" }
 fava-nip51 = { path = "crates/fava-nip51" }
+fava-encryption-store = { path = "crates/fava-encryption-store" }
+fava-encryption-store-fs = { path = "crates/encryption-store/fs" }
 fava-nip49 = { path = "crates/fava-nip49" }
 fava-event-store = { path = "crates/fava-event-store" }
 fava-test-support = { path = "crates/fava-test-support" }
 cucumber = "0.23.0"
-fava-event-store-sqlite = { path = "crates/fava-event-store-sqlite" }
-fava-event-store-memory = { path = "crates/fava-event-store-memory" }
+fava-event-store-sqlite = { path = "crates/event-store/sqlite" }
+fava-event-store-memory = { path = "crates/event-store/memory" }
 fava-events = { path = "crates/fava-events" }
 fava-observations = { path = "crates/fava-observations" }
 fava-feed = { path = "crates/fava-feed" }
@@ -128,3 +134,11 @@ fava-uniffi = { path = "crates/fava-uniffi" }
 fava-uniffi-macros = { path = "crates/fava-uniffi-macros" }
 e2e-support = { path = "examples/crates/e2e-support" }
 e2e-terminal = { path = "examples/crates/e2e-terminal" }
+
+# Signature verification runs on every relay event; unoptimized it costs ~25x release.
+# Only the secp256k1 crates are optimized in dev builds (MODULE.bazel does the same for Bazel).
+[profile.dev.package.secp256k1]
+opt-level = 3
+
+[profile.dev.package.secp256k1-sys]
+opt-level = 3

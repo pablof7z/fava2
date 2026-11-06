@@ -277,6 +277,7 @@ struct Fields {
 /// [`Values`]. A setter replaces what its field held, an earlier binding included. An empty set
 /// matches nothing. `events` and `custom_tags(e, ..)` write the same field.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Filter {
     fields: Arc<Fields>,
 }

@@ -78,7 +78,7 @@ let fava = Fava::new(
         std::num::NonZeroUsize::new(1000).unwrap(),
     ))),
     FavaRelayPools::builder(Arc::new(OfflineTransport)),
-    [PreparedRouter::new(move |_| Stub(earlier)), FallbackRouter::build()],
+    [PreparedRouter::new(move |_| Stub(earlier.clone())), FallbackRouter::build()],
 )
 .unwrap();
 fava.router::<FallbackRouter>().unwrap().add(fallback_relay.clone());
@@ -144,3 +144,8 @@ impl Router for FallbackRouter { .. } // see fava-routing's README for the trait
 
 See [fava-routing](../../docs/specs/routing.md) for the built-in router table `FallbackRouter`'s row belongs to,
 including the worked example of it running alongside `OutboxRouter`.
+
+## Swift
+
+With the `uniffi` feature `fallbackRouter()` returns the router for `Fava`'s router list. See
+[Swift bindings](../../../docs/specs/swift-bindings.md).

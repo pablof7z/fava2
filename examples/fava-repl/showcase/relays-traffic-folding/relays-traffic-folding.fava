@@ -19,7 +19,7 @@ $carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'Carol: 
 # The warm-up kind:0 REQ is outside the captured scenario.
 $bootstrap = $fava.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
 wait!($bootstrap.heard.eose == [$relay])
-$r = $fava.relays().relay($relay)
+$r = $fava.pool().relay($relay)
 $connection = $r.transport()
 $traffic = $connection.on_traffic()
 /show $traffic

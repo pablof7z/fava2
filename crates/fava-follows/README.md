@@ -8,10 +8,12 @@ kind-3 list of [`fava-nip51`](../fava-nip51/README.md) with `follow` and `unfoll
 ## `follows`: the followed keys as a query
 
 ```text
-pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>
+use fava_follows::FavaFollows;
+fava.follows(authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>
 ```
 
-`follows` is the kind-3 contact lists of `authors` `flat_map`ped by `followed_keys`:
+`FavaFollows` puts `follows` on `Fava`, so an app writes `fava.follows(authors)` and never passes
+the `Fava` as an argument. `follows` is the kind-3 contact lists of `authors` `flat_map`ped by `followed_keys`:
 
 ```text
 fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors)).flat_map(followed_keys)
@@ -31,7 +33,7 @@ settings:
 
 ```text
 let notes = fava
-    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, fava.current_pubkey())))
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(fava.follows(fava.current_pubkey())))
     .start();
 ```
 
@@ -40,7 +42,7 @@ let notes = fava
 ```rust
 # use std::sync::{Arc, Mutex};
 # use fava::{Fava, Filter};
-# use fava_follows::{FollowList, follows};
+# use fava_follows::{FavaFollows, FollowList};
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 # use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 # use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
@@ -79,14 +81,14 @@ let followed = TestAccount::new("followed").public_key();
 fava.log_in(viewer.signer());
 fava.publish(FollowList::new().follow(followed)).start().unwrap();
 
-let following = follows(&fava, viewer.public_key()).start();
+let following = fava.follows(viewer.public_key()).start();
 # let mut live = following.live();
 # while live.snapshot().is_empty() { live.changed().await.unwrap(); }
 assert_eq!(*following.live().snapshot(), [followed].into());
 
 // The same query goes into a field of another filter; the notes subscription starts it.
 let notes = fava
-    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(follows(&fava, viewer.public_key())))
+    .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(fava.follows(viewer.public_key())))
     .start();
 # drop(notes);
 # }
@@ -171,3 +173,19 @@ assert_eq!(followed_keys(&first), vec![alice]);
 let next = EventBuilder::from(FollowList::from(&first).unfollow(alice)).finalize(author).unwrap();
 assert!(followed_keys(&next).is_empty());
 ```
+
+## Swift
+
+With the `uniffi` feature `fava.follows(_:)` takes the values a filter's `authors` takes
+(`.keys([PublicKey])`, `.live(fava.currentPubkey())` or another `.query(...)`) and returns the
+same kind of value, which goes in a filter as it is:
+
+```swift
+Filter().kinds([1]).authors(fava.follows(.live(fava.currentPubkey())))
+```
+
+The generated function is `package`-visible and `swift/FavaFollows.swift` is the one public door
+(see `fava-uniffi`).
+
+`followed_keys` and `FollowList` are not projected. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

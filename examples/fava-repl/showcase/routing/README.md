@@ -2,7 +2,7 @@
 
 A read with no relay named goes to the relays the routers choose: `fava-router-outbox`, whose relay
 lists come from the indexer, then `fava-router-fallback`. The story is told in
-[`routing`](../../modules/routing/README.md).
+[`routing`](../stories/routing.md).
 
 ## Run
 
@@ -12,5 +12,5 @@ relays and passes them with `--var`. The script puts its events on the relays wi
 `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
-tools/bazelw test //examples/fava-repl:routing --test_arg=routing_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:fava_router_outbox_scripts --test_arg=routing_script_runs_against_the_ordinary_fixture
 ```

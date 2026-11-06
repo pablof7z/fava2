@@ -223,3 +223,8 @@ async fn main() {
     server.await.unwrap();
 }
 ```
+
+## Swift
+
+With the `uniffi` feature `webSocketTransport()` returns the transport as an `AnyTransport`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

@@ -1,0 +1,35 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+# The native crate needs the projections, so it exists only with `--//:uniffi`.
+rust_library(
+    name = "native",
+    crate_name = "swift_fava_native",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + [
+        "//crates/fava:lib",
+        "//crates/fava-event-builder:lib",
+        "//crates/event-store/sqlite:lib",
+        "//crates/fava-feed:lib",
+        "//crates/fava-follows:lib",
+        "//crates/fava-nip19:lib",
+        "//crates/fava-primitives:lib",
+        "//crates/fava-profile:lib",
+        "//crates/fava-publications-store-json:lib",
+        "//crates/fava-relay-pools:lib",
+        "//crates/fava-signer-local:lib",
+        "//crates/fava-transport-websocket:lib",
+        "//crates/fava-uniffi:lib",
+        "//crates/routers/app:lib",
+        "//crates/routers/fallback:lib",
+        "//crates/routers/outbox:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    target_compatible_with = select({
+        "//:uniffi_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)

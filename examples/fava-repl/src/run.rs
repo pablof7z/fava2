@@ -26,9 +26,9 @@ pub(crate) enum Reply {
 }
 
 /// A file of statements: the init file a session runs before its first input (A98), or a command
-/// `run!` runs (A113). Its name, as errors give it, and its text.
+/// `run!` runs (A114). Its name, as errors give it, and its text.
 #[derive(Clone, Debug)]
-pub(crate) struct Init {
+pub(crate) struct StatementFile {
     pub(crate) file: String,
     pub(crate) text: String,
 }
@@ -104,7 +104,7 @@ fn print_reply(
 /// Runs the init file's statements as if they had been typed: the same statement splitting as a
 /// script's, the same evaluation. Neither a statement nor its result is shown (A100). The first
 /// failure ends the file, prints `<file> line N: ..` and returns `false`.
-async fn run_init(engine: &mut Engine, init: &Init, console: &Console) -> bool {
+async fn run_init(engine: &mut Engine, init: &StatementFile, console: &Console) -> bool {
     for (start, text) in statements(&init.text) {
         // An error points at the line the statement starts on.
         if let Err(failure) = statement(engine, &text, start, console).await {
@@ -119,7 +119,7 @@ async fn run_init(engine: &mut Engine, init: &Init, console: &Console) -> bool {
 /// Runs the init file, then reads statements until the input ends or, in a script, a statement
 /// fails. An init file that fails ends a script and leaves a terminal at its prompt.
 pub(crate) async fn drive<A: App>(
-    init: Option<Init>,
+    init: Option<StatementFile>,
     bindings: Bindings,
     commands: Option<PathBuf>,
     console: Console,

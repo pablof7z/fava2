@@ -5,6 +5,8 @@ mod cover;
 mod relay;
 mod requests;
 mod transport;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 mod wire;
 
 pub use relay::{
@@ -17,3 +19,8 @@ pub use transport::{
     TransportSession,
 };
 pub use wire::{ClientMessage, RelayMessage, WireError, decode, encode};
+
+#[cfg(feature = "uniffi")]
+pub use uniffi::AnyTransport;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();

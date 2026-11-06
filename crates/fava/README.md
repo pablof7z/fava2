@@ -42,8 +42,9 @@ let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(6
 ```
 
 A router crate's `build` returns a `PreparedRouter`. An app's own router is
-`PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once, in list order,
-before the routers are installed, so `fava.router::<R>()` returns `None` inside it. A router that
+`PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once for each `Fava` the
+value is listed for (the value is `Clone`: a recipe, not a router), in list order, before the
+routers are installed, so `fava.router::<R>()` returns `None` inside it. A router that
 took a `Fava` clone there keeps the default recent-check memory that `with_recent_check_capacity`
 does not reach.
 
@@ -67,8 +68,23 @@ let me = fava.current_pubkey();            // Live<Option<PublicKey>>, wakes onl
 fava.log_out();
 ```
 
-`relays()` returns the shared `FavaRelayPools` owner for direct relay lookup. Which sessions an app
+`pool()` returns the shared `FavaRelayPools` owner for direct relay lookup. Which sessions an app
 knows and offers is app state: the app holds its signers.
+
+Totals are plain reads taken when called, not live values:
+
+```rust,ignore
+cache.count();                        // events stored: the cache passed to Fava::new
+fava.subscriptions_open();            // subscriptions the app opened and has not stopped or dropped
+let relays = fava.pool().relays().snapshot();
+relays.len();                         // known relays: every relay the pool created
+relays.values()
+    .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
+    .count();                         // connections
+relays.values()
+    .map(|relay| relay.subscriptions().snapshot().len())
+    .sum::<usize>();                  // subscriptions as REQs on the wire
+```
 
 `router::<R>()` returns `Some` clone of the first installed router of type `R` (`R: Router +
 Clone`), so the app keeps no handle of its own. The built-in routers' clones share one relay list,
@@ -81,7 +97,7 @@ fava.router::<FallbackRouter>().unwrap().set([a, b]);
 ```
 
 ```rust,ignore
-let relay = fava.relays().relay(url);
+let relay = fava.pool().relay(url);
 ```
 
 ## Choose an operation's relays and session
@@ -128,6 +144,31 @@ println!("{} signed {}", event.pubkey, event.id);
 A signer that cannot answer right now (a remote signer that is offline) keeps the future pending
 and owns that waiting; `Err` is its final refusal. A later log-in cannot retarget the event. The
 future returns one result; dropping it abandons the request.
+
+## Encrypt and decrypt
+
+```rust,ignore
+let fava = Fava::new(publications, cache, pool, routers)?
+    .with_encryption_store(FsEncryptionStore::new(app_dir.join("decrypted"))); // optional
+
+let dm = EventBuilder::new().kind(4).tag_pubkey(bob).set_content(Encrypted::to(bob, "hi"));
+fava.publish(dm.encrypt(&fava).await?).start()?; // NIP-44 from the logged-in key
+
+let Decrypted { event, plaintext } = fava.decrypt(&received).await?;
+let ciphertext = fava.encrypt(bob, "raw text").await?;
+```
+
+- `fava.decrypt(&event)` returns the event, untouched, with its plaintext. The other party is the
+  author, or, for an event the logged-in key wrote, the `p` tag it was sent to (its own key for a
+  list or setting). The encryption store answers first; on a miss the logged-in signer decrypts
+  NIP-04 or NIP-44 and the store records it. Empty content is empty plaintext.
+- `fava.encrypt(peer, plaintext)` and `draft.encrypt(&fava)` encrypt with NIP-44 from the logged-in
+  signer and record the plaintext in the store.
+- Without a store every decryption asks the signer. With one, a payload decrypted before reads
+  without a signer, a read-only session included.
+- Nobody logged in fails with `EncryptionError::NoSigner`, as does a read-only session that needs
+  the signer. Publishing a draft whose content waits for `encrypt` fails with
+  `PublishError::Build(BuildError::Unencrypted)`.
 
 ## Publish an event
 
@@ -328,4 +369,17 @@ least one selected event gives it, and `f` skips whatever it cannot read.
   Tokio runtime.
 
 Protocol crates spell common cases as functions that return a `LiveQuery`, such as
-`fava_follows::follows(&fava, authors)`.
+`fava.follows(authors)` (`fava_follows::FavaFollows`), which hang off `Fava` as extension traits
+in the owning crate.
+
+## Swift
+
+With the `uniffi` feature the crate projects `Fava` (construction, `logIn`, `logOut`,
+`currentPubkey`, `subscribe`, `publish`, `publication`, `stopPublication`), `Filter`, the subscribe
+and publish builders for Swift through `fava-uniffi`, and `swift/` holds the `@Held` and `@Live`
+property wrappers. Swift calls are unlabeled (`Filter().kinds([1]).limit(50)`, `uniffi.toml`).
+With the feature on, a Rust app sees none of it but the public module `fava::uniffi`, which
+holds the three Swift-only types `fava-follows`' projection takes (`PublicKeyValues`,
+`PublicKeyQuery`, `LiveCurrentPubkey`). A builder step returns a changed copy. A subscribe builder
+is never started from Swift: its events reach Swift through `fava-feed`'s `Feed`, which takes it
+unstarted. See [Swift bindings](../../docs/specs/swift-bindings.md).

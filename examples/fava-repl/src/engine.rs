@@ -16,7 +16,7 @@ use crate::commands;
 use crate::console::{Console, Printed};
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
-use crate::run::{Init, Reply, statements};
+use crate::run::{Reply, StatementFile, statements};
 use crate::syntax::{
     self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Statement, Template,
 };
@@ -1212,7 +1212,7 @@ Modules:",
                 self.command_arguments(name, args, line, reader),
             )
             .await?;
-            let Init { file, text } =
+            let StatementFile { file, text } =
                 commands::find(self.commands.as_deref(), &name).map_err(CommandError::new)?;
             for arg in &args {
                 self.consume(arg, line);

@@ -1,0 +1,779 @@
+//! `fava`: `Fava` and the builders of its operations.
+
+use std::sync::Arc;
+
+use fava::{Fava, Filter};
+use fava_primitives::RelayUrl;
+use fava_router_app::AppRouter;
+use fava_router_fallback::FallbackRouter;
+use fava_router_outbox::OutboxRouter;
+
+mod subscription_card;
+
+use super::e2e_support::PublicationStoreObject;
+use super::fava_event_store::EventCacheObject;
+use super::fava_relay_pools::PoolBuilderObject;
+use super::objects::{PreparedRouterObject, take};
+use super::{native, params, this};
+use crate::collect::Subscribing;
+use crate::convert;
+use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::{Mapping, Query};
+use crate::value::{Collected, LiveView, Native, Value, request_json};
+pub(crate) use subscription_card::{Ending, SubscriptionCard};
+
+pub fn fava() -> Module {
+    Module {
+        name: "fava",
+        extensions: Vec::new(),
+        types: vec![
+            fava_type(),
+            TypeBinding::new("PreparedRouter", Vec::new()),
+            subscribe_builder_type(),
+            publish_builder_type(),
+            query_builder_type(),
+            subscription_type(),
+            filter_type(),
+            live_query_type(),
+            value_subscription_type(),
+            sorted_query_type(),
+            by_type(),
+        ],
+        functions: Vec::new(),
+    }
+}
+
+/// `on_relays`, `only_on_relays`, `use_relays` and `with_session`, which `SubscribeBuilder` and
+/// `PublishBuilder` chain the same way. `$apply(&builder, change)` returns the builder `change`
+/// made of a copy of the receiver.
+macro_rules! relay_settings {
+    ($variant:ident, $apply:ident) => {
+        [
+            Function::sync(
+                "on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                concat!(
+                    "pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> ",
+                    stringify!($variant)
+                ),
+                "Also uses these relays, in addition to the destinations routers choose. Ignored when only_on_relays is set.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        $variant,
+                        $apply(this!(call, $variant), move |b| b.on_relays(relays))
+                    ))
+                },
+            ),
+            Function::sync(
+                "only_on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                concat!(
+                    "pub fn only_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> ",
+                    stringify!($variant)
+                ),
+                "Uses only these relays: routers are not consulted, and reads admit only events one of them accepted or returned.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        $variant,
+                        $apply(this!(call, $variant), move |b| b.only_on_relays(relays))
+                    ))
+                },
+            ),
+            Function::sync(
+                "use_relays",
+                Some(Receiver::Value),
+                params![("use_relays", "bool")],
+                concat!("pub fn use_relays(self, use_relays: bool) -> ", stringify!($variant)),
+                "Turns relay work on or off for this operation.",
+                |call| {
+                    let use_relays = call.convert(0, convert::boolean)?;
+                    Ok(native!(
+                        $variant,
+                        $apply(this!(call, $variant), move |b| b.use_relays(use_relays))
+                    ))
+                },
+            ),
+            Function::sync(
+                "with_session",
+                Some(Receiver::Value),
+                params![("session", "impl Into<Session>")],
+                concat!(
+                    "pub fn with_session(self, session: impl Into<Session>) -> ",
+                    stringify!($variant)
+                ),
+                "Runs the operation as this session instead of the logged-in one: a signer (it signs), or a public key (read-only).",
+                |call| {
+                    let session = call.convert(0, convert::session)?;
+                    Ok(native!(
+                        $variant,
+                        $apply(this!(call, $variant), move |b| b.with_session(session))
+                    ))
+                },
+            ),
+        ]
+    };
+}
+
+fn change_subscribe(
+    builder: &Subscribing,
+    change: impl FnOnce(fava::SubscribeBuilder) -> fava::SubscribeBuilder,
+) -> Subscribing {
+    builder.with(change)
+}
+
+fn change_publish(
+    builder: &fava::PublishBuilder,
+    change: impl FnOnce(fava::PublishBuilder) -> fava::PublishBuilder,
+) -> fava::PublishBuilder {
+    change(builder.clone())
+}
+
+fn subscribe_builder_type() -> TypeBinding {
+    let mut functions = Vec::from(relay_settings!(SubscribeBuilder, change_subscribe));
+    functions.extend([
+        Function::sync(
+            "accepted_staleness",
+            Some(Receiver::Value),
+            params![("accepted_staleness", "Duration")],
+            "pub fn accepted_staleness(self, accepted_staleness: Duration) -> Self",
+            "A relay whose recent check is at most this many seconds old (fractions allowed) is not asked for the authors of replaceable events that check covers. A relay left with nothing to ask gets no REQ (requests() omits it) and appears in `heard.skipped`.",
+            |call| {
+                let age = call.convert(0, convert::seconds)?;
+                Ok(native!(
+                    SubscribeBuilder,
+                    this!(call, SubscribeBuilder).accepted_staleness(age)
+                ))
+            },
+        ),
+        Function::sync(
+            "groupable",
+            Some(Receiver::Value),
+            params![("groupable", "bool")],
+            "pub fn groupable(self, groupable: bool) -> Self",
+            "Whether this subscription's requests may share a relay REQ with equal ones (default true). With false it has a REQ of its own: it joins nothing and nothing joins it.",
+            |call| {
+                let groupable = call.convert(0, convert::boolean)?;
+                Ok(native!(
+                    SubscribeBuilder,
+                    this!(call, SubscribeBuilder).groupable(groupable)
+                ))
+            },
+        ),
+        Function::sync(
+            "skip_cache",
+            Some(Receiver::Value),
+            params![],
+            "pub fn skip_cache(self) -> Self",
+            "Reads nothing stored, at start or when the filters change: the subscription starts empty and receives every matching event that arrives afterwards, repeats of cached events included. It asks its relays itself (not groupable, no accepted staleness).",
+            |call| {
+                Ok(native!(
+                    SubscribeBuilder,
+                    this!(call, SubscribeBuilder).skip_cache()
+                ))
+            },
+        ),
+        Function::sync(
+            "flat_map",
+            Some(Receiver::Value),
+            params![("f", "impl Fn(&Event) -> I + Send + Sync + 'static")],
+            "pub fn flat_map<V, I>(self, f: impl Fn(&Event) -> I + Send + Sync + 'static) -> LiveQuery<V>",
+            "The subscription's events mapped to a set of values, as a query: each event's values, joined (union) over the events it holds, live. `f` is a Rust function named, not called: `ids`, `authors`, `event_ids`, `public_keys`, `identifier` or `followed_keys`. Put the query in a filter field (`authors`, `#p`, `#e`, `#d`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set.",
+            |call| {
+                let mapping = call.convert(0, convert::mapping)?;
+                let builder = this!(call, SubscribeBuilder).builder();
+                Ok(native!(
+                    LiveQuery,
+                    match mapping {
+                        Mapping::Keys(f) => Query::Keys(builder.flat_map(move |event| f(event))),
+                        Mapping::Ids(f) => Query::Ids(builder.flat_map(move |event| f(event))),
+                        Mapping::Texts(f) => Query::Texts(builder.flat_map(move |event| f(event))),
+                    }
+                ))
+            },
+        ),
+        Function::sync(
+            "start",
+            Some(Receiver::Value),
+            params![],
+            "pub fn start(self) -> Subscription",
+            "Starts the live subscription. The REPL has no closures, so the callbacks are its collector: the Subscription holds the events collected (`events`, `event_count`) and what its relays said (`heard`: `eose` the relays that sent EOSE, `closed` relay to CLOSED message, `skipped` relays not asked, `events_seen` the EVENT frames seen, repeats included).",
+            |call| {
+                let (subscription, events, conversation) = this!(call, SubscribeBuilder).start();
+                Ok(native!(
+                    Subscription,
+                    Arc::new(Collected::new(subscription, events, conversation))
+                ))
+            },
+        ),
+    ]);
+    TypeBinding {
+        name: "SubscribeBuilder",
+        widget: None,
+        functions,
+    }
+}
+
+fn filter_type() -> TypeBinding {
+    TypeBinding {
+        name: "Filter",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "new",
+                None,
+                params![],
+                "pub fn new() -> Self",
+                "A filter that matches every event. `$fava.subscribe($filter)` and `$fava.query($filter)` read it; its fields may be live.",
+                |_| Ok(native!(Filter, Filter::new())),
+            ),
+            Function::sync(
+                "kinds",
+                Some(Receiver::Ref),
+                params![("kinds", "impl Values<u16>")],
+                "pub fn kinds(&self, kinds: impl Values<u16>) -> Self",
+                "Accepted kinds: a number, a list of them, or a Live of them. Replaces the earlier kinds, and changes every subscription that reads this filter.",
+                |call| {
+                    let kinds = call.convert(0, |value| convert::values(value, convert::kind))?;
+                    let filter = this!(call, Filter);
+                    Ok(native!(Filter, kinds.apply(|parts| filter.kinds(parts))))
+                },
+            ),
+            Function::sync(
+                "authors",
+                Some(Receiver::Ref),
+                params![("authors", "impl Values<PublicKey>")],
+                "pub fn authors(&self, authors: impl Values<PublicKey>) -> Self",
+                "Accepted authors: a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`) that the filter follows, or a query such as `$fava.follows(..)` that the subscription reading the filter runs under its own session and relay settings: when it changes, every subscription that reads this filter changes its authors, events of an author that left go, and an empty set matches nothing. Replaces the earlier authors.",
+                |call| {
+                    let authors =
+                        call.convert(0, |value| convert::values(value, convert::public_key))?;
+                    let filter = this!(call, Filter);
+                    Ok(native!(
+                        Filter,
+                        authors.apply(|parts| filter.authors(parts))
+                    ))
+                },
+            ),
+        ],
+    }
+}
+
+fn live_query_type() -> TypeBinding {
+    TypeBinding {
+        name: "LiveQuery",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "start",
+                Some(Receiver::Value),
+                params![],
+                "pub fn start(self) -> ValueSubscription<V>",
+                "Starts the query to read its set: `.live` is the set, live. Put the query itself in a filter field instead and the subscription that reads the filter starts it, under its own session and relay settings.",
+                |call| Ok(native!(ValueSubscription, this!(call, LiveQuery).start())),
+            ),
+            Function::sync(
+                "sorted",
+                Some(Receiver::Value),
+                params![("by", "By")],
+                "pub fn sorted(self, by: By) -> SortedQuery<V>",
+                "This query with its values in an order, for `.start()`: `By::Count` (named by the most events first), `By::Newest` (named most recently first) or `By::Oldest` (named first first). Started, it shows as a list of `{ value, events, newest, oldest }`.",
+                |call| {
+                    let by = call.convert(0, convert::order)?;
+                    Ok(native!(SortedQuery, this!(call, LiveQuery).sorted(by)))
+                },
+            ),
+            Function::sync(
+                "without",
+                Some(Receiver::Value),
+                params![("other", "impl Values<V>")],
+                "pub fn without(self, other: impl Values<V>) -> LiveQuery<V>",
+                "This query's set minus what `other` gives: a query, a Live, a value, or a list mixing them (`$fava.follows($me).without(mutes($me))`). Both run under the same session and relay settings. When the logged-in account changes, the result keeps its last whole set until both parts have read the new account.",
+                |call| set_operation(&call, this!(call, LiveQuery), true),
+            ),
+            Function::sync(
+                "intersect",
+                Some(Receiver::Value),
+                params![("other", "impl Values<V>")],
+                "pub fn intersect(self, other: impl Values<V>) -> LiveQuery<V>",
+                "This query's set restricted to what `other` gives, with the parts and the behavior of `without`.",
+                |call| set_operation(&call, this!(call, LiveQuery), false),
+            ),
+        ],
+    }
+}
+
+fn sorted_query_type() -> TypeBinding {
+    TypeBinding::new(
+        "SortedQuery",
+        vec![Function::sync(
+            "start",
+            Some(Receiver::Value),
+            params![],
+            "pub fn start(self) -> ValueSubscription<V, Vec<(V, Seen)>>",
+            "Starts the query to read its values in order: `.live` is the list, live, each entry `{ value, events, newest, oldest }`.",
+            |call| Ok(native!(ValueSubscription, this!(call, SortedQuery).start())),
+        )],
+    )
+}
+
+/// The variants of `By`, which `sorted` takes by name.
+fn by_type() -> TypeBinding {
+    TypeBinding::new(
+        "By",
+        vec![
+            Function::order(
+                "Count",
+                "By::Count",
+                "Named by the most events first (\"most tagged\"); an event that names a value twice counts once.",
+                fava::By::Count,
+            ),
+            Function::order(
+                "Newest",
+                "By::Newest",
+                "Named most recently first: by the newest `created_at` among the events that name the value.",
+                fava::By::Newest,
+            ),
+            Function::order(
+                "Oldest",
+                "By::Oldest",
+                "Named first first: by the oldest `created_at` among the events that name the value.",
+                fava::By::Oldest,
+            ),
+        ],
+    )
+}
+
+/// `query.without(other)` or `query.intersect(other)`, `other` converted to the query's value type.
+fn set_operation(call: &Call, query: &Query, without: bool) -> Result<Value, Failure> {
+    fn operate<T: Ord + Clone + Send + Sync + 'static>(
+        query: &fava::LiveQuery<T>,
+        other: convert::Field<T>,
+        without: bool,
+    ) -> fava::LiveQuery<T> {
+        let query = query.clone();
+        other.apply(|parts| {
+            if without {
+                query.without(parts)
+            } else {
+                query.intersect(parts)
+            }
+        })
+    }
+    Ok(native!(
+        LiveQuery,
+        match query {
+            Query::Keys(query) => Query::Keys(operate(
+                query,
+                call.convert(0, |value| convert::values(value, convert::public_key))?,
+                without,
+            )),
+            Query::Ids(query) => Query::Ids(operate(
+                query,
+                call.convert(0, |value| convert::values(value, convert::event_id))?,
+                without,
+            )),
+            Query::Texts(query) => Query::Texts(operate(
+                query,
+                call.convert(0, |value| convert::values(value, convert::text))?,
+                without,
+            )),
+        }
+    ))
+}
+
+fn value_subscription_type() -> TypeBinding {
+    TypeBinding {
+        name: "ValueSubscription",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "requests",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
+                "The relay demand of the subscriptions that fill the set, live.",
+                |call| {
+                    let requests = this!(call, ValueSubscription).requests();
+                    Ok(native!(
+                        Live,
+                        LiveView::new(requests, |requests| {
+                            Value::List(
+                                requests
+                                    .iter()
+                                    .map(|request| Value::from_json(request_json(request)))
+                                    .collect(),
+                            )
+                        })
+                    ))
+                },
+            ),
+            Function::sync(
+                "close",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn close(&self)",
+                "Releases the relay REQs of every query that fills the set, now.",
+                |call| {
+                    this!(call, ValueSubscription).close();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "stop",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn stop(&self)",
+                "Ends every query that fills the set.",
+                |call| {
+                    this!(call, ValueSubscription).stop();
+                    Ok(Value::Null)
+                },
+            ),
+        ],
+    }
+}
+
+fn subscription_type() -> TypeBinding {
+    TypeBinding {
+        name: "Subscription",
+        widget: Some(Arc::new(SubscriptionCard)),
+        functions: vec![
+            Function::sync(
+                "requests",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
+                "The relay demand this subscription opened: each relay (URL, its connection state, why its last connection attempt failed) and the filters sent to it, with the REQ's progress. Pending progress with a connection other than Connected is a REQ waiting for the relay to come online. Keeping it keeps the subscription alive until it drops, even after close().",
+                |call| {
+                    let collected = this!(call, Subscription);
+                    let requests = collected.subscription.requests();
+                    let watched = requests.clone();
+                    Ok(native!(
+                        Live,
+                        LiveView::new(requests, |requests| {
+                            Value::List(
+                                requests
+                                    .iter()
+                                    .map(|request| Value::from_json(request_json(request)))
+                                    .collect(),
+                            )
+                        })
+                        .also_watching(move || {
+                            watched
+                                .snapshot()
+                                .iter()
+                                .flat_map(|request| {
+                                    [
+                                        request.relay.connection().changes(),
+                                        request.relay.connect_error().changes(),
+                                    ]
+                                })
+                                .collect()
+                        })
+                    ))
+                },
+            ),
+            Function::sync(
+                "close",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn close(&self)",
+                "Releases the relay REQs now, even while requests() is held; requests() reads empty. Events that reach the cache by other means still arrive.",
+                |call| {
+                    this!(call, Subscription).subscription.close();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "stop",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn stop(&self)",
+                "Ends the subscription: releases the relay REQs like close() and stops delivering events.",
+                |call| {
+                    this!(call, Subscription).subscription.stop();
+                    Ok(Value::Null)
+                },
+            ),
+        ],
+    }
+}
+
+fn fava_type() -> TypeBinding {
+    TypeBinding {
+        name: "Fava",
+        widget: None,
+        functions: vec![
+            fava_new(),
+            Function::sync(
+                "log_in",
+                Some(Receiver::Ref),
+                params![("session", "impl Into<Session>")],
+                "pub fn log_in(&self, session: impl Into<Session>)",
+                "Acts as the session from now on: a signer, or a public key (read-only). A signer also signs the restored unsigned publications by its key.",
+                |call| {
+                    this!(call, Fava).log_in(call.convert(0, convert::session)?);
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "log_out",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn log_out(&self)",
+                "Logs out. A publication already bound to a signer keeps it.",
+                |call| {
+                    this!(call, Fava).log_out();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "current_pubkey",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn current_pubkey(&self) -> Live<Option<PublicKey>>",
+                "The logged-in key, null when nobody is logged in. It reads as the key now and changes with `log_in` and `log_out`; a filter's `authors` and `follows` follow it.",
+                |call| {
+                    Ok(native!(
+                        Live,
+                        LiveView::new(this!(call, Fava).current_pubkey(), |key| key
+                            .map_or(Value::Null, |key| native!(PublicKey, key)))
+                    ))
+                },
+            ),
+            Function::sync(
+                "router",
+                Some(Receiver::Ref),
+                params![("R", "Router + Clone")],
+                "pub fn router<R: Router + Clone>(&self) -> Option<R>",
+                "The installed router of type R, named as text: \"AppRouter\", \"OutboxRouter\" or \"FallbackRouter\"; null when none is installed. It is a handle: its relays() are read, and add, remove and set change them.",
+                |call| {
+                    let name = call.convert(0, convert::text)?;
+                    router(this!(call, Fava), &name)
+                },
+            ),
+            Function::sync(
+                "query",
+                Some(Receiver::Ref),
+                params![("filters", "impl Into<Vec<Filter>>")],
+                "pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder",
+                "A QueryBuilder for the known events matching any of filters; `.get()` reads them, and a statement that ends here reads them too. A query requests no relay work.",
+                |call| {
+                    let filters = call.convert(0, convert::filter_list)?;
+                    Ok(native!(QueryBuilder, this!(call, Fava).query(filters)))
+                },
+            ),
+            Function::sync(
+                "subscribe",
+                Some(Receiver::Ref),
+                params![("filters", "impl Into<Vec<Filter>>")],
+                "pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder",
+                "A SubscribeBuilder for the filters; relay settings are chained on it and `.start()` starts the live subscription. Nothing runs before `.start()`.",
+                |call| {
+                    let filters = call.convert(0, convert::filter_list)?;
+                    Ok(native!(
+                        SubscribeBuilder,
+                        Box::new(Subscribing::new(this!(call, Fava), filters))
+                    ))
+                },
+            ),
+            Function::sync(
+                "publish",
+                Some(Receiver::Ref),
+                params![("event", "impl Into<Publishable>")],
+                "pub fn publish(&self, event: impl Into<Publishable>) -> PublishBuilder",
+                "A PublishBuilder for an EventBuilder (or a FollowList), which `.start()` finalizes as the logged-in session (or the one given to with_session), or for an Event, published as it is; an unsigned event is signed by that session's signer. Relay settings are chained on it. Nothing runs before `.start()`.",
+                |call| {
+                    let event = call.convert(0, convert::publishable)?;
+                    Ok(native!(
+                        PublishBuilder,
+                        Box::new(this!(call, Fava).publish(event))
+                    ))
+                },
+            ),
+            Function::sync(
+                "publication",
+                Some(Receiver::Ref),
+                params![("id", "PublicationId")],
+                "pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>>",
+                "The current state of a publication, or null for an unknown id.",
+                |call| {
+                    let id = call.convert(0, convert::publication_id)?;
+                    Ok(this!(call, Fava)
+                        .publication(id)
+                        .map_or(Value::Null, |live| {
+                            native!(
+                                Live,
+                                LiveView::new(live, |state| native!(
+                                    PublicationState,
+                                    state.clone()
+                                ))
+                            )
+                        }))
+                },
+            ),
+            Function::sync(
+                "stop_publication",
+                Some(Receiver::Ref),
+                params![("id", "PublicationId")],
+                "pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure>",
+                "Stops this publication's remaining delivery work, keeping its readable progress.",
+                |call| {
+                    let id = call.convert(0, convert::publication_id)?;
+                    this!(call, Fava)
+                        .stop_publication(id)
+                        .map(|()| Value::Null)
+                        .map_err(|error| Failure::call(&error))
+                },
+            ),
+            Function::asynchronous(
+                "sign",
+                Some(Receiver::Ref),
+                params![("draft", "impl Into<EventBuilder>")],
+                "pub fn sign(&self, draft: impl Into<EventBuilder>) -> impl Future<Output = Result<Event, SignError>>",
+                "Finalizes the EventBuilder (its explicit fields are kept) or Event (as &Event: a fresh draft, author, creation time, id and signature replaced) as the logged-in signer and returns it signed; NoSigner when nobody, or a read-only session, is logged in.",
+                |call| async move {
+                    let draft = call.convert(0, convert::draft)?;
+                    let signing = this!(call, Fava).sign(draft);
+                    signing
+                        .await
+                        .map(|signed| native!(Event, signed))
+                        .map_err(|error| Failure::call(&error))
+                },
+            ),
+            Function::sync(
+                "pool",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn pool(&self) -> FavaRelayPools",
+                "The relay pool: every relay fava holds. Reading it creates and connects nothing.",
+                |call| Ok(native!(RelayPools, this!(call, Fava).pool())),
+            ),
+        ],
+    }
+}
+
+fn publish_builder_type() -> TypeBinding {
+    let mut functions = Vec::from(relay_settings!(PublishBuilder, change_publish));
+    functions.push(Function::sync(
+        "start",
+        Some(Receiver::Value),
+        params![],
+        "pub fn start(self) -> Result<PublicationId, PublishError>",
+        "Starts publishing the event to the chained relays plus the routers' destinations; an unsigned event is signed by the session's signer. Nothing is published before `.start()`.",
+        |call| {
+            this!(call, PublishBuilder)
+                .clone()
+                .start()
+                .map(|id| native!(PublicationId, id))
+                .map_err(|error| Failure::call(&error))
+        },
+    ));
+    TypeBinding {
+        name: "PublishBuilder",
+        widget: None,
+        functions,
+    }
+}
+
+fn query_builder_type() -> TypeBinding {
+    TypeBinding {
+        name: "QueryBuilder",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "only_on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn only_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> QueryBuilder",
+                "Admits only events one of these relays accepted or returned on a REQ.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    let builder: fava::QueryBuilder = (**this!(call, QueryBuilder)).clone();
+                    Ok(native!(QueryBuilder, builder.only_on_relays(relays)))
+                },
+            ),
+            Function::sync(
+                "get",
+                Some(Receiver::Value),
+                params![],
+                "pub fn get(self) -> Vec<Arc<Event>>",
+                "The known events matching any of the filters now, newest first. Requests no relay work.",
+                |call| {
+                    let builder: fava::QueryBuilder = (**this!(call, QueryBuilder)).clone();
+                    Ok(Value::List(
+                        builder
+                            .get()
+                            .iter()
+                            .map(|event| native!(Event, event.as_ref().clone()))
+                            .collect(),
+                    ))
+                },
+            ),
+        ],
+    }
+}
+
+/// `Fava::new`, a function of the `fava` module's `Fava`.
+pub(super) fn fava_new() -> Function {
+    Function::sync(
+        "new",
+        None,
+        params![
+            ("publication_store", "impl PublicationStore"),
+            ("event_cache", "Arc<dyn EventCache>"),
+            ("pool", "FavaRelayPoolsBuilder"),
+            ("routers", "impl IntoIterator<Item = PreparedRouter>")
+        ],
+        "pub fn new(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, pool: FavaRelayPoolsBuilder, routers: impl IntoIterator<Item = PreparedRouter>) -> Result<Fava, StoreFailure>",
+        "Assembles a Fava: the relay pool, then the routers in the order listed (`[]` for none), then it starts delivering the restored publications. Nobody is logged in. It consumes the publication store, the pool builder and the routers; the event cache can serve another Fava.",
+        |call| {
+            let store = call
+                .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?
+                .0
+                .clone();
+            let cache = Arc::clone(&call.app_arg::<EventCacheObject>(1, "EventStore")?.0);
+            let pool = call.app_arg::<PoolBuilderObject>(2, "FavaRelayPoolsBuilder")?;
+            let routers = call.convert(3, |value| {
+                convert::list(value, |router| {
+                    convert::app_object::<PreparedRouterObject>(router, "PreparedRouter")
+                })
+            })?;
+            // Every argument converted: the call runs, and moves what it takes.
+            let pool = take(pool.0.take())?;
+            let routers = routers
+                .into_iter()
+                .map(|router| take(router.0.take()))
+                .collect::<Result<Vec<_>, _>>()?;
+            fava::Fava::new(store, cache, pool, routers)
+                .map(|fava| Value::Native(Native::Fava(fava)))
+                .map_err(|error| Failure::call(&error))
+        },
+    )
+}
+
+/// `Fava::router::<R>()`, `R` named as text: `$fava.router("AppRouter")`. Null when that router
+/// is not installed. A name that is not one of the router types is the line's error.
+pub(super) fn router(fava: &Fava, name: &str) -> Result<Value, Failure> {
+    match name {
+        "AppRouter" => Ok(fava
+            .router::<AppRouter>()
+            .map_or(Value::Null, |router| native!(AppRouter, router))),
+        "OutboxRouter" => Ok(fava
+            .router::<OutboxRouter>()
+            .map_or(Value::Null, |router| native!(OutboxRouter, router))),
+        "FallbackRouter" => Ok(fava
+            .router::<FallbackRouter>()
+            .map_or(Value::Null, |router| native!(FallbackRouter, router))),
+        other => Err(Failure::repl(format!(
+            "`{other}` is not a router type: AppRouter, OutboxRouter or FallbackRouter"
+        ))),
+    }
+}

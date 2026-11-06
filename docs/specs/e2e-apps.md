@@ -672,7 +672,7 @@ for any struct or enum variant". It is a grammar change (A11, A93).
 
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
 
-2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by `/relay` on master, by `$fava.relays()` under A74.
+2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by `/relay` on master, by `$fava.pool()` under A74.
 
 ### Scope and subscription REPL
 
@@ -938,7 +938,7 @@ design. Answered by [routing](routing.md) A29 and, in the REPL, `$outbox_router.
 2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`, in this order; exact
 UTC message times unavailable. Between the second and the third, an agent proposed
 `examples/fava-repl/`: one binary mounting every module, with `modules/<name>/{mod.rs,
-README.md, scripts/}`. The third accepts it, with showcases that are things an app does rather
+README.md, scripts/}` (the layout of A113 replaced it). The third accepts it, with showcases that are things an app does rather
 than one per crate. This changes the 2026-09-03 direction of a separate app per vertical under
 `examples/e2e` (A1, A2). Answered by A87.
 
@@ -1092,7 +1092,7 @@ $hello = "nicer bob"
 $full = run!("print", "sam")
 ```
 
-The last result is `hello nicer bob, sam`. It is an example; A113 spells the interpolation with the
+The last result is `hello nicer bob, sam`. It is an example; A114 spells the interpolation with the
 REPL's existing `${..}`. The user also floated, as later
 capabilities and not as part of the first one, a `profiles/alice` command that publishes only if
 the profile is missing and a `publish` with `count: 10`. In reply to an agent about the variable
@@ -1104,14 +1104,13 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-2026-11-06; session id and exact UTC message times unavailable. The first milestone is a
-prototype on a branch that is not merged: A113.
+2026-11-06; session id and exact UTC message times unavailable. The first milestone: A114.
 
 ## Assumptions
 
-- A113. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
-  (2026-11-06; prototype on a branch, not merged; the user's words are under "Packaged commands"
-  above).** Agent decisions, each an assumption:
+- A114. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
+  (2026-11-06; the user's words are under "Packaged commands" above).** Agent decisions, each an
+  assumption:
   - **Form.** `[ $name = ] run!(name, args..)`. `name` is an expression that evaluates to text;
     `args` are expressions. It is a statement of its own, bound like `cmd!` (A110), and a failing
     `run!` ends a script even under `$e =`, as a failing `cmd!` does (A49). An optional access, a
@@ -1165,10 +1164,35 @@ prototype on a branch that is not merged: A113.
     publication starts, not when a relay accepts it. Both are in
     `examples/fava-repl/commands/` with their usage.
   - **Checks.** In-process tests cover override, subdirectory names, missing commands, ownership
-    and errors. `examples/fava-repl/tests/commands.rs` runs the binary: the settled `print`
+    and errors. `examples/fava-repl/tests/commands.rs` runs the binary: the `print`
     example (proving the bundling), and two `new-profile` calls against the ordinary relay fixture, read
     back through a second `Fava` with an empty cache of its own, and a later event signed by the
     returned signer, read back the same way.
+
+- A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
+  (2026-11-06; built).** The user asked of `fava-repl`: "follows is defined in the repl as its own
+  thing instead of using fava-follows?" It is not: `fava_follows` was bound in
+  `modules/replaceable_update/`, a name taken from a showcase script. He answered "yes, and any
+  other modules that had the same showcase-naming issue should also be fixed". Every file or
+  directory of `modules/` is now the module it exports: `fava_signer_local/`,
+  `fava_event_builder/`, `fava_feed/`, `fava_follows/`, `fava_nip19/`, `fava_publications/`,
+  `fava_relay/`, `fava_router_outbox/`, `fava_relay_pools.rs`, `fava_router_app.rs`,
+  `fava_router_fallback.rs`, `fava_event_store.rs`, `fava_event_store_memory.rs`,
+  `fava_event_store_sqlite.rs`, `fava_transport_websocket.rs`, `e2e_support.rs`, `fava/`,
+  `primitives.rs` and `live.rs` (agent decision: the last two keep their short names, which the
+  user left as they were). The old `assembly.rs` is split by crate; the shared pieces are
+  `objects.rs` (the values `Fava.new` takes and the pool builder's moved handle) and
+  `relay_list.rs` (the relay list the three routers have alike). A directory holds what is drawn
+  or tested only through its crate: `fava/` holds `Subscription`'s card and the subscription
+  tests, `fava_relay/` the cards of the pool and of a relay and the relay pty tests (one card
+  file, since the two cards share their state words), `fava_router_outbox/` the routing
+  script test. A module `README.md` told a story of an app, not the binding, so each moved to
+  `showcase/stories/<story>.md` (`account`, `event-builder`, `feed`, `nip19`,
+  `publication-progress`, `relays`, `replaceable-update`, `routing`, `subscriptions`), beside the
+  scripts it runs. Test targets are `<crate>_scripts` and `<crate>_terminal`
+  (`//examples/fava-repl:fava_feed_scripts`). There is no REPL-own `routing` module: its
+  `Fava::router` binding is in `fava/`. Earlier assumptions below that name `modules/account`,
+  `modules/relays` and the like record history.
 
 - A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
   `tools/bazelw run //examples/fava-repl:fava-repl`. The `:with-relay` target takes the existing
@@ -1313,7 +1337,7 @@ prototype on a branch that is not merged: A113.
   A57–A60). The app changes the filter it supplied; the library retains and updates its `Req`.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
-  [`examples/fava-repl/modules/nip19/README.md`](../../examples/fava-repl/modules/nip19/README.md) (A87). The app mounts shared
+  [`examples/fava-repl/showcase/stories/nip19.md`](../../examples/fava-repl/showcase/stories/nip19.md) (A87). The app mounts shared
   account and event commands and owns only NIP-19 input projections and result records.
   A42 to A47 were the 2026-10-27 design in the slash-command language, which A67 deleted; A93
   records what replaced each. No second object registry or variable language was introduced.
@@ -1353,7 +1377,7 @@ prototype on a branch that is not merged: A113.
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
-  ([README](../../examples/fava-repl/modules/event_builder/README.md), A87) builds, edits, signs, validates and
+  ([story](../../examples/fava-repl/showcase/stories/event-builder.md), A87) builds, edits, signs, validates and
   inspects events by name. It defines no command: on master it mounts the shared `/key`,
   `/account`, `/event` and `/inspect`; under A72 it mounts `fava_signer_local`,
   `fava_event_builder` and `fava`, and is the first app converted (A77). It replaces the earlier proposed `/builder` and `/set` interface. Its
@@ -1374,7 +1398,7 @@ prototype on a branch that is not merged: A113.
   run an example.
 - A1. **Changed by A87.** One package, `fava-repl` in `examples/fava-repl`, a root workspace
   member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are in
-  `examples/fava-repl/modules/<showcase>`. There is no `examples/e2e`. Example-only shared crates
+  `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`. Example-only shared crates
   live in `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal
   with a screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
@@ -1383,7 +1407,7 @@ prototype on a branch that is not merged: A113.
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
   `relays` and `routing`.
 - A3. **Changed by A87 and A112.** Every checked showcase script has an automated Bazel run
-  (`//examples/fava-repl:<showcase>`)
+  (`//examples/fava-repl:<crate>_scripts`, A113)
   that runs the `fava-repl` binary through the shared launcher against local relays; a showcase
   whose scripts need no relay (`event_builder`, `nip19`, `account`'s `account-accounts`) starts the
   binary directly.
@@ -1429,14 +1453,14 @@ prototype on a branch that is not merged: A113.
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A113
+  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A114
   comment    = "#" { any character up to the end of the line }
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / struct / literal
-  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A113
+  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A114
   call       = path "(" [ args ] ")"
   struct     = path "{" [ init { "," init } [ "," ] ] "}"
   init       = name ":" expr
@@ -1473,7 +1497,7 @@ prototype on a branch that is not merged: A113.
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
   a statement: it is not chained, passed or a method, and only `cmd!` and `run!` are bound (A110,
-  A113), so
+  A114), so
   `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
   whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
@@ -1558,8 +1582,7 @@ prototype on a branch that is not merged: A113.
   session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
   the REPL with `tools/bazelw run //examples/fava-repl:fava-repl`; a showcase's script drives the same binary, piped
-  into the launcher's fixture profile, and its test (`modules/<showcase>/tests/scripts.rs`, one
-  file per showcase, A87) asserts the script exits 0, that every statement was echoed, so a
+  into the launcher's fixture profile, and its test (`modules/<crate>/tests/scripts.rs`, A113) asserts the script exits 0, that every statement was echoed, so a
   script that stops early fails, and that nothing was printed on standard error.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
   same-second ID ordering. `/scope apply
@@ -1616,7 +1639,7 @@ prototype on a branch that is not merged: A113.
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A113); a
+  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A114); a
   `cmd!` or `run!` that fails ends the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
 - A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
@@ -1632,7 +1655,7 @@ prototype on a branch that is not merged: A113.
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
   `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!`, `help!`
-    (A71), `cmd!` (A110) and `run!` (A113), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (A71), `cmd!` (A110) and `run!` (A114), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up
@@ -1836,11 +1859,11 @@ prototype on a branch that is not merged: A113.
     `wait!($sub.event_count == 2)`. `assert_eq!($sub.event_count, 0)` after the first proves
     absence. After a relay's `CLOSED` the first waits to the deadline and shows the relay and
     its message under `heard.closed`.
-  - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
+  - The relay pool is `$fava.pool()`. `.relays()` prints every relay the pool holds, ordered by
     URL, each `{ relay, connected, connect_error, subscriptions }` (`connect_error` is the
     failure text or null, [relays](relays.md) A41), with each subscription
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
-    it creates and connects nothing. `$doc = $fava.relays().relay($url).nip11()` reads a NIP-11 document,
+    it creates and connects nothing. `$doc = $fava.pool().relay($url).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
   - The explorer's `configure` installs `OutboxRouter` then `FallbackRouter`, both empty
     ([routing](routing.md) A29; since 2026-11-03 only the routers the session's settings name, A33, A98; since the same day the routers a script installs itself, A100), and
@@ -1905,7 +1928,7 @@ prototype on a branch that is not merged: A113.
       change listing both ([fava-observations](observations.md) A15).
   12. A dropped `Subscription` releases its relay request after the drop: the REQ stays in
       `Relay::subscriptions()` with fewer holders until its `CLOSE` is written ([relays](relays.md)
-      A39), so a script waits on the pool (`wait!($fava.relays().relays().0.subscriptions.count
+      A39), so a script waits on the pool (`wait!($fava.pool().relays().0.subscriptions.count
       == 0)`) instead of reading it at once.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
@@ -1955,8 +1978,8 @@ prototype on a branch that is not merged: A113.
   | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]}).start()` and `wait!($w.events == [$e])` (A82) |
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = FollowList::from($w.events.0).follow(k1).follow(k2)`; `FollowList::from($w.events.0).unfollow(k1)` (A94) |
   | `/follow publish N --relay R [--created-at T]` | `$fava.publish($edit)`; `--created-at T` is `$edit.created_at(T)` before publishing (A94) |
-  | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
-  | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
+  | `/relay list`; `/relay show R` | `$fava.pool().relays()` |
+  | `/relay document R` | `$doc = $fava.pool().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5; deleted, A109) |
   | `/router list`; `/router outbox add R` | `$outbox_router.relays()`, `$fallback_router.relays()`; `$outbox_router.add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `cmd!("nak event ..")` (A110); `$fava.subscribe(Filter::new().kinds(1).authors(follows($fava, K))).only_on_relays([R]).start()`, `wait!` on its events (A75 item 4, A95, A96) |
@@ -2232,7 +2255,7 @@ prototype on a branch that is not merged: A113.
   - `publication-progress` starts with no environment (A83):
     `tools/bazelw run //examples/fava-repl:fava-repl`, then `$fallback_router.add(..)` or exclusive
     relays in a scope.
-  - The pty tests (`examples/fava-repl/modules/publication_progress/tests/pty.rs` since A87) run the REPL with no
+  - The pty tests (`examples/fava-repl/modules/fava_publications/tests/pty.rs` since A113) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
     and its live redraw, the summary's place and scroll, selection and stop by key, the retry
     line, `/show` and `/hide`, the last rows and a resize (A89 rewrote them for the bar). The
@@ -2242,7 +2265,7 @@ prototype on a branch that is not merged: A113.
   Requested).** Two more widgets in the publication card's visual language (A85), sharing its
   palette and row drawing.
   - The pool card is `fava_relay_pools`' widget for `RelayMap`, the value
-    `$fava.relays().relays()` holds. That `Live` now holds the `RelayMap` itself
+    `$fava.pool().relays()` holds. That `Live` now holds the `RelayMap` itself
     (`Native::RelayMap`), which prints as the same list as before, so scripts are unchanged. A
     title bar with a badge `N OF M CONNECTED`, the relay count, how many are connecting,
     retrying and disconnected, and the REQs on
@@ -2251,7 +2274,7 @@ prototype on a branch that is not merged: A113.
     fava-relay exposes: `connection`, `connect_error` and `subscriptions` (A101). It has no
     connection time, so the card shows none.
   - A relay row offers `o open`, the line
-    `$relay_HOST = $fava.relays().relay("URL")` (A89: `HOST` is the host with every
+    `$relay_HOST = $fava.pool().relay("URL")` (A89: `HOST` is the host with every
     character a name cannot hold turned into `_`). `FavaRelayPools::relay` returns
     the pool's relay for that URL, so the line reads the relay the row shows; no binding was added.
   - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
@@ -2277,13 +2300,13 @@ prototype on a branch that is not merged: A113.
   - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
     holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
     holds a REQ closes it, and both cards follow.
-  - The pty test (`examples/fava-repl/modules/relays/tests/pty.rs` since A87) runs the REPL with no
+  - The pty test (`examples/fava-repl/modules/fava_relay/tests/pty.rs` since A113) runs the REPL with no
     environment, against an ordinary relay of its own and a port nothing listens on: the empty
     pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
     name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
     `x hide` collapsing a card to its chip (A89).
 - A88. **Subscription card (2026-10-28; the user's words are under "Live widgets", Requested).**
-  The third card of A85/A86, `Subscription`'s widget (`modules/subscriptions/subscription_card.rs`),
+  The third card of A85/A86, `Subscription`'s widget (`modules/fava/subscription_card.rs`),
   bound on the `fava` module's `Subscription` type. It draws only what fava exposes:
   - A badge from `Subscription::eose` (`waiting for eose`, `eose received`, `closed by relay` with
     the relay and its `CLOSED` message, `no relay requests` while it holds none), the number of
@@ -2300,7 +2323,7 @@ prototype on a branch that is not merged: A113.
     `progress`, `connection` and `connect_error`.
   - Actions: the title bar offers `c close REQs` (`$sub.close()`), `s stop` (`$sub.stop()`),
     `d drop` (`drop($sub)`, the language's) and `x hide`; a relay row offers `o open`, the line
-    `$relay_HOST = $fava.relays().relay("URL")` (A86, A89), and `x hide`. One URL is one relay.
+    `$relay_HOST = $fava.pool().relay("URL")` (A86, A89), and `x hide`. One URL is one relay.
   - `drop($sub)` ends the card, and its summary says what it last showed:
     `$sub: dropped, 1 event, EOSE received, 1 relay request`. A `Live` taken from a
     `Subscription` is a holder, so the screen must not hold one: `Widget::kept` gives the screen
@@ -2312,7 +2335,7 @@ prototype on a branch that is not merged: A113.
   - Not shown, because fava exposes none: whether `close()` or `stop()` was called (after
     `close()` the card reads `no relay requests`; `stop()` leaves nothing to read), the
     filter as the caller gave it, a subscription's age, and per-relay event counts.
-  - The pty test (`examples/fava-repl/modules/subscriptions/tests/pty.rs`) runs the REPL against
+  - The pty test (`examples/fava-repl/modules/fava/tests/pty.rs`) runs the REPL against
     an ordinary relay of its own: an unassigned `subscribe` is dropped and says so, a bound one is
     a chip with EOSE, a published note arrives, `o open` reads the relay, and `drop($sub)` closes
     the REQ, empties the relay card's REQs and leaves the summary.
@@ -2369,7 +2392,7 @@ prototype on a branch that is not merged: A113.
     every cursor query runs inside `Input::pausing`, and two rows of the window stay above it.
   - **Actions that open values.** A row's action line that reads a value into a widget now binds
     it: publication retry runs `$p_retry = ...` (A85), `o open` runs
-    `$relay_HOST = $fava.relays().relay(..)` (A86). Rebinding the same name (a second retry)
+    `$relay_HOST = $fava.pool().relay(..)` (A86). Rebinding the same name (a second retry)
     replaces the earlier chip.
   - **The pty tests** (the three showcases' `tests/pty.rs`) drive the bar: the chip, its glyphs
     and counts, the hidden name, `/show` and `/hide`, ⌥↓ with the chips' keys, rows by Up,
@@ -2380,11 +2403,11 @@ prototype on a branch that is not merged: A113.
   showcases", Requested).** The six e2e apps had become lists of mounted modules plus a little
   app code, so they are one binary, `fava-repl` (`examples/fava-repl`), and the units the apps
   were are showcases.
-  - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava.rs`,
-    `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one directory per
-    showcase. A showcase directory holds the binding that gives the REPL its
-    feature (`mod.rs`, when it has one), a `README.md` that tells what an app does with it in
-    runnable lines (A7), its scripts in `showcase/` (A107), and `tests/`, its Bazel tests.
+  - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava/`,
+    `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one file or directory
+    per bound crate, named after it (A113). A directory holds the binding (`mod.rs`), what is
+    drawn through it and its `tests/`. What an app does with a crate is told in runnable lines
+    in `showcase/stories/` (A7), and the scripts are in `showcase/` (A107).
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
@@ -2698,7 +2721,9 @@ prototype on a branch that is not merged: A113.
   - **Clones.** `MemoryStoreBackend`, `SqliteStoreBackend` and `MemoryPublicationStore` derive
     `Clone`, so they are cloned where a call takes them (A69). The pool builder and the prepared
     routers (`PreparedRouter`) are not `Clone`: they are moved by A69's rule, including inside the
-    router array (**superseded 2026-11-04: `Routers` is no longer a REPL value**). Two `Fava`s can
+    router array (**superseded 2026-11-04: `Routers` is no longer a REPL value**; **the pool
+    builder and `PreparedRouter` are `Clone` since 2026-11-06**, [Swift bindings](swift-bindings.md)
+    A13). Two `Fava`s can
     share an event cache (`fixture::seed` built a second `Fava`; deleted, A110).
   - **Installed routers (superseded 2026-11-04).** The `ReplFava` record of an install binding
     and the install error are gone with `FavaRouting::install` in the REPL.
@@ -2784,7 +2809,7 @@ prototype on a branch that is not merged: A113.
     (on the pool's relays and on a `RelayRequest`); `Relay::connection()` is bound in place of
     `connected()` and reads the same string. The subscription card still says `not connected`
     for any state but `Connected`.
-  - **Always on the bar.** The shipped `init.fava` ends with `$pool = $fava.relays().relays()`
+  - **Always on the bar.** The shipped `init.fava` ends with `$pool = $fava.pool().relays()`
     under a `#` comment line, so the pool chip is on the bar from the start (A100). A person's
     own init file is theirs.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
@@ -2828,8 +2853,9 @@ feature allows, or carry state (such as the current account) fava2 already has.
 
 ### The showcases
 
-Each is a directory of `examples/fava-repl/modules/` with its binding, README, scripts and tests
-(A87). Its README is the consumer description.
+Each is a story in `examples/fava-repl/showcase/stories/` with its scripts in
+`examples/fava-repl/showcase/`; the bindings and tests are in `examples/fava-repl/modules/`, named
+after their crates (A87, A113). The story is the consumer description.
 
 | Showcase | What it proves |
 | --- | --- |

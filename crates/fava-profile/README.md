@@ -86,17 +86,33 @@ Replacing a profile someone edited elsewhere in the meantime is a publication co
 
 ## Read a key's profile live
 
-`profile(&fava, key)` is the key's newest kind 0 as a `Live<Option<Profile>>`, `None` until one is
-known. Calling it starts the load: it subscribes to the key's kind 0 under `fava`'s routers, so
-rendering a name is enough to ask where the routers send it (with the outbox router, the indexers
-and the author's own relays). The subscription lasts as long as the value or a view derived from it
-is held. It needs a Tokio runtime.
+`fava.profile(key)` (`use fava_profile::FavaProfile;`) is the key's newest kind 0 as a
+`Live<Option<Profile>>`, `None` until one is known. Calling it starts the load: it subscribes to
+the key's kind 0 under `fava`'s routers, so rendering a name is enough to ask where the routers
+send it (with the outbox router, the indexers and the author's own relays). The subscription lasts
+as long as the value or a view derived from it is held. It needs a Tokio runtime.
+
+`name_to_show()` is the name an app draws: `display_name`, else `name` (NIP-24), skipping a value
+that is empty or only whitespace, read from the content once. It is `None` when neither has text,
+and the app then draws its own placeholder, such as a shortened npub: the user ruled that
+shortening is the app's choice.
 
 ```rust,no_run
 # use fava::Fava;
 # use fava_primitives::PublicKey;
+use fava_profile::FavaProfile;
 # fn demo(fava: Fava, author: PublicKey) {
-let profile = fava_profile::profile(&fava, author);
-let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name());
+let profile = fava.profile(author);
+let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name_to_show());
 # }
 ```
+
+## Swift
+
+With the `uniffi` feature `fava.profile(_:)` returns the key's profile as a live object whose
+snapshot is a `Profile` or `nil` until a kind 0 is known; `Profile` has the readers `nameToShow()`,
+`name()`, `displayName()`, `about()`, `picture()`, `banner()`, `website()`, `nip05()` and
+`lud16()`. An app draws `profile?.nameToShow() ?? <its placeholder>`. Editing a profile is not
+projected. The generated function is `package`-visible and `swift/FavaProfile.swift` is the one
+public door. `swift/` also makes the live object an `Observed` source, which `@Live` holds per
+view. See [Swift bindings](../../docs/specs/swift-bindings.md).

@@ -1,0 +1,4 @@
+# Options for the Swift that UniFFI generates for this crate; `fava-cli swift` applies them.
+# The live profile's `listen(_:)` is the shape `LiveSource` requires, as in `fava`.
+[bindings.swift]
+omit_argument_labels = true

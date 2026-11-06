@@ -1008,8 +1008,10 @@ is unchanged.
     and outbox routers; `add`, `remove` and `set` stay the runtime door.
   - `PreparedRouter` lives in `fava`, because building a router needs `&Fava` and `fava` must name
     no router crate; `fava-router-app` and `fava-router-fallback` therefore depend on `fava`.
-    `PreparedRouter::new(FnOnce(&Fava) -> R + Send)` is the one constructor, also the door for an
-    app's own router. It is not `Clone`.
+    `PreparedRouter::new(Fn(&Fava) -> R + Send + Sync)` is the one constructor, also the door for
+    an app's own router. **Changed 2026-11-06 ([Swift bindings](swift-bindings.md) A13):** it is
+    `Clone`, a recipe that builds one router for each `Fava` it is listed for; it took a
+    `FnOnce` and was not `Clone` before.
   - The handle comes from `fava.router::<R>()`, which returns `Option<R>` (A31 had it panic): `None`
     when no router of type `R` is installed, and inside a build closure. `FavaRouting::router`
     returns the same `Option`.

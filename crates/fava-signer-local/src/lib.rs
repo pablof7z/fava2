@@ -10,6 +10,8 @@ use secp256k1::{Keypair, SecretKey};
 
 mod nip04;
 mod nip44;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 
 /// Signer backed by an in-process Nostr private key.
 ///
@@ -17,6 +19,7 @@ mod nip44;
 /// and hardware-backed signers should implement [`fava_signer::Signer`]
 /// directly instead.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct LocalSigner {
     keypair: Arc<Keypair>,
     public_key: PublicKey,
@@ -58,6 +61,12 @@ impl LocalSigner {
 
 /// Why a key could not become a [`LocalSigner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Swift's own `Error` protocol takes the name `Error`.
+#[cfg_attr(
+    feature = "uniffi",
+    derive(::uniffi::Object),
+    uniffi(name = "LocalSignerError")
+)]
 pub struct Error(&'static str);
 
 impl std::fmt::Display for Error {
@@ -180,6 +189,9 @@ impl Encryption for Nip44 {
         Box::pin(std::future::ready(result))
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

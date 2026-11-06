@@ -155,7 +155,7 @@ SQLite table, and chose to set `filter.search = None` wherever fava takes a filt
 store matches `search` (`crates/fava-event-store/tests/conformance.rs:641, 650, 763, 833, 1178-1179`,
 test `filters_time_limits_distinct_ties_and_search`), and the store benchmark runs a
 "search limit 20" filter (`crates/fava-event-store/tests/bench.rs:154-221, 317-318`). The stores match
-it because they call `nostr`'s `Filter::match_event` (`crates/fava-event-store-sqlite/src/lib.rs:1199`);
+it because they call `nostr`'s `Filter::match_event` (`crates/event-store/sqlite/src/lib.rs:1199`);
 searching the store crates' `src` for `search` finds nothing of their own.
 
 His words:

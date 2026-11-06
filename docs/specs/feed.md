@@ -402,16 +402,45 @@ boilerplate (the feed adds behavior: merging, order, paging).
     `fava-observations`' `filter.rs` (the type, its `From` impls, the rustdoc example), `lib.rs`
     and tests, and its README; `fava`'s `lib.rs`; the REPL (A99 of
     [End-to-end apps](e2e-apps.md)); `docs/internals/outlines/reading.md`.
-- A22. **Planned, not on master: positional changes.** For Swift, the user chose "Deltas now"
-  (2026-11-06, [Swift bindings](swift-bindings.md) A5). The feed reports each step of its ordered
-  list, from `State::apply` and `State::release`, as a `FeedChange`: positions removed (in the list
-  before the step, highest first), positions inserted with their events (in the list after it,
-  lowest first), and positions whose event was replaced by its same-id upgrade. Applied in that
-  order to the earlier list they give what `events()` reads. A listener's first change is the
-  whole current list as insertions. It is not a diff of two lists: the positions come from the
-  transitions the feed already makes. Open: whether `events()` stays beside it, as the readable
-  current list ([Product](product.md) A3 keeps readable state and incremental event delivery
-  apart), or the change delivery replaces it.
+- A22. **Positional changes: `Feed::changes()`** (built; the user chose "Deltas now", 2026-11-06,
+  [Swift bindings](swift-bindings.md) A5). The feed reports each transition of its ordered list
+  as a `FeedChange`: positions removed (in the list before the step, highest first), positions
+  inserted with their events (in the list after it, lowest first), and positions, in the list
+  after it, whose event was replaced by its same-id upgrade. `FeedChange::apply` does them in that
+  order. It is not a diff of two lists.
+  - *Where the steps come from.* The list changes in two places only: `State::apply` (an
+    observation's `ObservationChange`: removals first, then additions and upgrades) and
+    `State::drop_key` (a page or head ends and releases everything it held). Both go through
+    `State::release`, which only records that an event left. Each transition fills a `Step` (slots
+    removed, inserted, upgraded) and `State::finish` turns it into one `FeedChange`. A page's
+    `load_older` arrival, a page replaced after a filter change, a deletion, an expiry and a
+    refilter are all observation changes or page drops, so every way the list moves is covered.
+    A transition that changes nothing (an event another observation still holds, an upgrade with
+    the same `Arc`) delivers nothing, which is also when `events()` does not wake.
+  - *What the code made different from the plan.* An event removed and added again in the
+    same transition appears in both `removed` and `inserted`; an event that joined and left inside
+    one transition (not reachable from one `ObservationChange`, whose two lists share no id) is in
+    neither; an upgrade of an event that joined in the same transition is folded into `inserted`.
+    `updated` positions are in the list after the step, so they stay valid whatever the step
+    inserted or removed.
+  - *Cost.* Positions come from one walk of the ordered set up to the deepest slot the step
+    touched, so a step costs O(deepest position + slots touched), not the list's length and not a
+    comparison of lists. A feed with no `changes()` value alive computes none of it.
+  - *Delivery.* `Feed::changes()` returns a `FeedChanges`. Its first change is the whole current
+    list as insertions (nothing while the list is empty), taken under the same lock as the
+    registration, so no step falls between it and the next. Each later transition is queued for
+    every `FeedChanges` alive and wakes its `next().await`, which returns every change waiting as
+    one vector in order: a burst of k changed rows is one wake and k rows of crossing. It is
+    push: no polling, no timer. A `FeedChanges` nobody awaits keeps its queue, and keeps the feed
+    open like `events()` (A10).
+  - *`events()` stays.* The two do different jobs and neither can do the other's. `events()` is
+    readable state: a `Live` that dependants read again, `zip` with an app's rank input and `map`
+    into another order (A11), and that the REPL and any Rust app render; its signal carries no
+    value ([Product](product.md) A3). `changes()` is incremental delivery for a holder of a copy
+    that cannot afford to read the whole list again, which is a list in another language. Dropping
+    `events()` would make every Rust consumer rebuild the list from steps, and dropping `changes()`
+    makes Swift copy the whole list on each change. Nothing is migrated: the REPL's `fava-feed`
+    module reads `events()` and keeps doing so.
 
 ## Design
 
@@ -422,9 +451,18 @@ pub struct Feed { /* cloneable handle */ }
 impl Feed {
     pub fn new(subscriptions: impl IntoIterator<Item = SubscribeBuilder>) -> Feed;
     pub fn events(&self) -> Live<Vec<Arc<Event>>>;
+    pub fn changes(&self) -> FeedChanges;
     pub fn relays(&self) -> Live<Vec<RelayPaging>>;
     pub fn load_older(&self, count: usize);
 }
+
+pub struct FeedChange {
+    pub removed: Vec<usize>,                    // before the step, highest first
+    pub inserted: Vec<(usize, Arc<Event>)>,     // after the step, lowest first
+    pub updated: Vec<(usize, Arc<Event>)>,      // after the step
+}
+impl FeedChange { pub fn apply(&self, list: &mut Vec<Arc<Event>>); }
+impl FeedChanges { pub async fn next(&mut self) -> Vec<FeedChange>; }   // never empty
 
 pub struct RelayPaging {
     pub subscription: usize,

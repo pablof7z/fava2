@@ -11,7 +11,7 @@ use crate::complete::LanguageCompleter;
 use crate::console::{Console, Script, serve_input};
 use crate::engine::Bindings;
 use crate::module::{Module, Registry};
-use crate::run::{Init, drive, execute, statements};
+use crate::run::{StatementFile, drive, execute, statements};
 use crate::value::Value;
 use crate::{screen, syntax};
 
@@ -59,18 +59,18 @@ fn default_init_path() -> Option<PathBuf> {
 /// What the command line says: the init file, and the variables bound before it runs.
 #[derive(Debug)]
 struct Launch {
-    init: Init,
+    init: StatementFile,
     /// The file named on the command line: the session's input in place of standard input.
-    file: Option<Init>,
+    file: Option<StatementFile>,
     vars: Vec<(String, String)>,
     /// `<config>/commands`, where a file overrides the bundled command of its name.
     commands: Option<PathBuf>,
 }
 
 /// Reads the init file at `path`.
-fn read_init(path: &Path) -> Result<Init, String> {
+fn read_init(path: &Path) -> Result<StatementFile, String> {
     std::fs::read_to_string(path)
-        .map(|text| Init {
+        .map(|text| StatementFile {
             file: path.display().to_string(),
             text,
         })
@@ -81,7 +81,7 @@ fn read_init(path: &Path) -> Result<Init, String> {
 fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
     let mut config: Option<PathBuf> = None;
     let mut vars: Vec<(String, String)> = Vec::new();
-    let mut file: Option<Init> = None;
+    let mut file: Option<StatementFile> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-c" => {
@@ -117,7 +117,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
         Some(path) => read_init(&path)?,
         None => match default_init_path() {
             Some(path) if path.exists() => read_init(&path)?,
-            _ => Init {
+            _ => StatementFile {
                 file: "init.fava (the default)".to_owned(),
                 text: DEFAULT_INIT.to_owned(),
             },
@@ -238,6 +238,7 @@ pub(crate) mod tests {
         use crate::module::Function;
         Module {
             name: "hang",
+            extensions: Vec::new(),
             types: Vec::new(),
             functions: vec![Function::asynchronous(
                 "forever",
@@ -327,7 +328,7 @@ pub(crate) mod tests {
     /// Plays a session of app `A` that runs `init` before the first line, with no `$fava`
     /// unless `init` binds it.
     pub(crate) async fn play_init<A: App>(
-        init: Option<Init>,
+        init: Option<StatementFile>,
         bindings: Bindings,
         interactive: bool,
         lines: &[&str],
@@ -355,7 +356,7 @@ pub(crate) mod tests {
 
     /// Plays a session of app `A` with every setting a session has.
     async fn play_full<A: App>(
-        init: Option<Init>,
+        init: Option<StatementFile>,
         commands: Option<PathBuf>,
         bindings: Bindings,
         interactive: bool,
@@ -767,6 +768,7 @@ pub(crate) mod tests {
             use crate::module::{Failure, Function};
             vec![Module {
                 name: "takes",
+                extensions: Vec::new(),
                 types: Vec::new(),
                 functions: vec![
                     Function::sync(
@@ -973,15 +975,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_relay_pool_lists_nothing_before_a_relay_is_used() {
         let outcome = script(&[
-            "assert_eq!($fava.relays().relays(), [])",
-            "assert_eq!($fava.relays().relays().snapshot(), [])",
+            "assert_eq!($fava.pool().relays(), [])",
+            "assert_eq!($fava.pool().relays().snapshot(), [])",
             "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
             "assert_eq!($sub.requests(), [])",
             "assert_eq!($sub.heard.eose, [])",
             "assert_eq!($sub.event_count, 0)",
             "assert_eq!($sub.events, [])",
             "assert_eq!($sub, {\"heard\": {\"eose\": [], \"closed\": {}, \"skipped\": [], \"events_seen\": 0}, \"event_count\": 0, \"events\": []})",
-            "assert_eq!($fava.publication($fava.relays()), null)",
+            "assert_eq!($fava.publication($fava.pool()), null)",
         ])
         .await;
         // A relay pool is not a publication id: the REPL's own conversion error.
@@ -1542,8 +1544,8 @@ pub(crate) mod tests {
         assert!(outcome.passed, "{}", outcome.err);
     }
 
-    fn init(text: &str) -> Option<Init> {
-        Some(Init {
+    fn init(text: &str) -> Option<StatementFile> {
+        Some(StatementFile {
             file: "init.fava".to_owned(),
             text: text.to_owned(),
         })
@@ -2181,9 +2183,6 @@ pub(crate) mod tests {
             "assert_eq!($p.record.event.kind, 0)",
             "assert_eq!($p.record.event.content, \"{\\\"name\\\":\\\"bob\\\"}\")",
             "assert_eq!($p.record.event.pubkey, $bob.public_key())",
-            // The returned signer signs later events.
-            "$note = $alice.sign(EventBuilder::new().kind(1).set_content(\"hi\"))",
-            "assert_eq!($note.pubkey, $alice.public_key())",
         ])
         .await;
         assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);

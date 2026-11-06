@@ -12,6 +12,7 @@ use fava_signer::Signer;
 /// sessions are equal when they are the same signer object, or the same read-only key; a signer
 /// never equals a key.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub enum Session {
     /// Acts as the signer's key and signs with it.
     Signer(Arc<dyn Signer>),
@@ -226,6 +227,11 @@ impl fmt::Debug for Scope {
             .finish()
     }
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

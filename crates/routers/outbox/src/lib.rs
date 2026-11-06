@@ -40,8 +40,8 @@ impl OutboxRouter {
         let indexers: Vec<_> = indexers.into_iter().collect();
         PreparedRouter::new(move |fava| {
             let router = Self::new(fava);
-            for indexer in indexers {
-                router.add(indexer);
+            for indexer in &indexers {
+                router.add(indexer.clone());
             }
             router
         })
@@ -733,6 +733,11 @@ fn nip65_relay(tag: &Tag) -> Option<(RelayUrl, Marker)> {
     };
     Some((relay, marker))
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

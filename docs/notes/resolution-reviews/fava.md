@@ -67,7 +67,7 @@ since both change the one constructor, and before or with A12 (the `P` parameter
 ### fava Not-met 2: crate folders grouped by purpose (A13)
 
 Today: all 22 crates sit flat under `crates/` (`git ls-tree -d --name-only master crates/`: `crates/fava-router-app`,
-`crates/fava-router-fallback`, `crates/fava-router-hints`, `crates/fava-router-outbox`, `crates/fava-event-store-sqlite`, …); workspace members list them flat (`Cargo.toml:4-25`).
+`crates/fava-router-fallback`, `crates/fava-router-hints`, `crates/fava-router-outbox`, `crates/event-store/sqlite`, …); workspace members list them flat (`Cargo.toml:4-25`).
 
 His words:
 

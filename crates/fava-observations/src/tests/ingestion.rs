@@ -128,6 +128,9 @@ impl StoreBackend for Backend {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
         self.sqlite.is_deleted(id, author)
     }
+    fn count(&self) -> Result<u64, Self::Error> {
+        self.sqlite.count()
+    }
 }
 struct Cache {
     store: EventStore<Backend>,
@@ -149,6 +152,9 @@ impl EventCache for Cache {
     }
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
+    }
+    fn count(&self) -> Option<u64> {
+        self.store.count()
     }
     fn write(&self, change: &EventChange) {
         self.store.write(change);

@@ -32,10 +32,11 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         .root_package()
         .with_context(|| format!("{manifest} is not a package manifest"))?;
     let library_file = format!("lib{}.a", staticlib_name(native)?.replace('-', "_"));
+    let developer = developer_dir()?;
 
     let libraries = targets
         .iter()
-        .map(|target| build(&manifest, &metadata, target, &library_file))
+        .map(|target| build(&manifest, &metadata, target, &library_file, &developer))
         .collect::<Result<Vec<_>>>()?;
 
     if out.exists() {
@@ -50,7 +51,7 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
     std::fs::create_dir_all(&headers).with_context(|| format!("creating {headers}"))?;
 
     // Every slice carries the same UniFFI metadata, so the first one describes the API.
-    let modules = generate(&libraries[0], &generated, &headers)?;
+    let modules = generate(&libraries[0], &metadata, &generated, &headers)?;
     for (name, file) in &swift_files(&metadata, &modules)? {
         std::fs::copy(file, sources.join(name)).with_context(|| format!("copying {file}"))?;
     }
@@ -60,6 +61,7 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         &libraries,
         &headers,
         &out.join(format!("{FRAMEWORK}.xcframework")),
+        &developer,
     )?;
     std::fs::remove_dir_all(&headers)?;
     std::fs::write(out.join("Package.swift"), package_swift())?;
@@ -97,6 +99,51 @@ fn staticlib_name(native: &Package) -> Result<&str> {
         })
 }
 
+/// The developer directory of the Xcode this command builds with, which Cargo's linker and
+/// `xcodebuild` both resolve their SDKs and tools through.
+///
+/// Apple's tools take `DEVELOPER_DIR` when it is set and the directory `xcode-select` chose
+/// otherwise. This command needs a full Xcode (`xcodebuild -create-xcframework`, the iOS SDKs),
+/// so a `DEVELOPER_DIR` that points at a directory without `xcodebuild` (the Command Line Tools,
+/// which `tools/bazelw` selects for Bazel's own C toolchain) is passed over for `xcode-select`'s.
+fn developer_dir() -> Result<Utf8PathBuf> {
+    let from_environment = std::env::var("DEVELOPER_DIR").ok().map(Utf8PathBuf::from);
+    let from_xcode_select = Command::new("xcode-select")
+        .arg("--print-path")
+        .env_remove("DEVELOPER_DIR")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|path| Utf8PathBuf::from(path.trim()));
+    choose_developer_dir(from_environment.into_iter().chain(from_xcode_select)).context(
+        "no Xcode found: fava-cli swift needs `xcodebuild` and the iOS SDKs, so install Xcode and \
+         select it with `xcode-select --switch`",
+    )
+}
+
+/// The first of `candidates` that holds `xcodebuild`.
+fn choose_developer_dir(candidates: impl IntoIterator<Item = Utf8PathBuf>) -> Option<Utf8PathBuf> {
+    candidates
+        .into_iter()
+        .find(|directory| directory.join("usr/bin/xcodebuild").is_file())
+}
+
+/// A command that runs in the Xcode of `developer`, with that Xcode's C compiler and SDK.
+///
+/// `CC`, `CXX` and `SDKROOT` are removed: `tools/bazelw` exports them for Bazel's own toolchain,
+/// which is the Command Line Tools' clang without a sysroot, and a build script that compiles C
+/// (SQLite's) would take that clang over the one in `developer`.
+fn xcode_command(program: &str, developer: &Utf8Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env("DEVELOPER_DIR", developer)
+        .env_remove("CC")
+        .env_remove("CXX")
+        .env_remove("SDKROOT");
+    command
+}
+
 /// Builds the native crate's static library for `target` and returns its path.
 ///
 /// A Rust panic aborts the app: UniFFI would turn one in a call into a Swift error, and Tokio
@@ -106,8 +153,9 @@ fn build(
     metadata: &Metadata,
     target: &str,
     library_file: &str,
+    developer: &Utf8Path,
 ) -> Result<Utf8PathBuf> {
-    let status = Command::new("cargo")
+    let status = xcode_command("cargo", developer)
         .args(["build", "--release", "--target", target, "--manifest-path"])
         .arg(manifest)
         .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
@@ -125,17 +173,78 @@ fn build(
     Ok(library)
 }
 
+/// The configuration `uniffi_bindgen` reads: where each crate's root is, so that the
+/// `uniffi.toml` in a crate (its `[bindings.swift]` options, such as `omit_argument_labels`)
+/// applies to that crate's generated Swift. The bindgen library finds crate roots by itself only
+/// with its `cargo-metadata` feature, which this command leaves off.
+fn bindgen_config(metadata: &Metadata) -> Result<String> {
+    let mut config = String::from("[crate-roots]\n");
+    // Only this repository's crates (path packages) carry a `uniffi.toml`; a registry crate can
+    // appear in two versions, which would repeat a key.
+    for package in metadata
+        .packages
+        .iter()
+        .filter(|package| package.source.is_none())
+    {
+        let root = package
+            .manifest_path
+            .parent()
+            .context("a manifest has a directory")?;
+        let escaped = root.as_str().replace('\\', "\\\\").replace('"', "\\\"");
+        config.push_str(&format!(
+            "\"{}\" = \"{escaped}\"\n",
+            package.name.replace('-', "_")
+        ));
+    }
+    Ok(config)
+}
+
+/// The prefix of a projected function that only a crate's own `swift/` code may call.
+///
+/// UniFFI 0.32.2 writes every top-level function `public`, and a Swift file cannot make it less.
+/// A crate whose Swift API is an extension (`fava.profile(key)`) exports the function under a
+/// name that starts with this prefix and one uppercase letter (`packageProfile`), and
+/// [`package_visible`] turns the generated declaration into a `package` one: visible to the
+/// package's `Fava` target, which holds the extension, and to no app. The extension is then the
+/// only door.
+const PACKAGE_PREFIX: &str = "package";
+
+/// `source` with each generated `public func packageX` declaration made `package`.
+fn package_visible(source: &str) -> String {
+    let public = format!("public func {PACKAGE_PREFIX}");
+    let mut result = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        match line.strip_prefix(&public) {
+            Some(rest) if rest.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                result.push_str("package func ");
+                result.push_str(PACKAGE_PREFIX);
+                result.push_str(rest);
+            }
+            _ => result.push_str(line),
+        }
+    }
+    result
+}
+
 /// Writes each projected crate's Swift file into `sources` and its C header into `headers`,
 /// and returns the C modules' names.
-fn generate(library: &Utf8Path, sources: &Utf8Path, headers: &Utf8Path) -> Result<Vec<String>> {
+fn generate(
+    library: &Utf8Path,
+    metadata: &Metadata,
+    sources: &Utf8Path,
+    headers: &Utf8Path,
+) -> Result<Vec<String>> {
     let scratch = headers.with_file_name("generated");
     std::fs::create_dir_all(&scratch)?;
+    let config = scratch.join("bindgen.toml");
+    std::fs::write(&config, bindgen_config(metadata)?)?;
     generate_swift_bindings(SwiftBindingsOptions {
         generate_swift_sources: true,
         generate_headers: true,
         generate_modulemap: false,
         source: library.to_owned(),
         out_dir: scratch.clone(),
+        config: Some(config),
         ..Default::default()
     })?;
     let mut modules = BTreeSet::new();
@@ -144,7 +253,8 @@ fn generate(library: &Utf8Path, sources: &Utf8Path, headers: &Utf8Path) -> Resul
         let name = path.file_name().context("a generated file has a name")?;
         match path.extension() {
             Some("swift") => {
-                std::fs::copy(&path, sources.join(name))?;
+                let source = package_visible(&std::fs::read_to_string(&path)?);
+                std::fs::write(sources.join(name), source)?;
             }
             Some("h") => {
                 std::fs::copy(&path, headers.join(name))?;
@@ -174,8 +284,9 @@ fn create_xcframework(
     libraries: &[Utf8PathBuf],
     headers: &Utf8Path,
     output: &Utf8Path,
+    developer: &Utf8Path,
 ) -> Result<()> {
-    let mut command = Command::new("xcodebuild");
+    let mut command = xcode_command("xcodebuild", developer);
     command.arg("-create-xcframework");
     for library in libraries {
         command

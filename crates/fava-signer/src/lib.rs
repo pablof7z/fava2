@@ -1,4 +1,4 @@
-//! The `Signer` trait, its encryption parts and signing errors.
+//! The `Signer` trait, its encryption parts, and signing and encryption errors.
 #![doc = include_str!("../README.md")]
 
 use std::fmt;
@@ -6,8 +6,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use fava_event_builder::{BuildError, EventBuilder};
-use fava_primitives::{Event, PublicKey, Signature};
+use fava_event_builder::{BuildError, Encryptor, EventBuilder};
+use fava_primitives::{Event, PublicKey, Signature, is_addressable, is_replaceable};
 
 /// The future every asynchronous signer operation returns: [`Signer::signature`],
 /// [`Encryption::encrypt`] and [`Encryption::decrypt`].
@@ -71,6 +71,74 @@ pub trait Signer: Send + Sync + 'static {
             Ok(event)
         }
     }
+
+    /// Decrypts `ciphertext` exchanged with `peer`: as NIP-04 when it contains `?iv=` (NIP-04's
+    /// separator, which NIP-44's base64 never has), as NIP-44 otherwise. A signer without that
+    /// part is refused at once with [`EncryptionError::NoEncryption`]. Find the peer of an event's
+    /// content with [`peer`].
+    ///
+    /// # Arguments
+    ///
+    /// * `peer` - the other party; the signer's own public key for content only its owner reads
+    /// * `ciphertext` - the NIP-04 or NIP-44 payload text
+    fn decrypt(
+        &self,
+        peer: PublicKey,
+        ciphertext: &str,
+    ) -> impl Future<Output = Result<String, EncryptionError>> + Send + 'static
+    where
+        Self: Sized,
+    {
+        let part = if ciphertext.contains("?iv=") {
+            self.nip04()
+        } else {
+            self.nip44()
+        };
+        let decrypted = part.map(|part| part.decrypt(peer, ciphertext));
+        async move { Ok(decrypted.ok_or(EncryptionError::NoEncryption)?.await?) }
+    }
+}
+
+/// NIP-44 encryption from the signer's key, for [`fava_event_builder::Draft::encrypt`]. A signer
+/// without NIP-44 is refused at once with [`EncryptionError::NoEncryption`].
+impl Encryptor for dyn Signer {
+    type Error = EncryptionError;
+
+    fn encrypt(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> impl Future<Output = Result<(PublicKey, String), EncryptionError>> + Send {
+        let me = self.public_key();
+        let encrypted = self
+            .nip44()
+            .map(|nip44| nip44.encrypt(peer.unwrap_or(me), plaintext));
+        async move { Ok((me, encrypted.ok_or(EncryptionError::NoEncryption)?.await?)) }
+    }
+}
+
+/// The other party of `event`'s encrypted content when `reader` reads it: the author when someone
+/// else wrote it. When `reader` wrote it, the reader itself for a replaceable or addressable event
+/// (a list or a setting, kept for its owner), else the first `p` tag naming a key (a message the
+/// reader sent), else the reader.
+///
+/// # Arguments
+///
+/// * `event` - the event whose content is encrypted
+/// * `reader` - the key that decrypts
+pub fn peer(event: &Event, reader: PublicKey) -> PublicKey {
+    if event.pubkey != reader {
+        return event.pubkey;
+    }
+    if is_replaceable(event.kind) || is_addressable(event.kind) {
+        return reader;
+    }
+    event
+        .tags
+        .iter()
+        .filter(|tag| tag.kind() == "p")
+        .find_map(|tag| PublicKey::from_hex(tag.content()?).ok())
+        .unwrap_or(reader)
 }
 
 impl<S: Signer + ?Sized> Signer for Arc<S> {
@@ -141,6 +209,7 @@ impl std::error::Error for SignerError {}
 
 /// Failure attaching a signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub enum SignError {
     /// The scope or publication has no signer.
     NoSigner,
@@ -167,6 +236,42 @@ impl fmt::Display for SignError {
 }
 
 impl std::error::Error for SignError {}
+
+/// Failure encrypting or decrypting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncryptionError {
+    /// There is no signer to encrypt or decrypt with.
+    NoSigner,
+    /// The signer lacks the encryption needed: NIP-44 to encrypt, NIP-04 or NIP-44 to decrypt.
+    NoEncryption,
+    /// The signer refused, or the text does not decrypt.
+    Signer(SignerError),
+}
+
+impl fmt::Display for EncryptionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSigner => formatter.write_str("no signer to encrypt or decrypt with"),
+            Self::NoEncryption => formatter.write_str("the signer lacks the encryption needed"),
+            Self::Signer(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for EncryptionError {}
+
+impl From<SignerError> for EncryptionError {
+    fn from(error: SignerError) -> Self {
+        Self::Signer(error)
+    }
+}
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+pub use uniffi::AnySigner;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

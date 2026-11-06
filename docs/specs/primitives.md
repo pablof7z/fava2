@@ -90,6 +90,11 @@ exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
 
 ## Assumptions
 
+- A23. **`Decrypted` (2026-11-06, agent placement).** `Decrypted { pub event: Event, pub
+  plaintext: String }` is an event and the plaintext of its encrypted content, the event left as it
+  is. `fava.decrypt` returns it and `fava-nip51`'s `List::from(&Decrypted)` reads it
+  ([fava](fava.md) A50, [fava-nip51](nip51.md) A2); it lives here because both name it and
+  `fava-nip51` depends on no signer. It is a plain value: nothing here decrypts.
 - A22. **Mapping functions (2026-11-04, the user's words above).** The crate exports, at the root,
   plain functions from `&Event` to the values the event names, in the shape `fava`'s `flat_map`
   takes: `ids` (the event's own id) and `authors` (its author), each an array of one; `event_ids`

@@ -937,6 +937,27 @@ carries the same message). A relay's own EOSE flag (A11, A29) reports protocol p
 completion of an observer. There is no additional composed completion gate waiting for matching,
 cache or app consumption; the observer keeps receiving source observations.
 
+### Peeking at connections, subscriptions and known relays
+
+> things I thing we should be able to peek
+>
+> * total events in event store
+> * total connections and subscriptions
+> * total known relays
+>
+> we don't need live values if it's hard or has perfromance implications
+
+2026-11-02. On 2026-11-06 an agent asked "subscriptions: REQs on the wire, app-opened, or both?"
+and "known relays: only relays fava created a connection for, or also those in cached relay
+lists?". He answered:
+
+> 1. both, depends on the context
+> 2. 1
+
+The second answer picks the first option. The REQs on the wire and the relays created are this
+crate's (A64); the app-opened count is [fava-observations](observations.md), and the event total
+[fava-event-store](event-store.md).
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -1118,7 +1139,7 @@ The length is chosen once, at setup (A62).
   Caller-held relays and work can outlive the registry. The lookup runs inside a Tokio runtime
   because relay creation starts fava-relay's task. This replaces A1's assembly-owned registry
   and resolves A35's ownership split for this slice without moving connection demand.
-  `Fava::relays()` returns the shared owner; relay lookup is exposed only by that owner's
+  `Fava::pool()` returns the shared owner; relay lookup is exposed only by that owner's
   `relay` method.
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters, options)`
@@ -1642,6 +1663,42 @@ The length is chosen once, at setup (A62).
   next pass of the relay's task, and a large one holds every new REQ that long. There is no cap.
   Proof, on a paused clock: the first REQ is written exactly 5 ms, 0 and 60 s after the request
   (`a_req_waits_the_relays_debounce_before_it_is_written`).
+
+- A64. **Connections, REQs on the wire and known relays are read from what the relays hold
+  (2026-11-06, agent decision, for the user's totals, quoted in Requested).** No new API: the pool
+  keeps every `Relay`, and each `Relay` owns its connection state and its REQs.
+  ```rust,ignore
+  let relays = fava.pool().relays().snapshot();     // every Relay the pool holds, by URL
+
+  // Total known relays: every relay the pool created a Relay for.
+  let known = relays.len();
+
+  // Total connections: relays with an open session.
+  let connections = relays
+      .values()
+      .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
+      .count();
+
+  // Subscriptions, as REQs on the wire, over all relays.
+  let reqs: usize = relays.values().map(|relay| relay.subscriptions().snapshot().len()).sum();
+  ```
+  - `snapshot()` is a plain read of the current value; reading `connection()` or `subscriptions()`
+    opens no connection and creates no demand. `FavaRelayPools` carries no sum: it would be a second
+    door to facts each `Relay` owns.
+  - **Known relays** are the relays `FavaRelayPools::relay` created. The map only grows, so a relay
+    stays known after nothing uses it. Relays named only in cached relay lists join when a read or
+    write is routed to them (the user: "2", quoted in Requested).
+  - **A connection** is a relay whose `connection()` is `Connected`: a transport session is open.
+    `Connecting` and `Retrying` are not connections. A `Relay` has one connection today (A20); when
+    NIP-42 gives it one per author, a sum over relays no longer counts them and this read needs its
+    own source.
+  - **A subscription on the wire** is one `RelaySubscription` in `Relay::subscriptions()`: one REQ
+    kept on one relay. `Req`s with equal groupable filters share one, so this is fewer than the
+    `Req`s (each entry's `holders` says how many share it). It includes REQs not yet written
+    (`Pending`), ones the relay closed (`Closed`), and ones with no holder whose `CLOSE` is not
+    written yet; an app that wants only written ones filters on `progress.state`. Subscriptions
+    the app opened are a different count ([fava-observations](observations.md) A23); the app picks
+    the one its context needs (the user: "both, depends on the context").
 
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the

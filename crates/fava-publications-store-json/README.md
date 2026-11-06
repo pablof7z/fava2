@@ -54,3 +54,8 @@ To resume from that directory, supply the store to `FavaPublications::open`:
 let publications = FavaPublications::open(store)?;
 # Ok::<(), fava_publications::StoreFailure>(())
 ```
+
+## Swift
+
+With the `uniffi` feature `jsonPublicationStore(directory:)` returns the store as an
+`AnyPublicationStore`. See [Swift bindings](../../docs/specs/swift-bindings.md).

@@ -315,6 +315,27 @@ been removed (2026-10-28, below). *Adjacent* (e2e-apps, signer).
 Adjacent (product, boundaries): discuss the public-facing requirements before selecting changes
 to assembly. The existing constructor is not a settled answer for every kind of consumer (A14).
 
+### Peeking at totals
+
+> things I thing we should be able to peek
+>
+> * total events in event store
+> * total connections and subscriptions
+> * total known relays
+>
+> we don't need live values if it's hard or has perfromance implications
+
+2026-11-02. Of an agent's proposal for the event store, in the same message: "fava-event-store
+getting an "unflushed" assumes all event stores would have such a "flushing" concept; that's
+specific to the sqlite one". On 2026-11-06 an agent asked "subscriptions: REQs on the wire,
+app-opened, or both?" and "known relays: only relays fava created a connection for, or also those
+in cached relay lists?". He answered:
+
+> 1. both, depends on the context
+> 2. 1
+
+The second answer picks the first option. A50 shows how an app reads each total.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -322,7 +343,8 @@ The user decided these; master does not do them.
 - Crate directories grouped by purpose, like `crates/routers/outbox/` and
   `crates/stores/event-cache-sqlite` (2026-09-07 08:34, item 3), settled in the same "2/3.
   Perfect" (08:58) after the agent said "nested directories are fine". Firm; the user asked it as "I
-  don't know if it's idiomatic". Master keeps them flat under `crates/` (A13).
+  don't know if it's idiomatic". Master meets it for routers and event cache adapters (A13);
+  the `stores/` grouping name was replaced by `event-store/`.
 
 > this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
 
@@ -581,7 +603,68 @@ Same session and day, his answer to an agent's proposal of named mapping functio
 `By` enum in place of a string order (A47). Also in [fava-primitives](primitives.md#requested)
 (A22) and [fava-observations](observations.md#requested) (A22).
 
+### Decrypting once, and the encryption store
+
+> once a payload has been decrypted, have the possibility of decrypting it once, store the decrypted payload
+
+> I'm inclined to think this deserves its own encryption-store with its own backing; some apps might choose to use device biometrics to open the decrypted stores
+
+> perhaps fava.encrypt() and fava.decrypt() could check if a encryption-store has been provided
+
+> fava.publish wouldn't know about encryption itself, right? it would just try to finalize the event and event builder would bitch about it?
+
+> add support for the encryption store with a simple fs adapter that simply stores in [store-path]/[encrypted-hash].raw the decrypted payloads -- KISS
+
+> we'll have other adapters, so let's put the fava-encryption-store-fs in crates/encryption-store/ directory
+
+2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
+unavailable. The first is the DMs need. The orchestrating session's outline: `fava.decrypt(&event)
+-> Decrypted { event, plaintext }` with the event untouched, `fava.encrypt(peer, plaintext)`, both
+delegating to `fava-signer` plus the store check; the store optional, none by default, with
+`Fava::new` unchanged; a crate `fava-encryption-store` with the trait and the fs adapter; the hash
+covering the reader's key, the peer's key and the ciphertext, so a second account on the device
+cannot read the first one's plaintext by decrypting the same public event. He answered "ok, go
+ahead". A50, A51.
+
 ## Assumptions
+
+- A52. **The pool accessor is `Fava::pool()` (2026-11-06; the user's words are in the
+  [ledger](../EXPLICIT_REQUIREMENTS.md)).** `fava.relays().relays()` read badly. `Fava` holds one
+  shared pool, so the accessor is singular: `fava.pool().relay(url)` and `fava.pool().relays()`.
+  `FavaRelayPools` keeps its own `relays()` and `relay(url)`; `Fava::relays()` is removed with no
+  alias. Supersedes the accessor name in A9, A17 and the relay-pool slice of
+  [fava-relay](relays.md); those now say `pool()`.
+- A50. **`fava.decrypt` and `fava.encrypt` delegate (2026-11-06, the user's outline).**
+  `fava.decrypt(&event)` returns `Decrypted { event, plaintext }` (`fava_primitives::Decrypted`,
+  re-exported; both `fava` and `fava-nip51` name it), the event a clone left as it is. Empty
+  content is empty plaintext and asks nothing, so an empty list reads without a signer. Otherwise
+  the reader is the logged-in session's key, the peer is `fava_signer::peer(&event, reader)`, the
+  encryption store answers first, and on a miss the session's signer decrypts
+  (`Signer::decrypt`, NIP-04 or NIP-44 by the text) and the store records the result. A store hit
+  needs no signer, so a read-only session reads what was decrypted before. Nobody logged in, or a
+  read-only session on a miss, is `EncryptionError::NoSigner`. `fava.encrypt(peer, plaintext)`
+  returns the NIP-44 ciphertext from the logged-in signer and records it. `impl Encryptor for
+  Fava` is the same operation with `None` for its own key, so `draft.encrypt(&fava)` records too
+  ([fava-event-builder](event-builder.md) A26). The session is read when the call is made, as for
+  `fava.sign`. `Encrypted` is re-exported with `Draft`. `fava.publish` knows nothing of encryption:
+  a pending draft fails its finalization with `PublishError::Build(BuildError::Unencrypted)`.
+  Agent design, reviewed by Opus.
+- A51. **The encryption store (2026-11-06).** `fava-encryption-store` holds only
+  `trait EncryptionStore: Send + Sync + 'static` with `plaintext(reader, peer, ciphertext) ->
+  Option<String>` and `record(reader, peer, ciphertext, plaintext)`, both synchronous and without
+  errors: a store that cannot keep a payload drops it and the next decryption asks the signer
+  again. How a store is opened (a directory, a keychain, biometrics) is the adapter's.
+  `Fava::with_encryption_store(store) -> Self` gives one, like `with_recent_check_capacity`, right
+  after construction; there is none by default and `Fava::new` is unchanged. Adapters sit under
+  `crates/encryption-store/<adapter>` (the user's words), the trait crate beside them at
+  `crates/fava-encryption-store`, as `fava-routing` sits beside `crates/routers/`.
+  `fava-encryption-store-fs` (`crates/encryption-store/fs`) is `FsEncryptionStore::new(directory)`:
+  each payload is `<directory>/<hash>.raw` holding the plaintext, the hash the lowercase hex
+  SHA-256 of the reader's key bytes, the peer's key bytes and the ciphertext's bytes (one hash, the
+  user's `[encrypted-hash].raw`, keyed per account as the outline asked). The directory is created
+  on the first record; a record writes a temporary file and renames it into place, so a read never
+  sees half a payload. An Opus review proposed hashing the ciphertext alone, so a hit needs no key;
+  the outline's per-account key was kept.
 
 - A47. **`.flat_map(f).sorted(by)` gives a query whose started result is a list in an order, each
   entry with numbers (2026-11-04, the user's words above).** `LiveQuery::sorted(by: By) ->
@@ -616,6 +699,45 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   `coordinates` or `identifier`. A value set holds each value once, so no mapping de-duplicates.
   That a sorted entry carries the numbers is his decision (A47).
 
+- A50. **Totals an app can peek at (2026-11-06, agent decision; the user's words are in
+  [Peeking at totals](#peeking-at-totals)).** Every total is a plain read taken when the app asks
+  (the user allowed that); none is live. Only one adds a method here.
+  ```rust,ignore
+  let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(SqliteStoreBackend::open(path)?));
+  let fava = Fava::new(publication_store, Arc::clone(&cache), pool, routers)?;
+
+  // Total events in the event store: the cache the app passed to Fava::new.
+  let events = cache.count();                       // Some(48_213); None if the backend failed
+
+  // Total subscriptions the app opened.
+  let opened = fava.subscriptions_open();           // 12
+
+  // The relay totals come from the pool's Relays.
+  let relays = fava.pool().relays().snapshot();
+  let known = relays.len();                         // total known relays
+  let connections = relays
+      .values()
+      .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
+      .count();                                     // total connections
+  let reqs: usize = relays
+      .values()
+      .map(|relay| relay.subscriptions().snapshot().len())
+      .sum();                                       // subscriptions as REQs on the wire
+  ```
+  - **Total events:** `EventCache::count` ([fava-event-store](event-store.md) A52), read on the
+    handle the app holds. `Fava` forwards nothing: a second door to the same fact.
+  - **Total subscriptions:** the user wants both counts, "depends on the context". The app reads
+    the one its context needs. `Fava::subscriptions_open()` forwards
+    `FavaObservations::open` ([fava-observations](observations.md) A23): each `subscribe(..)`
+    started and not yet stopped or dropped, nested queries' subscriptions included. A subscription
+    whose relay demand was closed (`close()`) still watches the cache, so it counts here and has no
+    REQ. REQs on the wire are read from the relays ([fava-relay](relays.md) A64): ten subscriptions
+    with one filter can share one REQ, and one subscription to three relays makes three.
+  - **Total connections and known relays:** read from `fava.pool()` ([fava-relay](relays.md)
+    A64); known relays are the relays the pool created a `Relay` for, not relays named in cached
+    relay lists (the user's "2").
+  - The REPL's bindings for these are left for later.
+
 - A49. **`Fava::new` does all the setup; routers and the pool arrive prepared (2026-11-04; the
   user's words are in [the ledger](../EXPLICIT_REQUIREMENTS.md), fava, "Construction does all the
   setup"). Replaces A46's `Fava::builder`, and A3's separate install step.**
@@ -634,8 +756,11 @@ Same session and day, his answer to an agent's proposal of named mapping functio
     and cache-only use is unchanged. Each element is a `PreparedRouter`, one concrete type, so
     routers of different types make one list. `PreparedRouter::new(|fava: &Fava| router)` is the
     only constructor: a router crate's `build` calls it, and an app's own router uses it. The
-    closure runs once, in list order, with the `Fava` the router will run on; `fava` names no
-    router crate. It is not `Clone`.
+    closure runs in list order, with the `Fava` the router will run on; `fava` names no router
+    crate. **Changed 2026-11-06 ([Swift bindings](swift-bindings.md) A13):** the closure is a
+    `Fn` and the value is `Clone`, a recipe that builds one router for each `Fava` it is listed
+    for, because a Swift object cannot be given up to `Fava::new`; it ran once and was not
+    `Clone` before.
   - Order: open the publication store; create fava-events and fava-observations; complete the pool;
     create the routing owner and `Fava`; build each router; install them; start delivery of the
     restored and new publications (`publications.start_delivery`); return. Delivery starts last,
@@ -1274,7 +1399,7 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   from an explicit scope or `fava.default()`, which returns the currently configured scope's
   handle. Further convenience methods remain out until the user asks.
 - A9. `Scoped::publication(id)` returns the live state of a retained publication (A21).
-  `Fava::relays()` returns the shared `FavaRelayPools`
+  `Fava::pool()` returns the shared `FavaRelayPools`
   owner; its `relay(url)` returns the managed `Relay` for that URL. A locally constructed
   event reaches the normal event flow through its producing handle, not a direct fava admission
   method.
@@ -1286,10 +1411,11 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   them from `fava`.
 - A12. `Fava` and `FavaHandle` are not generic. fava-publications holds its store as a trait object,
   as fava-events does.
-- A13. Router crates sit under `crates/routers/<router>` (`crates/routers/outbox`); store crates
-  stay flat under `crates/` (`crates/fava-event-store-sqlite`), not grouped by purpose
-  (`crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
-  ([Requested, not met by master](#requested-not-met-by-master)). Routers: [routing](routing.md) A32.
+- A13. Router crates sit under `crates/routers/<router>` (`crates/routers/outbox`); event cache
+  adapters sit under `crates/event-store/<backend>` (`crates/event-store/sqlite`, package
+  `fava-event-store-sqlite`), with the trait crate `crates/fava-event-store` top-level, on "event
+  cache adapters should follow the same layout" (2026-11-06,
+  [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). Routers: [routing](routing.md) A32.
 - A14. Open: which public operations and assembly a relay builder needs from the composable
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
   assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
@@ -1313,7 +1439,7 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   publishing to fava-publications, and reads/subscriptions to fava-events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or
   admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
-  retained scope account. `Fava::relays()` exposes the same fava-relay-pools owner, which keys
+  retained scope account. `Fava::pool()` exposes the same fava-relay-pools owner, which keys
   relay identity by URL and that account.
 - A17. **Direct publication access (2026-10-14, live forwarding in A21).**
   `Scoped::publication(id)` directly exposes fava-publications-owned state. The facade does not
@@ -1363,7 +1489,7 @@ Construction loads fava-publications silently, creates fava-events, attaches its
 event callback to producers, completes the pool, builds and installs the routers, then starts
 publication delivery (A49). fava applies no event interpretation.
 fava-relay-pools creates one
-`Relay` for each URL through `fava.relays().relay(url)`; the relay owns
+`Relay` for each URL through `fava.pool().relay(url)`; the relay owns
 its own connection work, and accounts never name a relay ([Authentication](authentication.md) A11). What a policy decides is in [Authentication](authentication.md).
 
 fava-events owns its processing worker and targeted cache metadata. The facade installs owner
@@ -1393,7 +1519,7 @@ The app lists its routers in `Fava::new` (A49). A router that reads, such as
   `AppRouter` router listed in `Fava::new`; `router::<R>()` returns that installed router as an
   `Option` handle (routing A31, A34), so the app keeps none. Other convenience methods remain out until the user
   asks.
-- Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
+- Relays: `pool()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
