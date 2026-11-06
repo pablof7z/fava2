@@ -12,3 +12,5 @@
 /fixtures/swift-pipeline/build/
 /crates/fava-uniffi-bench/build/
 /fixtures/swift-fava/build/
+/examples/fava-showcase/ios/build/
+/examples/fava-showcase/ios/Showcase.xcodeproj/

@@ -1,0 +1,30 @@
+[package]
+name = "fava-showcase-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The native library of the iOS showcase app: the crates the app lists to use fava"
+publish = false
+
+# The app's feature declaration: the fava crates it uses, each with its `uniffi` projection.
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+fava = { workspace = true, features = ["uniffi"] }
+fava-event-builder = { workspace = true, features = ["uniffi"] }
+fava-event-store-sqlite = { workspace = true, features = ["uniffi"] }
+fava-feed = { workspace = true, features = ["uniffi"] }
+fava-follows = { workspace = true, features = ["uniffi"] }
+fava-nip19 = { workspace = true, features = ["uniffi"] }
+fava-primitives = { workspace = true, features = ["uniffi"] }
+fava-profile = { workspace = true, features = ["uniffi"] }
+fava-publications-store-json = { workspace = true, features = ["uniffi"] }
+fava-relay-pools = { workspace = true, features = ["uniffi"] }
+fava-router-app = { workspace = true, features = ["uniffi"] }
+fava-router-outbox = { workspace = true, features = ["uniffi"] }
+fava-signer-local = { workspace = true, features = ["uniffi"] }
+fava-transport-websocket = { workspace = true, features = ["uniffi"] }
+fava-uniffi.workspace = true
+uniffi.workspace = true

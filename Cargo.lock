@@ -1421,6 +1421,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-showcase-native"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-event-store-sqlite",
+ "fava-feed",
+ "fava-follows",
+ "fava-nip19",
+ "fava-primitives",
+ "fava-profile",
+ "fava-publications-store-json",
+ "fava-relay-pools",
+ "fava-router-app",
+ "fava-router-outbox",
+ "fava-signer-local",
+ "fava-transport-websocket",
+ "fava-uniffi",
+ "uniffi",
+]
+
+[[package]]
 name = "fava-signer"
 version = "0.1.0"
 dependencies = [

@@ -44,6 +44,7 @@ members = [
     "crates/fava-uniffi-bench",
     "fixtures/swift-pipeline",
     "fixtures/swift-fava",
+    "examples/fava-showcase/crates/fava-showcase-native",
 ]
 
 [workspace.package]
