@@ -59,8 +59,37 @@ set, the outbox and fallback routers send every relay the same whole filter, whi
 ## Open REQs
 
 The count at rest on Home (before any swiping) was 92 and 50; back at the top after the run it was
-102 and 54. They did not return to what they were: 10 and 4 REQs stayed open, the older pages the
-feed holds. The test only reports the numbers.
+102 and 54. That run did not log which REQs they were; the earlier reading here, "the older pages
+the feed holds", was a guess and is wrong (below).
+
+A second run (2026-11-06, same test) wrote every relay's `Relay::subscriptions()` (relay, filter,
+holders, state) to a file every 2 s, 744 readings, with a temporary dump that is not committed. It
+read 97 before and 100 after from an empty cache (2,034 rows), 46 and 54 from a full one (602
+rows).
+
+| reading | feed heads (kind 1) | follow lists (kind 3) | relay lists (kind 10002) | pages | profiles (kind 0) | authors held |
+|---|---|---|---|---|---|---|
+| empty cache, before | 74 | 4 | 4 | 0 | 15 | 7 |
+| empty cache, after | 74 | 4 | 4 | 0 | 18 | 9 |
+| full cache, before | 36 | 2 | 2 | 0 | 6 | 3 |
+| full cache, after | 36 | 2 | 2 | 0 | 14 | 8 |
+
+- The feed heads are one REQ per relay the outbox router picks for the 893 follows, the same before
+  and after: from an empty cache 41 answered, 25 waiting on relays that never connected (`.onion`
+  addresses, `127.0.0.1`, `nostr.wine` and others still retrying) and 8 the relay closed
+  (`auth-required`, "kind not allowed", "too many authors"). Each is what the feed needs.
+- No page stayed open: page REQs (`until`, `limit: 101`) appear only in the readings of the first
+  10 s after launch and close at their `EOSE` (fava-feed A7). None was open at either reading.
+- No REQ ever had 0 holders: none waited for its `CLOSE`.
+- What changes is the kind 0 REQs: one per author name `@Live` holds, on each relay routing picks
+  for that author (1 to 4). The rows at the top after the run are other notes, by other authors,
+  than at launch: new notes kept arriving during the 10 to 25 minutes of the run.
+- `List` keeps a few rows' state past the screen. A short run of the same app (swipe 15 times up
+  and down, then back to the top), counting the `@Live` values held and the author names on
+  screen (`onAppear` minus `onDisappear`), read 6 names on screen and 10 row values held at rest,
+  12 to 17 while swiping, and 10 again back at the top. So about 4 rows off screen keep their
+  profile subscription; the number does not grow with swiping. That is SwiftUI's, not fava's: the
+  values are released when `List` releases the rows.
 
 Leaving a profile does close its REQs: `testLeavingAProfileClosesItsRequests` reads the open REQs
 from the Relays tab, opens a profile (the count rises), goes back, and the count returns to what it

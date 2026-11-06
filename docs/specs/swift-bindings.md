@@ -1332,9 +1332,15 @@ Each step lands on master on its own.
    `FeedRows.apply` p95 0.44 ms and `Observed.init` p95 0.10 ms against the marks of 2 ms and 1 ms.
    Not met or not measured: the 3,000 rows (paging stopped at 1,926 from an empty cache and at 613
    from a full one: a `fava-feed` question, not found), the hitch ratio (the simulator records
-   none), the open REQs returning to what they were (10 and 4 stayed open), and the end-of-run
+   none), and the end-of-run
    check that the rows equal the feed's list (the test runs outside the app's process, and no
    product API exists for it; `FeedRowsTests` checks it in the fixture). The iPhone run is owed.
+   Open REQs after the swiping: none left open, in a run that logged every relay's REQs (97 to
+   100 from an empty cache, 46 to 54 from a full one). Every REQ counted had a holder; the feed
+   heads, follow lists and relay lists were the same before and after, no page stayed open, and
+   the difference is the kind 0 REQs of the author names held at each reading, other authors after
+   the run. `List` holds about 4 rows past the screen, whose names keep their subscriptions: that
+   many more than the rows on screen need, and it does not grow with swiping.
 8. `fava-follows` follow and unfollow on the delta-publishing primitives (2026-08-19 20:50,
    [Product](product.md); its own design first), then a follow button in the showcase.
 
