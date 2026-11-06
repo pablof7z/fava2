@@ -38,7 +38,9 @@ publish one real note per run from a freshly generated key. The app's files live
 ## The scroll test and its numbers
 
 `ScrollUITests` pages Home to 3,000 rows, swipes fast up and down 50 times, from an empty cache and
-again after a relaunch. It takes about 10 minutes. Capture the signposts while it runs, in Release
+again after a relaunch, with flings between two points of the window (swiping the list element
+resolves thousands of rows and is too slow to reach 3,000). It takes about 40 minutes on the
+simulator (two runs of about 10 to 12 minutes of paging, then the swipes). Capture the signposts while it runs, in Release
 (Swift debug builds are slower than what ships):
 
 ```sh

@@ -39,7 +39,7 @@ set, the outbox and fallback routers send every relay the same whole filter, whi
 
 [Feed A23](../specs/feed.md): `load_older` asks only the relays whose oldest event is the newest,
 `Feed::boundary()` says where that is, and Home pages when a row at or older than it appears
-(`FeedRows.reachesBoundary`). The first build (a page in flight counted in the boundary) gave
+(then `FeedRows.reachesBoundary`, replaced by `rows.appeared`, feed A24). The first build (a page in flight counted in the boundary) gave
 1,775 rows in 904 s from an empty cache and 654 rows (stalled, 299 s) from a full one. The Rust
 repro of the same filter, routers and relays, calling `load_older(100)` whenever the boundary
 changed, showed why: with in-flight pages counted, a page that took 20 to 40 s held the boundary
@@ -60,7 +60,47 @@ rate. The target is out of reach of a 900 s cap, not of the feed. Rows per `load
 about 20 in the app against about 170 in the Rust loop, because the app calls only when the viewer
 reaches the boundary; the loop calls whenever it moves.
 
-## Main-actor intervals during the swipes (ms)
+## After faster swipes and `rowAppeared` (2026-11-06, final fixes): 3,000 rows reached
+
+The test swiped by `swipeUp(velocity: .fast)` on the list element, which resolves the element
+(a snapshot of a list with thousands of rows) and moves a few rows per gesture. A rerun of that
+test (Release, iPhone 17 Pro simulator, same relays) still stopped at 1,952 rows (empty cache,
+902 s cap) and 1,685 (full cache, 917 s), with 1,176 row appearances in the first paging window:
+about 1.3 appearances per second. The feed was not the limit.
+
+Now each fling is a 20 ms press and a drag between two points of the window at 4,000 pt/s, the
+row count is read every 10 flings, and the app reports each appearing row with
+`rows.appeared(row, pageSize: 100)` (the feed compares it with its boundary, feed A24).
+
+| run | rows when paging stopped | paging | appearances while paging | swipes |
+|---|---|---|---|---|
+| empty cache | 3,084 (3,106 after the swipes) | 588 s | 2,224 | 50 up and 50 down |
+| relaunch, cache full | 3,094 (3,134 after) | 672 s | 2,568 | 50 up and 50 down |
+
+Both runs passed the 3,000-row target inside the 900 s cap (the result is simulator, Mac CPU; the
+iPhone gate is still owed). The pace is about 3.8 appearances per second, three times the earlier
+swipes. Open REQs at rest, before and after the swipes: 86 and 99 (empty cache), 47 and 56 (full).
+
+## Main-actor intervals (ms), final run
+
+| run | window | interval | count | p50 | p95 | max | mark |
+|---|---|---|---|---|---|---|---|
+| empty cache | swiping | `FeedRows.apply` | 8 | 0.149 | 0.562 | 0.562 | p95 under 2 |
+| empty cache | swiping | `Observed.init` | 3,822 | 0.046 | 0.071 | 0.202 | p95 under 1 |
+| empty cache | swiping | `Observed.reread` | 19,869 | 0.030 | 0.191 | 0.805 | |
+| empty cache | paging | `FeedRows.apply` | 676 | 0.083 | 0.192 | 0.447 | p95 under 2 |
+| full cache | swiping | `FeedRows.apply` | 30 | 0.134 | 0.326 | 0.545 | p95 under 2 |
+| full cache | swiping | `Observed.init` | 1,792 | 0.046 | 0.069 | 0.159 | p95 under 1 |
+| full cache | swiping | `Observed.reread` | 9,632 | 0.029 | 0.187 | 0.611 | |
+| full cache | paging | `FeedRows.apply` | 642 | 0.079 | 0.170 | 0.398 | p95 under 2 |
+
+`Observed.init` per row appeared: 1.03 and 1.08 during the swipes, 1.07 and 1.04 while paging.
+The largest `FeedRows.apply` batch was k = 66 (0.17 ms p95 per changed row). The hitch ratio is
+still not measured (the simulator records none).
+
+The sections below are from the earlier, slower swipes.
+
+## Main-actor intervals during the swipes (ms), earlier run
 
 | run | interval | count | p50 | p95 | max | mark |
 |---|---|---|---|---|---|---|

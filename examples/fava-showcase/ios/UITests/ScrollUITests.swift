@@ -10,6 +10,7 @@ import os
 final class ScrollUITests: ShowcaseTestCase {
     private let targetRows = 3000
     private let swipes = 50
+    private let flingsPerRead = 10
     private let marks = OSSignposter(subsystem: "fava2.uitest", category: "scroll")
 
     private func rowCount(_ app: XCUIApplication) -> Int {
@@ -19,8 +20,15 @@ final class ScrollUITests: ShowcaseTestCase {
         return Int(count.label.prefix { $0 != " " }.filter(\.isNumber)) ?? 0
     }
 
-    private func list(_ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: "notes").firstMatch
+    /// One fling: a short drag at fling velocity between two points of the window. A swipe on the
+    /// list element resolves the element first, a snapshot of a list that holds thousands of rows,
+    /// and covered about one row a second; the coordinates of the window need no snapshot.
+    private func fling(_ app: XCUIApplication, up: Bool) {
+        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        let (from, to) = up ? (low, high) : (high, low)
+        // `.fast` is 500 pt/s, which moves a few rows per gesture; a fling is several times that.
+        from.press(forDuration: 0.02, thenDragTo: to, withVelocity: 4000, thenHoldForDuration: 0)
     }
 
     /// One run: fill the list, then swipe.
@@ -28,16 +36,17 @@ final class ScrollUITests: ShowcaseTestCase {
         XCTAssertTrue(notes(app).firstMatch.waitForExistence(timeout: patient), "\(run): no rows")
         let restingRequests = settledOpenRequests(app)
         app.tabBars.buttons["Home"].tap()
-        let notesList = list(app)
 
-        // Page: a row at the feed's boundary appearing asks for 100 older ones, so swiping to the end loads more.
+        // Page: each row that appears tells the feed, which asks for 100 older ones when the row
+        // reaches its boundary, so flinging to the end loads more. The count is read every
+        // `flingsPerRead` flings: reading it is a query of the screen.
         marks.emitEvent("phase", "\(run, privacy: .public) paging")
         let paging = Date()
         // It stops when the target is reached or the list has not grown for two minutes.
         var best = 0
         var grew = Date()
         _ = waitUntil(900) {
-            notesList.swipeUp(velocity: .fast)
+            for _ in 0..<flingsPerRead { fling(app, up: true) }
             let now = rowCount(app)
             if now > best { best = now; grew = Date() }
             return now >= targetRows || -grew.timeIntervalSinceNow > 120
@@ -56,8 +65,8 @@ final class ScrollUITests: ShowcaseTestCase {
         let swipes = swipes
         let swipe = {
             for _ in 0..<swipes {
-                notesList.swipeUp(velocity: .fast)
-                notesList.swipeDown(velocity: .fast)
+                self.fling(app, up: true)
+                self.fling(app, up: false)
             }
         }
         // XCTest records one set of metrics per test method, so only the first run has the hitch ratio.
@@ -74,7 +83,7 @@ final class ScrollUITests: ShowcaseTestCase {
         // Back at the top, the open REQs are what the visible rows need.
         // Tapping the selected tab scrolls a list to its top; a few swipes make sure.
         app.tabBars.buttons["Home"].tap()
-        for _ in 0..<5 { notesList.swipeDown(velocity: .fast) }
+        for _ in 0..<5 { fling(app, up: false) }
         let settledRequests = settledOpenRequests(app)
         let result = "\(run) rows_loaded=\(loaded) rows_after=\(rowsAfter) paging_seconds=\(pagingSeconds) swipes=\(swipes) open_reqs_before=\(restingRequests) open_reqs_after=\(settledRequests)"
         marks.emitEvent("result", "\(result, privacy: .public)")

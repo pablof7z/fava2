@@ -1345,9 +1345,11 @@ Each step lands on master on its own.
    (A30); numbers in
    [`docs/measurements/swift-showcase-scroll-simulator.md`](../measurements/swift-showcase-scroll-simulator.md).
    `FeedRows.apply` p95 0.44 ms and `Observed.init` p95 0.10 ms against the marks of 2 ms and 1 ms.
-   Not met or not measured: the 3,000 rows (paging stopped at 1,926 from an empty cache and at 613
-   from a full one: a `fava-feed` question, not found), the hitch ratio (the simulator records
-   none), and the end-of-run
+   The 3,000 rows are reached on the simulator after the boundary paging (feed A23, A24) and
+   fling-speed swipes (3,084 rows in 588 s from an empty cache, 3,094 in 672 s from a full one);
+   the earlier stops at 1,926 and 613 were `fava-feed`'s last-row trigger, and then a swipe pace of
+   about 1.3 row appearances a second against a 900 s cap. Not measured: the hitch ratio (the
+   simulator records none), and the end-of-run
    check that the rows equal the feed's list (the test runs outside the app's process, and no
    product API exists for it; `FeedRowsTests` checks it in the fixture). The iPhone run is owed.
    Open REQs after the swiping: none left open, in a run that logged every relay's REQs (97 to
