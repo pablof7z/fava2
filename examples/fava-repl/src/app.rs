@@ -926,15 +926,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_relay_pool_lists_nothing_before_a_relay_is_used() {
         let outcome = script(&[
-            "assert_eq!($fava.relays().relays(), [])",
-            "assert_eq!($fava.relays().relays().snapshot(), [])",
+            "assert_eq!($fava.pool().relays(), [])",
+            "assert_eq!($fava.pool().relays().snapshot(), [])",
             "$sub = $fava.subscribe({\"kinds\": [1]}).start()",
             "assert_eq!($sub.requests(), [])",
             "assert_eq!($sub.heard.eose, [])",
             "assert_eq!($sub.event_count, 0)",
             "assert_eq!($sub.events, [])",
             "assert_eq!($sub, {\"heard\": {\"eose\": [], \"closed\": {}, \"skipped\": [], \"events_seen\": 0}, \"event_count\": 0, \"events\": []})",
-            "assert_eq!($fava.publication($fava.relays()), null)",
+            "assert_eq!($fava.publication($fava.pool()), null)",
         ])
         .await;
         // A relay pool is not a publication id: the REPL's own conversion error.

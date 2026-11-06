@@ -42,7 +42,7 @@ $relay_list = cmd!("nak event --sec ${ordinary_signer.private_key} -k 10002 -c '
 $first = $fava.subscribe({ authors: $ordinary, kinds: 1 }).start()
 wait!($first.event_count == 1)
 assert_eq!($first.events.0.id, $ordinary_note.id)
-assert_eq!($fava.relays().relay($relay).subscriptions().count, 1)
+assert_eq!($fava.pool().relay($relay).subscriptions().count, 1)
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.

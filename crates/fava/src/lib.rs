@@ -235,8 +235,8 @@ impl Fava {
     pub fn router<R: Router + Clone>(&self) -> Option<R> {
         self.inner.routing.router::<R>()
     }
-    /// The shared relay registry, with lookup by URL.
-    pub fn relays(&self) -> FavaRelayPools {
+    /// The shared relay pool, with lookup by URL.
+    pub fn pool(&self) -> FavaRelayPools {
         self.inner.relays.clone()
     }
     /// Acts as `session` from now on: a signer, or a read-only key. Later operations, and

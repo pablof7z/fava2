@@ -248,7 +248,7 @@ the chip is focused:
 ```text
 $p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello")).with_session($k).only_on_relays(["ws://127.0.0.1:9"]).start())
 $sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["ws://127.0.0.1:9"]).start()
-$pool = $fava.relays().relays()
+$pool = $fava.pool().relays()
 ```
 
 ```text
@@ -295,9 +295,9 @@ relays`) goes into the output at that moment and scrolls with it.
 chip. These two are instructions to the terminal, not statements: a script rejects them. A script
 draws nothing and prints the value as JSON.
 
-The relay pool's relays (`$pool = $fava.relays().relays()`) are a card with a row per relay:
+The relay pool's relays (`$pool = $fava.pool().relays()`) are a card with a row per relay:
 connected, connecting, retrying with the connection error, or disconnected, and its REQ count. `o` on a row
-runs `$relay_relay_example = $fava.relays().relay("wss://relay.example")`, whose `Relay` has
+runs `$relay_relay_example = $fava.pool().relay("wss://relay.example")`, whose `Relay` has
 its own chip and card: the connection and each REQ with its id, state, EOSE, holders and filters on the Overview tab,
 and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected card switches tabs;
 expanding the card fetches the document). Neither ends, so each

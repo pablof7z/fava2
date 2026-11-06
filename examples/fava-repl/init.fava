@@ -20,4 +20,4 @@ $fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::b
 # $fava.log_in($me)
 
 # The relay pool chip on the status bar: connected, connecting, retrying and disconnected relay counts.
-$pool = $fava.relays().relays()
+$pool = $fava.pool().relays()

@@ -647,12 +647,12 @@ fn fava_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "relays",
+                "pool",
                 Some(Receiver::Ref),
                 params![],
-                "pub fn relays(&self) -> FavaRelayPools",
+                "pub fn pool(&self) -> FavaRelayPools",
                 "The relay pool: every relay fava holds. Reading it creates and connects nothing.",
-                |call| Ok(native!(RelayPools, this!(call, Fava).relays())),
+                |call| Ok(native!(RelayPools, this!(call, Fava).pool())),
             ),
         ],
     }

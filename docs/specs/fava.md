@@ -628,6 +628,12 @@ ahead". A50, A51.
 
 ## Assumptions
 
+- A52. **The pool accessor is `Fava::pool()` (2026-11-06; the user's words are in the
+  [ledger](../EXPLICIT_REQUIREMENTS.md)).** `fava.relays().relays()` read badly. `Fava` holds one
+  shared pool, so the accessor is singular: `fava.pool().relay(url)` and `fava.pool().relays()`.
+  `FavaRelayPools` keeps its own `relays()` and `relay(url)`; `Fava::relays()` is removed with no
+  alias. Supersedes the accessor name in A9, A17 and the relay-pool slice of
+  [fava-relay](relays.md); those now say `pool()`.
 - A50. **`fava.decrypt` and `fava.encrypt` delegate (2026-11-06, the user's outline).**
   `fava.decrypt(&event)` returns `Decrypted { event, plaintext }` (`fava_primitives::Decrypted`,
   re-exported; both `fava` and `fava-nip51` name it), the event a clone left as it is. Empty
@@ -707,7 +713,7 @@ ahead". A50, A51.
   let opened = fava.subscriptions_open();           // 12
 
   // The relay totals come from the pool's Relays.
-  let relays = fava.relays().relays().snapshot();
+  let relays = fava.pool().relays().snapshot();
   let known = relays.len();                         // total known relays
   let connections = relays
       .values()
@@ -727,7 +733,7 @@ ahead". A50, A51.
     whose relay demand was closed (`close()`) still watches the cache, so it counts here and has no
     REQ. REQs on the wire are read from the relays ([fava-relay](relays.md) A64): ten subscriptions
     with one filter can share one REQ, and one subscription to three relays makes three.
-  - **Total connections and known relays:** read from `fava.relays()` ([fava-relay](relays.md)
+  - **Total connections and known relays:** read from `fava.pool()` ([fava-relay](relays.md)
     A64); known relays are the relays the pool created a `Relay` for, not relays named in cached
     relay lists (the user's "2").
   - The REPL's bindings for these are left for later.
@@ -1393,7 +1399,7 @@ ahead". A50, A51.
   from an explicit scope or `fava.default()`, which returns the currently configured scope's
   handle. Further convenience methods remain out until the user asks.
 - A9. `Scoped::publication(id)` returns the live state of a retained publication (A21).
-  `Fava::relays()` returns the shared `FavaRelayPools`
+  `Fava::pool()` returns the shared `FavaRelayPools`
   owner; its `relay(url)` returns the managed `Relay` for that URL. A locally constructed
   event reaches the normal event flow through its producing handle, not a direct fava admission
   method.
@@ -1433,7 +1439,7 @@ ahead". A50, A51.
   publishing to fava-publications, and reads/subscriptions to fava-events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or
   admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
-  retained scope account. `Fava::relays()` exposes the same fava-relay-pools owner, which keys
+  retained scope account. `Fava::pool()` exposes the same fava-relay-pools owner, which keys
   relay identity by URL and that account.
 - A17. **Direct publication access (2026-10-14, live forwarding in A21).**
   `Scoped::publication(id)` directly exposes fava-publications-owned state. The facade does not
@@ -1483,7 +1489,7 @@ Construction loads fava-publications silently, creates fava-events, attaches its
 event callback to producers, completes the pool, builds and installs the routers, then starts
 publication delivery (A49). fava applies no event interpretation.
 fava-relay-pools creates one
-`Relay` for each URL through `fava.relays().relay(url)`; the relay owns
+`Relay` for each URL through `fava.pool().relay(url)`; the relay owns
 its own connection work, and accounts never name a relay ([Authentication](authentication.md) A11). What a policy decides is in [Authentication](authentication.md).
 
 fava-events owns its processing worker and targeted cache metadata. The facade installs owner
@@ -1513,7 +1519,7 @@ The app lists its routers in `Fava::new` (A49). A router that reads, such as
   `AppRouter` router listed in `Fava::new`; `router::<R>()` returns that installed router as an
   `Option` handle (routing A31, A34), so the app keeps none. Other convenience methods remain out until the user
   asks.
-- Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
+- Relays: `pool()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the

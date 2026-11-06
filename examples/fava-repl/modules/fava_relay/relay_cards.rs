@@ -83,7 +83,7 @@ fn relay_variable(url: &RelayUrl) -> String {
 /// of its own.
 pub(crate) fn open_line(url: &RelayUrl) -> String {
     let variable = relay_variable(url);
-    format!("{variable} = $fava.relays().relay(\"{url}\")")
+    format!("{variable} = $fava.pool().relay(\"{url}\")")
 }
 
 /// The terminal instruction that collapses the card of `variable` to its chip.
@@ -571,7 +571,7 @@ mod tests {
         let url: RelayUrl = "wss://relay.example".parse().unwrap();
         assert_eq!(
             open_line(&url),
-            format!("$relay_relay_example = $fava.relays().relay(\"{url}\")")
+            format!("$relay_relay_example = $fava.pool().relay(\"{url}\")")
         );
         let local: RelayUrl = "ws://127.0.0.1:7000".parse().unwrap();
         assert_eq!(relay_variable(&local), "$relay_127_0_0_1_7000");
