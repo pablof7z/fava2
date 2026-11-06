@@ -17,6 +17,10 @@ name = "terminal"
 path = "tests/terminal.rs"
 
 [[test]]
+name = "command_files"
+path = "tests/commands.rs"
+
+[[test]]
 name = "fava_signer_local_scripts"
 path = "modules/fava_signer_local/tests/scripts.rs"
 

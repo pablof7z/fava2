@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -11,22 +12,31 @@ use std::time::Duration;
 use fava_live::Changes;
 use tokio::time::Instant;
 
-use crate::console::Console;
+use crate::commands;
+use crate::console::{Console, Printed};
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
-use crate::run::Reply;
-use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Template};
+use crate::run::{Reply, StatementFile, statements};
+use crate::syntax::{
+    self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Statement, Template,
+};
 use crate::value::{LiveView, Native, Value};
 use crate::widget::{Drawing, Shown};
 
 /// No statement runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
 
-/// What a name holds: a value, or the line it was moved on.
+/// What a name holds: a value, or the place it was moved: `line N`, or `<file> line N` inside a
+/// command.
 #[derive(Clone)]
 pub(crate) enum Slot {
     Value(Value),
-    Moved(usize),
+    Moved(String),
+}
+
+/// Whether `name` is a command argument: `1`, `2`, ...
+fn is_positional(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The session's variables. Clones share one set: the engine binds and reads, the terminal's
@@ -43,8 +53,8 @@ impl Bindings {
         self.locked().insert(name.to_owned(), Slot::Value(value));
     }
 
-    fn moved(&self, name: &str, line: usize) {
-        self.locked().insert(name.to_owned(), Slot::Moved(line));
+    fn moved(&self, name: &str, place: String) {
+        self.locked().insert(name.to_owned(), Slot::Moved(place));
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<Slot> {
@@ -55,14 +65,36 @@ impl Bindings {
         self.locked().keys().cloned().collect()
     }
 
+    /// A name that is not bound reads as an error, except a command argument the call left out,
+    /// which reads as `null`.
     pub(crate) fn read(&self, name: &str) -> Result<Value, Failure> {
         match self.get(name) {
+            None if is_positional(name) => Ok(Value::Null),
             None => Err(Failure::repl(format!("`${name}` is not bound"))),
-            Some(Slot::Moved(line)) => {
-                Err(Failure::repl(format!("${name} was moved on line {line}")))
-            }
+            Some(Slot::Moved(place)) => Err(Failure::repl(format!("${name} was moved on {place}"))),
             Some(Slot::Value(value)) => Ok(value),
         }
+    }
+
+    /// Takes every command argument out of the variables, with its state.
+    fn take_positionals(&self) -> Vec<(String, Slot)> {
+        let mut slots = self.locked();
+        let names: Vec<String> = slots
+            .keys()
+            .filter(|name| is_positional(name))
+            .cloned()
+            .collect();
+        names
+            .into_iter()
+            .filter_map(|name| slots.remove(&name).map(|slot| (name, slot)))
+            .collect()
+    }
+
+    /// Replaces the command arguments by `saved`.
+    fn restore_positionals(&self, saved: Vec<(String, Slot)>) {
+        let mut slots = self.locked();
+        slots.retain(|name, _| !is_positional(name));
+        slots.extend(saved);
     }
 
     /// `$name.field.N` as interpolation resolves it.
@@ -87,6 +119,84 @@ impl Bindings {
         }
         Ok(text)
     }
+}
+
+/// The arguments of a command call, bound as `$1`, `$2`, ... while the call runs. The caller's own
+/// (a command that called this one) are put back when this guard goes, however the call ends.
+struct Positionals {
+    bindings: Bindings,
+    saved: Vec<(String, Slot)>,
+}
+
+impl Positionals {
+    fn bind(bindings: &Bindings, arguments: Vec<Value>) -> Self {
+        let saved = bindings.take_positionals();
+        for (index, argument) in arguments.into_iter().enumerate() {
+            bindings.bind(&(index + 1).to_string(), argument);
+        }
+        Self {
+            bindings: bindings.clone(),
+            saved,
+        }
+    }
+}
+
+impl Drop for Positionals {
+    fn drop(&mut self) {
+        self.bindings
+            .restore_positionals(std::mem::take(&mut self.saved));
+    }
+}
+
+/// Runs `work`, one statement, within the command deadline (A16). Password waiting is not
+/// statement time: the deadline moves by what this statement waited.
+async fn within<T>(
+    passwords: Option<Console>,
+    last_wait: Arc<Mutex<Option<String>>>,
+    work: impl Future<Output = Result<T, CommandError>>,
+) -> Result<T, CommandError> {
+    let waited = || passwords.as_ref().map_or(Duration::ZERO, Console::waited);
+    let baseline = waited();
+    let start = Instant::now();
+    *last_wait.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let mut work = Box::pin(work);
+    let mut deadline = start + DEADLINE;
+    loop {
+        match tokio::time::timeout_at(deadline, &mut work).await {
+            Ok(result) => return result,
+            Err(_) => {
+                deadline = start + DEADLINE + waited().saturating_sub(baseline);
+                if deadline <= Instant::now() {
+                    // A `wait!` that ran out of time shows the last value it found.
+                    let last = last_wait
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                        .map(|found| format!(": {found}"))
+                        .unwrap_or_default();
+                    return Err(CommandError::new(format!(
+                        "did not finish within the {} s command deadline{last}",
+                        DEADLINE.as_secs()
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// The statement `text` holds, if it holds one.
+fn read(text: &str) -> Result<Option<Statement>, CommandError> {
+    match syntax::parse(text)? {
+        Parsed::Nothing => Ok(None),
+        Parsed::Unfinished => Err(CommandError::new(
+            "the statement is never closed: it ends inside a string, bracket or parenthesis, or after a trailing `\\`",
+        )),
+        Parsed::Statement(statement) => Ok(Some(statement)),
+    }
+}
+
+fn command_error(failure: Failure) -> CommandError {
+    CommandError::new(failure.message())
 }
 
 /// What evaluating an expression gave, and the variables whose values that is not `Clone`
@@ -140,6 +250,10 @@ struct Env<'a> {
 
 type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
 
+/// A running command: its last statement's value and the caller's variables that value carries.
+type CommandRun<'a> =
+    Pin<Box<dyn Future<Output = Result<(Value, Vec<String>), CommandError>> + 'a>>;
+
 pub(crate) struct Engine {
     registry: Arc<Registry>,
     bindings: Bindings,
@@ -150,6 +264,10 @@ pub(crate) struct Engine {
     widgets: BTreeMap<String, u64>,
     /// The widgets shown so far.
     shown: u64,
+    /// The user's commands directory; a file in it overrides a bundled command of its name.
+    commands: Option<PathBuf>,
+    /// The command file being run, as its errors name it; `None` at the prompt and in the init file.
+    file: Option<String>,
 }
 
 impl Engine {
@@ -162,13 +280,29 @@ impl Engine {
             last_wait: Arc::default(),
             widgets: BTreeMap::new(),
             shown: 0,
+            commands: None,
+            file: None,
+        }
+    }
+
+    /// The session's user commands directory.
+    pub(crate) fn with_commands(mut self, directory: Option<PathBuf>) -> Self {
+        self.commands = directory;
+        self
+    }
+
+    /// Where a move on `line` happened, as `$x was moved on ..` tells it.
+    fn place(&self, line: usize) -> String {
+        match &self.file {
+            Some(file) => format!("{file} line {line}"),
+            None => format!("line {line}"),
         }
     }
 
     /// Marks the variables a value carries as moved, as Rust moves them into its consumer.
     fn consume(&self, evaluated: &Evaluated, line: usize) {
         for origin in &evaluated.origins {
-            self.bindings.moved(origin, line);
+            self.bindings.moved(origin, self.place(line));
         }
     }
 
@@ -361,7 +495,7 @@ impl Engine {
             ));
         };
         self.bindings.read(name)?;
-        self.bindings.moved(name, env.line);
+        self.bindings.moved(name, self.place(env.line));
         Ok(Evaluated::of(Value::Null))
     }
 
@@ -602,6 +736,10 @@ impl Engine {
                                          of a live value it read; fails at the 30 s deadline
   $x = cmd!(\"nak event ..\")              runs the text with `sh -c`; binds its output, JSON if it
                                          parses as JSON and text otherwise; fails on a non-zero exit
+  $x = run!(\"print\", args..)             runs the command `print.fava` (a file in the commands
+                                         directory, else a bundled one) on these variables; `$1`,
+                                         `${2.name}` are its arguments, null if missing; gives
+                                         its last statement's value
   help!([path | $x])                     lists modules, an item's functions or a value's methods
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
@@ -719,6 +857,44 @@ Modules:",
             .then(|| format!("not bound: ${name} is unchanged; ${name} = {source} keeps it"))
     }
 
+    /// Evaluates a statement's expression, and tells whether every method along its chain took
+    /// `self` by value. A value that is an unfinished query runs it (A108).
+    async fn evaluate(
+        &self,
+        expr: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> (Result<Evaluated, Failure>, bool) {
+        let mut env = Env {
+            reader,
+            line,
+            by_value_chain: true,
+            watching: None,
+        };
+        let outcome = self
+            .eval(expr, &mut env, true)
+            .await
+            .map(|evaluated| match evaluated {
+                Evaluated {
+                    value: Value::Native(Native::QueryBuilder(query)),
+                    origins,
+                } => Evaluated {
+                    value: Value::List(
+                        query
+                            .get()
+                            .iter()
+                            .map(|event| {
+                                Value::Native(Native::Event(Box::new(event.as_ref().clone())))
+                            })
+                            .collect(),
+                    ),
+                    origins,
+                },
+                done => done,
+            });
+        (outcome, env.by_value_chain)
+    }
+
     async fn expression(
         &mut self,
         binding: Option<String>,
@@ -727,29 +903,8 @@ Modules:",
         line: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
-        let mut env = Env {
-            reader,
-            line,
-            by_value_chain: true,
-            watching: None,
-        };
-        let outcome = self.eval(&expr, &mut env, true).await;
-        let by_value_chain = env.by_value_chain;
+        let (outcome, by_value_chain) = self.evaluate(&expr, line, reader).await;
         let (value, carried) = match outcome {
-            // A statement whose value is an unfinished query runs it (A108).
-            Ok(Evaluated {
-                value: Value::Native(Native::QueryBuilder(query)),
-                origins,
-            }) => (
-                Value::List(
-                    query
-                        .get()
-                        .iter()
-                        .map(|event| Value::Native(Native::Event(Box::new(event.as_ref().clone()))))
-                        .collect(),
-                ),
-                origins,
-            ),
             Ok(done) => (done.value, done.origins),
             Err(Failure::Call(message)) if binding.is_some() => (
                 Value::from_json(serde_json::json!({ "error": true, "message": message })),
@@ -775,6 +930,17 @@ Modules:",
         line: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
+        let value = self.cmd_value(text, line, reader).await?;
+        self.settle(binding, value, Vec::new(), None, false, line, reader)
+    }
+
+    /// The output of `cmd!(text)`.
+    async fn cmd_value(
+        &self,
+        text: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Value, CommandError> {
         let Value::Text(command) = self.value_of(text, line, reader).await? else {
             return Err(CommandError::new("`cmd!` takes a string"));
         };
@@ -801,11 +967,10 @@ Modules:",
         let stdout = String::from_utf8(output.stdout)
             .map_err(|_| CommandError::new("`cmd!` printed output that is not UTF-8"))?;
         let stdout = stdout.trim_end();
-        let value = match serde_json::from_str(stdout) {
+        Ok(match serde_json::from_str(stdout) {
             Ok(json) => Value::from_json(json),
             Err(_) => Value::Text(stdout.to_owned()),
-        };
-        self.settle(binding, value, Vec::new(), None, false, line, reader)
+        })
     }
 
     /// Binds a statement's value, or only prints it, and draws its widget (A89).
@@ -864,7 +1029,7 @@ Modules:",
         if let Some(name) = binding {
             // `$y = $x` and `$y = [$x]` move what is not `Clone`.
             for origin in carried {
-                self.bindings.moved(&origin, line);
+                self.bindings.moved(&origin, self.place(line));
             }
             self.bindings.bind(&name, value);
         }
@@ -960,28 +1125,201 @@ Modules:",
         Ok(Reply::Silent)
     }
 
-    async fn run(
+    /// Runs one statement. Each runs within its own deadline, except `run!`, whose statements
+    /// each have theirs: only its name and arguments are evaluated within this one.
+    async fn statement(
         &mut self,
-        text: &str,
+        statement: Statement,
         number: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
-        let statement = match syntax::parse(text)? {
-            Parsed::Nothing => return Ok(Reply::Silent),
-            Parsed::Unfinished => {
-                return Err(CommandError::new(
-                    "the statement is never closed: it ends inside a string, bracket or parenthesis, or after a trailing `\\`",
-                ));
+        let Statement { kind, source } = statement;
+        match kind {
+            Kind::Run {
+                binding,
+                name,
+                args,
+            } => {
+                let (value, carried) = self.call_command(&name, &args, number, reader).await?;
+                self.settle(binding, value, carried, None, false, number, reader)
             }
-            Parsed::Statement(statement) => statement,
-        };
-        match statement.kind {
-            Kind::Macro(call) => self.macro_call(call, number, reader).await,
+            Kind::Macro(call) => {
+                within(
+                    self.passwords.clone(),
+                    Arc::clone(&self.last_wait),
+                    self.macro_call(call, number, reader),
+                )
+                .await
+            }
             Kind::Expr { binding, expr } => {
-                self.expression(binding, expr, &statement.source, number, reader)
-                    .await
+                within(
+                    self.passwords.clone(),
+                    Arc::clone(&self.last_wait),
+                    self.expression(binding, expr, &source, number, reader),
+                )
+                .await
             }
         }
+    }
+
+    /// The name and arguments of a `run!`, evaluated in the caller's statement context. A variable
+    /// given twice is the call's error, before anything moves.
+    async fn command_arguments(
+        &self,
+        name: &Expr,
+        args: &[Expr],
+        line: usize,
+        reader: &Console,
+    ) -> Result<(String, Vec<Evaluated>), CommandError> {
+        let mut env = Env {
+            reader,
+            line,
+            by_value_chain: false,
+            watching: None,
+        };
+        let name = self
+            .eval(name, &mut env, false)
+            .await
+            .map_err(command_error)?;
+        let Value::Text(name) = name.value else {
+            return Err(CommandError::new("`run!` takes the command's name as text"));
+        };
+        let args = self
+            .eval_args(args, &mut env)
+            .await
+            .map_err(command_error)?;
+        pending(args.iter()).map_err(command_error)?;
+        Ok((name, args))
+    }
+
+    /// `run!(name, args..)`: runs the command `name` against the caller's variables with the
+    /// arguments as `$1`, `$2`, ..., and gives the value of its last statement, with the caller's
+    /// variables that value carries: they move if the caller binds it.
+    ///
+    /// The call takes the arguments by value as a Rust call does, once the command is found.
+    /// Boxed, since a command can run a command.
+    fn call_command<'a>(
+        &'a mut self,
+        name: &'a Expr,
+        args: &'a [Expr],
+        line: usize,
+        reader: &'a Console,
+    ) -> CommandRun<'a> {
+        Box::pin(async move {
+            let (name, args) = within(
+                self.passwords.clone(),
+                Arc::clone(&self.last_wait),
+                self.command_arguments(name, args, line, reader),
+            )
+            .await?;
+            let StatementFile { file, text } =
+                commands::find(self.commands.as_deref(), &name).map_err(CommandError::new)?;
+            for arg in &args {
+                self.consume(arg, line);
+            }
+            let _arguments = Positionals::bind(
+                &self.bindings,
+                args.into_iter().map(|arg| arg.value).collect(),
+            );
+            let caller = self.file.replace(file.clone());
+            let result = self.command_statements(&file, &text, reader).await;
+            self.file = caller;
+            result
+        })
+    }
+
+    /// The statements of a command file in order; the last one's value is the command's. A
+    /// failure names the file and the line the statement starts on.
+    async fn command_statements(
+        &mut self,
+        file: &str,
+        text: &str,
+        reader: &Console,
+    ) -> Result<(Value, Vec<String>), CommandError> {
+        let body = statements(text);
+        let mut result = (Value::Null, Vec::new());
+        for (index, (start, text)) in body.iter().enumerate() {
+            result = self
+                .command_statement(text, *start, index + 1 == body.len(), reader)
+                .await
+                .map_err(|error| CommandError::new(format!("{file} line {start}: {error}")))?;
+        }
+        Ok(result)
+    }
+
+    /// One statement of a command. It runs as at the prompt, but shows no result: the value of
+    /// the last one is the command's, which the caller shows. That is a bare expression, `cmd!`
+    /// or `run!`; any other last statement gives `null`.
+    async fn command_statement(
+        &mut self,
+        text: &str,
+        start: usize,
+        last: bool,
+        reader: &Console,
+    ) -> Result<(Value, Vec<String>), CommandError> {
+        let Some(statement) = read(text)? else {
+            return Ok((Value::Null, Vec::new()));
+        };
+        match statement.kind {
+            Kind::Expr {
+                binding: None,
+                expr,
+            } if last => {
+                within(
+                    self.passwords.clone(),
+                    Arc::clone(&self.last_wait),
+                    self.final_expression(&expr, start, reader),
+                )
+                .await
+            }
+            Kind::Macro(Macro::Cmd {
+                binding: None,
+                text: command,
+            }) if last => {
+                let value = within(
+                    self.passwords.clone(),
+                    Arc::clone(&self.last_wait),
+                    self.cmd_value(&command, start, reader),
+                )
+                .await?;
+                Ok((value, Vec::new()))
+            }
+            Kind::Run {
+                binding: None,
+                name,
+                args,
+            } if last => self.call_command(&name, &args, start, reader).await,
+            kind => {
+                let statement = Statement {
+                    kind,
+                    source: statement.source,
+                };
+                if let Reply::Help(help) = self.statement(statement, start, reader).await? {
+                    reader.print(Printed::Help(help));
+                }
+                Ok((Value::Null, Vec::new()))
+            }
+        }
+    }
+
+    /// The value of a command's last statement, when that is a bare expression, and the caller's
+    /// variables it carries.
+    async fn final_expression(
+        &self,
+        expr: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> Result<(Value, Vec<String>), CommandError> {
+        let (outcome, _) = self.evaluate(expr, line, reader).await;
+        let done = outcome.map_err(command_error)?;
+        // The command's own arguments go with its frame; the caller's variables stay pending
+        // for the caller's `settle`, which moves them only if the result is bound.
+        let carried = done
+            .origins
+            .into_iter()
+            .filter(|origin| !is_positional(origin))
+            .collect();
+        Ok((done.value, carried))
     }
 }
 
@@ -1006,35 +1344,81 @@ impl Engine {
         number: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
-        // Password waiting is not statement time: the deadline moves by what this one waited.
-        let passwords = self.passwords.clone();
-        let waited = || passwords.as_ref().map_or(Duration::ZERO, Console::waited);
-        let baseline = waited();
-        let start = Instant::now();
-        let last_wait = Arc::clone(&self.last_wait);
-        *last_wait.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        let mut work = Box::pin(self.run(text, number, reader));
-        let mut deadline = start + DEADLINE;
-        loop {
-            match tokio::time::timeout_at(deadline, &mut work).await {
-                Ok(result) => return result,
-                Err(_) => {
-                    deadline = start + DEADLINE + waited().saturating_sub(baseline);
-                    if deadline <= Instant::now() {
-                        // A `wait!` that ran out of time shows the last value it found.
-                        let last = last_wait
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take()
-                            .map(|found| format!(": {found}"))
-                            .unwrap_or_default();
-                        return Err(CommandError::new(format!(
-                            "did not finish within the {} s command deadline{last}",
-                            DEADLINE.as_secs()
-                        )));
-                    }
-                }
-            }
+        match read(text)? {
+            None => Ok(Reply::Silent),
+            Some(statement) => self.statement(statement, number, reader).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> Value {
+        Value::Text(value.to_owned())
+    }
+
+    fn read_json(bindings: &Bindings, name: &str) -> Result<serde_json::Value, String> {
+        bindings
+            .read(name)
+            .map(|value| value.to_json())
+            .map_err(|failure| failure.message().to_owned())
+    }
+
+    #[test]
+    fn a_missing_argument_reads_null_and_any_other_unbound_name_is_an_error() {
+        let bindings = Bindings::default();
+        assert_eq!(read_json(&bindings, "1"), Ok(serde_json::Value::Null));
+        assert_eq!(read_json(&bindings, "12"), Ok(serde_json::Value::Null));
+        assert_eq!(
+            read_json(&bindings, "x1"),
+            Err("`$x1` is not bound".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_callers_arguments_come_back_with_their_state_when_the_inner_call_ends() {
+        let bindings = Bindings::default();
+        bindings.bind("keep", text("k"));
+        let outer = Positionals::bind(&bindings, vec![text("a"), text("b"), text("c")]);
+        bindings.moved("2", "line 7".to_owned());
+        {
+            let _inner = Positionals::bind(&bindings, vec![text("x")]);
+            assert_eq!(read_json(&bindings, "1"), Ok(serde_json::json!("x")));
+            // The inner call has no second argument, whatever the outer one had.
+            assert_eq!(read_json(&bindings, "2"), Ok(serde_json::Value::Null));
+            assert_eq!(read_json(&bindings, "3"), Ok(serde_json::Value::Null));
+            assert_eq!(read_json(&bindings, "keep"), Ok(serde_json::json!("k")));
+            // Ordinary assignments made inside the call are the caller's.
+            bindings.bind("assigned", text("inside"));
+        }
+        assert_eq!(read_json(&bindings, "1"), Ok(serde_json::json!("a")));
+        assert_eq!(
+            read_json(&bindings, "2"),
+            Err("$2 was moved on line 7".to_owned())
+        );
+        assert_eq!(read_json(&bindings, "3"), Ok(serde_json::json!("c")));
+        assert_eq!(
+            read_json(&bindings, "assigned"),
+            Ok(serde_json::json!("inside"))
+        );
+        drop(outer);
+        assert_eq!(read_json(&bindings, "1"), Ok(serde_json::Value::Null));
+        assert_eq!(read_json(&bindings, "2"), Ok(serde_json::Value::Null));
+        assert_eq!(read_json(&bindings, "keep"), Ok(serde_json::json!("k")));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_is_cancelled_still_puts_the_callers_arguments_back() {
+        let bindings = Bindings::default();
+        let _outer = Positionals::bind(&bindings, vec![text("a")]);
+        let call = async {
+            let _inner = Positionals::bind(&bindings, vec![text("x")]);
+            std::future::pending::<()>().await;
+        };
+        let cancelled = tokio::time::timeout(Duration::from_millis(10), call).await;
+        assert!(cancelled.is_err());
+        assert_eq!(read_json(&bindings, "1"), Ok(serde_json::json!("a")));
     }
 }

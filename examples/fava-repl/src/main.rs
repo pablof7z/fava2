@@ -7,6 +7,7 @@ mod app;
 #[path = "../modules/mod.rs"]
 mod bindings;
 mod collect;
+mod commands;
 mod complete;
 mod console;
 mod convert;

@@ -209,13 +209,15 @@ one by its Rust name and type (`kind: u16`), and fails in a script.
 
 `name!(..)` is the REPL's own, as Rust's `assert_eq!` and `println!` are Rust's. A macro takes its
 arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
-always available. A macro is a statement of its own: only `cmd!` is bound (`$x = assert!(..)`
-fails), none is chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails).
+always available. A macro is a statement of its own: only `cmd!` and `run!` are bound
+(`$x = assert!(..)` fails), none is chained or passed, and a `!` call is never a fava method
+(`$x.assert!(..)` fails).
 No fava operation is a macro, and no statement starts with `/`.
 
 | Macro | Effect |
 | --- | --- |
 | `cmd!("..")`, `$x = cmd!("..")` | Runs the string with `sh -c` (stdin closed; the REPL's environment and directory) and gives its standard output, trimmed at the end: JSON when the whole output parses as JSON, text otherwise. The string interpolates `${..}` as every string does, without shell quoting. A non-zero exit ends the script, even under `$e = cmd!(..)`, with `` `cmd!` exited with status N: <stderr> ``; the stderr of a run that succeeds is dropped. A statement that runs past the 30 s deadline kills the process. A script that needs an event on a relay writes `$note = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'hi' ${relay}")`; nak prints the signed event as JSON, so `$note.id` is its id. nak is the host's, found on `PATH`; it exits 0 when a relay rejects the event, so assert what the relay should now show. |
+| `run!("name", args..)`, `$x = run!("name", args..)` | Runs the command `name.fava` on the current variables: the file in `$XDG_CONFIG_HOME/fava-repl/commands` (`~/.config/fava-repl/commands` without it), else the command of that name that ships in [`commands/`](commands/README.md); `profiles/alice` is `profiles/alice.fava`. Its statements run as typed, ordinary assignments stay, and `$1`, `$2`, ... (`${1}`, `${1.name}` in a string) are its arguments, `null` when left out and put back as the caller had them when it ends. A value that is not `Clone` moves into the call as it would into a function. The command's result is its last statement's value, when that is an expression, `cmd!` or `run!` (else `null`); the caller shows it once. Each statement has the 30 s deadline. A failure reads `<file> line N: ..`, nested calls included. |
 | `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
 | `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
 | `wait!(a == b)`, `wait!(a != b)` | Evaluates the comparison as `assert!` does. While it fails, waits for a change of any live value the evaluation read (a `Live`, or a subscription's `events`) and evaluates again. Fails when every live value it waits on has closed, when the evaluation read none (`nothing in this line can change`), or at the 30 s deadline, showing the last value it found. |

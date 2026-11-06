@@ -572,7 +572,7 @@
           "REPO_MAPPING:rules_rust+,rules_rust rules_rust+",
           "FILE:@@//Cargo.lock a2103a9d801049b6567c10c2c88780a1cadcd388d878d4383f2166a8c7e2d784",
           "FILE:@@//Cargo.toml 13b166f4a796f020873056d6b43600fb6867e42ca1fc8c8ba05291e57505bff4",
-          "FILE:@@//examples/fava-repl/Cargo.toml 6e565e93b315088f7b9c9655a780dc830a4a0a0fa724a27d088e2d6d8edf9b19",
+          "FILE:@@//examples/fava-repl/Cargo.toml d34230bdf89a806e17bfc524cd25c694baeacb0dbeebd4b90b79a1990604c602",
           "FILE:@@//crates/fava/Cargo.toml afbacd9e74e3fce6324ef2d83e1ec8d54e2c851baa529dcac84cd250cdf24e60",
           "FILE:@@//crates/fava-encryption-store/Cargo.toml f1fd36a2adfa8129763ebf1daf78e54ee0d67de4501cdc2af81a594e757e0393",
           "FILE:@@//crates/fava-primitives/Cargo.toml 5f1f3e400a2a6287b53fbd20bf35ce5083b4081f7b807015f815d34062d852c8",

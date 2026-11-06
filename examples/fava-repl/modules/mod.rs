@@ -11,7 +11,6 @@
 //! are in `showcase/`.
 
 mod card;
-mod fava_publications_store_memory;
 mod fava;
 mod fava_event_builder;
 mod fava_event_store;
@@ -21,6 +20,7 @@ mod fava_feed;
 mod fava_follows;
 mod fava_nip19;
 mod fava_publications;
+mod fava_publications_store_memory;
 mod fava_relay;
 mod fava_relay_pools;
 mod fava_router_app;
@@ -33,9 +33,8 @@ mod objects;
 mod primitives;
 mod relay_list;
 
-pub use fava_publications_store_memory::fava_publications_store_memory;
-pub use fava::fava;
 pub(crate) use fava::Ending;
+pub use fava::fava;
 pub use fava_event_builder::fava_event_builder;
 pub use fava_event_store::fava_event_store;
 pub use fava_event_store_memory::fava_event_store_memory;
@@ -47,6 +46,7 @@ pub(crate) use fava_nip19::render as render_nip19;
 pub use fava_publications::fava_publications;
 #[cfg(test)]
 pub(crate) use fava_publications::publication_card;
+pub use fava_publications_store_memory::fava_publications_store_memory;
 pub use fava_relay::fava_relay;
 pub use fava_relay_pools::fava_relay_pools;
 pub use fava_router_app::fava_router_app;
