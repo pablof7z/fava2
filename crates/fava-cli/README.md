@@ -1,0 +1,37 @@
+# fava-cli
+
+The fava command. Today it has one subcommand: `fava-cli swift` packages an app's native crate as
+a Swift package, the way [Swift bindings](../../docs/specs/swift-bindings.md) describes.
+
+```sh
+fava-cli swift examples/fava-showcase/crates/fava-showcase-native --out examples/fava-showcase/ios/build
+```
+
+The native crate is a Cargo package whose `[lib]` is a `staticlib` and whose dependencies are the
+fava2 crates the app uses, each with its `uniffi` feature on. That manifest is the app's whole
+feature declaration; the command reads no other file.
+
+```toml
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+fava-nip19 = { workspace = true, features = ["uniffi"] }
+fava-primitives = { workspace = true, features = ["uniffi"] }
+```
+
+The command:
+
+1. builds the crate with Cargo in release for each `--target` (default `aarch64-apple-ios` and
+   `aarch64-apple-ios-sim`), with `panic = "abort"` so a Rust bug stops the app instead of
+   silently ending a task, and with the deployment targets the package declares;
+2. generates the Swift API of every projected crate in the library with `uniffi_bindgen`, one Swift
+   file and one C module per crate;
+3. writes `<out>/FavaFFI.xcframework` (the libraries and headers), `<out>/Sources/Fava/` (the
+   generated files, and the `swift/*.swift` files of every linked crate whose `uniffi` feature is
+   on or that has none) and `<out>/Package.swift`, a package named `Fava` that compiles the
+   generated code in Swift 5 language mode.
+
+`<out>` is replaced on every run and is build output: do not commit it. Nothing else is
+configurable: another tool, a second module layout or another output shape is another
+subcommand's job.

@@ -38,6 +38,7 @@ members = [
     "crates/fava-delivery-bench",
     "crates/fava-uniffi",
     "crates/fava-uniffi-macros",
+    "crates/fava-cli",
 ]
 
 [workspace.package]

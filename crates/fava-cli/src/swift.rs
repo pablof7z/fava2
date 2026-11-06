@@ -1,0 +1,278 @@
+//! `fava-cli swift`: an app's native crate as a Swift package.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail, ensure};
+use camino::{Utf8Path, Utf8PathBuf};
+use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package, PackageId};
+use uniffi_bindgen::bindings::{SwiftBindingsOptions, generate_swift_bindings};
+
+/// The name of the Swift package, its library and the target that holds the Swift files.
+const PACKAGE: &str = "Fava";
+/// The oldest OS the package supports. The libraries are built for it too, so the linker has no
+/// newer version to warn about.
+const IOS: &str = "17";
+const MACOS: &str = "14";
+
+/// The name of the XCFramework, which holds the native libraries and their C headers.
+const FRAMEWORK: &str = "FavaFFI";
+
+pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> Result<()> {
+    let manifest = manifest_path(native_crate)?;
+    let metadata = MetadataCommand::new()
+        .manifest_path(&manifest)
+        .exec()
+        .with_context(|| format!("reading the metadata of {manifest}"))?;
+    let native = metadata
+        .root_package()
+        .with_context(|| format!("{manifest} is not a package manifest"))?;
+    let library_file = format!("lib{}.a", staticlib_name(native)?.replace('-', "_"));
+    let swift_files = linked_swift_files(&metadata)?;
+
+    let libraries = targets
+        .iter()
+        .map(|target| build(&manifest, &metadata, target, &library_file))
+        .collect::<Result<Vec<_>>>()?;
+
+    if out.exists() {
+        std::fs::remove_dir_all(out).with_context(|| format!("clearing {out}"))?;
+    }
+    let sources = out.join("Sources").join(PACKAGE);
+    std::fs::create_dir_all(&sources).with_context(|| format!("creating {sources}"))?;
+    let headers = out.join("headers");
+    std::fs::create_dir_all(&headers).with_context(|| format!("creating {headers}"))?;
+
+    // Every slice carries the same UniFFI metadata, so the first one describes the API.
+    let namespaces = generate(&libraries[0], &sources, &headers)?;
+    for (name, file) in &swift_files {
+        std::fs::copy(file, sources.join(name)).with_context(|| format!("copying {file}"))?;
+    }
+    std::fs::write(headers.join("module.modulemap"), module_map(&namespaces))?;
+    create_xcframework(
+        &libraries,
+        &headers,
+        &out.join(format!("{FRAMEWORK}.xcframework")),
+    )?;
+    std::fs::remove_dir_all(&headers)?;
+    std::fs::write(out.join("Package.swift"), package_swift())?;
+    Ok(())
+}
+
+fn manifest_path(native_crate: &Utf8Path) -> Result<Utf8PathBuf> {
+    let manifest = if native_crate.is_dir() {
+        native_crate.join("Cargo.toml")
+    } else {
+        native_crate.to_owned()
+    };
+    ensure!(manifest.is_file(), "{manifest} does not exist");
+    manifest
+        .canonicalize_utf8()
+        .with_context(|| format!("resolving {manifest}"))
+}
+
+fn staticlib_name(native: &Package) -> Result<&str> {
+    native
+        .targets
+        .iter()
+        .find(|target| {
+            target
+                .crate_types
+                .iter()
+                .any(|kind| kind.to_string() == "staticlib")
+        })
+        .map(|target| target.name.as_str())
+        .with_context(|| {
+            format!(
+                "{} has no staticlib: add `crate-type = [\"staticlib\"]` under [lib]",
+                native.name
+            )
+        })
+}
+
+/// Builds the native crate's static library for `target` and returns its path.
+///
+/// A Rust panic aborts the app: UniFFI would turn one in a call into a Swift error, and Tokio
+/// swallows one in a task, so a dead listener would stop pushing without a sign.
+fn build(
+    manifest: &Utf8Path,
+    metadata: &Metadata,
+    target: &str,
+    library_file: &str,
+) -> Result<Utf8PathBuf> {
+    let status = Command::new("cargo")
+        .args(["build", "--release", "--target", target, "--manifest-path"])
+        .arg(manifest)
+        .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
+        .env("IPHONEOS_DEPLOYMENT_TARGET", IOS)
+        .env("MACOSX_DEPLOYMENT_TARGET", MACOS)
+        .status()
+        .context("running cargo")?;
+    ensure!(status.success(), "cargo build for {target} failed");
+    let library = metadata
+        .target_directory
+        .join(target)
+        .join("release")
+        .join(library_file);
+    ensure!(library.is_file(), "cargo did not produce {library}");
+    Ok(library)
+}
+
+/// Writes each projected crate's Swift file into `sources` and its C header into `headers`,
+/// and returns the C modules' names.
+fn generate(library: &Utf8Path, sources: &Utf8Path, headers: &Utf8Path) -> Result<Vec<String>> {
+    let scratch = headers.with_file_name("generated");
+    std::fs::create_dir_all(&scratch)?;
+    generate_swift_bindings(SwiftBindingsOptions {
+        generate_swift_sources: true,
+        generate_headers: true,
+        generate_modulemap: false,
+        source: library.to_owned(),
+        out_dir: scratch.clone(),
+        ..Default::default()
+    })?;
+    let mut modules = BTreeSet::new();
+    for entry in scratch.read_dir_utf8()? {
+        let path = entry?.into_path();
+        let name = path.file_name().context("a generated file has a name")?;
+        match path.extension() {
+            Some("swift") => {
+                std::fs::copy(&path, sources.join(name))?;
+            }
+            Some("h") => {
+                std::fs::copy(&path, headers.join(name))?;
+                modules.insert(path.file_stem().context("a header has a name")?.to_owned());
+            }
+            _ => {}
+        }
+    }
+    std::fs::remove_dir_all(&scratch)?;
+    ensure!(
+        !modules.is_empty(),
+        "{library} links no crate that projects itself: turn on the `uniffi` feature of the crates it lists"
+    );
+    Ok(modules.into_iter().collect())
+}
+
+/// One C module per projected crate, each over its own header: the Swift file of a crate imports
+/// `<crate>FFI`.
+fn module_map(modules: &[String]) -> String {
+    modules
+        .iter()
+        .map(|module| format!("module {module} {{\n    header \"{module}.h\"\n    export *\n}}\n"))
+        .collect()
+}
+
+fn create_xcframework(
+    libraries: &[Utf8PathBuf],
+    headers: &Utf8Path,
+    output: &Utf8Path,
+) -> Result<()> {
+    let mut command = Command::new("xcodebuild");
+    command.arg("-create-xcframework");
+    for library in libraries {
+        command
+            .arg("-library")
+            .arg(library)
+            .arg("-headers")
+            .arg(headers);
+    }
+    let status = command
+        .arg("-output")
+        .arg(output)
+        .status()
+        .context("running xcodebuild")?;
+    ensure!(status.success(), "xcodebuild -create-xcframework failed");
+    Ok(())
+}
+
+fn package_swift() -> String {
+    format!(
+        r#"// swift-tools-version: 6.0
+// Written by fava-cli. Rewritten on every run.
+import PackageDescription
+
+let package = Package(
+    name: "{PACKAGE}",
+    platforms: [.iOS(.v{IOS}), .macOS(.v{MACOS})],
+    products: [.library(name: "{PACKAGE}", targets: ["{PACKAGE}"])],
+    targets: [
+        .binaryTarget(name: "{FRAMEWORK}", path: "{FRAMEWORK}.xcframework"),
+        // UniFFI's generated async callback code does not compile in Swift 6 mode.
+        .target(
+            name: "{PACKAGE}",
+            dependencies: ["{FRAMEWORK}"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+    ]
+)
+"#
+    )
+}
+
+/// The Swift files of the crates the native crate links, other than those whose `uniffi` feature
+/// is off, by file name. A crate's `swift/` directory holds the Swift that belongs to it beside
+/// what UniFFI generates.
+fn linked_swift_files(metadata: &Metadata) -> Result<BTreeMap<String, Utf8PathBuf>> {
+    let resolve = metadata
+        .resolve
+        .as_ref()
+        .context("cargo resolved no dependencies")?;
+    let root = resolve
+        .root
+        .clone()
+        .context("the manifest is not a package")?;
+    let nodes: BTreeMap<&PackageId, _> =
+        resolve.nodes.iter().map(|node| (&node.id, node)).collect();
+    let packages: BTreeMap<&PackageId, &Package> = metadata
+        .packages
+        .iter()
+        .map(|package| (&package.id, package))
+        .collect();
+
+    let mut seen = BTreeSet::from([root.clone()]);
+    let mut queue = VecDeque::from([root]);
+    let mut files = BTreeMap::new();
+    while let Some(id) = queue.pop_front() {
+        let node = nodes[&id];
+        for dependency in &node.deps {
+            let linked = dependency
+                .dep_kinds
+                .iter()
+                .any(|kind| kind.kind == DependencyKind::Normal);
+            if linked && seen.insert(dependency.pkg.clone()) {
+                queue.push_back(dependency.pkg.clone());
+            }
+        }
+        let package = packages[&id];
+        let projected = node
+            .features
+            .iter()
+            .any(|feature| feature.as_str() == "uniffi");
+        if package.features.contains_key("uniffi") && !projected {
+            continue;
+        }
+        let directory = package
+            .manifest_path
+            .parent()
+            .context("a manifest has a directory")?
+            .join("swift");
+        if !directory.is_dir() {
+            continue;
+        }
+        for entry in directory.read_dir_utf8()? {
+            let path = entry?.into_path();
+            if path.extension() != Some("swift") || !path.is_file() {
+                continue;
+            }
+            let name = path.file_name().context("a file has a name")?.to_owned();
+            if let Some(other) = files.insert(name.clone(), path.clone()) {
+                bail!("{other} and {path} are both named {name}");
+            }
+        }
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests;
