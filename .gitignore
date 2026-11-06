@@ -11,3 +11,4 @@
 .build/
 /fixtures/swift-pipeline/build/
 /crates/fava-uniffi-bench/build/
+/fixtures/swift-fava/build/
