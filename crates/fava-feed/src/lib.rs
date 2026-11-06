@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -11,7 +12,7 @@ use fava::{
 };
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp, matches_filter};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 /// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +67,66 @@ impl RelayStatus {
     }
 }
 
+/// One step of the feed's list, in positions of the newest-first list.
+///
+/// Applied with [`apply`](Self::apply), in this order, to the list before the step, it gives the
+/// list after it. The positions come from the transition the feed made, never from comparing two
+/// lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeedChange {
+    /// Positions in the list before the step whose event left, highest first.
+    pub removed: Vec<usize>,
+    /// Positions in the list after the step whose event joined, lowest first, with that event.
+    pub inserted: Vec<(usize, Arc<Event>)>,
+    /// Positions in the list after the step whose event was replaced by its same-id upgrade.
+    pub updated: Vec<(usize, Arc<Event>)>,
+}
+
+impl FeedChange {
+    /// Turns the list before the step into the list after it.
+    ///
+    /// # Panics
+    ///
+    /// If `list` is not the list this change was made for.
+    pub fn apply(&self, list: &mut Vec<Arc<Event>>) {
+        for position in &self.removed {
+            list.remove(*position);
+        }
+        for (position, event) in &self.inserted {
+            list.insert(*position, Arc::clone(event));
+        }
+        for (position, event) in &self.updated {
+            list[*position] = Arc::clone(event);
+        }
+    }
+}
+
+/// The steps of a feed's list as they happen: what [`Feed::changes`] returns.
+///
+/// Keeping this value keeps the feed open. Changes wait here until [`next`](Self::next) takes
+/// them, so a value nobody awaits holds every change since the last call.
+pub struct FeedChanges {
+    queue: Arc<Queue>,
+    _feed: Arc<Inner>,
+}
+
+impl FeedChanges {
+    /// Waits until the list has changed, then takes every change waiting, in the order they
+    /// happened. Applying them in turn to the list the previous call left (empty at first) gives
+    /// the feed's list. The first call returns the whole list as insertions, as soon as it has an
+    /// event. The vector is never empty.
+    pub async fn next(&mut self) -> Vec<FeedChange> {
+        loop {
+            let waiting =
+                std::mem::take(&mut *self.queue.waiting.lock().expect("feed queue poisoned"));
+            if !waiting.is_empty() {
+                return waiting;
+            }
+            self.queue.wake.notified().await;
+        }
+    }
+}
+
 /// A live, ordered list of the events of several subscriptions, and the way to load older ones.
 ///
 /// Cloning shares the feed. The feed's subscriptions end when the last clone and the last
@@ -107,6 +168,7 @@ impl Feed {
             }
         });
         let inner = Arc::new(Inner {
+            shared,
             sources,
             events,
             relays,
@@ -136,6 +198,23 @@ impl Feed {
             .events
             .clone()
             .keep_alive(Arc::clone(&self.inner))
+    }
+
+    /// The steps of the list, for a holder of a copy of it that applies them. [`events`](Self::events)
+    /// is the list to read and compose; this is the list to keep elsewhere, at a cost that follows
+    /// what changed.
+    pub fn changes(&self) -> FeedChanges {
+        let queue = self
+            .inner
+            .shared
+            .state
+            .lock()
+            .expect("feed state poisoned")
+            .listen();
+        FeedChanges {
+            queue,
+            _feed: Arc::clone(&self.inner),
+        }
     }
 
     /// Asks for up to `count` events older than what each source shows, from every relay the
@@ -271,6 +350,7 @@ fn collector(shared: &Arc<Shared>, key: Key) -> impl Fn(ObservationChange) + Sen
 }
 
 struct Inner {
+    shared: Arc<Shared>,
     sources: Vec<Arc<OpenSource>>,
     events: Live<Vec<Arc<Event>>>,
     relays: Live<Vec<RelayPaging>>,
@@ -1277,12 +1357,41 @@ struct Entry {
     holders: BTreeSet<Key>,
 }
 
+/// Where an event sits in the list: the order of [`Feed::events`].
+type Slot = (Reverse<Timestamp>, EventId);
+
+/// What one transition of the list did, by slot, before it becomes positions.
+#[derive(Default)]
+struct Step {
+    /// Events that left.
+    removed: BTreeSet<Slot>,
+    /// Events that joined, with the event now there.
+    inserted: BTreeMap<Slot, Arc<Event>>,
+    /// Events that stayed and were replaced by their same-id upgrade.
+    updated: BTreeMap<Slot, Arc<Event>>,
+}
+
+impl Step {
+    fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.inserted.is_empty() && self.updated.is_empty()
+    }
+}
+
+/// The changes waiting for one [`FeedChanges`].
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Vec<FeedChange>>,
+    wake: Notify,
+}
+
 #[derive(Default)]
 struct State {
     entries: BTreeMap<EventId, Entry>,
-    order: BTreeSet<(Reverse<Timestamp>, EventId)>,
+    order: BTreeSet<Slot>,
     /// The observations that are open. A change from one not in it is late and is ignored.
     open: BTreeSet<Key>,
+    /// The [`FeedChanges`] that are alive.
+    listeners: Vec<Weak<Queue>>,
 }
 
 impl State {
@@ -1291,21 +1400,28 @@ impl State {
         if !self.open.contains(&key) {
             return false;
         }
-        let mut changed = false;
+        let mut step = Step::default();
         for id in change.removed {
-            changed |= self.release(key, &id);
+            self.release(key, &id, &mut step);
         }
         for event in change.added_or_updated {
+            let slot = (Reverse(event.created_at), event.id);
             match self.entries.get_mut(&event.id) {
                 Some(entry) => {
                     entry.holders.insert(key);
                     if !Arc::ptr_eq(&entry.event, &event) {
-                        entry.event = event;
-                        changed = true;
+                        entry.event = Arc::clone(&event);
+                        match step.inserted.get_mut(&slot) {
+                            Some(inserted) => *inserted = event,
+                            None => {
+                                step.updated.insert(slot, event);
+                            }
+                        }
                     }
                 }
                 None => {
-                    self.order.insert((Reverse(event.created_at), event.id));
+                    self.order.insert(slot);
+                    step.inserted.insert(slot, Arc::clone(&event));
                     self.entries.insert(
                         event.id,
                         Entry {
@@ -1313,30 +1429,121 @@ impl State {
                             holders: BTreeSet::from([key]),
                         },
                     );
-                    changed = true;
                 }
             }
         }
-        changed
+        self.finish(step)
     }
 
     fn open(&mut self, key: Key) {
         self.open.insert(key);
     }
 
-    fn release(&mut self, key: Key, id: &EventId) -> bool {
+    /// Takes `key` off the holders of `id`; the event leaves the list when no holder is left.
+    fn release(&mut self, key: Key, id: &EventId, step: &mut Step) {
         let Some(entry) = self.entries.get_mut(id) else {
-            return false;
+            return;
         };
         entry.holders.remove(&key);
         if !entry.holders.is_empty() {
-            return false;
+            return;
         }
         if let Some(entry) = self.entries.remove(id) {
-            self.order
-                .remove(&(Reverse(entry.event.created_at), entry.event.id));
+            let slot = (Reverse(entry.event.created_at), entry.event.id);
+            self.order.remove(&slot);
+            step.updated.remove(&slot);
+            // An event that joined in this same step and left again was never in the list the
+            // listeners know.
+            if step.inserted.remove(&slot).is_none() {
+                step.removed.insert(slot);
+            }
+        }
+    }
+
+    /// Ends a transition: hands its positions to every listener alive. Whether the list differs.
+    fn finish(&mut self, step: Step) -> bool {
+        if step.is_empty() {
+            return false;
+        }
+        self.listeners.retain(|queue| queue.strong_count() > 0);
+        if !self.listeners.is_empty() {
+            let change = self.positions(step);
+            for queue in self.listeners.iter().filter_map(Weak::upgrade) {
+                queue
+                    .waiting
+                    .lock()
+                    .expect("feed queue poisoned")
+                    .push(change.clone());
+                queue.wake.notify_one();
+            }
         }
         true
+    }
+
+    /// The positions of a transition, from the order it left: one walk of the list up to the
+    /// last slot that changed, so the cost follows how deep the change is and how many slots it
+    /// touches, not the length of the list.
+    fn positions(&self, step: Step) -> FeedChange {
+        let Step {
+            removed,
+            mut inserted,
+            mut updated,
+        } = step;
+        let slots: BTreeSet<Slot> = removed
+            .iter()
+            .chain(inserted.keys())
+            .chain(updated.keys())
+            .copied()
+            .collect();
+        let mut change = FeedChange::default();
+        // Slots of the list now that sort before the one being placed, and how many of the
+        // slots that joined and that left sort before it.
+        let (mut after, mut joined, mut left) = (0, 0, 0);
+        let mut previous: Option<Slot> = None;
+        for slot in slots {
+            after += match previous {
+                None => self.order.range(..slot).count(),
+                Some(previous) => {
+                    usize::from(self.order.contains(&previous))
+                        + self
+                            .order
+                            .range((Bound::Excluded(previous), Bound::Excluded(slot)))
+                            .count()
+                }
+            };
+            previous = Some(slot);
+            if removed.contains(&slot) {
+                change.removed.push(after - joined + left);
+                left += 1;
+            }
+            if let Some(event) = inserted.remove(&slot) {
+                change.inserted.push((after, event));
+                joined += 1;
+            }
+            if let Some(event) = updated.remove(&slot) {
+                change.updated.push((after, event));
+            }
+        }
+        change.removed.reverse();
+        change
+    }
+
+    /// A new listener, whose first change is the whole list as insertions.
+    fn listen(&mut self) -> Arc<Queue> {
+        let queue = Arc::new(Queue::default());
+        let list = self.list();
+        if !list.is_empty() {
+            queue
+                .waiting
+                .lock()
+                .expect("feed queue poisoned")
+                .push(FeedChange {
+                    inserted: list.into_iter().enumerate().collect(),
+                    ..FeedChange::default()
+                });
+        }
+        self.listeners.push(Arc::downgrade(&queue));
+        queue
     }
 
     /// The events observation `key` selects now.
@@ -1351,9 +1558,11 @@ impl State {
     /// Removes `key` as a holder of everything it held; whether the list differs afterwards.
     fn drop_key(&mut self, key: Key) -> bool {
         self.open.remove(&key);
-        let held = self.held_by(key);
-        held.iter()
-            .fold(false, |changed, id| self.release(key, id) | changed)
+        let mut step = Step::default();
+        for id in self.held_by(key) {
+            self.release(key, &id, &mut step);
+        }
+        self.finish(step)
     }
 
     /// How many events any observation of `source` selects at second `at`.

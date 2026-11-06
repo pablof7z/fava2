@@ -1579,3 +1579,5 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
 
     eventually("page closed", || harness.world.closed(&id)).await;
 }
+
+mod changes;
