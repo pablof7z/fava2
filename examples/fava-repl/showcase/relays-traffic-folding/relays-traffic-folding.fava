@@ -3,8 +3,7 @@
 
 # 1. Store one note by Alice, Bob and Carol outside this client's cache.
 # Two seconds makes the pending REQ window visible; the default is 0.005 seconds.
-$event_cache = EventStore::new(MemoryStoreBackend::new(1000))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(2), [])
+run!("showcase/debounced")
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()

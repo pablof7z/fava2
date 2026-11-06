@@ -15,7 +15,7 @@ account is a second signer the script holds and logs in.
 ## Run
 
 ```sh
-tools/fava-repl -c /dev/null examples/fava-repl/showcase/account-accounts/account-accounts.fava
+tools/fava-repl examples/fava-repl/showcase/account-accounts/account-accounts.fava
 ```
 
 Checked by `tools/bazelw test //examples/fava-repl:fava_signer_local_scripts --test_arg=accounts_script_passes`.

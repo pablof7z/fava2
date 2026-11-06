@@ -16,7 +16,7 @@ fallback.
 ## Run
 
 The script reads the ordinary relay, an indexer holding relay lists and a fallback relay
-(`$relay`, `$indexer`, `$fallback`), plus `$cache`, a SQLite file. The test harness starts the
+(`$relay`, `$indexer`, `$fallback`). The test harness starts the
 relays and passes them with `--var`. The script puts its events on the relays with `nak event`, so
 `nak` must be on `PATH`. Run it through the harness:
 

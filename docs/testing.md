@@ -25,7 +25,7 @@ For a manual fixture run, use the REPL's `with-relay` target. Its first argument
 fixture profile; the remaining arguments go to the REPL:
 
 ```sh
-tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay}'
 ```
 
 The target supplies the built REPL and relay to the existing supervisor as declared runfiles.

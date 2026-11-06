@@ -8,7 +8,7 @@ end to end against real relays, and its showcases show what an app writes to do 
 tools/fava-repl                                  # a person types, after the init file
 tools/fava-repl < some-script.fava               # a script runs, after the init file
 tools/fava-repl -c work.fava                     # run this init file instead of the default one
-tools/fava-repl -c /dev/null < some-script.fava  # run no init file: the script builds its own $fava
+tools/fava-repl -c /dev/null < some-script.fava  # run no init file: the script binds what it uses itself
 tools/fava-repl --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
 tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava   # run a file, then stay at the prompt
 ```
@@ -58,7 +58,9 @@ lines is told by the line it starts on.
 script gets a relay, an indexer or a cache path without a hand-edited copy. The fixture launcher
 fills the addresses of its relays in: `run-supervised.py --profile ordinary --relay-bin <relay> --
 fava-repl -c /dev/null --var relay={relay}`. A value is checked where it is used. The showcases'
-scripts build their own `$fava` in their opening lines, so they run with `-c /dev/null`.
+scripts open with `run!("showcase/<setup>")`, which binds their `$fava` (see the
+[showcase README](showcase/README.md)), so they run after any init file; the test harness still
+passes `-c /dev/null`.
 
 ## Modules and showcases
 

@@ -1,7 +1,7 @@
 # Queries composed by hand: a mapping written as a Rust function named, not a closure. Run through
 # the ordinary fixture profile with `--var relay={relay}`.
 
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+run!("showcase/plain")
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

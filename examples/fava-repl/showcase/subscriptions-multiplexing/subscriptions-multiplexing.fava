@@ -4,8 +4,7 @@
 # the ordinary relay. The 2 second REQ debounce holds the first REQ until all four subscriptions
 # below are started, so they are folded together before anything is written.
 
-$event_cache = EventStore::new(MemoryStoreBackend::new(1000))
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(2), [])
+run!("showcase/debounced")
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()

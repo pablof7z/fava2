@@ -1,7 +1,7 @@
 # The composer saved what Alice had typed as JSON; reopening it restores the draft. Then the
 # language on a draft: by-value methods, tags, interpolation, continuation and finalizing.
 
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+run!("showcase/plain")
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 

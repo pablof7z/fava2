@@ -1,8 +1,8 @@
 # relay-pool-states
 
 The relay pool walks through every connection state, and the status bar chip counts them:
-`● connected`, `◌ connecting`, `✕ retrying`, `○ disconnected`. The script builds its own `$fava`,
-binds `$pool` (the chip), and drives two public relays and one unreachable address through the
+`● connected`, `◌ connecting`, `✕ retrying`, `○ disconnected`. The script opens with
+`run!("showcase/plain")`, which binds `$fava`, then binds `$pool` (the chip), and drives two public relays and one unreachable address through the
 states.
 
 It needs the public internet for `wss://relay.primal.net` and `wss://relay.damus.io`. The
@@ -23,8 +23,6 @@ of those states over `fava.pool().relays()`.
 ```sh
 tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava
 ```
-
-Add `-c /dev/null` after `tools/fava-repl` to skip your init file.
 
 At a terminal the statements run as if you typed them: each is echoed after the prompt, the chip
 and cards are drawn, and you stay at the prompt when the file ends. Piped (`| cat`) or redirected,

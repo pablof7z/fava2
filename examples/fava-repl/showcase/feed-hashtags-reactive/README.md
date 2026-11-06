@@ -15,6 +15,6 @@ with `--var relay={relay}`. It puts its events on the relay with `nak event`, so
 
 ```sh
 tools/bazelw test //examples/fava-repl:fava_feed_scripts --test_arg=hashtags_script_runs_against_the_ordinary_fixture
-tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}' \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay}' \
   < examples/fava-repl/showcase/feed-hashtags-reactive/feed-hashtags-reactive.fava
 ```

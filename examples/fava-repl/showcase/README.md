@@ -4,8 +4,13 @@ Runnable `fava-repl` scripts, each in its own directory with a README. A script 
 detail, such as a subscription whose filter changes with the session, how REQs fold together, or
 how an event is built and checked, and its README says what the script shows and, at a high level,
 how that part of fava works inside. How an app uses a fava feature, with Rust samples, is in the
-README of the module that gives the REPL that crate, in [`../modules/`](../modules/). Each
-script builds its own `$fava`. Run one from anywhere (add `-c /dev/null` to skip your init file):
+README of the module that gives the REPL that crate, in [`../modules/`](../modules/). A
+script that needs a `Fava` opens with `run!("showcase/<setup>")`, a bundled
+[command](../commands/README.md) that binds `$fava` and names what it gets: `showcase/plain` (in-memory
+cache, no router), `showcase/plain-sqlite` (the cache in the SQLite file `$cache`), `showcase/debounced`
+(plain, 2 s REQ debounce), `showcase/routed` (empty app, outbox and fallback routers) and
+`showcase/real-relays` (public relays). A setup replaces `$fava` and nothing else a script reads, so
+your init file cannot skew a run. Run one from anywhere:
 
 ```sh
 tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.fava
@@ -21,7 +26,7 @@ To run such a script by hand, `with-relay` starts the fixture relays of a profil
 addresses (`{relay}`, `{fallback}`, `{indexer}`, ...):
 
 ```sh
-tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}' \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay}' \
   < examples/fava-repl/showcase/account-events/account-events.fava
 ```
 

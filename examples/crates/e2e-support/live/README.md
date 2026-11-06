@@ -79,7 +79,7 @@ patch uses `Server::try_bind`, writes `BOUND:<actual socket address>` to
 For a manual REPL scenario, run from the repository root:
 
 ```sh
-tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay}'
 ```
 
 The first argument selects the existing fixture profile (`ordinary`, `feed` or

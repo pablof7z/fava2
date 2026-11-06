@@ -4,6 +4,17 @@ Each `<name>.fava` here is a command: `run!("<name>", args...)` runs it against 
 current variables. `$1`, `$2`, ... are its arguments. A file in the user commands directory with
 the same name overrides the bundled one.
 
+## `showcase/*`
+
+Setups the showcase scripts open with; each binds `$fava` and nothing else a script reads:
+`showcase/plain` (in-memory cache, no router), `showcase/plain-sqlite` (`$1` is the SQLite cache
+file), `showcase/debounced` (plain, 2 s REQ debounce), `showcase/routed` (empty app, outbox and
+fallback routers) and `showcase/real-relays` (public relays).
+
+```text
+run!("showcase/plain-sqlite", "/tmp/cache.db")
+```
+
 ## `print`
 
 Needs `$hello` bound. Takes `$1`, any value. Returns `"hello <$hello>, <$1>"`.

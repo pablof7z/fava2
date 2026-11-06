@@ -1,0 +1,3 @@
+# Binds $fava on the public internet: a large in-memory event cache, the app router on three
+# popular relays and the outbox router with purplepag.es as its indexer.
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(200000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build(["wss://relay.primal.net", "wss://relay.damus.io", "wss://nos.lol"]), OutboxRouter::build(["wss://purplepag.es"])])

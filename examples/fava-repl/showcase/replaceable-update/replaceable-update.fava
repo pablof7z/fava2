@@ -5,7 +5,7 @@
 
 # Alice's list as another client left it: relays in the content, a petname, a row no client can
 # read, and rows another app wrote.
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+run!("showcase/plain")
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob = LocalSigner::generate().public_key()

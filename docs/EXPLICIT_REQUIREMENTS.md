@@ -4862,3 +4862,11 @@ as directions on how agents work with the user.
   > MemoryPublicationStore could just fuckign simply be an adapter in fava itself, instead of a fava-repl thing, like we havre for the event cache in-memory, this should be a publications-store/in-memory
 
   Recorded in [e2e-apps](specs/e2e-apps.md) A117 and [publications](specs/publications.md) A44.
+
+- The user asked to compose showcase setup with `run!` instead of repeating it (2026-11-06,
+  Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`), after asking why each showcase
+  builds its own `$fava` and runs with `-c /dev/null`:
+
+  > can't we do a composition using the `run!()` thing so that each showcase can know what it's going to get insetad of repeating the same thing over and over?
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A118.
