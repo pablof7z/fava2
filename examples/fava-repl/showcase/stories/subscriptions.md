@@ -65,7 +65,7 @@ $sub.heard.eose
 
 Subscriptions with different and overlapping filters can be open at once; each reads only the
 events its filter matches, and the relay is sent fewer REQs than there are subscriptions
-(`$fava.relays().relays().snapshot().0.subscriptions` lists them, with their `holders`).
+(`$fava.pool().relays().snapshot().0.subscriptions` lists them, with their `holders`).
 [`subscriptions-multiplexing`](../subscriptions-multiplexing/) opens four, backfills and
 pushes live events to them, and counts the REQs on the relay.
 

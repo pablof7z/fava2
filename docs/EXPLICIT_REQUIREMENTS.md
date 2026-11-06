@@ -4769,3 +4769,17 @@ as directions on how agents work with the user.
 
   Applied as `crates/event-store/memory` and `crates/event-store/sqlite`, with the trait crate
   staying top-level at `crates/fava-event-store`. Recorded in [fava](specs/fava.md) A13.
+
+- The user objected to the name of the pool accessor and proposed another (2026-11-06, Codex
+  session `01a1b08d-7d4d-7c00-a4e8-7e788bbf22b2`; exact UTC message time unavailable):
+
+  > I dont like the fava.relays().relays() thing
+  >
+  > wouldn it make more sent to be fava.pools().relay("wss://....") ?
+
+  The agents recommended the singular `pool()`, since `Fava` holds one shared pool, giving
+  `fava.pool().relay(url)` and `fava.pool().relays()`. The user approved:
+
+  > do it
+
+  Recorded in [fava](specs/fava.md) A52.

@@ -46,7 +46,7 @@ assert_eq!($all_reactions.events.1.id, $alice_reaction.id)
 # Four subscriptions, three REQs on the relay: the first two subscriptions' filters fold into the
 # REQ for authors Alice and Bob, kind 1, which the third subscription's kind 1 part also uses
 # (three holders). Which REQs exist is the relay layer's: `relays-traffic-folding` shows the frames.
-$wire = $fava.relays().relays().snapshot()
+$wire = $fava.pool().relays().snapshot()
 assert_eq!($wire.count, 1)
 assert_eq!($wire.0.subscriptions.count, 3)
 assert_eq!($wire.0.subscriptions.0.holders, 3)

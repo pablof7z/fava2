@@ -52,7 +52,7 @@ parts of this design that master does not build yet.
 
 The registry and each connection split one job. The registry creates relays and bounds their
 lifetime; connection *demand* — who needs this relay connected right now — lives on
-each relay. fava-relay-pools owns the registry; `Fava::relays()` exposes that shared owner.
+each relay. fava-relay-pools owns the registry; `Fava::pool()` exposes that shared owner.
 
 Protocol crates such as `fava-follows` sit above the `fava` surface and consume it the way an app
 does. Routers are consumers too, at whichever level they need: `fava-router-outbox` is built on the

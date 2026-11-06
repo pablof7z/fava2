@@ -29,7 +29,7 @@ long enough to read.
 
 | Step | Statement | Status bar |
 | --- | --- | --- |
-| 1 | `$pool = $fava.relays().relays()` | `no relays` |
+| 1 | `$pool = $fava.pool().relays()` | `no relays` |
 | 2 | subscribe on `relay.primal.net`, then wait for `Connected` | `◌ 1`, then `● 1` |
 | 3 | subscribe on `relay.damus.io`, then wait for `Connected` | `● 2` |
 | 4 | subscribe on `ws://127.0.0.1:9`, then wait for `Retrying` | `● 2 ✕ 1`; the failed attempt is retried while the subscription lives |

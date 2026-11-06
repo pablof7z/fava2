@@ -174,7 +174,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     terminal.send("o");
     let variable = format!("$relay_{}", relay.host().replace(['.', ':'], "_"));
     terminal.wait_for(&format!(
-        "fava> {variable} = $fava.relays().relay(\"{}\")",
+        "fava> {variable} = $fava.pool().relay(\"{}\")",
         relay.url
     ));
     enter(&mut terminal, &format!("/show {variable}"));

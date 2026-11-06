@@ -286,14 +286,14 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     terminal.wait_for_last_row("fava>");
 
     // Nothing has used a relay: the chip counts none, and the card says so.
-    enter(&mut terminal, "$pool = $fava.relays().relays()");
+    enter(&mut terminal, "$pool = $fava.pool().relays()");
     terminal.wait_for("no relays");
     let screen = terminal.screen();
     println!("--- the empty pool's chip\n{screen}");
     assert!(!screen.contains("Relay pool"), "{screen}");
     // The pool line's own output: the assembly line above it ends in `[]` (no routers).
     let after_pool_line = screen
-        .split_once("$pool = $fava.relays().relays()")
+        .split_once("$pool = $fava.pool().relays()")
         .unwrap_or_else(|| panic!("the pool line is not on the screen:\n{screen}"))
         .1;
     assert!(!after_pool_line.contains("[]"), "{screen}");
@@ -358,7 +358,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     let variable = format!("$relay_{}", relay.host().replace(['.', ':'], "_"));
     terminal.send("o");
     terminal.wait_for(&format!(
-        "fava> {variable} = $fava.relays().relay(\"{}\")",
+        "fava> {variable} = $fava.pool().relay(\"{}\")",
         relay.url
     ));
     enter(&mut terminal, &format!("/show {variable}"));

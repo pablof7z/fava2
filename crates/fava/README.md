@@ -68,7 +68,7 @@ let me = fava.current_pubkey();            // Live<Option<PublicKey>>, wakes onl
 fava.log_out();
 ```
 
-`relays()` returns the shared `FavaRelayPools` owner for direct relay lookup. Which sessions an app
+`pool()` returns the shared `FavaRelayPools` owner for direct relay lookup. Which sessions an app
 knows and offers is app state: the app holds its signers.
 
 Totals are plain reads taken when called, not live values:
@@ -76,7 +76,7 @@ Totals are plain reads taken when called, not live values:
 ```rust,ignore
 cache.count();                        // events stored: the cache passed to Fava::new
 fava.subscriptions_open();            // subscriptions the app opened and has not stopped or dropped
-let relays = fava.relays().relays().snapshot();
+let relays = fava.pool().relays().snapshot();
 relays.len();                         // known relays: every relay the pool created
 relays.values()
     .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
@@ -97,7 +97,7 @@ fava.router::<FallbackRouter>().unwrap().set([a, b]);
 ```
 
 ```rust,ignore
-let relay = fava.relays().relay(url);
+let relay = fava.pool().relay(url);
 ```
 
 ## Choose an operation's relays and session

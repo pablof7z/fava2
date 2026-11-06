@@ -1046,7 +1046,7 @@ on the Mac's CPU and says little about a phone.
   interval records the batch's changed rows, k, and its crossings: they must be k plus one call,
   never the loaded count. At the end, the rows' ids equal `feed.events()`'s. It counts profile
   subscriptions opened
-  per row appearance (one) and, through `fava.relays()` and each `Relay::subscriptions()`, the REQs
+  per row appearance (one) and, through `fava.pool()` and each `Relay::subscriptions()`, the REQs
   open after the swiping: no more than the rows on screen need, given that the pool's debounce
   joins requests made together into one REQ.
 - **No device attached**: the same tests run in the simulator and the results are recorded as

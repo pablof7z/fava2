@@ -672,7 +672,7 @@ for any struct or enum variant". It is a grammar change (A11, A93).
 
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
 
-2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by `/relay` on master, by `$fava.relays()` under A74.
+2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by `/relay` on master, by `$fava.pool()` under A74.
 
 ### Scope and subscription REPL
 
@@ -1766,11 +1766,11 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     `wait!($sub.event_count == 2)`. `assert_eq!($sub.event_count, 0)` after the first proves
     absence. After a relay's `CLOSED` the first waits to the deadline and shows the relay and
     its message under `heard.closed`.
-  - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
+  - The relay pool is `$fava.pool()`. `.relays()` prints every relay the pool holds, ordered by
     URL, each `{ relay, connected, connect_error, subscriptions }` (`connect_error` is the
     failure text or null, [relays](relays.md) A41), with each subscription
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
-    it creates and connects nothing. `$doc = $fava.relays().relay($url).nip11()` reads a NIP-11 document,
+    it creates and connects nothing. `$doc = $fava.pool().relay($url).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
   - The explorer's `configure` installs `OutboxRouter` then `FallbackRouter`, both empty
     ([routing](routing.md) A29; since 2026-11-03 only the routers the session's settings name, A33, A98; since the same day the routers a script installs itself, A100), and
@@ -1835,7 +1835,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
       change listing both ([fava-observations](observations.md) A15).
   12. A dropped `Subscription` releases its relay request after the drop: the REQ stays in
       `Relay::subscriptions()` with fewer holders until its `CLOSE` is written ([relays](relays.md)
-      A39), so a script waits on the pool (`wait!($fava.relays().relays().0.subscriptions.count
+      A39), so a script waits on the pool (`wait!($fava.pool().relays().0.subscriptions.count
       == 0)`) instead of reading it at once.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
@@ -1885,8 +1885,8 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]}).start()` and `wait!($w.events == [$e])` (A82) |
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = FollowList::from($w.events.0).follow(k1).follow(k2)`; `FollowList::from($w.events.0).unfollow(k1)` (A94) |
   | `/follow publish N --relay R [--created-at T]` | `$fava.publish($edit)`; `--created-at T` is `$edit.created_at(T)` before publishing (A94) |
-  | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
-  | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
+  | `/relay list`; `/relay show R` | `$fava.pool().relays()` |
+  | `/relay document R` | `$doc = $fava.pool().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5; deleted, A109) |
   | `/router list`; `/router outbox add R` | `$outbox_router.relays()`, `$fallback_router.relays()`; `$outbox_router.add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `cmd!("nak event ..")` (A110); `$fava.subscribe(Filter::new().kinds(1).authors(follows($fava, K))).only_on_relays([R]).start()`, `wait!` on its events (A75 item 4, A95, A96) |
@@ -2172,7 +2172,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   Requested).** Two more widgets in the publication card's visual language (A85), sharing its
   palette and row drawing.
   - The pool card is `fava_relay_pools`' widget for `RelayMap`, the value
-    `$fava.relays().relays()` holds. That `Live` now holds the `RelayMap` itself
+    `$fava.pool().relays()` holds. That `Live` now holds the `RelayMap` itself
     (`Native::RelayMap`), which prints as the same list as before, so scripts are unchanged. A
     title bar with a badge `N OF M CONNECTED`, the relay count, how many are connecting,
     retrying and disconnected, and the REQs on
@@ -2181,7 +2181,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     fava-relay exposes: `connection`, `connect_error` and `subscriptions` (A101). It has no
     connection time, so the card shows none.
   - A relay row offers `o open`, the line
-    `$relay_HOST = $fava.relays().relay("URL")` (A89: `HOST` is the host with every
+    `$relay_HOST = $fava.pool().relay("URL")` (A89: `HOST` is the host with every
     character a name cannot hold turned into `_`). `FavaRelayPools::relay` returns
     the pool's relay for that URL, so the line reads the relay the row shows; no binding was added.
   - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
@@ -2230,7 +2230,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     `progress`, `connection` and `connect_error`.
   - Actions: the title bar offers `c close REQs` (`$sub.close()`), `s stop` (`$sub.stop()`),
     `d drop` (`drop($sub)`, the language's) and `x hide`; a relay row offers `o open`, the line
-    `$relay_HOST = $fava.relays().relay("URL")` (A86, A89), and `x hide`. One URL is one relay.
+    `$relay_HOST = $fava.pool().relay("URL")` (A86, A89), and `x hide`. One URL is one relay.
   - `drop($sub)` ends the card, and its summary says what it last showed:
     `$sub: dropped, 1 event, EOSE received, 1 relay request`. A `Live` taken from a
     `Subscription` is a holder, so the screen must not hold one: `Widget::kept` gives the screen
@@ -2299,7 +2299,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     every cursor query runs inside `Input::pausing`, and two rows of the window stay above it.
   - **Actions that open values.** A row's action line that reads a value into a widget now binds
     it: publication retry runs `$p_retry = ...` (A85), `o open` runs
-    `$relay_HOST = $fava.relays().relay(..)` (A86). Rebinding the same name (a second retry)
+    `$relay_HOST = $fava.pool().relay(..)` (A86). Rebinding the same name (a second retry)
     replaces the earlier chip.
   - **The pty tests** (the three showcases' `tests/pty.rs`) drive the bar: the chip, its glyphs
     and counts, the hidden name, `/show` and `/hide`, ⌥↓ with the chips' keys, rows by Up,
@@ -2716,7 +2716,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     (on the pool's relays and on a `RelayRequest`); `Relay::connection()` is bound in place of
     `connected()` and reads the same string. The subscription card still says `not connected`
     for any state but `Connected`.
-  - **Always on the bar.** The shipped `init.fava` ends with `$pool = $fava.relays().relays()`
+  - **Always on the bar.** The shipped `init.fava` ends with `$pool = $fava.pool().relays()`
     under a `#` comment line, so the pool chip is on the bar from the start (A100). A person's
     own init file is theirs.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which

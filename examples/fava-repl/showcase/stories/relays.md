@@ -16,11 +16,11 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
 Nothing has used a relay at the start, and reading the pool creates and connects nothing:
 
 ```text
-assert_eq!($fava.relays().relays(), [])
+assert_eq!($fava.pool().relays(), [])
 $id = $fava.publish($note).with_session($writer_signer).only_on_relays([$relay]).start()        # the relay: disconnected, no REQ
 $first = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays([$relay]).start()
 wait!($first.heard.eose == [$relay])
-$one = $fava.relays().relays().snapshot()
+$one = $fava.pool().relays().snapshot()
 assert_eq!($one.0.connection, "Connected")
 assert_eq!($one.0.subscriptions.0.progress.eose, true)
 ```
@@ -31,14 +31,14 @@ the REQ once its CLOSE is written:
 
 ```text
 $second = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays([$relay]).start()
-assert_eq!($fava.relays().relays().0.subscriptions.0.holders, 2)
+assert_eq!($fava.pool().relays().0.subscriptions.0.holders, 2)
 drop($second)
-wait!($fava.relays().relays().0.subscriptions.0.holders == 1)
+wait!($fava.pool().relays().0.subscriptions.0.holders == 1)
 drop($first)
-wait!($fava.relays().relays().0.subscriptions.count == 0)
+wait!($fava.pool().relays().0.subscriptions.count == 0)
 ```
 
-`$fava.relays().relay($relay).nip11()` is the relay's NIP-11 document: `null` until
+`$fava.pool().relay($relay).nip11()` is the relay's NIP-11 document: `null` until
 fetched, then `{"Ok": document}` or `{"Err": reason}` (the removed `query.txt` script read it).
 
 ## Watch raw traffic and a growing filter
@@ -116,7 +116,7 @@ $traffic.entries
 Callback installation is explicit and connection-scoped:
 
 ```text
-$r = $fava.relays().relay($relay)
+$r = $fava.pool().relay($relay)
 $connection = $r.transport()
 $traffic = $connection.on_traffic()
 ```
@@ -140,9 +140,9 @@ or a row switches to the NIP-11 tab, which shows the fetched document, and back.
 
 ```text
 tools/bazelw run //examples/fava-repl:fava-repl
-$pool = $fava.relays().relays()
+$pool = $fava.pool().relays()
 $sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.damus.io"]).start()
-$damus = $fava.relays().relay("wss://relay.damus.io")
+$damus = $fava.pool().relay("wss://relay.damus.io")
 ```
 
 `modules/fava_relay/tests/pty.rs` drives both cards through a pseudo-terminal against an ordinary relay of its own

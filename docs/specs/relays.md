@@ -1139,7 +1139,7 @@ The length is chosen once, at setup (A62).
   Caller-held relays and work can outlive the registry. The lookup runs inside a Tokio runtime
   because relay creation starts fava-relay's task. This replaces A1's assembly-owned registry
   and resolves A35's ownership split for this slice without moving connection demand.
-  `Fava::relays()` returns the shared owner; relay lookup is exposed only by that owner's
+  `Fava::pool()` returns the shared owner; relay lookup is exposed only by that owner's
   `relay` method.
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters, options)`
@@ -1668,7 +1668,7 @@ The length is chosen once, at setup (A62).
   (2026-11-06, agent decision, for the user's totals, quoted in Requested).** No new API: the pool
   keeps every `Relay`, and each `Relay` owns its connection state and its REQs.
   ```rust,ignore
-  let relays = fava.relays().relays().snapshot();   // every Relay the pool holds, by URL
+  let relays = fava.pool().relays().snapshot();     // every Relay the pool holds, by URL
 
   // Total known relays: every relay the pool created a Relay for.
   let known = relays.len();
