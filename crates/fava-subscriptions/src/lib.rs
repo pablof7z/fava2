@@ -999,25 +999,30 @@ mod tests {
         let got = heard.lock().unwrap().clone();
         let of = |relay: &RelayUrl| -> Vec<String> {
             got.iter()
-                .filter(|line| line.ends_with(&format!(" {relay}")) || line.contains(&format!(" {relay} ")))
+                .filter(|line| {
+                    line.ends_with(&format!(" {relay}")) || line.contains(&format!(" {relay} "))
+                })
                 .cloned()
                 .collect()
         };
         assert_eq!(
             of(&first),
-            [
-                format!("seen {} {first}", note.id),
-                format!("eose {first}")
-            ]
+            [format!("seen {} {first}", note.id), format!("eose {first}")]
         );
-        assert_eq!(of(&second), [format!("closed {second} rate-limited: slow down")]);
+        assert_eq!(
+            of(&second),
+            [format!("closed {second} rate-limited: slow down")]
+        );
     }
 
     #[tokio::test]
     async fn a_hook_can_close_the_subscription_and_the_check_is_still_recorded() {
         let transport = MockTransport::new();
-        let owner =
-            FavaSubscriptions::new(FavaRouting::new(), relays_over(&transport), Arc::new(|task| task()));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            relays_over(&transport),
+            Arc::new(|task| task()),
+        );
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let profile = Value::new(vec![
@@ -1096,8 +1101,11 @@ mod tests {
     #[tokio::test]
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
         let transport = MockTransport::new();
-        let owner =
-            FavaSubscriptions::new(FavaRouting::new(), relays_over(&transport), Arc::new(|task| task()));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            relays_over(&transport),
+            Arc::new(|task| task()),
+        );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
@@ -1237,8 +1245,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_released_req_with_eose_is_a_check_and_a_covered_relay_is_skipped() {
         let transport = MockTransport::new();
-        let owner =
-            FavaSubscriptions::new(FavaRouting::new(), relays_over(&transport), Arc::new(|task| task()));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            relays_over(&transport),
+            Arc::new(|task| task()),
+        );
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let alice = key(1);

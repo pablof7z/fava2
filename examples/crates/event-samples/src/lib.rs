@@ -841,10 +841,7 @@ mod tests {
             "CLOSED, not the deadline, must end this fetch"
         );
         assert_eq!(report.relays[0].events, 0);
-        assert_eq!(
-            report.relays[0].outcome,
-            "closed: rate-limited: slow down"
-        );
+        assert_eq!(report.relays[0].outcome, "closed: rate-limited: slow down");
         fs::remove_file(path).unwrap();
     }
 }
