@@ -7,13 +7,14 @@ feed is in the [`fava_feed` module README](../../modules/fava_feed/README.md).
 
 ## Run
 
-Needs the public internet. The script reads `$pubkey`, the person whose follows are shown, and
-reads every list from `wss://relay.primal.net`, `wss://relay.damus.io`, `wss://nos.lol` and, for
-outbox relay lists, `wss://purplepag.es`:
+Needs the public internet. The script asks whose follows to show, offering pablof7z
+(`fa984bd7…8f52`) and fiatjaf (`3bf0c63f…459d`, from `_@fiatjaf.com`); a number, a label or any
+hex key answers, and `--var pubkey=<hex>` skips the question. It reads every list from
+`wss://relay.primal.net`, `wss://relay.damus.io`, `wss://nos.lol` and, for outbox relay lists,
+`wss://purplepag.es`:
 
 ```sh
-tools/fava-repl examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava \
-  --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
+tools/fava-repl examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava
 ```
 
 At a terminal the statements run as if typed and leave you at the prompt, where `$follows.live`,

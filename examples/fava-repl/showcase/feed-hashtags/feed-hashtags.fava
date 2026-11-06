@@ -1,9 +1,10 @@
 # The hashtags the people a person follows have subscribed to, and a feed of notes under them, all
 # live. Run against real relays (needs the public internet). `$pubkey` is the person whose follows
-# are shown (hex).
-#   tools/fava-repl examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
+# are shown (hex); unless `--var pubkey=..` gives one, the script asks, offering pablof7z and fiatjaf.
+#   tools/fava-repl examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava
 
 run!("real-relays")
+$pubkey = $pubkey ?? input!("Whose follows", [["pablof7z", "fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52"], ["fiatjaf", "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"]])
 
 # 1. Who the person follows: the keys of their newest kind 3 list. Live.
 $follows = $fava.follows($pubkey).start()
