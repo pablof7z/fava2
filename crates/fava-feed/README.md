@@ -18,7 +18,8 @@ let feed = Feed::new([
 
 let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
 let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each relay stands
-feed.load_older(20);                   // "load more": up to 20 older events per relay
+let boundary = feed.boundary();        // Live<Option<Timestamp>>: when a row this old shows, page
+feed.load_older(20);                   // "load more": up to 20 older events from the relays at the boundary
 # }
 ```
 
@@ -97,13 +98,19 @@ let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, 
 
 ## Loading older events
 
-`feed.load_older(count)` asks, for each filter of each subscription and each relay the
-subscription currently asks something of, for up to `count` events older than the last event that
+`feed.load_older(count)` asks, for each filter of each subscription and each relay at the
+boundary (below), for up to `count` events older than the last event that
 relay sent before its EOSE on that filter's first request or on an earlier page. Relays send newest
 first, so the last one is the oldest. Each relay has its own position, so a relay with a deeper
 history is not skipped past by a shallower one, and events the cache holds from the relay for other
 reasons do not move it, nor does an old note a relay rebroadcasts after its first request ended.
 Events join the list as they arrive.
+
+The boundary is the newest of the relays' positions among the relays that can page now (connected,
+answered, not ended). `load_older` asks only those, and `feed.boundary()` is a `Live<Option<Timestamp>>`
+of it. Events sort into the list by time wherever that puts them, so the last row may not change
+when a page arrives: an app calls `load_older` when a row at or older than the boundary appears
+(it moves older with each call while any relay can page), not when the last row appears.
 
 Every filter is its own request, and the feed's requests are never shared with another
 subscription's: what a relay sent on a request is the answer to that one filter. The feed takes
@@ -167,7 +174,7 @@ searches. A Rust app sees none of it. See [Swift bindings](../../docs/specs/swif
 
 ```swift
 let rows = FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))   // @MainActor @Observable
-// In body: List(rows.items) { row in ... row.event ... }, and rows.feed.loadOlder(count: 100).
+// In body: List(rows.items) { row in ... row.event ... }, and, when rows.reachesBoundary(row) for a row that appears, rows.feed.loadOlder(count: 100).
 // Read the array: a List over `rows` itself never redraws (A24).
 ```
 

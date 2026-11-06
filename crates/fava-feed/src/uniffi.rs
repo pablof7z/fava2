@@ -9,10 +9,16 @@
 use std::sync::Arc;
 
 use fava::SubscribeBuilder;
-use fava_primitives::{Event, EventId};
+use fava_primitives::{Event, EventId, Timestamp};
 use fava_uniffi::Listening;
 
 use crate::{Feed, FeedChange};
+
+fava_uniffi::live!(
+    /// The `created_at` of the row whose appearance means the list needs older events
+    /// (`Feed.boundary`), live: `nil` when no relay can page.
+    LiveBoundary, copy Option<Timestamp>
+);
 
 /// An event at a position of the list, with its id read once by Rust.
 #[derive(uniffi::Record)]
@@ -20,6 +26,8 @@ struct PlacedEvent {
     /// The position in the list after the step.
     index: u64,
     id: EventId,
+    /// The event's `created_at`, read once by Rust.
+    created_at: Timestamp,
     event: Arc<Event>,
 }
 
@@ -28,6 +36,7 @@ impl PlacedEvent {
         Self {
             index: *position as u64,
             id: event.id,
+            created_at: event.created_at,
             event: Arc::clone(event),
         }
     }
@@ -87,6 +96,12 @@ impl Feed {
     #[uniffi::method(name = "loadOlder")]
     fn uniffi_load_older(&self, count: u64) {
         self.load_older(count as usize);
+    }
+
+    /// Where the next page starts: call `loadOlder` when a row at or older than it appears.
+    #[uniffi::method(name = "boundary")]
+    fn uniffi_boundary(&self) -> Arc<LiveBoundary> {
+        LiveBoundary::new(self.boundary())
     }
 
     /// Hands `listener` the feed's steps until the returned `Listening` drops, which also

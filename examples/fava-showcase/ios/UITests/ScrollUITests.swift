@@ -30,7 +30,7 @@ final class ScrollUITests: ShowcaseTestCase {
         app.tabBars.buttons["Home"].tap()
         let notesList = list(app)
 
-        // Page: the last row appearing asks for 100 older ones, so swiping to the end loads more.
+        // Page: a row at the feed's boundary appearing asks for 100 older ones, so swiping to the end loads more.
         marks.emitEvent("phase", "\(run, privacy: .public) paging")
         let paging = Date()
         // It stops when the target is reached or the list has not grown for two minutes.

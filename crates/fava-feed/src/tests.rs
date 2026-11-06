@@ -474,39 +474,46 @@ async fn two_relays_with_history(harness: &Harness) -> (Feed, Live<Vec<Arc<Event
 }
 
 #[tokio::test]
-async fn load_older_asks_each_relay_from_its_own_oldest_event() {
+async fn load_older_asks_only_the_relay_at_the_boundary_from_its_own_oldest_event() {
     let harness = Harness::new();
     let (feed, events) = two_relays_with_history(&harness).await;
+    let boundary = feed.boundary();
     assert_eq!(times(&events), [110, 109, 108, 107, 106, 105]);
+    assert_eq!(*boundary.snapshot(), Some(Timestamp::from_secs(106)));
 
     feed.load_older(2);
 
-    eventually("older pages", || events.snapshot().len() == 10).await;
+    eventually("relay A's page", || events.snapshot().len() == 8).await;
+    assert_eq!(times(&events), [110, 109, 108, 107, 106, 105, 104, 102]);
+    assert_eq!(
+        *boundary.snapshot(),
+        Some(Timestamp::from_secs(105)),
+        "relay B is now the newest"
+    );
+    let base = harness.alice_snapshot();
+    let pages: Vec<_> = harness
+        .world
+        .page_requests()
+        .into_iter()
+        .map(|(relay, _, filters)| (relay, filters))
+        .collect();
+    assert_eq!(
+        pages,
+        [(
+            Harness::url("a"),
+            vec![base.clone().until(Timestamp::from_secs(106)).limit(3)]
+        )],
+        "relay A shows 106 as its oldest, relay B 105: only A is asked"
+    );
+
+    feed.load_older(2);
+
+    eventually("relay B's page", || events.snapshot().len() == 10).await;
     assert_eq!(
         times(&events),
         [110, 109, 108, 107, 106, 105, 104, 103, 102, 101]
     );
-    let mut pages = harness.world.page_requests();
-    pages.sort_by_key(|(relay, ..)| relay.clone());
-    let pages: Vec<_> = pages
-        .into_iter()
-        .map(|(relay, _, filters)| (relay, filters))
-        .collect();
-    let base = harness.alice_snapshot();
-    assert_eq!(
-        pages,
-        [
-            (
-                Harness::url("a"),
-                vec![base.clone().until(Timestamp::from_secs(106)).limit(3)]
-            ),
-            (
-                Harness::url("b"),
-                vec![base.until(Timestamp::from_secs(105)).limit(3)]
-            ),
-        ],
-        "relay A shows 106 as its oldest, relay B 105"
-    );
+    assert_eq!(*boundary.snapshot(), Some(Timestamp::from_secs(102)));
 }
 
 #[tokio::test]
@@ -515,12 +522,14 @@ async fn pages_add_up_across_calls() {
     let (feed, events) = two_relays_with_history(&harness).await;
 
     feed.load_older(1);
-    eventually("one more per relay", || events.snapshot().len() == 8).await;
+    eventually("relay A's page", || events.snapshot().len() == 7).await;
     feed.load_older(1);
-    eventually("one more again", || events.snapshot().len() == 10).await;
+    eventually("relay B's page", || events.snapshot().len() == 8).await;
+    feed.load_older(1);
+    eventually("relay A's again", || events.snapshot().len() == 9).await;
     assert_eq!(
         times(&events),
-        [110, 109, 108, 107, 106, 105, 104, 103, 102, 101]
+        [110, 109, 108, 107, 106, 105, 104, 103, 102]
     );
 }
 
@@ -539,10 +548,10 @@ async fn a_page_closes_after_eose_and_a_paged_event_can_still_be_deleted() {
         .collect();
 
     feed.load_older(2);
-    eventually("older pages", || events.snapshot().len() == 10).await;
+    eventually("older pages", || events.snapshot().len() == 8).await;
 
     let pages = harness.world.page_requests();
-    assert_eq!(pages.len(), 2);
+    assert_eq!(pages.len(), 1);
     for (_, id, _) in &pages {
         eventually("page closed", || harness.world.closed(id)).await;
     }
@@ -574,7 +583,11 @@ async fn a_relay_that_has_not_answered_its_page_is_not_asked_again() {
     feed.load_older(2);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    assert_eq!(harness.world.page_requests().len(), 2, "one per relay");
+    assert_eq!(
+        harness.world.page_requests().len(),
+        1,
+        "the relay at the boundary, once"
+    );
     assert_eq!(events.snapshot().len(), 6);
 }
 
@@ -825,26 +838,47 @@ async fn each_filter_of_a_source_is_paged_from_its_own_cursor() {
     eventually("head", || events.snapshot().len() == 3).await;
     head_answered(&feed).await;
 
+    let boundary = feed.boundary();
+    assert_eq!(*boundary.snapshot(), Some(Timestamp::from_secs(1100)));
+
     feed.load_older(2);
 
-    eventually("a page per filter", || {
-        harness.world.page_requests().len() == 2
+    // Bob's filter is at the boundary: it is asked, finds only the event it holds, is asked
+    // once more one second below and ends, with no second call. Alice's is then the newest.
+    eventually("bob's filter ended", || {
+        *boundary.snapshot() == Some(Timestamp::from_secs(108))
     })
     .await;
-    let mut pages = harness.world.page_requests();
-    pages.sort_by_key(|(_, _, filters)| filters[0].until);
-    assert!(pages.iter().all(|(_, _, filters)| filters.len() == 1));
+    assert!(
+        harness
+            .world
+            .page_requests()
+            .iter()
+            .all(|(_, _, filters)| filters.len() == 1
+                && filters[0]
+                    .authors
+                    .as_ref()
+                    .is_some_and(|a| a.contains(&bob.public_key()))),
+        "only bob's filter was asked"
+    );
+    feed.load_older(2);
+    eventually("alice's page", || times(&events) == [1100, 110, 108, 106]).await;
+    let alice_page = harness
+        .world
+        .page_requests()
+        .into_iter()
+        .find(|(_, _, filters)| {
+            filters[0]
+                .authors
+                .as_ref()
+                .is_some_and(|a| a.contains(&harness.alice.public_key()))
+        })
+        .unwrap();
     assert_eq!(
-        pages[0].2[0].until,
+        alice_page.2[0].until,
         Some(Timestamp::from_secs(108)),
         "alice's filter pages from the last event the relay sent on it"
     );
-    assert_eq!(
-        pages[1].2[0].until,
-        Some(Timestamp::from_secs(1100)),
-        "bob's filter has a cursor of its own"
-    );
-    eventually("pages done", || times(&events) == [1100, 110, 108, 106]).await;
 }
 
 #[tokio::test]
@@ -1042,7 +1076,9 @@ async fn only_the_pages_of_a_relay_whose_request_left_are_dropped() {
     eventually("head", || times(&events) == [110, 109, 108, 107]).await;
     head_answered(&feed).await;
     feed.load_older(2);
-    eventually("a page per relay", || events.snapshot().len() == 8).await;
+    eventually("relay a's page", || events.snapshot().len() == 6).await;
+    feed.load_older(2);
+    eventually("relay b's page", || events.snapshot().len() == 8).await;
     let source = &feed.inner.sources[0];
     let (head, current) = {
         let heads = source.heads.lock().unwrap();
@@ -1552,6 +1588,7 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
         base: Arc::clone(&request.filters),
         until: Timestamp::from_secs(105),
         limit: 2,
+        count: 2,
         subscription: Arc::clone(&slot),
         done: Arc::clone(&done),
     };
@@ -1580,4 +1617,5 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
     eventually("page closed", || harness.world.closed(&id)).await;
 }
 
+mod boundary;
 mod changes;

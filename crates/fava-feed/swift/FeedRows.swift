@@ -10,7 +10,7 @@ import Observation
 /// id and the same `Event` handle, so an upgraded event redraws its row and no other does.
 ///
 /// A screen holds one value, `@Held var rows: FeedRows`: the rows to draw are `rows.items`, and
-/// `rows.feed` is the feed, for `rows.feed.loadOlder(count:)`. Holding it holds the feed's
+/// `rows.feed` is the feed, for `rows.feed.loadOlder(count:)`, called when `rows.reachesBoundary(row)` for a row that appears. Holding it holds the feed's
 /// subscriptions open.
 ///
 /// It is not a `Collection` on purpose. SwiftUI reads the elements of a collection it is given
@@ -22,6 +22,8 @@ public final class FeedRows {
     public struct Row: Identifiable, Equatable {
         public let id: EventId
         public let event: Event
+        /// The event's `created_at`, read once by Rust.
+        let createdAt: Timestamp
 
         public static func == (a: Row, b: Row) -> Bool { a.id == b.id && a.event === b.event }
     }
@@ -30,13 +32,22 @@ public final class FeedRows {
     @ObservationIgnored public let feed: Feed
     public private(set) var items: [Row] = []
     @ObservationIgnored private var listening: Listening?
+    @ObservationIgnored private let boundary: Observed<LiveBoundary>
 
     public init(_ feed: Feed) {
         self.feed = feed
+        boundary = Observed(feed.boundary())
         let wake = FeedWake()
         // The feed's queue exists when `listen` returns, and its first batch is the whole list.
         listening = feed.listen(listener: wake)
         wake.rows = self
+    }
+
+    /// Whether `row` is at or older than the feed's boundary, the oldest event of the relay
+    /// that the next `loadOlder` asks. Call `feed.loadOlder(count:)` when such a row appears; a row
+    /// that is merely the last may never change, because a page can land anywhere in the list.
+    public func reachesBoundary(_ row: Row) -> Bool {
+        boundary.value.map { row.createdAt <= $0 } ?? false
     }
 
     fileprivate func apply(_ steps: [FeedChange]) {
@@ -47,11 +58,15 @@ public final class FeedRows {
         for step in steps {
             for position in step.removed { items.remove(at: Int(position)) }
             for placed in step.inserted {
-                items.insert(Row(id: placed.id, event: placed.event), at: Int(placed.index))
+                items.insert(Row(id: placed.id, event: placed.event, createdAt: placed.createdAt), at: Int(placed.index))
             }
-            for placed in step.updated { items[Int(placed.index)] = Row(id: placed.id, event: placed.event) }
+            for placed in step.updated { items[Int(placed.index)] = Row(id: placed.id, event: placed.event, createdAt: placed.createdAt) }
         }
     }
+}
+
+extension LiveBoundary: LiveSource {
+    public func listen(_ listener: LiveListener) -> Listening { listen(listener: listener) }
 }
 
 /// The listener Rust calls from its own task. It is main-actor isolated, which also makes it

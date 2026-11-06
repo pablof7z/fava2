@@ -136,6 +136,13 @@ deletion does not refill the feed.
 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC time unavailable. A
 source's `limit` bounds its first read only.
 
+> isn't it way simple? say we ask 5 relays, one gives us 10 events where the oldest event is 1 year old, the other relays give 10 events each, relay 1's oldest event is 5 minutes old, the other relays are 10 hours old. the feed sots the 50 events we received chronologically; when the oldest event of one of the relays is reached (r1's) and the app decides we need older events it asks the relays that have the most recent last seen event (i.e. r1), and whatever events come in are sorted accordingly; it could be that r1 now sends us 10 events where the newest event is 12 hours old, so the newest events of this page would not be events from r1 but from some other of the relays that sent us stuff...
+
+2026-11-06, relayed to the building agent by the coordinating session; session id and exact time
+unavailable (the text is as relayed; "sots" and "1 year old" are as written). The list holds every
+event received, sorted by time; `load_older` asks only the relays whose oldest event is the newest;
+the page lands where its times put it. A23.
+
 Adjacent, stated in [Product](product.md) and [Boundaries](boundaries.md): one way to do a thing
 (a feed composes `Fava::subscribe` and opens no second read path), and no crate that only packs
 boilerplate (the feed adds behavior: merging, order, paging).
@@ -199,7 +206,7 @@ boilerplate (the feed adds behavior: merging, order, paging).
   events merge by id (A2). The feed has no other read path and keeps, besides who selects which
   event, only what A4 needs.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
-  `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
+  `Subscription::requests()` that is at the boundary (A23). A request's cursor is the `created_at` of the last event the relay
   sent on it before its `on_eose` (the user: "only the last event before eose"), taken from
   `on_event_seen` ([Subscriptions](subscriptions.md) A45), which hands the feed the verified
   event itself (2026-11-02, the user: "if on_event_seen won't be called until fava-events has
@@ -441,6 +448,37 @@ boilerplate (the feed adds behavior: merging, order, paging).
     `events()` would make every Rust consumer rebuild the list from steps, and dropping `changes()`
     makes Swift copy the whole list on each change. Nothing is migrated: the REPL's `fava-feed`
     module reads `events()` and keeps doing so.
+- A23. **`load_older` asks the relays at the boundary; `boundary()` says where it is (built
+  2026-11-06; the user's "isn't it way simple?" quote above).** The list stays what A2 says: every
+  event received, sorted by time. A relay's *cursor* is A4's: the `created_at` of the oldest event
+  it has sent. The *boundary* is the newest cursor among the relays that can page now:
+  - counts: a relay that is connected, has answered its head request, and is `Ready` or has a
+    page in flight (its cursor has not moved yet);
+  - does not count: not connected, not answered yet, `Ended`, `Unpaged`. A dead or silent relay
+    therefore never holds the boundary still. A relay whose last page was refused counts only when
+    no relay is `Ready`, so a call retries it (A8) and a refusing relay does not block the others.
+
+  `load_older(count)` pages only the relays whose cursor is the boundary (ties all), replacing
+  A4's "per relay of the head's current requests". A relay not at the boundary is not asked; one
+  that had not answered yet is asked when it answers only if it is then at the boundary (A14). After
+  the page that relay's cursor is older and the boundary is the next relay's. The page's events
+  sort into the list by time, so they can land above rows already there (a relay's 11-hour-old note
+  above another relay's 12-hour-old page).
+  - *Why the last row is not the trigger.* A relay that holds few of the notes answers a page
+    reaching years back, and its oldest event stays the last row while the busy relays page above
+    it (measured in
+    [Swift showcase scroll, simulator](../measurements/swift-showcase-scroll-simulator.md)).
+    `Feed::boundary()` is a `Live<Option<Timestamp>>`: the boundary, `None` when no relay can
+    page. An app calls `load_older` when a row at or older than it appears; each call moves the
+    boundary to the next relay, so the trigger fires again as the user scrolls while any relay can
+    page. `FeedRows.reachesBoundary(row)` (Swift) is that one comparison.
+  - *A page that gets no deeper.* A page includes its cursor second, so one that returns nothing
+    older leaves the boundary where it was. The feed asks that relay again at once with the same
+    count (A8's repeat rule turns the repeat into the probe one second below, and that into the
+    end), so a `load_older` does not leave the boundary on a relay that has nothing older.
+  - *Dropped:* a rule that showed only events newer than the newest cursor. It kept the list
+    contiguous by withholding loaded events and moving rows in and out; the user's model shows
+    everything received.
 
 ## Design
 
@@ -453,6 +491,7 @@ impl Feed {
     pub fn events(&self) -> Live<Vec<Arc<Event>>>;
     pub fn changes(&self) -> FeedChanges;
     pub fn relays(&self) -> Live<Vec<RelayPaging>>;
+    pub fn boundary(&self) -> Live<Option<Timestamp>>;
     pub fn load_older(&self, count: usize);
 }
 

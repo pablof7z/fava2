@@ -152,12 +152,18 @@ impl Feed {
             revision: Value::new(0),
             relay_revision: Value::new(0),
             next_key: AtomicU64::new(1),
+            boundary: Value::new(None),
+            sources: OnceLock::new(),
         });
         let sources: Vec<Arc<OpenSource>> = subscriptions
             .into_iter()
             .enumerate()
             .map(|(index, builder)| open(&shared, &ended, index, builder))
             .collect();
+        let _ = shared
+            .sources
+            .set(sources.iter().map(Arc::downgrade).collect());
+        shared.bump_relays();
         let events = shared.revision.live().map({
             let shared = Arc::clone(&shared);
             move |_| shared.state.lock().expect("feed state poisoned").list()
@@ -171,11 +177,13 @@ impl Feed {
                     .collect::<Vec<_>>()
             }
         });
+        let boundary = shared.boundary.live();
         let inner = Arc::new(Inner {
             shared,
             sources,
             events,
             relays,
+            boundary,
             _end: end,
         });
         Self { inner }
@@ -189,6 +197,19 @@ impl Feed {
     pub fn relays(&self) -> Live<Vec<RelayPaging>> {
         self.inner
             .relays
+            .clone()
+            .keep_alive(Arc::clone(&self.inner))
+    }
+
+    /// The `created_at` of the row whose appearance means the list needs older events (A22): the
+    /// newest cursor among the relays that can page, which is the oldest event that relay sent.
+    /// [`load_older`](Self::load_older) asks those relays. An app that calls it when a row at or
+    /// older than the boundary appears never stalls while a relay can page: each call moves the
+    /// boundary to the next relay. `None` when no relay can page now. Keeping this value keeps
+    /// the feed open.
+    pub fn boundary(&self) -> Live<Option<Timestamp>> {
+        self.inner
+            .boundary
             .clone()
             .keep_alive(Arc::clone(&self.inner))
     }
@@ -221,11 +242,12 @@ impl Feed {
         }
     }
 
-    /// Asks for up to `count` events older than what each source shows, from every relay the
-    /// source asks something of. Each relay is asked on its own, from the last event it sent
-    /// before its EOSE on the source's head request and on earlier pages, whatever else the cache
-    /// holds from it, so a relay with a deeper history is not skipped past by one with a
-    /// shallower one. The events join [`events`](Self::events) when they arrive, and pages add up
+    /// Asks for up to `count` events older than the [`boundary`](Self::boundary), from the relays
+    /// at it (the ones whose oldest event is the newest). Each relay is asked on its own, from the
+    /// last event it sent before its EOSE on the source's head request and on earlier pages,
+    /// whatever else the cache holds from it, so a relay with a deeper history is not skipped past
+    /// by one with a shallower one. The list keeps every event received, sorted by time: a page
+    /// from a relay whose events are older than another relay's boundary lands below it. The events join [`events`](Self::events) when they arrive, and pages add up
     /// across calls.
     ///
     /// A relay whose head request or previous page has not reached EOSE yet is not asked now: the
@@ -358,6 +380,7 @@ struct Inner {
     sources: Vec<Arc<OpenSource>>,
     events: Live<Vec<Arc<Event>>>,
     relays: Live<Vec<RelayPaging>>,
+    boundary: Live<Option<Timestamp>>,
     /// Dropped with the feed: the tasks watching it stop.
     _end: watch::Sender<()>,
 }
@@ -685,6 +708,37 @@ impl OpenSource {
             .collect()
     }
 
+    /// Adds this source's relays to the boundary (A22): `ready` takes the newest cursor of a relay
+    /// that can page now, `refused` that of a relay whose last page was refused.
+    fn cursors(&self, ready: &mut Option<Timestamp>, refused: &mut Option<Timestamp>) {
+        let heads: Vec<_> = self
+            .heads
+            .lock()
+            .expect("feed heads poisoned")
+            .iter()
+            .map(|head| (head.key, Arc::clone(&head.subscription)))
+            .collect();
+        for (key, subscription) in heads {
+            for request in subscription.requests().snapshot().iter() {
+                let lane = Lane {
+                    head: key,
+                    relay: request.relay.url().clone(),
+                };
+                let facts = self.lane_facts(&lane, request);
+                let Some(cursor) = facts.cursor else {
+                    continue;
+                };
+                match facts.status {
+                    RelayStatus::Ready | RelayStatus::Loading => {
+                        *ready = (*ready).max(Some(cursor))
+                    }
+                    RelayStatus::Closed(_) => *refused = (*refused).max(Some(cursor)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// What one head's request to one relay shows of paging.
     fn lane_facts(&self, lane: &Lane, request: &RelayRequest) -> LaneFacts {
         let progress = request.progress.snapshot();
@@ -740,6 +794,11 @@ impl OpenSource {
                 return;
             }
         };
+        // Only the relays at the boundary are asked (A22): the others are deeper than the list
+        // needs, and wait until they are the newest.
+        if self.shared.boundary_now() != Some(cursor) {
+            return;
+        }
         // The page includes the cursor second: events the relay holds there that did not fit in
         // the previous page come with it, and those already held merge by id, so the limit grows
         // by their number.
@@ -791,6 +850,7 @@ impl OpenSource {
             key,
             lane: lane.clone(),
             base: Arc::clone(&request.filters),
+            count,
             until,
             limit,
             subscription: Arc::clone(&slot),
@@ -893,10 +953,21 @@ impl OpenSource {
         }
         let last = seen.lock().expect("feed page poisoned").take();
         let reached = answer.is_ok();
+        // A page that got no deeper than its own cursor leaves the boundary where it was, and the
+        // app pages when the boundary moves: ask again at once (A22). The repeat rule (A8) turns
+        // a page that would repeat into the probe one second below, and the probe into the end.
+        let stuck = match (&answer, last) {
+            (Ok((until, _)), Some(last)) => last >= *until,
+            _ => false,
+        };
+        let count = stuck.then(|| self.pages.count_of(key)).flatten();
         self.pages.record(key, lane, last, answer);
         subscription.close();
         done.flag.store(true, Ordering::Release);
         self.shared.bump_relays();
+        if let Some(count) = count {
+            self.pages.want(lane, count);
+        }
         if reached {
             self.retry(lane);
         }
@@ -1050,6 +1121,8 @@ struct Page {
     /// The window the page reads: up to `until`, the newest `limit`.
     until: Timestamp,
     limit: usize,
+    /// The `count` of the `load_older` that asked it.
+    count: usize,
     /// Set once the page's subscription has started.
     subscription: PageSlot,
     /// The page's relay demand is closed: its relay answered.
@@ -1274,6 +1347,15 @@ impl Pages {
         set.lanes.get(lane).and_then(|answered| answered.asked)
     }
 
+    /// The `count` the page `key` was asked with.
+    fn count_of(&self, key: Key) -> Option<usize> {
+        let set = self.0.lock().expect("feed pages poisoned");
+        set.pages
+            .iter()
+            .find(|page| page.key == key)
+            .map(|page| page.count)
+    }
+
     fn in_flight(&self, lane: &Lane) -> bool {
         self.0
             .lock()
@@ -1329,6 +1411,10 @@ struct Shared {
     /// Changes when anything [`Feed::relays`] shows may have.
     relay_revision: Value<u64>,
     next_key: AtomicU64,
+    /// Where the next page starts (A22). Changes with what [`Feed::relays`] shows.
+    boundary: Value<Option<Timestamp>>,
+    /// The feed's sources, for the boundary. Set once, right after they are opened.
+    sources: OnceLock<Vec<Weak<OpenSource>>>,
 }
 
 impl Shared {
@@ -1340,11 +1426,30 @@ impl Shared {
         self.bump_relays();
     }
 
-    /// What a relay shows changed.
+    /// What a relay shows changed: so may the boundary.
     fn bump_relays(&self) {
         self.relay_revision
             .set(self.relay_revision.snapshot().wrapping_add(1))
             .expect("the feed's revision stays open while the feed exists");
+        let boundary = self.boundary_now();
+        if *self.boundary.snapshot() != boundary {
+            self.boundary
+                .set(boundary)
+                .expect("the feed's boundary stays open while the feed exists");
+        }
+    }
+
+    /// Where the next page starts (A22): the newest cursor among the relays that can page now (a
+    /// page in flight counts, its cursor has not moved yet). When none can, the newest among
+    /// relays whose last page was refused, which the next call asks again. A relay not connected,
+    /// not answered yet, with no older history or not paged does not count.
+    fn boundary_now(&self) -> Option<Timestamp> {
+        let sources = self.sources.get()?;
+        let (mut ready, mut refused) = (None, None);
+        for source in sources.iter().filter_map(Weak::upgrade) {
+            source.cursors(&mut ready, &mut refused);
+        }
+        ready.or(refused)
     }
 }
 
