@@ -40,6 +40,10 @@ public final class FeedRows {
     }
 
     fileprivate func apply(_ steps: [FeedChange]) {
+        // k is the rows the batch changed: it calls nothing in Rust, so its cost is k, not `items.count`.
+        let changed = steps.reduce(0) { $0 + $1.removed.count + $1.inserted.count + $1.updated.count }
+        let interval = signposter.beginInterval("FeedRows.apply", "k=\(changed)")
+        defer { signposter.endInterval("FeedRows.apply", interval) }
         for step in steps {
             for position in step.removed { items.remove(at: Int(position)) }
             for placed in step.inserted {

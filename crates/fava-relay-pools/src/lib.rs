@@ -87,6 +87,22 @@ impl FavaRelayPools {
         self.inner.relays.live()
     }
 
+    /// How many REQs are open across every relay of this pool, live: the sum of each relay's
+    /// [`Relay::subscriptions`], including relays created later. Reading it creates no demand.
+    pub fn open_requests(&self) -> Live<usize> {
+        self.inner
+            .relays
+            .live()
+            .map(|relays| {
+                relays
+                    .values()
+                    .map(Relay::subscriptions)
+                    .collect::<Vec<_>>()
+            })
+            .all()
+            .map(|lists| lists.iter().map(|list| list.len()).sum())
+    }
+
     /// Returns the relay for this URL, creating it on first use.
     /// Creation requires a Tokio runtime; requests and sends own connection demand.
     pub fn relay(&self, url: RelayUrl) -> Relay {
@@ -176,6 +192,48 @@ mod tests {
         let revision = relays.revision();
         let _ = pools.relays().snapshot();
         assert_eq!(relays.revision(), revision);
+    }
+
+    struct SilentTransport;
+
+    impl Transport for SilentTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn open_requests_counts_the_reqs_of_every_relay_and_falls_when_they_close() {
+        let pools = FavaRelayPools::builder(Arc::new(SilentTransport)).build(EventInput {
+            record: Arc::new(|_, _| {}),
+            settled: Arc::new(|task| task()),
+        });
+        let open = pools.open_requests();
+        assert_eq!(*open.snapshot(), 0);
+
+        let filters = |kind| vec![fava_primitives::FilterSnapshot::new().kind(kind)];
+        let first = pools.relay(RelayUrl::parse("wss://a.example").unwrap());
+        let second = pools.relay(RelayUrl::parse("wss://b.example").unwrap());
+        let ungrouped = || fava_relay::ReqOptions {
+            groupable: false,
+            ..Default::default()
+        };
+        let a = first.request(filters(1), ungrouped());
+        let a_too = first.request(filters(2), ungrouped());
+        let b = second.request(filters(1), ungrouped());
+        assert_eq!(*open.snapshot(), 3);
+
+        drop((a, b));
+        drop(a_too);
+        tokio::task::yield_now().await;
+        assert_eq!(*open.snapshot(), 0);
     }
 
     #[tokio::test]

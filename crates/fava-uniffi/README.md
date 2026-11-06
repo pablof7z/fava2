@@ -52,7 +52,8 @@ fn main() {
   do not pass task cancellation on), so an open-ended wait is a live value.
 - **Live values.** `live!` declares the object that projects one `Live<T>` or `Live<Option<T>>`
   (a list has no form: it would cross every element per change, so it reaches Swift as its own
-  steps, below):
+  steps, below; `live!(Name, copy bool)` projects a `Live` of a plain `Copy` value, whose
+  snapshot is the value itself):
   `snapshot()` is the current value as a handle (`nil` for `None`), and `listen(listener)` returns
   a `Listening` and calls the listener's async `changed()` after changes. A wake carries no value;
   the listener reads `snapshot()` again. Changes that land while a wake is being handled give one

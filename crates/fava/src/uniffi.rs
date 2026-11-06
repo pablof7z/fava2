@@ -31,6 +31,16 @@ fava_uniffi::live!(
 );
 
 fava_uniffi::live!(
+    /// Whether the logged-in session can sign, live: `false` when logged out or read-only.
+    LiveCanSign, copy bool
+);
+
+fava_uniffi::live!(
+    /// How many REQs are open across the relays, live.
+    LiveOpenRequests, copy u64
+);
+
+fava_uniffi::live!(
     /// A publication's state, live.
     LivePublication, PublicationState
 );
@@ -109,6 +119,18 @@ impl Fava {
     #[uniffi::method(name = "currentPubkey")]
     fn uniffi_current_pubkey(&self) -> Arc<LiveCurrentPubkey> {
         LiveCurrentPubkey::new(self.current_pubkey())
+    }
+
+    /// Whether the logged-in session can sign, live.
+    #[uniffi::method(name = "canSign")]
+    fn uniffi_can_sign(&self) -> Arc<LiveCanSign> {
+        LiveCanSign::new(self.can_sign())
+    }
+
+    /// How many REQs are open across the relays: `fava.pool().open_requests()`.
+    #[uniffi::method(name = "openRequests")]
+    fn uniffi_open_requests(&self) -> Arc<LiveOpenRequests> {
+        LiveOpenRequests::new(self.pool().open_requests().map(|open| *open as u64))
     }
 
     /// Begins a live observation of `filters`.

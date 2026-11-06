@@ -267,6 +267,14 @@ impl Fava {
     pub fn current_pubkey(&self) -> Live<Option<PublicKey>> {
         self.inner.current_pubkey.live()
     }
+    /// Whether the logged-in session can sign, live: `false` when logged out or read-only.
+    pub fn can_sign(&self) -> Live<bool> {
+        self.inner.session.live().map(|session| {
+            session
+                .as_ref()
+                .is_some_and(|session| session.signer().is_some())
+        })
+    }
 
     /// Callers hold `session_lock`.
     fn set_session(&self, session: Option<Session>) {
@@ -1331,6 +1339,24 @@ mod tests {
         fava.log_out();
         current.changed().await.unwrap();
         assert_eq!(*current.snapshot(), None);
+    }
+
+    #[tokio::test]
+    async fn can_sign_is_live_and_true_only_for_a_signer_session() {
+        let fava = quiet_fava();
+        let alice = TestAccount::new("alice");
+        let mut can_sign = fava.can_sign();
+        assert!(!*can_sign.snapshot());
+
+        fava.log_in(alice.public_key());
+        assert!(!*can_sign.snapshot());
+
+        fava.log_in(alice.signer());
+        assert!(*can_sign.snapshot());
+
+        fava.log_out();
+        can_sign.changed().await.unwrap();
+        assert!(!*can_sign.snapshot());
     }
 
     #[tokio::test]

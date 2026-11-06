@@ -1,5 +1,10 @@
 import FavaGenerated
 import Observation
+import os
+
+/// The intervals the package times on the main actor (`Observed.init`, `Observed.reread`,
+/// `FeedRows.apply`), for Instruments and `log stream --signpost`.
+let signposter = OSSignposter(subsystem: "fava2.swift", category: "main-actor")
 
 /// A projected live value: `snapshot()` is its current value and `listen(_:)` wakes the listener
 /// after each change until the returned `Listening` is released.
@@ -22,6 +27,8 @@ public final class Observed<Source: LiveSource> {
     @ObservationIgnored private var listening: Listening?
 
     public init(_ source: Source) {
+        let interval = signposter.beginInterval("Observed.init")
+        defer { signposter.endInterval("Observed.init", interval) }
         let wake = Wake<Source>()
         // Listening first, so a change between here and the snapshot is a redundant wake and
         // never a lost one.
@@ -33,6 +40,8 @@ public final class Observed<Source: LiveSource> {
     }
 
     fileprivate func reread() {
+        let interval = signposter.beginInterval("Observed.reread")
+        defer { signposter.endInterval("Observed.reread", interval) }
         value = source.snapshot()
     }
 }

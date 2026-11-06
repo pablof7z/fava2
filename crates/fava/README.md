@@ -65,6 +65,7 @@ finishes. An operation keeps the session it started with.
 ```rust,ignore
 fava.log_in(signer);                       // or fava.log_in(public_key) for a read-only session
 let me = fava.current_pubkey();            // Live<Option<PublicKey>>, wakes only on log-in/out
+let signs = fava.can_sign();               // Live<bool>: false when logged out or read-only
 fava.log_out();
 ```
 

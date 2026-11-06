@@ -12,6 +12,7 @@ struct Counter(u64);
 
 live!(LiveCounter, Counter);
 live!(LiveMaybeCounter, Option<Counter>);
+live!(LiveFlag, copy bool);
 
 #[crate::export]
 fn spawn_and_wait() -> u64 {
@@ -103,6 +104,19 @@ async fn an_optional_live_value_snapshots_as_nothing_then_the_object() {
     value.set(None).unwrap();
     wakes.woken.notified().await;
     assert!(live.snapshot().is_none());
+}
+
+#[tokio::test]
+async fn a_plain_live_value_snapshots_as_the_value_itself() {
+    let value = Value::new(false);
+    let live = LiveFlag::new(value.live());
+    assert!(!live.snapshot());
+
+    let wakes = Wakes::new(Duration::ZERO);
+    let _listening = live.listen(wakes.clone());
+    value.set(true).unwrap();
+    wakes.woken.notified().await;
+    assert!(live.snapshot());
 }
 
 #[tokio::test]
