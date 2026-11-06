@@ -193,3 +193,44 @@ fn the_package_checks_the_hand_written_swift_in_swift_6_mode_on_top_of_the_gener
         "// Written by fava-cli.\n@_exported import FavaGenerated\n"
     );
 }
+
+#[test]
+fn a_command_runs_in_the_chosen_xcode_with_its_own_c_compiler() {
+    let command = xcode_command(
+        "cargo",
+        Utf8Path::new("/Applications/Xcode.app/Contents/Developer"),
+    );
+    let envs: std::collections::BTreeMap<_, _> = command
+        .get_envs()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.is_some()))
+        .collect();
+
+    // Set: the developer directory. Removed: the C toolchain `tools/bazelw` exports for Bazel.
+    assert!(envs["DEVELOPER_DIR"]);
+    for name in ["CC", "CXX", "SDKROOT"] {
+        assert!(!envs[name], "{name}");
+    }
+}
+
+#[test]
+fn the_developer_dir_skips_one_without_xcodebuild() {
+    let root = tempfile::tempdir().unwrap();
+    let root = Utf8Path::from_path(root.path()).unwrap();
+    let tools = root.join("CommandLineTools");
+    let xcode = root.join("Xcode");
+    fs::create_dir_all(tools.join("usr/bin")).unwrap();
+    fs::create_dir_all(xcode.join("usr/bin")).unwrap();
+    fs::write(xcode.join("usr/bin/xcodebuild"), "").unwrap();
+
+    // The environment's directory comes first when it can run `xcodebuild`.
+    assert_eq!(
+        choose_developer_dir([xcode.clone(), tools.clone()]),
+        Some(xcode.clone())
+    );
+    // The Command Line Tools that `tools/bazelw` selects have none, so `xcode-select`'s is used.
+    assert_eq!(
+        choose_developer_dir([tools.clone(), xcode.clone()]),
+        Some(xcode)
+    );
+    assert_eq!(choose_developer_dir([tools, root.join("missing")]), None);
+}

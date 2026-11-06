@@ -32,10 +32,11 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         .root_package()
         .with_context(|| format!("{manifest} is not a package manifest"))?;
     let library_file = format!("lib{}.a", staticlib_name(native)?.replace('-', "_"));
+    let developer = developer_dir()?;
 
     let libraries = targets
         .iter()
-        .map(|target| build(&manifest, &metadata, target, &library_file))
+        .map(|target| build(&manifest, &metadata, target, &library_file, &developer))
         .collect::<Result<Vec<_>>>()?;
 
     if out.exists() {
@@ -60,6 +61,7 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         &libraries,
         &headers,
         &out.join(format!("{FRAMEWORK}.xcframework")),
+        &developer,
     )?;
     std::fs::remove_dir_all(&headers)?;
     std::fs::write(out.join("Package.swift"), package_swift())?;
@@ -97,6 +99,51 @@ fn staticlib_name(native: &Package) -> Result<&str> {
         })
 }
 
+/// The developer directory of the Xcode this command builds with, which Cargo's linker and
+/// `xcodebuild` both resolve their SDKs and tools through.
+///
+/// Apple's tools take `DEVELOPER_DIR` when it is set and the directory `xcode-select` chose
+/// otherwise. This command needs a full Xcode (`xcodebuild -create-xcframework`, the iOS SDKs),
+/// so a `DEVELOPER_DIR` that points at a directory without `xcodebuild` (the Command Line Tools,
+/// which `tools/bazelw` selects for Bazel's own C toolchain) is passed over for `xcode-select`'s.
+fn developer_dir() -> Result<Utf8PathBuf> {
+    let from_environment = std::env::var("DEVELOPER_DIR").ok().map(Utf8PathBuf::from);
+    let from_xcode_select = Command::new("xcode-select")
+        .arg("--print-path")
+        .env_remove("DEVELOPER_DIR")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|path| Utf8PathBuf::from(path.trim()));
+    choose_developer_dir(from_environment.into_iter().chain(from_xcode_select)).context(
+        "no Xcode found: fava-cli swift needs `xcodebuild` and the iOS SDKs, so install Xcode and \
+         select it with `xcode-select --switch`",
+    )
+}
+
+/// The first of `candidates` that holds `xcodebuild`.
+fn choose_developer_dir(candidates: impl IntoIterator<Item = Utf8PathBuf>) -> Option<Utf8PathBuf> {
+    candidates
+        .into_iter()
+        .find(|directory| directory.join("usr/bin/xcodebuild").is_file())
+}
+
+/// A command that runs in the Xcode of `developer`, with that Xcode's C compiler and SDK.
+///
+/// `CC`, `CXX` and `SDKROOT` are removed: `tools/bazelw` exports them for Bazel's own toolchain,
+/// which is the Command Line Tools' clang without a sysroot, and a build script that compiles C
+/// (SQLite's) would take that clang over the one in `developer`.
+fn xcode_command(program: &str, developer: &Utf8Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env("DEVELOPER_DIR", developer)
+        .env_remove("CC")
+        .env_remove("CXX")
+        .env_remove("SDKROOT");
+    command
+}
+
 /// Builds the native crate's static library for `target` and returns its path.
 ///
 /// A Rust panic aborts the app: UniFFI would turn one in a call into a Swift error, and Tokio
@@ -106,8 +153,9 @@ fn build(
     metadata: &Metadata,
     target: &str,
     library_file: &str,
+    developer: &Utf8Path,
 ) -> Result<Utf8PathBuf> {
-    let status = Command::new("cargo")
+    let status = xcode_command("cargo", developer)
         .args(["build", "--release", "--target", target, "--manifest-path"])
         .arg(manifest)
         .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
@@ -174,8 +222,9 @@ fn create_xcframework(
     libraries: &[Utf8PathBuf],
     headers: &Utf8Path,
     output: &Utf8Path,
+    developer: &Utf8Path,
 ) -> Result<()> {
-    let mut command = Command::new("xcodebuild");
+    let mut command = xcode_command("xcodebuild", developer);
     command.arg("-create-xcframework");
     for library in libraries {
         command
