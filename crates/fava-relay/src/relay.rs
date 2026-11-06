@@ -828,24 +828,16 @@ impl Relay {
     /// The URL this relay connects to.
     ///
     /// ```
-    /// # use fava_relay::{Relay, Transport, TransportSession, TransportError, BoxFuture};
+    /// # use fava_relay::Relay;
     /// # use fava_primitives::RelayUrl;
+    /// # use fava_transport_mock::MockTransport;
     /// # use std::sync::Arc;
-    /// # struct Offline;
-    /// # impl Transport for Offline {
-    /// #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-    /// #         Box::pin(async { Err(TransportError::new("offline")) })
-    /// #     }
-    /// #     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-    /// #         Box::pin(async { Ok(None) })
-    /// #     }
-    /// # }
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
     /// let relay = Relay::new(
     /// url.clone(),
-    /// Arc::new(Offline),
+    /// Arc::new(MockTransport::new()),
     /// fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
     /// );
     /// assert_eq!(relay.url(), &url);

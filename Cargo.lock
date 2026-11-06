@@ -1255,6 +1255,7 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-test-support",
+ "fava-transport-mock",
  "fava-uniffi",
  "serde_json",
  "tokio",
