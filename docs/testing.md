@@ -68,8 +68,9 @@ Executable Gherkin scenarios run with `cucumber` (cucumber-rs). Layout, per crat
   scenarios and tests. It signs with `fava-signer-local`, so a crate under
   test other than those and `fava-primitives` may use it.
 - `crates/fava-transport-mock`: an in-memory `fava_relay::Transport` the test controls: what each
-  relay holds and sends and when, and every REQ and CLOSE written
-  ([verification](specs/verification.md) A30). Any crate above `fava-relay` may use it.
+  relay holds and sends and when, how it answers an EVENT, and every REQ, CLOSE and EVENT written
+  ([verification](specs/verification.md) A30). Any crate above `fava-relay` may use it, and
+  `fava-relay`'s integration tests.
 
 Run the selected deletion-authorship scenarios with
 `tools/bazelw test //crates/fava-events:bdd`.

@@ -701,7 +701,30 @@ writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io while the
   Every other hand-written `Transport` stand-in is replaced by it (2026-11-07, on the user's words
   in the ledger). The mock grows only by what a test of the owning crate needs and the mock should
   offer to every consumer; each candidate is judged before it is added, not added because a fake had
-  it. Stand-ins that remain wait on such a judgement.
+  it. The user approved these additions and no others ("yes, go ahead", 2026-11-07):
+  1. per-relay `MockRelay::silent` and `MockRelay::refuse`; the `MockTransport` setting stays the
+     default for relays without their own;
+  2. publishing: a written `EVENT` is recorded (`Sent::Event`, `MockTransport::events`) and answered
+     `OK true` (`refuse`: `OK false`; `silent`: held, released by `answer_held`). The mock does not
+     store an accepted event or send it on open REQs;
+  3. `MockRelay::disconnect` ends the connection (the relay reconnects while it has demand) and
+     `MockRelay::connects` counts connection attempts, failed ones included;
+  4. `MockRelay::document` serves a NIP-11 document;
+  5. `on_traffic` works as in `fava-transport-websocket`: `Sending`, `Sent` and `Received` with the
+     wire text, serialized, error once the connection is closed;
+  6. step-by-step mode (`MockRelay::stepped`), for the tests of `fava-relay` and of any crate that
+     answers each step itself: the relay answers nothing, and the test accepts or refuses each
+     connection (`next_connect`), takes each written message and decides when its write ends
+     (`next_write`), answers each NIP-11 fetch (`next_document`) and sends any relay message
+     (`reply`, which works in every mode).
+
+  Not approved, so not in the mock: per-message timestamps. `fava`'s `list_change_cost` test reads
+  `sent()` and stamps what it sees.
+
+  `fava-relay`'s unit tests cannot use the mock, which depends on `fava-relay`; its tests that use
+  only the public API are integration tests (`crates/fava-relay/tests/relay.rs`) on the mock. The
+  few unit tests that read crate-private state keep one local stand-in; see the changes list in the
+  commit that moved them.
 
 - A29. **One repository build workflow (2026-11-06).** `tools/bazelw` is the entry point for
   repository builds, program runs, checks, documentation and optimized diagnostics. Cargo manifests

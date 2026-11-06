@@ -5007,4 +5007,8 @@ as directions on how agents work with the user.
 
   > let's not just add blindly all the mock is missing just because a fake is using it; let's consider whether the thing that might be missing is justified to exist before blindly adding things
 
+  He then approved the proposed additions to `fava-transport-mock` (2026-11-07; same session):
+
+  > yes, go ahead
+
   Recorded in [verification](specs/verification.md) A30.
