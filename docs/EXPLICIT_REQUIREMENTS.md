@@ -4709,8 +4709,8 @@ as directions on how agents work with the user.
 
   Recorded as A50 in [event-store](specs/event-store.md).
 
-- The user ruled on the directory layout of event cache adapters (2026-11-06, relayed in an
-  orchestrator brief; the Claude Code session ID was not available), after
+- The user ruled on the directory layout of event cache adapters (2026-11-06, Claude Code session
+  `9417d933-227f-4a70-a9e7-fac540112da7`), after
   `crates/encryption-store/fs` was laid out as one directory per backend family:
 
   > event cache adapters should follow the same layout
