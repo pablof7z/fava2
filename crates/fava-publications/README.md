@@ -186,3 +186,11 @@ Later save failures leave in-memory progress and event delivery running. The own
 records lock across later saves and event/stop callbacks; implementations must return without
 reading or changing publications through that same owner. Progress readers are notified after
 the updated state is committed and the records lock is released.
+
+## Swift
+
+With the `uniffi` feature `PublicationId`, `PublicationRecord`, `PublicationState` and
+`StoreFailure` are Swift objects whose fields Swift reads one call at a time, `RelayAnswer` is a
+Swift enum, `PublishError` is a thrown error, and `AnyPublicationStore` is the empty trait a store
+crate implements and hands out as an `Arc<dyn AnyPublicationStore>`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

@@ -171,3 +171,8 @@ stops following its live filters.
 observation.close();
 # }
 ```
+
+## Swift
+
+With the `uniffi` feature `ObservationChange` is a Swift object whose `addedOrUpdated()` and
+`removed()` copy what changed. See [Swift bindings](../../docs/specs/swift-bindings.md).

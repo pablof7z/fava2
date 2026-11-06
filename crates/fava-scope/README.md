@@ -45,3 +45,9 @@ on a REQ. A publication awaiting its first qualifying relay remains outside that
 locally. Publishing with relay work disabled fails rather than creating an undeliverable intent.
 An empty exclusive set suppresses routing and creates no relay work. The default uses relay work,
 no session, no additive destinations and no exclusive set.
+
+## Swift
+
+With the `uniffi` feature `Session` is a Swift object: `Session.readOnly(key:)`,
+`Session.signer(signer:)` (an `AnySigner`) and `publicKey()`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

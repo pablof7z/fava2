@@ -2,6 +2,8 @@
 #![doc = include_str!("../README.md")]
 
 mod records;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 mod values;
 
 use fava_event_model::{
@@ -59,6 +61,7 @@ CREATE TABLE IF NOT EXISTS deleted_ids (
 "#;
 
 #[derive(Debug)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Error), uniffi(flat_error))]
 pub enum SqliteStoreError {
     Sqlite(rusqlite::Error),
 }
@@ -351,6 +354,9 @@ impl StoreBackend for SqliteStoreBackend {
         Ok(count as u64)
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

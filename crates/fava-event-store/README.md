@@ -94,3 +94,9 @@ their transaction and encoding are the backend's responsibility. `read` returns,
 filter, the newest `limit` matches (every match when a filter has no limit), ordered by
 `created_at` descending so an index can serve the limit; the logical cache selects versions,
 expiry and relays afterward.
+
+## Swift
+
+With the `uniffi` feature the crate exports `AnyEventCache`, an empty trait with `EventCache` as
+supertrait, which a cache crate implements and hands out as an `Arc<dyn AnyEventCache>`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

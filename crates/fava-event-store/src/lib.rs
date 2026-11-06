@@ -537,3 +537,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         });
     }
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+pub use uniffi::AnyEventCache;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();

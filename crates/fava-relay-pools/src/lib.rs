@@ -10,6 +10,9 @@ use fava_live::{Live, Value};
 use fava_primitives::RelayUrl;
 use fava_relay::{Relay, Transport};
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
 /// Creates and retains one relay per URL, shared by clones.
 #[derive(Clone)]
 pub struct FavaRelayPools {
@@ -34,6 +37,8 @@ pub type RelayMap = BTreeMap<RelayUrl, Relay>;
 /// ```text
 /// let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60));
 /// ```
+#[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct FavaRelayPoolsBuilder {
     transport: Arc<dyn Transport>,
     req_debounce: Duration,
@@ -106,6 +111,9 @@ impl FavaRelayPools {
         relay
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

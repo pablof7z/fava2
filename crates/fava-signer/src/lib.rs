@@ -209,6 +209,7 @@ impl std::error::Error for SignerError {}
 
 /// Failure attaching a signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub enum SignError {
     /// The scope or publication has no signer.
     NoSigner,
@@ -264,6 +265,13 @@ impl From<SignerError> for EncryptionError {
         Self::Signer(error)
     }
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+pub use uniffi::AnySigner;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

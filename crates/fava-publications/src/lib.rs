@@ -27,6 +27,11 @@ use tokio_util::sync::CancellationToken;
 /// characters, which is also its serialized form (a JSON string, because `serde_json::Value`
 /// cannot hold a 128-bit integer).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(::uniffi::Object),
+    ::uniffi::export(Display, Eq, Hash)
+)]
 pub struct PublicationId(u128);
 
 impl Serialize for PublicationId {
@@ -75,6 +80,7 @@ impl fmt::Display for PublicationId {
 /// call for a relay that already has an answer leaves this value unchanged (see that method's
 /// docs for what it still does on the durable record).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum RelayAnswer {
     /// The relay stored the event. The relay joins the relays the event is emitted with
     /// ([`fava_event_model::EventWithRelays`]).
@@ -95,6 +101,7 @@ pub enum RelayAnswer {
 /// nothing about a publication is persisted partially. Exposed through [`PublicationState::record`]
 /// and passed to [`PublicationStore::save`] on every durable change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct PublicationRecord {
     /// This publication's stable identity, allocated once at [`FavaPublications::publish`].
     pub id: PublicationId,
@@ -156,6 +163,7 @@ impl PublicationRecord {
 
 /// Current publication progress: its canonical saved record and runtime signing failure.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct PublicationState {
     /// The complete publication record supplied to the store on durable changes.
     pub record: PublicationRecord,
@@ -177,6 +185,7 @@ fn serialize_display<T: fmt::Display, S: serde::Serializer>(
 
 /// Physical persistence failure from the selected publication store.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct StoreFailure(String);
 
 impl StoreFailure {
@@ -218,6 +227,17 @@ pub trait PublicationStore: Send + Sync + 'static {
     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure>;
 }
 
+/// A shared store is the store.
+impl<S: PublicationStore + ?Sized> PublicationStore for Arc<S> {
+    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+        (**self).load()
+    }
+
+    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+        (**self).save(publication)
+    }
+}
+
 /// The assembled producers that advance saved publication intents.
 #[derive(Clone)]
 struct Delivery {
@@ -244,6 +264,7 @@ impl Delivery {
 
 /// A publication could not be admitted by [`FavaPublications::publish`].
 #[derive(Debug)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Error), uniffi(flat_error))]
 pub enum PublishError {
     /// The resolved scope has nowhere to deliver to: relay work is turned off entirely
     /// (`Scope::uses_relays()` is `false`), or there is neither an exclusive relay set nor a
@@ -1045,6 +1066,13 @@ async fn wait_for_send(
         }
     }
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+pub use uniffi::AnyPublicationStore;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

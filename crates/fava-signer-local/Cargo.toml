@@ -19,6 +19,12 @@ getrandom.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 sha2.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-nip19/uniffi", "fava-primitives/uniffi", "fava-signer/uniffi"]
 
 [dev-dependencies]
 fava-event-builder.workspace = true

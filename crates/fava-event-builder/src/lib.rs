@@ -10,6 +10,9 @@ use fava_primitives::{
 };
 use serde::Serialize;
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
 /// Content text with mentions written in, as `nostr:` URIs (NIP-21, NIP-27).
 ///
 /// The template is a string literal whose `{}` placeholders take one [`Mention`] each, a
@@ -240,6 +243,7 @@ impl<'a> From<&'a Event> for Mention<'a> {
 /// with every unset field `null`. Serialization is output only: JSON input goes through
 /// [`TryFrom<serde_json::Value>`](#impl-TryFrom%3CValue%3E-for-EventBuilder).
 #[derive(Clone, Debug, Default, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct EventBuilder {
     id: Option<EventId>,
     pubkey: Option<PublicKey>,
@@ -329,6 +333,7 @@ impl From<Event> for EventBuilder {
 /// let derived = Publishable::from(&event);
 /// ```
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum Publishable {
     /// A draft, finalized when it is published.
     Builder(EventBuilder),
@@ -813,6 +818,9 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

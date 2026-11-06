@@ -14,6 +14,12 @@ reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-relay/uniffi"]
 
 [dev-dependencies]
 fava-event-model.workspace = true

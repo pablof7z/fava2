@@ -15,6 +15,8 @@ mod items;
 mod mapped;
 mod routing;
 mod selection;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 pub use items::Items;
 pub use mapped::{By, Mapped, Seen, mapped};
 use routing::Routing;
@@ -24,6 +26,7 @@ use selection::{Generation, Selection};
 /// with what it replaces or deletes, a refilter, or the backfill. Never empty when delivered;
 /// the two lists share no ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct ObservationChange {
     /// Newly selected events and same-ID signature upgrades.
     pub added_or_updated: Items<Arc<Event>>,
@@ -409,5 +412,8 @@ fn unregister<K: Ord>(index: &mut BTreeMap<K, BTreeSet<usize>>, key: &K, view: u
         }
     }
 }
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
+
 #[cfg(test)]
 mod tests;

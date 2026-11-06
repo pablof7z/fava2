@@ -6,6 +6,8 @@ use std::time::Duration;
 use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 
 mod connection;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 
 const DOCUMENT_DEADLINE: Duration = Duration::from_secs(20);
 
@@ -65,6 +67,9 @@ impl Transport for WebSocketTransport {
         })
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

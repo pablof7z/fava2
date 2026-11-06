@@ -6,6 +6,9 @@ use std::path::PathBuf;
 
 use fava_publications::{PublicationId, PublicationRecord, PublicationStore, StoreFailure};
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
 /// Stores each publication at `<directory>/<publication-id>.json`.
 #[derive(Clone, Debug)]
 pub struct JsonPublicationStore {
@@ -61,6 +64,9 @@ impl PublicationStore for JsonPublicationStore {
             .map_err(|error| StoreFailure::new(error.to_string()))
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

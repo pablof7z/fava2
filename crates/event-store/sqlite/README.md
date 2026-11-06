@@ -104,3 +104,9 @@ reopening the database.
 
 Explicit event removal deletes its fields, tags, tag index rows and relay associations while retaining coordinate
 state and author-qualified deletion markers.
+
+## Swift
+
+With the `uniffi` feature `sqliteEventStore(path:)` opens the database as the event cache, an
+`AnyEventCache`: `EventStore::new(SqliteStoreBackend::open(path)?)`. See
+[Swift bindings](../../../docs/specs/swift-bindings.md).

@@ -13,6 +13,12 @@ fava-event-model.workspace = true
 fava-event-store.workspace = true
 rusqlite = { workspace = true, features = ["limits"] }
 serde_json.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-event-store/uniffi", "fava-primitives/uniffi"]
 
 [dev-dependencies]
 fava-event-builder.workspace = true

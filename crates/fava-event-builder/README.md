@@ -274,3 +274,10 @@ let shown = serde_json::to_value(EventBuilder::new().set_content("hello world"))
 //   "content": "hello world", "sig": null }
 let draft = EventBuilder::try_from(shown)?;
 ```
+
+## Swift
+
+With the `uniffi` feature `EventBuilder` is a Swift object (`kind`, `setContent`, `tagPubkey`,
+`tagEvent`, `createdAt`, `reply`; each setter returns a changed copy) and `Publishable` is the
+Swift enum `.builder(EventBuilder)` or `.event(Event)`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

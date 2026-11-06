@@ -104,3 +104,10 @@ impl Signer for Refuser {
 - `nip04()` and `nip44()` are provided and return `None`. A signer with encryption returns
   `Some(&dyn Encryption)` from them; implement `Encryption`'s `encrypt` and `decrypt` as
   `SignerFuture<String>` with the same pending-or-final-refusal rule as `signature`.
+
+## Swift
+
+With the `uniffi` feature the crate exports `AnySigner`, an empty trait with `Signer` as
+supertrait, and `SignError` as an object with `description()`. Swift does not implement `Signer`: a
+signer crate implements `AnySigner` for its signer and hands out an `Arc<dyn AnySigner>`. See
+[Swift bindings](../../docs/specs/swift-bindings.md).
