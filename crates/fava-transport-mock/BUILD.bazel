@@ -1,0 +1,23 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library")
+
+rust_library(
+    name = "lib",
+    crate_name = "fava_transport_mock",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + [
+        "//crates/fava-primitives:lib",
+        "//crates/fava-relay:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml"],
+    visibility = ["//visibility:public"],
+)
+
+rust_doc_test(
+    name = "doc",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True),
+)

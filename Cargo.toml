@@ -34,6 +34,7 @@ members = [
     "crates/routers/fallback",
     "crates/routers/outbox",
     "crates/fava-transport-websocket",
+    "crates/fava-transport-mock",
     "crates/fava-routing",
     "crates/fava-scope",
     "crates/fava-signer-local",
@@ -126,6 +127,7 @@ fava-router-app = { path = "crates/routers/app" }
 fava-router-fallback = { path = "crates/routers/fallback" }
 fava-router-outbox = { path = "crates/routers/outbox" }
 fava-transport-websocket = { path = "crates/fava-transport-websocket" }
+fava-transport-mock = { path = "crates/fava-transport-mock" }
 fava-routing = { path = "crates/fava-routing" }
 fava-scope = { path = "crates/fava-scope" }
 fava-signer-local = { path = "crates/fava-signer-local" }

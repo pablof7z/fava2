@@ -662,7 +662,43 @@ the cleanup should replace `fava-cli swift`'s compilation of a consumer app's Ca
 retain that packaging behavior while consolidating repository work around Bazel; the user chose
 the latter. The Bazel repository workflow does not change the consumer packaging contract.
 
+### A controllable mock transport
+
+> would be good to first replicate the issue observerd in #1 and then fix it via a BDD script?
+
+> maybe we try to reproduce it via code instead of replaying the traffic then; can we put in a mock websocket transport that behaves like what we want?
+
+> we should build a proper websocket transport mock that allows us to control it, and probably migrate fava-feed's test to it?
+
+2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
+unavailable. "#1" is the feed in `examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava`
+writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io while the hashtags only grew
+([fava](fava.md) A51). See A30.
+
 ## Assumptions
+
+- A30. **`fava-transport-mock` is the one controllable in-memory transport (2026-11-06, agent
+  decision on the user's words in [A controllable mock transport](#a-controllable-mock-transport)).**
+  It implements `fava_relay::Transport` with one in-memory relay per URL. The test decides what each
+  relay holds (`MockRelay::store`) and when events arrive on its open REQs (`MockRelay::push`), holds
+  answers back and releases them (`MockTransport::silent`, `MockRelay::answer_held`), refuses REQs
+  with `CLOSED` (`refuse`), caps answers (`cap`), adds strays (`stray`), takes a relay offline
+  (`offline`), and reads every REQ and CLOSE written, in order (`sent`, `reqs`, `closed`). A relay
+  answers a REQ as relays do: the newest matching stored events up to each filter's `limit`, newest
+  first, then `EOSE`.
+  ```rust,ignore
+  let transport = MockTransport::new();
+  let relay = transport.relay(&url);
+  relay.store(history);                  // answered to later REQs
+  let fava = Fava::new(store, cache, FavaRelayPools::builder(Arc::new(transport.clone())), [])?;
+  relay.push(event).await;               // arrives on every open REQ it matches
+  let reqs = transport.reqs();           // (relay, id, filters) of every REQ, in order
+  ```
+  It is its own crate rather than part of `fava-test-support` because it depends on `fava-relay`,
+  whose tests use `fava-test-support`. `fava-feed`'s tests use it; its private `WorldTransport` is
+  deleted. The other crates' own `Transport` stand-ins (in `fava`, `fava-follows`, `fava-profile`,
+  `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-subscriptions`, the routers,
+  `fava-uniffi-bench` and the REPL) are left as they are in this change.
 
 - A29. **One repository build workflow (2026-11-06).** `tools/bazelw` is the entry point for
   repository builds, program runs, checks, documentation and optimized diagnostics. Cargo manifests
@@ -926,7 +962,8 @@ each test target and keeps its log (A4). These are completion checks over the cu
 
 ### Relay fixtures
 
-Tests that need a relay start a real one on the machine. The ordinary relay is Bazel's
+A crate's tests that need relays it controls, with no network, use `fava-transport-mock` (A30).
+Tests that need a real relay start one on the machine. The ordinary relay is Bazel's
 `//:nostr-rs-relay` (source in `fixtures/nostr-rs-relay`, kept out of the root Cargo workspace) (A5).
 `examples/crates/e2e-support/live/run-supervised.py` starts a named profile (`ordinary`,
 `post-handshake-close`, `publication-progress`; NIP-42 is not supported yet, so it has no

@@ -1079,11 +1079,10 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-publications",
- "fava-relay",
  "fava-relay-pools",
  "fava-test-support",
+ "fava-transport-mock",
  "fava-uniffi",
- "serde_json",
  "tokio",
  "uniffi",
 ]
@@ -1475,6 +1474,16 @@ dependencies = [
  "fava-primitives",
  "fava-signer",
  "fava-signer-local",
+]
+
+[[package]]
+name = "fava-transport-mock"
+version = "0.1.0"
+dependencies = [
+ "fava-primitives",
+ "fava-relay",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

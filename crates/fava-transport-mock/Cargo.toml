@@ -1,0 +1,14 @@
+[package]
+name = "fava-transport-mock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "An in-memory fava-relay transport a test controls: what each relay holds and sends, and when, and every REQ and CLOSE it was sent"
+publish = false
+
+[dependencies]
+fava-primitives.workspace = true
+fava-relay.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

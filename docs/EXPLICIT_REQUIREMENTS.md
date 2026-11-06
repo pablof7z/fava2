@@ -4258,6 +4258,15 @@ is A114 in [e2e-apps](specs/e2e-apps.md).
 - "I want the latest rust and the latest of all my dependencies" (2026-10-27, current
   conversation). The repository builds on the latest stable Rust and every dependency is on its
   latest release, with no `=` pins that only freeze old versions.
+- On 2026-11-06 (Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
+  unavailable), about the feed of `examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava`
+  writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io ("#1"):
+
+  > would be good to first replicate the issue observerd in #1 and then fix it via a BDD script?
+
+  > maybe we try to reproduce it via code instead of replaying the traffic then; can we put in a mock websocket transport that behaves like what we want?
+
+  > we should build a proper websocket transport mock that allows us to control it, and probably migrate fava-feed's test to it?
 
 ## Swift bindings
 

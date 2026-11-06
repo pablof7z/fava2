@@ -51,7 +51,7 @@ async fn five_relays_are_paged_one_boundary_at_a_time_and_the_list_stays_sorted(
             "round {round}: the boundary only moves older"
         );
         before = *boundary.snapshot();
-        let pages = harness.world.page_requests();
+        let pages = harness.transport.page_requests();
         assert_eq!(pages.len(), round + 1, "one relay asked per call");
         asked.push(pages[round].0.clone());
         assert!(sorted(), "round {round}");
@@ -84,13 +84,13 @@ async fn row_appeared_pages_only_for_a_row_at_or_older_than_the_boundary() {
     feed.row_appeared(Timestamp::from_secs(110), 2);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(
-        harness.world.page_requests().is_empty(),
+        harness.transport.page_requests().is_empty(),
         "a row newer than the boundary asks nothing"
     );
 
     feed.row_appeared(Timestamp::from_secs(106), 2);
     eventually("relay A's page", || events.snapshot().len() == 8).await;
-    assert_eq!(harness.world.page_requests().len(), 1);
+    assert_eq!(harness.transport.page_requests().len(), 1);
 }
 
 /// The list fits the screen before any relay can page: the rows appeared with no boundary, and
@@ -111,5 +111,5 @@ async fn row_appeared_before_any_relay_can_page_pages_when_one_can() {
         events.snapshot().len() == 5
     })
     .await;
-    assert_eq!(harness.world.page_requests().len(), 1);
+    assert_eq!(harness.transport.page_requests().len(), 1);
 }
