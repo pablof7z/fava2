@@ -4783,3 +4783,12 @@ as directions on how agents work with the user.
   > do it
 
   Recorded in [fava](specs/fava.md) A52.
+
+- The user ruled on the directory of the publication store adapter (2026-11-06, Claude Code
+  session `9417d933-227f-4a70-a9e7-fac540112da7`), asked whether `fava-publications-store-json`
+  should move to `crates/publications-store/json` to match the adapter layout:
+
+  > yes, fucking move it
+
+  Applied as `crates/publications-store/json`, package name unchanged. Recorded in
+  [fava](specs/fava.md) A13.

@@ -1415,6 +1415,9 @@ ahead". A50, A51.
   adapters sit under `crates/event-store/<backend>` (`crates/event-store/sqlite`, package
   `fava-event-store-sqlite`), with the trait crate `crates/fava-event-store` top-level, on "event
   cache adapters should follow the same layout" (2026-11-06,
+  [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). The publication store adapter sits at
+  `crates/publications-store/json` (package `fava-publications-store-json`), with the trait crate
+  `crates/fava-publications` top-level, on "yes, fucking move it" (2026-11-06,
   [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). Routers: [routing](routing.md) A32.
 - A14. Open: which public operations and assembly a relay builder needs from the composable
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
