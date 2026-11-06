@@ -4834,4 +4834,4 @@ as directions on how agents work with the user.
   >
   > MemoryPublicationStore could just fuckign simply be an adapter in fava itself, instead of a fava-repl thing, like we havre for the event cache in-memory, this should be a publications-store/in-memory
 
-  Recorded in [e2e-apps](specs/e2e-apps.md) A116 and [publications](specs/publications.md) A44.
+  Recorded in [e2e-apps](specs/e2e-apps.md) A117 and [publications](specs/publications.md) A44.

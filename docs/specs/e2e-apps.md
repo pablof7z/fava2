@@ -1097,7 +1097,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     example.
   - `showcase/<slug>/README.md` says what the script shows, how to run it, and, in "How it works",
     how that fava behavior works inside, then links to the module README for the app's side.
-- A116. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
+- A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
   rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
   as expected from a human perspective it could just use zellij instead of remaking a terminal
   multiplexer from scratch... that makes no sense! but regardless, using a terminal emulator to
@@ -1366,7 +1366,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`. Example-only shared crates
   live in `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark
   samples, see [Verification](verification.md)); `e2e-terminal` (a pseudo-terminal with a screen)
-  is deleted (A116).
+  is deleted (A117).
 - A2. **Changed by A87.** `fava-repl` reads statements from its user and runs the same lines as a
   script, as the user demanded on 2026-08-27 20:24. Its showcases are `account`,
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
@@ -1390,7 +1390,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   switching accounts), told in runnable lines, with the Rust behind anything the language cannot
   write and how to run its scripts. Its title is the showcase's directory name. Every REPL line it
   shows is a line of one of the showcase's scripts, so the scripts prove the story; a line only a
-  terminal can run (a password prompt, a live card) is not proven by a test (A116). It does
+  terminal can run (a password prompt, a live card) is not proven by a test (A117). It does
   not restate the language (`fava-repl`'s README) or a method's contract (the crate's README); it
   links to them. The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50), and on 2026-10-28 for one per showcase "that showcased the beauty of each
@@ -2065,7 +2065,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     which it is between the old author's event leaving and the new one arriving (A75 item 11).
   - `/status` is deleted with its `accounts` list, which only existed for slash commands naming
     accounts by public key. The script holds its signers in variables (A73), and
-    `$fava.default().account()` reads the selection. The password terminal tests (deleted, A116) called
+    `$fava.default().account()` reads the selection. The password terminal tests (deleted, A117) called
     `LocalSigner::try_from("ncryptsec1…")` (A60); the two tests that checked that
     a cancelled or wrong password "attaches nothing" now check that the call returns the error
     and the session reads the next line, since there is nothing to attach.
@@ -2156,7 +2156,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     xterm-like terminals ignore a scroll region under two rows.
   - `examples/crates/e2e-terminal`, which ran a program on a pty of a given size and read its
     screen through `vt100`, and the terminal tests that used it (password entry, line editing,
-    completion, paste, the viewport's height changes and a window resize) are deleted (A116).
+    completion, paste, the viewport's height changes and a window resize) are deleted (A117).
 - A85. **Live widgets (2026-10-28; the user's words are under "Live widgets", Requested).** At a
   terminal, a value that keeps changing is drawn and redrawn between the output and the prompt.
   - A widget belongs to a value type, not to a call. The binding of a type supplies it
@@ -2220,7 +2220,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     relays in a scope.
   - The pty tests of the card (the live redraw, the summary's place and scroll, selection and
     stop by key, the retry line, `/show` and `/hide`, the last rows and a resize) are deleted
-    (A116). The engine's tests check the card's lines run as ordinary lines, that only a bound value has a
+    (A117). The engine's tests check the card's lines run as ordinary lines, that only a bound value has a
     widget and that a script rejects slash lines.
 - A86. **Relay pool and relay cards (2026-10-28; the user's words are under "Live widgets",
   Requested).** Two more widgets in the publication card's visual language (A85), sharing its
@@ -2297,7 +2297,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     filter as the caller gave it, a subscription's age, and per-relay event counts.
   - The pty test of this card (an unassigned `subscribe` is dropped and says so, a bound one is a
     chip with EOSE, `o open` reads the relay, and `drop($sub)` closes the REQ and leaves the
-    summary) is deleted (A116).
+    summary) is deleted (A117).
 - A89. **Status bar of minimized widgets (2026-10-29; the user's words are under "Live widgets",
   Requested).** Replaces where A85 to A88 put a widget. Terminal only; a script draws nothing.
   - **Which values.** Only a value a variable holds gets a widget: a line that binds
@@ -2355,7 +2355,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     replaces the earlier chip.
   - **The pty tests** that drove the bar (the chip, its glyphs and counts, the hidden name,
     `/show` and `/hide`, ⌥↓ with the chips' keys, rows by Up, removal and the unassigned warning)
-    are deleted (A116). The engine's tests check that only
+    are deleted (A117). The engine's tests check that only
     bound values have a widget and the screen's tests check the plan with a bar and the chip
     wrapping.
 - A87. **One REPL, with showcases (2026-10-28; the user's words are under "One REPL, with
@@ -2415,7 +2415,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   - **Tests.** `tests/support.rs` finds the binary, a showcase's scripts and the fixture under
     Bazel, so each showcase has one test file where each app had a Cargo and a Bazel
     twin. `examples/fava-repl/tests/terminal.rs` holds the startup-argument tests (init file, file
-    argument); its pseudo-terminal tests and the cards' are deleted (A116).
+    argument); its pseudo-terminal tests and the cards' are deleted (A117).
   - **The engine** is part of the binary, not a library: nothing but the apps depended on it, and
     the bindings reach into the engine's values (`Native` names every bound type), so a library
     split would have made that surface public for one consumer. `App` stays as the seam between
@@ -2715,7 +2715,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   - **Scripts and tests.** Every script under `modules/*/scripts` that uses `$fava` builds it in its
     opening statements (memory cache, or `EventStore::new(SqliteStoreBackend::open($cache))`
     as `$event_cache`), and installs the routers it uses. The terminal tests type the statement that builds `$fava` as
-    their first line (A116 deleted them).
+    their first line (A117 deleted them).
 - A103. **A mapping is a Rust function named by its path (2026-11-03; built; replaces the
   deferral in [fava](fava.md) A41).** `SubscribeBuilder.flat_map(f)` takes `f` as a path with no
   call: `$fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).flat_map(followed_keys)`.
