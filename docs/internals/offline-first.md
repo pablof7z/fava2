@@ -10,18 +10,18 @@ this guide assumes them and goes deeper only where offline behavior adds somethi
 
 ## 1. Reading without a relay
 
-A read's relay work and a read's result are two different things. `Scope::use_relays` decides
-whether a `subscribe` opens any REQs at all; it has no effect on what that same read can already
-see. With relay work off, or with every relay simply unreachable, a read still resolves against
+A read's relay work and a read's result are two different things. `use_relays(false)` on a
+`subscribe` decides whether it opens any REQs at all; it has no effect on what that same read can
+already see. With relay work off, or with every relay simply unreachable, a read still resolves against
 the cache, which holds every unfinished publication published in this process, signed or
 unsigned (a persistent cache also holds those restored at startup). Open observations hold event
 IDs, not events: an event the cache evicted stays with the app that holds it, and a filter change
 keeps it only while some holder still has it.
 
 ```rust
-let offline = fava.scoped(Scope::new().with_use_relays(false));
-let drafts = offline
+let drafts = fava
     .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(me))
+    .use_relays(false)
     .on_change(|change| {
         for event in change.added_or_updated {
             show_event(event);
@@ -33,11 +33,17 @@ let drafts = offline
     .start();
 ```
 
-`query` takes the same scope and answers once, synchronously, with no REQ either:
+`query` answers once, synchronously, with no REQ either, newest first:
 
 ```rust
-let notes = offline.query(Filter::new().kinds(KIND_TEXT_NOTE).authors(me));
+let notes = fava.query(Filter::new().kinds(KIND_TEXT_NOTE).authors(me)).get();
 ```
+
+To try it, the REPL's `Network` switches the whole network off: `$net.offline()` closes every
+connection and fails every new one until `$net.online()`
+([`examples/fava-repl/modules/network`](../../examples/fava-repl/modules/network/README.md)). The
+[`offline-first`](../../examples/fava-repl/showcase/offline-first/README.md) showcase runs this
+section and the next as a script.
 
 The app supplies one event cache. Its physical reads can fail: cache status counts the failure
 and a later read tries again.
@@ -50,36 +56,39 @@ and a later read tries again.
 
 ## 2. Publishing as durable intent
 
-`publish` accepts an event and returns that publication's identity, a `PublicationId` — before
-any network operation, and before a signature exists if none is available. The scope supplies the
-account and the destinations; the call itself needs neither a reachable connection nor an
-attached signer. Admission has exactly two ways to fail: the scope offers no delivery path at all
-(`PublishError::NoDeliveryPath`), or the publication store's own write fails
-(`PublishError::Store`). Nothing about a current account or a missing signer gates it. A finalized
-event already fixes its `pubkey` and ID. An unsigned input waits for that author's signer;
-choosing a scoped account does not rewrite it. Builders resolve their author before finalization.
-A delivery path is a property of the scope, not of the network: the
-default scope has one, because routers are free to look for destinations, whether or not any
-relay actually answers right now. That's a different `use_relays` setting than §1's read, which
-turned relay work off on purpose; a publish still names where it means to go even while nothing
-is reachable.
+`publish(..).start()` accepts an event and returns that publication's identity, a `PublicationId`
+— before any network operation, and before a signature exists if the signer has not answered yet.
+The session supplies the account and the signer, and the call itself needs no reachable
+connection. Admission fails in four ways: the session offers no delivery path at all
+(`PublishError::NoDeliveryPath`), the event is unsigned and nobody is logged in with a signer
+(`PublishError::NoSigner`) or the signer is not its author (`PublishError::SignerMismatch`), a
+builder has no kind (`PublishError::Build`), or the publication store's own write fails
+(`PublishError::Store`). A signed event needs no signer. An unsigned one needs an attached signer,
+which may be slow or unable to answer right now: the signature is then asked for, and waits. A
+finalized event already fixes its `pubkey` and ID; builders resolve their author before
+finalization. A delivery path is a property of the session's settings, not of the network: the
+default has one, because routers are free to look for destinations, whether or not any relay
+actually answers right now. That's a different `use_relays` setting than §1's read, which turned
+relay work off on purpose; a publish still names where it means to go even while nothing is
+reachable.
 
 ```rust
 let event = fava_event_builder::EventBuilder::new()
     .kind(KIND_TEXT_NOTE)
     .set_content("gm")
-    .finalize(me)?; // sig is None: no signer needed to accept it
-let id = fava.default().publish(Arc::new(event))?;
+    .finalize(me)?; // sig is None; the logged-in signer for `me` is asked to sign it
+let id = fava.publish(event).start()?;
 
-let state = fava.default().publication(id).expect("just admitted");
-state.event.sig;                                 // still None, if no signer answered yet
-state.targets;                                   // destinations so far
-state.answers;                                   // relay -> Accepted{..} | Refused{..}, so far
+let state = fava.publication(id).expect("just admitted").snapshot();
+state.record.event.sig;                          // still None, if no signer answered yet
+state.record.targets;                            // destinations so far
+state.record.answers;                            // relay -> Accepted{..} | Refused{..}, so far
 ```
 
-`publication(id)` is a fresh read each time, not a handle that pushes updates — call it again to
-see what changed. Signing proceeds independently of the call that admitted the record: the author's signer
-is asked for a signature and keeps the request pending while it cannot answer, with the event visible,
+`publication(id)` is a `Live<PublicationState>`: `snapshot()` reads the current state, and waiting
+on the `Live` wakes when it changes. Signing proceeds independently of the call that admitted the
+record: the author's signer is asked for a signature and keeps the request pending while it cannot
+answer, with the event visible,
 unsigned, in every matching read that names no relay meanwhile (a read limited to named relays
 shows it once one of them accepts it). The same holds for destinations: they start from the
 scope and grow as routing resolves, as many as there are and whenever each lookup finds one
@@ -102,6 +111,11 @@ written again too. `relay.connection()` is the one live value exposed for any of
 state reports only that a session is currently open, the same connection-state value the architecture
 overview's "Observing a value" section lists (§4); it goes true as soon as the session opens, not
 once the rewrite below has actually finished.
+
+The wait between attempts is 200 ms after the first failure, doubling after each failed attempt to
+a cap of 5 minutes, so a long outage can leave a relay minutes from its next try once the network
+is back. In the REPL, `$net.offline()` and `$net.online()` reproduce this
+(see [§1](#1-reading-without-a-relay)).
 
 ```
 connection drops (held demand unchanged: the subscription, the unanswered send, are still there)

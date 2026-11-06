@@ -8,6 +8,7 @@ use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder, RelayMap};
 
 use super::fava_relay::PoolCard;
 use super::fava_transport_websocket::TransportObject;
+use super::network::NetworkObject;
 use super::objects::{Once, app, moved_object, take};
 use super::{native, params, this};
 use crate::convert;
@@ -82,8 +83,17 @@ pub(super) fn pool_builder() -> Function {
         "pub fn builder(transport: Arc<dyn Transport>) -> FavaRelayPoolsBuilder",
         "The configuration of a relay pool over this transport, which `Fava.new` completes.",
         |call| {
-            let transport =
-                Arc::clone(&call.app_arg::<TransportObject>(0, "WebSocketTransport")?.0);
+            let transport = call.convert(0, |value| {
+                convert::app_object::<NetworkObject>(value, "WebSocketTransport or Network")
+                    .map(NetworkObject::transport)
+                    .or_else(|_| {
+                        convert::app_object::<TransportObject>(
+                            value,
+                            "WebSocketTransport or Network",
+                        )
+                        .map(|object| Arc::clone(&object.0))
+                    })
+            })?;
             Ok(app(PoolBuilderObject(Once::new(FavaRelayPools::builder(
                 transport,
             )))))

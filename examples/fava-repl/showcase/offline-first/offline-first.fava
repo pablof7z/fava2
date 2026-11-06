@@ -1,0 +1,53 @@
+# Alice writes a note with no network, reads it back as undelivered, and sees it delivered once the
+# network returns. Run through the ordinary fixture profile with `--var relay={relay}`: $relay is
+# the ordinary relay.
+# $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
+# its public key as `$alice`.
+
+# A Network wraps the transport; the pool connects through it.
+$net = Network::new(WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder($net), [])
+run!("alice")
+$fava.log_in($alice_signer)
+
+# Online first: a read on the relay connects it.
+$first = $fava.subscribe({ authors: $alice, kinds: 1 }).only_on_relays([$relay]).start()
+wait!($first.heard.eose == [$relay])
+assert_eq!($fava.pool().relay($relay).connection(), "Connected")
+assert_eq!($net.online, true)
+
+# The network drops: the open connection closes, the relay keeps retrying and says why.
+$net.offline()
+assert_eq!($net.online, false)
+wait!($fava.pool().relay($relay).connection() == "Retrying")
+$fava.pool().relay($relay).connect_error()
+
+# Alice posts. No relay is reachable, and the publication is accepted all the same: it is saved
+# before any network operation, with no relay having answered.
+$note = EventBuilder::new().kind(1).set_content("written on the train").finalize($alice)
+$id = $fava.publish($note).only_on_relays([$relay]).start()
+$post = $fava.publication($id)
+wait!($post.record.event.sig != null)
+assert_eq!($post.record.targets, [$relay])
+assert_eq!($post.record.answers.count, 0)
+assert_eq!($post.record.is_terminal(), false)
+
+# Reads show it, undelivered. This read uses no relay at all.
+$mine = $fava.subscribe({ authors: $alice, kinds: 1 }).use_relays(false).start()
+wait!($mine.event_count == 1)
+assert_eq!($mine.events.0.id, $note.id)
+assert_eq!($fava.query({ authors: $alice, kinds: 1 }).get().count, 1)
+assert_eq!($post.record.answers.count, 0)
+
+# The network returns. The relay reconnects on its own, after its current retry wait, and delivers.
+$net.online()
+wait!($post.record.is_terminal() == true)
+assert_eq!($post.record.accepted_relays(), [$relay])
+assert_eq!($fava.pool().relay($relay).connection(), "Connected")
+
+# A second client with its own cache finds the note on the relay.
+$other = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$found = $other.subscribe({ authors: $alice, kinds: 1 }).only_on_relays([$relay]).start()
+wait!($found.event_count == 1)
+assert_eq!($found.events.0.id, $note.id)
+assert_ne!($found.events.0.sig, null)

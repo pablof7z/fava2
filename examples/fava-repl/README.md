@@ -39,10 +39,15 @@ $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
 # $event_cache = EventStore::new(SqliteStoreBackend::open("/tmp/fava-repl.db"))
 $app_router = AppRouter::build(["wss://relay.primal.net"])
 $outbox_router = OutboxRouter::build(["wss://purplepag.es"])
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [$app_router, $outbox_router])
+$net = Network::new(WebSocketTransport::new())
+$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net), [$app_router, $outbox_router])
 # $me = LocalSigner::try_from("nsec1...")
 # $fava.log_in($me)
 ```
+
+`$net` is a [`Network`](modules/network/README.md): the WebSocket transport with a switch.
+`$net.offline()` closes every connection and fails every new one, `$net.online()` lets them through,
+and its chip on the status bar shows which; it is how you play with fava's offline-first behavior.
 
 There is no `if` and no list to push to: you choose by commenting a whole statement in or out
 (`#` comments a whole statement, not a line inside brackets, so each choice is a statement of
@@ -87,6 +92,7 @@ Two directories document what the REPL does with fava.
 | [`fava_publications`](modules/fava_publications/README.md) | `PublicationState`; progress, retry, cancel, the publication card. |
 | [`fava_relay`](modules/fava_relay/README.md) | `Relay`, `FavaRelayPools`; the pool, NIP-11, raw traffic, their cards. |
 | [`fava_router_outbox`](modules/fava_router_outbox/README.md) | `OutboxRouter`, `AppRouter`, `FallbackRouter`; reads with no relay named. |
+| [`network`](modules/network/README.md) | `Network`; a transport you take offline and back, for the offline-first behavior. The REPL's own: no fava crate has it. |
 
 The scripts are listed in [`showcase/README.md`](showcase/README.md).
 [`relays-traffic-folding`](showcase/relays-traffic-folding/) shows incremental backfill and REQ

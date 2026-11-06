@@ -18,8 +18,8 @@ repeated. Status beyond the final section.
 **Opening.** Nothing below is special-cased for being offline: every mechanism already has to
 work with a relay absent, slow, or mid-reconnect. Three things an app can rely on while offline:
 reading what the cache and its own unsent work already hold; publishing, which only ever needs a
-permitted delivery path and a successful local save, never a reachable connection or an attached
-signer; and reconnecting resuming on its own.
+permitted delivery path, a signer for an unsigned event and a successful local save, never a
+reachable connection; and reconnecting resuming on its own.
 
 ---
 
@@ -42,9 +42,9 @@ same whether or not a relay is reachable.
 ## 2. Publishing as durable intent
 
 Teaches `publish` committing before any network operation, with exactly two real admission
-failures — no permitted delivery path, or the initial store write failing — and nothing about a
-current account or an attached signer gating it: an unsigned event's author resolves from the
-scope's account, else the event's own pubkey. The committed record then reaches fava-events
+failures — no permitted delivery path, an unsigned event with no matching signer, a builder with
+no kind, or the initial store write failing — and nothing about a reachable connection or a
+signer's availability gating it: an attached signer that is slow leaves the signature pending. The committed record then reaches fava-events
 through fava's one ordered full-record drain, the same queue relay-sourced records use, so a read
 sees it once that drain delivers it, not necessarily the instant `publish` returns. Signing waits
 with an absent signature and exposes no state of its own on the publication; an app reads signer
@@ -54,10 +54,9 @@ the same way whether or not anything is reachable yet.
 - Worked scenario: offline, publish a note p-tagging three accounts — one relay list already
   cached, two not. Admitted and committed to the drain at once; destinations grow as each
   account's relay-list lookup resolves, not a fixed number of passes or one relay at a time.
-- Illustration: `scoped.publish(record)` taking a ready `EventRecord` and returning a
-  `PublicationId`; `scoped.publication(id)` reading back the current snapshot — its targets, its
-  answers so far, whether routing has finished — a fresh read each time, not an owned reactive
-  handle.
+- Illustration: `fava.publish(event).start()` returning a `PublicationId`;
+  `fava.publication(id)` giving a `Live<PublicationState>` whose snapshot holds the targets, the
+  answers so far and whether routing has finished.
 
 ## 3. Reconnecting
 

@@ -7,7 +7,8 @@
 //! binds and exports that crate's module: `fava_feed/` is `fava_feed`, `fava_relay_pools.rs` is
 //! `fava_relay_pools`. A directory also holds what is drawn or tested only through that crate (its
 //! cards); `objects` holds the values the assembly crates' constructors hand to
-//! `Fava.new`. A directory's `README.md` shows how an app uses the feature; the showcase scripts
+//! `Fava.new`. `network/` binds no fava crate: it is the REPL's own transport wrapper that can be
+//! taken offline. A directory's `README.md` shows how an app uses the feature; the showcase scripts
 //! are in `showcase/`.
 
 mod card;
@@ -29,6 +30,7 @@ mod fava_router_outbox;
 mod fava_signer_local;
 mod fava_transport_websocket;
 mod live;
+mod network;
 mod objects;
 mod primitives;
 mod relay_list;
@@ -55,6 +57,7 @@ pub use fava_router_outbox::fava_router_outbox;
 pub use fava_signer_local::fava_signer_local;
 pub use fava_transport_websocket::fava_transport_websocket;
 pub use live::fava_live;
+pub use network::network;
 pub use primitives::fava_primitives;
 
 use crate::app::App;
@@ -81,6 +84,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_event_store_memory(),
         fava_event_store_sqlite(),
         fava_transport_websocket(),
+        network(),
         fava_publications_store_memory(),
     ]
 }

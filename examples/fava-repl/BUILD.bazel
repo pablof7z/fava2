@@ -206,6 +206,7 @@ rust_test(
         "fava": "subscriptions-*",
         "fava_feed": "feed-*",
         "fava_follows": "replaceable-update",
+        "network": "offline-first",
         "fava_relay": "relays-*",
         "fava_router_outbox": "routing",
     }.items()

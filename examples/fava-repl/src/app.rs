@@ -226,6 +226,7 @@ pub(crate) mod tests {
                 crate::bindings::fava_event_store_memory(),
                 crate::bindings::fava_event_store_sqlite(),
                 crate::bindings::fava_transport_websocket(),
+                crate::bindings::network(),
                 crate::bindings::fava_publications_store_memory(),
                 hang(),
             ]

@@ -45,6 +45,10 @@ name = "fava_relay_scripts"
 path = "modules/fava_relay/tests/scripts.rs"
 
 [[test]]
+name = "network_scripts"
+path = "modules/network/tests/scripts.rs"
+
+[[test]]
 name = "fava_follows_scripts"
 path = "modules/fava_follows/tests/scripts.rs"
 
