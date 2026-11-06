@@ -3,9 +3,9 @@
 How a Swift app uses fava2: each app-facing crate projects its own public API through UniFFI, a
 Rust command packages an app's chosen crates as one Swift package, and an iOS app in `examples/`
 proves it with real relays and real signed events. The pipeline exists, and `fava`, the backends it
-is built from, the local signer, `fava-primitives` and `fava-nip19` are projected (build steps 2
-and 3); the feed, profile and follows projections and the app are not built yet (Build order,
-[Product](product.md) A1).
+is built from, the local signer, `fava-primitives`, `fava-nip19`, `fava-feed` (with `FeedRows`),
+`fava-profile` and `fava-follows`, and the `@Held` and `@Live` wrappers, are projected (build steps
+2 to 4); the app is not built yet (Build order, [Product](product.md) A1).
 
 ## Requested
 
@@ -343,7 +343,9 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   would be a second door for a Rust app with the feature on. UniFFI's generated glue is written
   in the same module and reaches private items. A projection type that exists only for Swift
   (`LiveProfile`) lives in that module and is not re-exported. With the feature off the module
-  does not exist, and with it on a Rust app still sees one door.
+  does not exist, and with it on a Rust app still sees one door, with one exception (A19): the
+  three Swift-only types that another crate's projection must name (`PublicKeyValues`,
+  `PublicKeyQuery`, `LiveCurrentPubkey`) are `#[doc(hidden)]` re-exports at `fava`'s root.
 - A3. **No payload format.** Events, profiles, lists and live values cross as UniFFI objects:
   a handle to the Rust value, whose fields Swift reads one call at a time. Nothing is serialized
   ahead of being read, so FlatBuffers, JSON and UniFFI records of events are all unused. Numbers
@@ -417,19 +419,49 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   to a copy in another language. The projection's listener task is therefore a loop on
   `FeedChanges::next` (aborted with `Listening`, A4), not a wake plus a drain.
 
-  In Swift, `fava-feed`'s `swift/` holds the ordered array: an `@MainActor @Observable` `FeedRows`,
-  a `RandomAccessCollection` of rows, each with the event's id (crossed once, in the change) and
-  its `Event` handle. Its one method applies a batch of `FeedChange`s exactly as above:
-  `remove(at:)`, `insert(_:at:)` and assignment at the given positions. It never sorts,
+  Built (step 4). `fava-feed`'s projection (`crates/fava-feed/src/uniffi.rs`) exports `Feed`
+  (`Feed(subscriptions:)`, `loadOlder(count:)`, `events()` as a live list for a holder that reads it
+  whole, and `listen(listener:)`), the record `FeedChange { removed: [UInt64], inserted:
+  [PlacedEvent], updated: [PlacedEvent] }` with `PlacedEvent { index, id, event }` (the Rust
+  `FeedChange`'s `usize` and tuples cannot cross, so the record is a Swift-only projection type
+  named `FeedChange` in Swift), and the foreign trait `FeedListener.changed(steps:)`, async.
+  `listen` takes `Feed::changes()` before it returns and starts one task on the projection runtime
+  (`fava_uniffi::listening`) that loops on `FeedChanges::next` and awaits the listener with each
+  batch, the deviation from a wake plus a drain that A4's live values use. Dropping the
+  `Listening` aborts the task, which releases the listener and the feed's hold on its
+  subscriptions.
+
+  In Swift, `fava-feed`'s `swift/` holds the ordered array: an `@MainActor @Observable` `FeedRows`
+  that is a `RandomAccessCollection` of rows (the conformance is isolated to the main actor,
+  `extension FeedRows: @MainActor RandomAccessCollection`), each with the event's id (crossed once,
+  in the change) and its `Event` handle. Its one method applies a batch of `FeedChange`s exactly as
+  above: `remove(at:)`, `insert(_:at:)` and assignment at the given positions. It never sorts,
   deduplicates, filters or searches; a position it is given is the only thing that places a row. A
-  row's identity is its id and it is equal to another row only with the same `Event` handle, so an
-  upgraded event redraws its row and nothing else does. The projection's listener task drains
-  every `FeedChange` waiting since the last call and hands them to Swift as one batch, so a burst
-  is one main-actor update with k crossings for k changed rows, and SwiftUI then diffs ids already
-  in Swift, with no crossing. Rust computes each position from its ordered set, O(position) per
-  changed event. The Swift array is a copy of `fava-feed`'s order; it is kept by applying the
-  owner's own steps and nothing else, and its Swift package test checks it equals `events()` after a
-  scripted run of inserts, removals, upgrades and a refilter.
+  row's identity is its id and it is equal to another row only with the same `Event` handle (the
+  Swift object delivered with the change, compared by identity, so no crossing), so an upgraded
+  event redraws its row and nothing else does. The listener hands the main actor every
+  `FeedChange` waiting since its last call as one batch, so a burst is one main-actor update with
+  k crossings for k changed rows, and SwiftUI then diffs ids already in Swift, with no crossing.
+  Rust computes each position from its ordered set, O(position) per changed event. The Swift
+  array is a copy of `fava-feed`'s order; it is kept by applying the owner's own steps and
+  nothing else, and `fixtures/swift-fava`'s `FeedRowsTests` checks it equals `events()`, ids and
+  signatures, after a scripted run of insertions at every position, same-id signature upgrades, a
+  deletion and two refilters (a log-in as another key and back).
+
+  Measured on the development Mac (release, median of rounds, `fava-uniffi-bench`, 2026-11-06,
+  two runs; the Rust call is `arrive`, which stores and merges `k` notes at the head of the list):
+  the first batch of 5,000 rows reaches `FeedRows` in 3.9 to 4.2 ms (0.8 µs a row); `k` = 1, 10
+  and 100 new rows at the head of about 5,000 reach the main actor's rows in 35 to 45 µs, 135 to
+  145 µs and 1.04 to 1.10 ms (11 to 14 µs a row at 10 and 100), of which a listener that applies
+  nothing is handed them after 24 to 26 µs, 98 to 100 µs and 0.82 to 0.84 ms, and the `arrive`
+  call itself is 2.2 to 2.5 µs, 15 µs and 0.75 to 0.81 ms (Rust's own store, merge and queue).
+  Crossings are k plus one call per batch whatever the list holds, but the array operation
+  `insert(_:at:)` at the head moves every row after it, a memmove: with 10 new rows, `FeedRows`
+  takes 115 µs at 500 rows loaded, 139 µs at 5,000 and 271 µs at 50,000, while delivery is
+  flat at 94, 98 and 105 µs. The Swift cost therefore grows with the list for head insertions
+  (about 1.7, 4 and 16 µs a row at 500, 5,000 and 50,000 rows); the spec's "never the loaded
+  count" holds for the crossings and for Rust, not for this array move. The showcase's list
+  holds hundreds to a few thousand rows.
 
   SwiftUI builds only the visible rows. The list holds what the head first read (its `limit`),
   what arrives live after, and the pages `load_older` added: a source's `limit` bounds only its
@@ -458,9 +490,13 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   projected, and neither is `Signer::sign`. Signing is the publication's (A9): `PublishBuilder::start`
   returns at once, delivery signs with the session's signer, and a signer that has not answered
   leaves the event of `PublicationState` unsigned until it does, which the app reads from the
-  live publication (`Fava.publication(id)`). A signer that must be asked for a signature outside
-  a publication is a live value of its own when an app needs one (the showcase's wish to
-  render an event signed without publishing it, 2026-05-28, is open). UniFFI's own
+  live publication (`Fava.publication(id)`). Signing without publishing is the user's own
+  ruling ("it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer",
+  [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)), so it returns in step 6, with
+  compose and keys, as a live value (pending, then signed or failed) and not as an async call,
+  read like a publication's state (A4). Its shape is designed then, in Rust first (A13): `Fava::sign`
+  is a future today. The showcase's wish to render an event signed without publishing it
+  (2026-05-28) is that value. UniFFI's own
   `async_runtime = "tokio"` is not used: it polls on a second runtime of its own. Swift sees no
   runtime. The attribute is a proc macro, so it lives in `fava-uniffi-macros`, which `fava-uniffi`
   re-exports (A11).
@@ -476,7 +512,15 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `profile(&fava, key)`: if features should hang off `fava` (the 2026-08-12 "own engine" request),
   that changes the Rust API first and Swift follows. None of it branches on Nostr data, names a kind, tag or relay,
   keeps state other than the current handle, or holds a timer. A line that would is a missing Rust
-  API. Estimated size: about 80 lines in all.
+  API. Built (step 4): `crates/fava/swift/HeldProperty.swift` and `LiveProperty.swift` are about 60
+  lines each (the environment entry is in the first); `Held` and `Live` are `@MainActor`
+  property wrappers whose `DynamicProperty` conformance is isolated to the main actor
+  (`@MainActor DynamicProperty`), over a `@State` reference slot that survives the view struct
+  being rebuilt by its parent. `Live<Value>` is generic over the value it reads and not over the
+  source, so `@Live var profile: Profile?` infers; the closure's source only has to be a
+  `LiveSource` of that value. `fixtures/swift-fava`'s `HeldLiveTests` hosts views in a window and
+  counts the closure's runs: one per view and inputs, none on five parent re-renders, one for a
+  row whose key changed (the other row untouched), and the previous key's live value is released.
 - A8. **Errors.** A Rust error enum derives `uniffi::Error` where it is defined, flat
   (`#[uniffi(flat_error)]`), and reaches Swift as a thrown enum with the Rust variant names and the
   `Display` text as each case's `message` (`VerifyError.Unsigned(message:)`); no mirror enum. An
@@ -530,7 +574,9 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `LiveSource` conformance of its live value in `swift/`), `fixtures/swift-fava` (the macOS
   `swift test` of an app's flow against a local relay, step 3) and `crates/fava-uniffi-bench` (the
   crossing bench, A3). None is an app; all are what `fava-cli swift` is run on. `fava`'s own
-  `swift/` holds the `LiveSource` conformances of its two live values.
+  `swift/` holds the `LiveSource` conformances of its two live values and the `@Held` and `@Live`
+  wrappers; `fava-feed`'s holds `FeedRows` and the conformance of its list; `fava-profile`'s the
+  conformance of its live profile.
 - A12. **Decided: deltas** (2026-11-06). A5 is the design.
 - A13. **Rust API changes the bindings need**, each in its owning crate, specified and tested there:
   - Done: `fava-profile`'s `profile(fava: &Fava, key) -> Live<Option<Profile>>` (master
@@ -545,11 +591,17 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
     be given up to `Fava::new`, which would otherwise need a take-once cell and a failure for the
     second use; every `PreparedRouter::new` closure that moved a value now clones it);
     `impl PublicationStore for Arc<S>` in `fava-publications`, so `Fava::new` takes the shared
-    store a projection holds; `FavaRelayPoolsBuilder` and `Subscription` are `Clone`. No
-    behavior changed.
+    store a projection holds; `FavaRelayPoolsBuilder` is `Clone`. No behavior changed.
+    `Subscription` was made `Clone` for the listeners of the first A18 and is not any more: the
+    listeners are gone. `Fava::new` still takes its publication store as `impl PublicationStore`
+    and its cache as `Arc<dyn EventCache>`; giving the store the cache's form would delete the
+    `Arc<S>` impl above but changes `Fava::new` and `FavaPublications::open`, and about 95 call
+    sites, tests, READMEs and specs for no behavior, so the two forms stay (review item 3).
   - `fava-feed`: the `FeedChange` delivery of A5, from `State::apply` and `State::drop_key`
     (through `State::release`): built, with a property test that applying every delivered change
-    to an empty list reproduces the feed's list (step 4, Rust half).
+    to an empty list reproduces the feed's list (step 4, Rust half). `fava-uniffi`: `live!` takes
+    a `Vec<T>` form (a list of handles read whole) and `listening(task)` starts a delivery task
+    that a `Listening` aborts (step 4, Swift half). Both are `fava-uniffi`'s own API, tested there.
   - Pending, not on master: `Event` derives `Hash` (today `PartialEq, Eq` only,
     `fava-primitives/src/lib.rs`). With deltas Swift rows compare by id and handle, so no step
     needs it yet; it is built when one does.
@@ -652,23 +704,26 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `EventStore<B>`, so `fava-event-store` implements `AnyEventCache` for it once, and a backend
   crate's one function is `Arc::new(EventStore::new(backend))` (`sqliteEventStore(path:)`);
   nothing is forwarded or written per `EventCache` method.
-- A18. **A subscription's callbacks are listeners the app implements** (build step 3). Each
-  `SubscribeBuilder` callback is a UniFFI foreign trait with the Rust callback's arguments:
-  `ChangeListener.changed(change:)`, `EventSeenListener.seen(event:relay:)`,
-  `EoseListener.eose(subscription:relay:)`, `ClosedListener.closed(subscription:relay:message:)`
-  and `SkippedListener.skipped(subscription:relay:)`, set by `onChange(listener:)` and its
-  siblings. Rust calls a listener on the thread that delivers the event, synchronously, in the
-  order Rust's closures run, and the event worker waits for it to return (the contract of the Rust
-  callbacks, unchanged): a listener hands the change on and returns, as a Rust closure does. The
-  listener is not main-actor isolated; it records the change or yields it to an `AsyncStream`.
-  This is not a second push path beside A4's wake and snapshot: a live value is state that can be
-  read again, and a subscription's change is a step that must not be lost, which is why `Feed`
-  (step 4) turns these changes into `FeedChange` batches the main actor applies (A5). A change
-  crosses as the `ObservationChange` object, whose `addedOrUpdated()` and `removed()` copy what
-  changed, so the crossing is proportional to the change. `Subscription` is `Clone` now (a handle
-  to the same subscription, as the callbacks receive) because a listener is handed one; that is
-  the only change to `fava`'s API for it.
-- A19. **What `fava` crosses in step 3.** `Fava` (`init(publicationStore:eventCache:pool:routers:)`
+- A18. **A subscription has no callbacks in Swift** (build step 4; step 3 had five, removed after
+  review). `SubscribeBuilder`'s `on_change`, `on_event_seen`, `on_eose`, `on_closed` and
+  `on_skipped` are not projected, and neither are the foreign traits that carried them
+  (`ChangeListener`, `EventSeenListener`, `EoseListener`, `ClosedListener`, `SkippedListener`) or
+  `fava-observations`' `ObservationChange` object, which only they delivered. They were a second
+  door for "tell me when data changes" beside A4 and A5: Rust called them synchronously on the
+  thread that delivers the event, so every app wrote locks, a main-actor hop and its own event
+  list in Swift (the test's `Heard` class), and a listener the subscription held and the app held
+  back kept the REQ open. A subscription's events reach Swift through `fava-feed`'s `Feed` (A5),
+  which takes the unstarted `SubscribeBuilder` and applies the list's own steps on the main
+  actor. A subscription's per-relay progress reaches Swift as a live projection of
+  `Subscription::requests()`: each `RelayRequest`'s `progress` is a `Live<ReqProgress>` whose
+  `state` is `ReqState::Pending`, `Active` or `Closed(String)`, the `CLOSED` message, and whose
+  `eose` is whether the relay has answered the stored events. It is read as A4 reads a live value
+  and is built when an app needs a relay's progress (none does yet; the showcase shows a feed and
+  names, A19). A wake with a snapshot (A4) and a feed's steps (A5) are the only two ways Rust pushes into
+  Swift. Each is started by Swift, ended by dropping a `Listening`, and received by hand-written
+  Swift of the packages (`Observed`, `FeedRows`) that hops to the main actor; the app implements
+  no listener.
+- A19. **What `fava` crosses.** `Fava` (`init(publicationStore:eventCache:pool:routers:)`
   throwing a `StoreFailure`, `logIn(session:)`, `logOut()`, `currentPubkey()`, `subscribe(filters:)`,
   `publish(event:)`, `publication(id:)`, `stopPublication(id:)`), `Filter`, `SubscribeBuilder`,
   `PublishBuilder` and `Subscription` (`close()`, `stop()`) are objects whose builder steps return a
@@ -676,21 +731,32 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `.builder(EventBuilder)` or `.event(Event)`; an `EventBuilder` is an object with `kind`,
   `setContent`, `tagPubkey`, `tagEvent`, `createdAt` and `reply`. `Filter`'s setters take what Rust's
   `Values` takes when a form exists: a list of ids, kinds, strings, coordinates or timestamps, and
-  for the two key fields `authors` and `pubkeys` the enum `PublicKeyValues`, `.keys([PublicKey])` or
-  `.live(LiveCurrentPubkey)`, the logged-in key as it changes. `LiveQuery` forms join that enum
-  with `fava-follows` (step 4). `start()` on a `PublishBuilder` throws `PublishError` (a flat
-  error, A8). A publication is a live `PublicationState` (A4): `record()` is the
-  `PublicationRecord` object (`event()`, `session()`, `targets()`, `answers()` as a list of
+  for the two key fields `authors` and `pubkeys` the enum `PublicKeyValues`: `.keys([PublicKey])`,
+  `.live(LiveCurrentPubkey)`, the logged-in key as it changes, or `.query(PublicKeyQuery)`, the
+  keys a query reads, which `fava-follows`' `follows(fava:authors:)` gives (built, step 4).
+  `PublicKeyValues` implements Rust's `Values<PublicKey>`, so the projections that take one pass
+  it on (`Filter.authors`, `follows`). `PublicKeyQuery` is the Swift-only object around
+  `LiveQuery<PublicKey>`, which is generic and cannot be exported. Another crate's projection must
+  name these two types and `LiveCurrentPubkey`, so `fava` re-exports them at its root, hidden from
+  its documentation (the one exception to A2). `start()` on a `PublishBuilder` throws
+  `PublishError` (a flat error, A8). A publication is a live `PublicationState` (A4): `record()` is
+  the `PublicationRecord` object (`event()`, `session()`, `targets()`, `answers()` as a list of
   `AnswerFromRelay` since a map keyed by an object cannot cross, `routingFinished()`,
   `stopped()`, `isTerminal()`, `acceptedRelays()`, `unansweredRelays()`) and `signingError()` is
   a `SignError` object with `description()`. Routers are `outboxRouter(indexers:)`,
   `appRouter(relays:)` and `fallbackRouter()`, each a `PreparedRouter` object, and the pool is
   `FavaRelayPoolsBuilder(transport:)` with `reqDebounce(_:)`. Left out until an app needs them
-  (none is a Swift wish yet): `Fava.query`, `Fava.sign` (A6), `Fava.relays`,
-  `Fava.router::<R>()` and the routers' `add`/`remove`/`set`,
-  `with_recent_check_capacity`, `Filter.custom_tags` and `snapshot`, `Subscription.requests`,
-  `Values` forms with no projected live value (a live kind list), the `content!` mentions and
-  the tag, `id`, `pubkey` and `sig` setters of `EventBuilder`, which need `Tag` arguments.
+  (none is a Swift wish yet): `Fava.query`, `Fava.sign` (A6), `Fava.decrypt`, `Fava.encrypt` and
+  `Fava::with_encryption_store` (landed in `19a8f0ef`; decryption is a future that waits on a
+  remote signer, so like `sign` it returns as a live value when an app reads private content, and
+  the store is the app's port, A17), `Fava.relays`, `Fava.router::<R>()` and the routers'
+  `add`/`remove`/`set`, `with_recent_check_capacity`, `Filter.custom_tags` and `snapshot`,
+  `Subscription.requests` (A18), `Values` forms with no projected live value (a live kind list),
+  the `content!` mentions and the tag, `id`, `pubkey` and `sig` setters of `EventBuilder`, which
+  need `Tag` arguments. `fava-profile` projects `profile(fava:key:)`, a live `Profile?` with the
+  readers `name`, `displayName`, `about`, `picture`, `banner`, `website`, `nip05` and `lud16`
+  (editing is not projected), and `fava-follows` projects `follows(fava:authors:)` only
+  (`followed_keys` and `FollowList` are not).
 
 ## Design
 
@@ -706,16 +772,17 @@ Rust surface (A2):
 | `fava.log_in(session)`, `fava.log_out()` | `fava.logIn(session: .signer(signer: local.signer()))` or `.readOnly(key:)`, `fava.logOut()` (A9) |
 | `fava.current_pubkey() -> Live<Option<PublicKey>>` | `fava.currentPubkey()`, a live object |
 | `Filter::new().kinds([1]).authors(fava.current_pubkey())` | `Filter().kinds(kinds: [1]).authors(authors: .live(fava.currentPubkey()))` |
-| `fava.subscribe(filter).on_change(f).on_eose(g).start()` | `fava.subscribe(filters: [filter]).onChange(listener:).onEose(listener:).start()` (A18) |
-| `Filter::new().kinds([1]).authors(follows(&fava, fava.current_pubkey()))` | `Filter().kinds(kinds: [1]).authors(authors: .query(follows(fava, .live(fava.currentPubkey()))))` (step 4) |
-| `Feed::new([fava.subscribe(filter)])`, `.events()`, `.load_older(n)` | `Feed([fava.subscribe([filter])])`, `.events()`, `.loadOlder(n)` (step 4) |
+| `fava.subscribe(filter).on_change(f).start()` | none: the events reach Swift through a `Feed` (A18) |
+| `Filter::new().kinds([1]).authors(follows(&fava, fava.current_pubkey()))` | `Filter().kinds(kinds: [1]).authors(authors: .query(follows(fava: fava, authors: .live(fava.currentPubkey()))))` |
+| `Feed::new([fava.subscribe(filter)])`, `.changes()`, `.events()`, `.load_older(n)` | `Feed(subscriptions: [fava.subscribe(filters: [filter])])`, `FeedRows(feed)` (which listens), `.events()`, `.loadOlder(count: n)` |
+| `profile(&fava, key) -> Live<Option<Profile>>` | `profile(fava: fava, key: key)`, a live object whose snapshot is a `Profile` or `nil` |
 | `fava.publish(builder).start()?` | `try fava.publish(event: .builder(builder)).start()` |
 | `fava.publication(id) -> Option<Live<PublicationState>>` | `fava.publication(id:)`, a live object |
 | `PublishError`, `fava_nip19::Error` | thrown Swift errors (A8) |
 | `SignError` in `PublicationState` | `SignError`, an object with `description()` (A19) |
 
 The Swift column's names are illustrative; every public name goes through the user's name review.
-The step-3 rows are built and run by `fixtures/swift-fava`.
+The rows of steps 3 and 4 are built and run by `fixtures/swift-fava`.
 
 Events cross as handles and are read field by field (A3). A live value crosses as an object with
 `snapshot()` and `listen(_:)` (A4); `fava-uniffi` provides the macro each crate uses to declare one
@@ -791,8 +858,10 @@ struct ShowcaseApp: App {
 }
 
 struct Home: View {
-    @Held({ fava in Feed([fava.subscribe([Filter().kinds([1]).limit(50)
-        .authors(.query(follows(fava, .live(fava.currentPubkey()))))])]) })
+    @Held({ fava in
+        Feed(subscriptions: [fava.subscribe(filters: [Filter().kinds(kinds: [1]).limit(limit: 50)
+            .authors(authors: .query(follows(fava: fava, authors: .live(fava.currentPubkey()))))])])
+    })
     var feed: Feed
 
     var body: some View { Notes(feed: feed) }
@@ -808,26 +877,30 @@ struct Notes: View {
 
     var body: some View {
         List(rows) { row in                      // identity: the event's id (A5), never the offset
-            NoteRow(note: row.event)
-                .onAppear { if row.id == rows.last?.id { feed.loadOlder(100) } }
+            NoteRow(event: row.event)
+                .onAppear { if row.id == rows.last?.id { feed.loadOlder(count: 100) } }
         }
     }
 }
 
 struct AuthorName: View {
     let key: PublicKey
-    @Live var profile: Profile?
-    init(_ key: PublicKey) { self.key = key; _profile = Live(key) { profile(fava: $0, key: key) } }
+    @Live var author: Profile?
+    init(key: PublicKey) { self.key = key; _author = Live(key) { fava in profile(fava: fava, key: key) } }
 
     var body: some View {
-        Text(profile?.displayName() ?? profile?.name() ?? String(try! encode(.npub(key)).prefix(12)))
+        Text(author?.displayName() ?? author?.name() ?? String(((try? encode(value: .npub(key))) ?? "").prefix(12)))
     }
 }
 ```
 
+`fixtures/swift-fava/Tests/SwiftFavaTests/FeedScreen.swift` compiles and hosts this screen (with
+`NoteRow` showing `AuthorName(key: event.pubkey())` and `event.content()`, and `.live(...)` for the
+authors so that it needs no contact list), so what is written here is checked, not illustrative.
+
 The `Feed` is held as in Rust, and `FeedRows` applies its `FeedChange`s; the first argument of
-`@Held` and `@Live` is their inputs (A7). `NoteRow` shows `AuthorName(note.pubkey())`, a relative
-time the app formats from `note.createdAt()`, and `note.content()`. Composing and publishing is one call, `try fava.publish(event: .builder(
+`@Held` and `@Live` is their inputs (A7). `NoteRow` shows `AuthorName(key: event.pubkey())`, a relative
+time the app formats from `event.createdAt()`, and `event.content()`. Composing and publishing is one call, `try fava.publish(event: .builder(
 EventBuilder().kind(kind: 1).setContent(content: text))).start()`, and the note appears at once in every matching
 feed through the same live query (local-first). Creating a key is `LocalSigner.generate()`,
 writing its `privateKeyBytes()` to the file and `fava.logIn`. A note's per-relay answers come from
@@ -884,15 +957,16 @@ private final class Wake<Source: LiveSource>: LiveListener {   // main-actor iso
 This file is built and tested (`fixtures/swift-pipeline`). A wake that lands before `observed` is set
 hops to the main actor behind `init`, so it finds `observed` set.
 
-`fava`'s `swift/` adds `@Held` and `@Live` (each a `DynamicProperty` with `@State` storage and the
-`fava` from the environment; in `update()` it runs its closure only when it holds nothing yet or
-its inputs differ from the ones it was built with) and the environment entry. `fava-feed`'s adds
+`fava`'s `swift/` adds `@Held` and `@Live` (each a `@MainActor` property wrapper whose
+`DynamicProperty` conformance is isolated to the main actor, with `@State` storage and the `fava`
+from the environment; in `update()` it runs its closure only when it holds nothing yet or its
+inputs differ from the ones it was built with) and the environment entry. `fava-feed`'s adds
 `FeedRows`:
 
 ```swift
 // crates/fava-feed/swift/FeedRows.swift
 @MainActor @Observable
-public final class FeedRows: RandomAccessCollection {
+public final class FeedRows {
     public struct Row: Identifiable, Equatable {
         public let id: EventId
         public let event: Event
@@ -900,25 +974,32 @@ public final class FeedRows: RandomAccessCollection {
     }
     public private(set) var rows: [Row] = []
     @ObservationIgnored private var listening: Listening?
-    public init(_ feed: Feed) { listening = feed.listen(listener: FeedWake(self)) }
-    fileprivate func apply(_ batch: [FeedChange]) {      // positions from fava-feed, applied as given
-        for change in batch {
-            for i in change.removed { rows.remove(at: Int(i)) }
-            for e in change.inserted { rows.insert(Row(id: e.id, event: e.event), at: Int(e.index)) }
-            for e in change.updated { rows[Int(e.index)] = Row(id: e.id, event: e.event) }
+    public init(_ feed: Feed) {
+        let wake = FeedWake()
+        listening = feed.listen(listener: wake)   // the feed's queue exists when this returns
+        wake.rows = self
+    }
+    fileprivate func apply(_ steps: [FeedChange]) {      // positions from fava-feed, applied as given
+        for step in steps {
+            for position in step.removed { rows.remove(at: Int(position)) }
+            for placed in step.inserted { rows.insert(Row(id: placed.id, event: placed.event), at: Int(placed.index)) }
+            for placed in step.updated { rows[Int(placed.index)] = Row(id: placed.id, event: placed.event) }
         }
     }
+}
+
+extension FeedRows: @MainActor RandomAccessCollection {
     public var startIndex: Int { 0 }
     public var endIndex: Int { rows.count }
-    public subscript(i: Int) -> Row { rows[i] }
+    public subscript(position: Int) -> Row { rows[position] }
 }
 ```
 
-`FeedWake` is the same weak, main-actor hop as `Wake` above. Each projected live type
-conforms to `LiveSource` with one line in its crate's `swift/`. These files compile in Swift 6
-mode (A14), so the compiler checks their concurrency; none uses `@unchecked Sendable` (`Wake` is
-`@MainActor`, which makes it `Sendable`). A file that needs `@unchecked` states the reason in a
-comment beside it.
+`FeedWake` is the same weak, main-actor hop as `Wake` above, for `FeedListener.changed(steps:)`.
+Each projected live type conforms to `LiveSource` with one line in its crate's `swift/`. These
+files compile in Swift 6 mode (A14), so the compiler checks their concurrency; none uses
+`@unchecked Sendable` (`Wake` and `FeedWake` are `@MainActor`, which makes them `Sendable`). A file
+that needs `@unchecked` states the reason in a comment beside it.
 
 ### Threads
 
@@ -972,18 +1053,27 @@ on the Mac's CPU and says little about a phone.
   simulator numbers, not as a pass; the device run is then still owed, and the report says so.
 - **FFI costs**: the crossing microbenchmark (A3) is the repo bench `fava-uniffi-bench`, beside
   `fava-delivery-bench`. It covers single crossings, the wake latency of one change and its
-  fan-out to 1, 100 and 1,000 `Observed` values. It runs on the Mac now; on the iPhone it runs
+  fan-out to 1, 100 and 1,000 `Observed` values, the first batch of 5,000 `FeedRows`, and `k` = 1,
+  10 and 100 new rows at the head of a feed of about 5,000 (also 10 of 500 and 10 of 50,000) as
+  `FeedRows` rows and as delivery to a listener that applies nothing (A5). It runs on the Mac now; on the iPhone it runs
   once an app hosts it (step 7).
 - **No polling, no Swift logic**: the review checks the generated package's hand-written files
   against A7 and the app's Swift for timers, sleeps and Nostr data branching.
 - **Rust owners**: each Rust API change (A13) has its own tests in its crate; the projections
   compile and run under Bazel with `--//:uniffi` on the
-  host, and a macOS `swift test` crosses an event, a live wake and (from step 4) a scripted
-  `FeedChange` run whose `FeedRows` must equal `events()`. A second macOS `swift test`
-  (`fixtures/swift-fava`) does what an app does against the pinned local `nostr-rs-relay`:
-  constructs a `Fava` with a SQLite cache on disk, the WebSocket transport and the outbox router,
-  logs in with a generated key, subscribes, publishes, and is pushed its note, the relay's `OK`
-  and the relay's echo. The whole proof today:
+  host, and a macOS `swift test` (`fixtures/swift-pipeline`) crosses an event, a live wake and
+  errors. A second macOS `swift test` (`fixtures/swift-fava`) does what an app does, through the
+  one door Swift has (live values and feeds observed on the main actor; no hand-written listener
+  or lock): `FeedRowsTests` applies a scripted run of `FeedChange` steps (insertions at every
+  position, same-id upgrades, a deletion, two refilters) and ends with `FeedRows` equal to
+  `events()`; `HeldLiveTests` counts the closure runs of `@Held` and `@Live` in hosted views across
+  parent re-renders and key changes and compiles the feed screen of this spec; `AppFlowTests`,
+  against the pinned local `nostr-rs-relay`, constructs a `Fava` with a SQLite cache on disk, the
+  WebSocket transport and the outbox router, logs in with a generated key, shows a feed, publishes,
+  and is pushed its note into the feed and the relay's `OK` into the publication's state, and a
+  second client with a cache of its own is sent the note by the relay (the relay's echo to the
+  publisher's own REQ is not visible through a feed, whose cache already holds the note). The whole
+  proof today:
 
   ```sh
   cargo fmt --all --check
@@ -993,6 +1083,8 @@ on the Mac's CPU and says little about a phone.
   tools/bazelw test --//:uniffi //...
   tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-pipeline" --out "$PWD/fixtures/swift-pipeline/build" --target aarch64-apple-darwin
   swift test --package-path fixtures/swift-pipeline
+  tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/crates/fava-uniffi-bench" --out "$PWD/crates/fava-uniffi-bench/build" --target aarch64-apple-darwin
+  swift run --package-path crates/fava-uniffi-bench -c release crossing-bench
   tools/bazelw build //:nostr-rs-relay
   tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-fava" --out "$PWD/fixtures/swift-fava/build" --target aarch64-apple-darwin
   python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin "$(tools/bazelw cquery --output=files //:nostr-rs-relay 2>/dev/null)" -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
@@ -1001,7 +1093,7 @@ on the Mac's CPU and says little about a phone.
 Results go in `docs/measurements/` with the device, build and date. Instruments' Time Profiler on
 the device is the diagnostic when a mark fails.
 
-### Build order (steps 1 to 3 are built)
+### Build order (steps 1 to 4 are built)
 
 Each step lands on master on its own.
 
@@ -1025,14 +1117,24 @@ Each step lands on master on its own.
    `fava-publications-store-json`, `fava-transport-websocket`, `fava-relay-pools`' builder, the
    three routers, `fava-signer-local`, and what those take or return: `fava-event-builder`'s
    `EventBuilder` and `Publishable`, `fava-scope`'s `Session`, `fava-signer`'s `SignError`,
-   `fava-observations`' `ObservationChange`, and `fava-publications`' state, record, id, answers
-   and errors. A17 to A19 are the design and list what is left out. The macOS `swift test`
+   and `fava-publications`' state, record, id, answers and errors. A17 to A19 are the design and
+   list what is left out. Its subscription listeners and the `ObservationChange` projection that
+   carried them were removed in step 4 after review (A18). The macOS `swift test`
    `fixtures/swift-fava` runs an app's flow against a local relay (Verification). Rust API
    changes made for it (A13): `PreparedRouter` is a `Clone` recipe, `PublicationStore for Arc<S>`,
-   `FavaRelayPoolsBuilder` and `Subscription` are `Clone`.
-4. `fava-feed`'s `FeedChange` delivery in Rust, with its tests and spec (A5): built. Then
-   projections of `fava-feed` (with `FeedRows`), `fava-profile`, `fava-follows`; `@Held` and
-   `@Live`.
+   `FavaRelayPoolsBuilder` is `Clone`.
+4. Done: `fava-feed`'s `FeedChange` delivery in Rust, with its tests and spec (A5), and then the
+   projections of `fava-feed` (`Feed`, `FeedChange`, `FeedListener`, and `FeedRows` in Swift),
+   `fava-profile` (`profile(fava:key:)`, `Profile`) and `fava-follows` (`follows(fava:authors:)`
+   with `PublicKeyValues.query`); `@Held` and `@Live`; the removal of step 3's subscription
+   listeners (A18). `fixtures/swift-fava` has the scripted `FeedRows` test, the `@Held`/`@Live`
+   closure-count test and the relay app flow; `fava-uniffi-bench` has the `FeedRows` and delivery
+   rows. Deviations from this spec as written: the `FeedChange` Swift record is a projection type
+   (`usize` and tuples cannot cross); the listener task loops on `FeedChanges::next`;
+   `FeedRows` is a `@MainActor` isolated `RandomAccessCollection`; `Live<Value>` is generic over
+   the value, not the source; `fava` re-exports three Swift-only types, hidden, for `fava-follows`
+   (A19); `events()` is projected beside `listen` for readers of the whole list and for the test;
+   the array move of a head insertion grows with the list (A5).
 5. `examples/fava-showcase`: read-only home and profile screens against real relays; the behavior
    test's read half.
 6. Keys, compose, publication answers, relaunch; the full behavior test.
@@ -1051,7 +1153,7 @@ The three questions on the `/Users/pablofernandez/Work/fava2/pads/questions` pad
 ```rust
 // crates/fava-profile/src/uniffi.rs, compiled only with the `uniffi` feature
 #[fava_uniffi::export(name = "profile")]
-pub fn uniffi_profile(fava: &Arc<Fava>, key: PublicKey) -> Arc<LiveProfile> {
+fn uniffi_profile(fava: &Arc<Fava>, key: PublicKey) -> Arc<LiveProfile> {
     LiveProfile::new(crate::profile(fava, key))
 }
 ```
