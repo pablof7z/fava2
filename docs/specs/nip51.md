@@ -184,12 +184,13 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
   `encrypt`. `PendingList`, `PendingList::encrypt(signer)` and `fava_nip51::Error` are deleted:
   the run-time check the user first proposed ("list.finalize() could check do I need to encrypt
   anything") is now the builder's, generic for every draft.
-- A6a. **A private edit on unknown items (open, for the user).** On a `List::from(&event)` whose
-  content is not empty, the encrypted items are unknown (`private_items()` is `None`). A private
-  edit then starts from no rows, and the content becomes that edit alone: `remove_private_item` on
-  a mute list read without decrypting publishes a list with every other private mute gone. The
-  safe alternative is a refusal state in the builder (a `BuildError` the list sets), which is
-  safety machinery the rules say to ask about first; it is not built. Edit private items from
+- A6a. **A private edit on unknown items is refused (decided under the ruling quoted above).** On a
+  `List::from(&event)` whose content is not empty, the encrypted items are unknown
+  (`private_items()` is `None`). A public edit adds or removes its tag and leaves the content
+  untouched. A private edit refuses: the list calls `Draft::refuse`, `finalize` (and so `publish`)
+  fails with `BuildError::Refused`, and no private item is dropped. The edit chain stays
+  synchronous and `encrypt` is not asked. `Draft::refuse` and `BuildError::Refused` are the
+  builder's generic refusal state, not nip51 vocabulary. Edit private items from
   `List::from(&fava.decrypt(&event).await?)`.
 - A7. **One door to publish.** `List` converts into an `EventBuilder` (`From<List> for
   EventBuilder`, its content as it is), so `fava.publish(list)` and `fava.sign(list)` take it like

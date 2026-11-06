@@ -130,8 +130,8 @@ impl List {
     }
 
     /// Adds `tag` to the encrypted items unless one already matches it, and sets them as the
-    /// content to encrypt. On a list whose encrypted items are unknown, they start empty: the
-    /// content is replaced by this item alone.
+    /// content to encrypt. On a list whose encrypted items are unknown, the edit is refused: the
+    /// list no longer finalizes (`BuildError::Refused`), and its public edits still work.
     pub fn add_private_item(self, tag: Tag) -> Self {
         self.edit_private(|rows| {
             if !rows.iter().any(|row| row_matches(row, &tag)) {
@@ -142,13 +142,18 @@ impl List {
 
     /// Removes every encrypted item that matches `tag` and sets the rest as the content to
     /// encrypt; the content becomes empty when none is left. On a list whose encrypted items are
-    /// unknown, they start empty.
+    /// unknown, the edit is refused as for [`List::add_private_item`].
     pub fn remove_private_item(self, tag: Tag) -> Self {
         self.edit_private(|rows| rows.retain(|row| !row_matches(row, &tag)))
     }
 
     fn edit_private(self, edit: impl FnOnce(&mut Vec<Value>)) -> Self {
-        let mut rows = self.private.unwrap_or_default();
+        let Some(mut rows) = self.private else {
+            return Self {
+                builder: self.builder.refuse(UNKNOWN_PRIVATE_ITEMS),
+                private: None,
+            };
+        };
         edit(&mut rows);
         let builder = if rows.is_empty() {
             self.builder.set_content("")
@@ -162,6 +167,9 @@ impl List {
         }
     }
 }
+
+const UNKNOWN_PRIVATE_ITEMS: &str =
+    "the list's encrypted items are unknown; edit them from a decrypted event";
 
 /// The tag a row holds, `None` for a row that is not a non-empty array of strings.
 fn row_tag(row: &Value) -> Option<Tag> {

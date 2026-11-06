@@ -218,14 +218,22 @@ fn private_items_are_unknown_unless_decrypted_or_empty() {
 }
 
 #[test]
-fn a_private_edit_on_unknown_items_starts_them_empty() {
+fn a_private_edit_on_unknown_items_is_refused_and_a_public_edit_still_works() {
     let stored = event(list().add_private_item(p(1)));
-    let edited = event(List::from(&stored).add_private_item(p(2)));
 
-    assert_eq!(
-        List::from(&decrypted(edited)).private_items(),
-        Some(vec![p(2)])
-    );
+    for edited in [
+        List::from(&stored).add_private_item(p(2)),
+        List::from(&stored).remove_private_item(p(2)),
+    ] {
+        assert!(matches!(
+            EventBuilder::from(edited).finalize(key(1)),
+            Err(BuildError::Refused(_))
+        ));
+    }
+
+    let public = event(List::from(&stored).add_item(p(3)));
+    assert_eq!(public.content, stored.content);
+    assert_eq!(rows(&public), vec![p(3)]);
 }
 
 #[test]

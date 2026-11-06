@@ -47,7 +47,9 @@ of a list that does not exist yet is the same call.
   content when none is left. Until `encrypt` runs, publishing fails with
   `PublishError::Build(BuildError::Unencrypted)`.
 - On a `List::from(&event)` whose content is not empty, the encrypted items are unknown: a private
-  edit starts them empty and replaces the content. Edit private items from `List::from(&decrypted)`.
+  edit is refused: the list stops finalizing with `BuildError::Refused`, so publishing fails and no
+  private item is dropped. Public edits still work and leave the content untouched. Edit private
+  items from `List::from(&decrypted)`.
 
 ## Read a list
 

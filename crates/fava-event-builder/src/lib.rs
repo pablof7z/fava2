@@ -251,6 +251,9 @@ pub struct EventBuilder {
     /// Content waiting for [`Draft::encrypt`]; `content` is empty meanwhile.
     #[serde(skip)]
     pending: Option<Encrypted>,
+    /// Why an edit cannot be applied; set by [`Draft::refuse`], and finalization fails with it.
+    #[serde(skip)]
+    refused: Option<&'static str>,
 }
 
 /// A draft from a JSON object the caller has already constructed. Recognized fields are the
@@ -494,6 +497,9 @@ impl EventBuilder {
     /// [`BuildError::Unencrypted`]; [`Draft::encrypt`] encrypts it.
     pub fn finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError> {
         let kind = self.kind.ok_or(BuildError::MissingKind)?;
+        if let Some(reason) = self.refused {
+            return Err(BuildError::Refused(reason));
+        }
         if self.pending.is_some() {
             return Err(BuildError::Unencrypted);
         }
@@ -540,6 +546,13 @@ pub trait Draft: Sized {
     /// encrypt.
     fn content(&self) -> &str {
         &self.draft_ref().content
+    }
+
+    /// Marks the draft as an edit that cannot be applied: [`EventBuilder::finalize`] fails with
+    /// [`BuildError::Refused`] and `reason`, whatever is edited afterwards.
+    fn refuse(mut self, reason: &'static str) -> Self {
+        self.draft().refused = Some(reason);
+        self
     }
 
     /// Sets the event kind.
@@ -785,6 +798,8 @@ pub enum BuildError {
     MissingKind,
     /// The content is an [`Encrypted`] value that [`Draft::encrypt`] has not encrypted.
     Unencrypted,
+    /// An edit was refused by [`Draft::refuse`], with its reason.
+    Refused(&'static str),
 }
 
 impl fmt::Display for BuildError {
@@ -792,6 +807,7 @@ impl fmt::Display for BuildError {
         match self {
             Self::MissingKind => formatter.write_str("event builder is missing required kind"),
             Self::Unencrypted => formatter.write_str("event builder content is not encrypted yet"),
+            Self::Refused(reason) => write!(formatter, "event builder edit refused: {reason}"),
         }
     }
 }
