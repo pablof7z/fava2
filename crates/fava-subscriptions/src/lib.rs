@@ -399,26 +399,17 @@ impl FavaSubscriptions {
     /// # async fn main() {
     /// # use std::sync::Arc;
     /// # use fava_live::Value;
-    /// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
+    /// # use fava_relay::Relay;
     /// # use fava_routing::FavaRouting;
     /// # use fava_scope::Scope;
     /// # use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
     /// # use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
-    /// #
-    /// # struct Offline;
-    /// # impl Transport for Offline {
-    /// #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-    /// #         Box::pin(async { Err(TransportError::new("offline")) })
-    /// #     }
-    /// #     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-    /// #         Box::pin(async { Ok(None) })
-    /// #     }
-    /// # }
+    /// # use fava_transport_mock::MockTransport;
     /// #
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let subscriptions = FavaSubscriptions::new(
     ///     FavaRouting::new(),
-    ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
+    ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
     ///     Arc::new(|task| task()),
     /// );
     /// let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
@@ -752,19 +743,22 @@ impl RelayRequests {
 mod tests {
     use super::*;
     use fava_primitives::{KIND_METADATA, KIND_TEXT_NOTE};
-    use fava_relay::{BoxFuture, ReqState, Transport, TransportError, TransportSession};
+    use fava_relay::ReqState;
+    use fava_transport_mock::MockTransport;
 
-    struct Offline;
-    impl Transport for Offline {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            Box::pin(async { Err(TransportError::new("offline")) })
-        }
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Ok(None) })
-        }
+    /// A factory of relays that all connect through `transport`.
+    fn relays_over(transport: &MockTransport) -> Arc<dyn Fn(&RelayUrl) -> Relay + Send + Sync> {
+        let transport = transport.clone();
+        Arc::new(move |url| {
+            Relay::new(
+                url.clone(),
+                Arc::new(transport.clone()),
+                fava_event_model::EventInput {
+                    record: Arc::new(|_, _| {}),
+                    settled: Arc::new(|task| task()),
+                },
+            )
+        })
     }
 
     #[test]
@@ -790,7 +784,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let made = Relay::new(
             relay.clone(),
-            Arc::new(Offline),
+            Arc::new(MockTransport::new()),
             fava_event_model::EventInput {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
@@ -824,7 +818,7 @@ mod tests {
             Arc::new(|url| {
                 Relay::new(
                     url.clone(),
-                    Arc::new(Offline),
+                    Arc::new(MockTransport::new()),
                     fava_event_model::EventInput {
                         record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
@@ -883,7 +877,7 @@ mod tests {
             Arc::new(|url| {
                 Relay::new(
                     url.clone(),
-                    Arc::new(Offline),
+                    Arc::new(MockTransport::new()),
                     fava_event_model::EventInput {
                         record: Arc::new(|_, _| {}),
                         settled: Arc::new(|task| task()),
@@ -910,65 +904,12 @@ mod tests {
         );
     }
 
-    type Connection = (RelayUrl, tokio::sync::oneshot::Sender<TransportSession>);
-
-    /// Hands each connection attempt to the test, which answers it with a session.
-    struct Answered(tokio::sync::mpsc::UnboundedSender<Connection>);
-    impl Transport for Answered {
-        fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            let (session, answer) = tokio::sync::oneshot::channel();
-            let sent = self.0.send((relay, session));
-            Box::pin(async move {
-                sent.map_err(|_| TransportError::new("test stopped"))?;
-                answer.await.map_err(|_| TransportError::new("refused"))
-            })
+    /// Waits until the transport has been sent `count` REQs, and returns the last one's id.
+    async fn nth_req(transport: &MockTransport, count: usize) -> String {
+        while transport.reqs().len() < count {
+            tokio::task::yield_now().await;
         }
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Ok(None) })
-        }
-    }
-
-    struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::ClientMessage>);
-    impl fava_relay::TransportConnection for Writer {
-        fn close(&self) {}
-        fn write(
-            &self,
-            message: fava_relay::ClientMessage,
-        ) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(message);
-            Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
-        }
-    }
-
-    /// Accepts the next connection and returns its relay, the REQ's subscription id and the
-    /// sender for the relay's replies.
-    async fn accept(
-        connections: &mut tokio::sync::mpsc::UnboundedReceiver<Connection>,
-    ) -> (
-        RelayUrl,
-        String,
-        tokio::sync::mpsc::Sender<Result<fava_relay::RelayMessage, TransportError>>,
-    ) {
-        let (relay, session) = connections.recv().await.unwrap();
-        let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
-        let (replies, incoming) = tokio::sync::mpsc::channel(4);
-        assert!(
-            session
-                .send(TransportSession {
-                    connection: Arc::new(Writer(written)),
-                    incoming,
-                })
-                .is_ok()
-        );
-        match outbound.recv().await.unwrap() {
-            fava_relay::ClientMessage::Req {
-                subscription_id, ..
-            } => (relay, subscription_id, replies),
-            message => panic!("expected a REQ, got {message:?}"),
-        }
+        transport.reqs()[count - 1].1.clone()
     }
 
     type Heard = Arc<Mutex<Vec<String>>>;
@@ -1014,29 +955,38 @@ mod tests {
 
     #[tokio::test]
     async fn hooks_hear_each_relays_conversation_with_the_relay_url() {
-        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
-        let transport = Arc::new(Answered(connect));
+        // The first relay holds a note and answers; the second refuses every REQ.
+        let (answering, refusing) = (MockTransport::new(), MockTransport::new());
+        refusing.refuse(true);
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let second = RelayUrl::parse("wss://second.example").unwrap();
+        let note = fava_test_support::TestAccount::new("alice")
+            .note("hi", 1)
+            .await;
+        answering.relay(&first).store([note.clone()]);
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url| {
-                Relay::new(
-                    url.clone(),
-                    transport.clone(),
-                    fava_event_model::EventInput {
-                        // A worker that accepts every event.
-                        record: Arc::new(|record, then| {
-                            if let Some(then) = then {
-                                then(Some(record.event));
-                            }
-                        }),
-                        settled: Arc::new(|task| task()),
-                    },
-                )
+            Arc::new({
+                let (first, answering, refusing) = (first.clone(), answering, refusing);
+                move |url| {
+                    let transport = if *url == first { &answering } else { &refusing };
+                    Relay::new(
+                        url.clone(),
+                        Arc::new(transport.clone()),
+                        fava_event_model::EventInput {
+                            // A worker that accepts every event.
+                            record: Arc::new(|record, then| {
+                                if let Some(then) = then {
+                                    then(Some(record.event));
+                                }
+                            }),
+                            settled: Arc::new(|task| task()),
+                        },
+                    )
+                }
             }),
             Arc::new(|task| task()),
         );
-        let first = RelayUrl::parse("wss://first.example").unwrap();
-        let second = RelayUrl::parse("wss://second.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([first.clone(), second.clone()]);
         let (heard, hooks) = listening();
@@ -1045,64 +995,29 @@ mod tests {
             ..SubscribeInput::new(filters.live(), scope)
         });
 
-        let one = accept(&mut connections).await;
-        let other = accept(&mut connections).await;
-        let note = fava_test_support::TestAccount::new("alice")
-            .note("hi", 1)
-            .await;
-        one.2
-            .send(Ok(fava_relay::RelayMessage::Event {
-                subscription_id: one.1.clone(),
-                event: note.clone(),
-            }))
-            .await
-            .unwrap();
-        one.2
-            .send(Ok(fava_relay::RelayMessage::Eose {
-                subscription_id: one.1.clone(),
-            }))
-            .await
-            .unwrap();
-        other
-            .2
-            .send(Ok(fava_relay::RelayMessage::Closed {
-                subscription_id: other.1.clone(),
-                message: "rate-limited: slow down".into(),
-            }))
-            .await
-            .unwrap();
         heard_len(&heard, 3).await;
-        let mut got = heard.lock().unwrap().clone();
+        let got = heard.lock().unwrap().clone();
+        let of = |relay: &RelayUrl| -> Vec<String> {
+            got.iter()
+                .filter(|line| line.ends_with(&format!(" {relay}")) || line.contains(&format!(" {relay} ")))
+                .cloned()
+                .collect()
+        };
         assert_eq!(
-            got[..2],
+            of(&first),
             [
-                format!("seen {} {}", note.id, one.0),
-                format!("eose {}", one.0)
+                format!("seen {} {first}", note.id),
+                format!("eose {first}")
             ]
         );
-        got.remove(0);
-        got.remove(0);
-        assert_eq!(got, [format!("closed {} rate-limited: slow down", other.0)]);
+        assert_eq!(of(&second), [format!("closed {second} rate-limited: slow down")]);
     }
 
     #[tokio::test]
     async fn a_hook_can_close_the_subscription_and_the_check_is_still_recorded() {
-        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
-        let transport = Arc::new(Answered(connect));
-        let owner = FavaSubscriptions::new(
-            FavaRouting::new(),
-            Arc::new(move |url| {
-                Relay::new(
-                    url.clone(),
-                    transport.clone(),
-                    fava_event_model::EventInput {
-                        record: Arc::new(|_, _| {}),
-                        settled: Arc::new(|task| task()),
-                    },
-                )
-            }),
-            Arc::new(|task| task()),
-        );
+        let transport = MockTransport::new();
+        let owner =
+            FavaSubscriptions::new(FavaRouting::new(), relays_over(&transport), Arc::new(|task| task()));
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let profile = Value::new(vec![
@@ -1120,13 +1035,7 @@ mod tests {
             },
             ..SubscribeInput::new(profile.live(), scope.clone())
         });
-        let (_, id, replies) = accept(&mut connections).await;
-        replies
-            .send(Ok(fava_relay::RelayMessage::Eose {
-                subscription_id: id,
-            }))
-            .await
-            .unwrap();
+        // The relay holds nothing, so it answers with EOSE.
         while !closed.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
@@ -1143,10 +1052,9 @@ mod tests {
     }
     #[tokio::test]
     async fn a_late_joiners_inline_on_eose_can_close_while_the_subscription_opens() {
-        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
         let relay = Relay::new(
             url("r1"),
-            Arc::new(Answered(connect)),
+            Arc::new(MockTransport::new()),
             fava_event_model::EventInput {
                 record: Arc::new(|_, _| {}),
                 // Inline: a late joiner's `on_eose` runs inside `Relay::request`.
@@ -1161,13 +1069,6 @@ mod tests {
         let scope = Scope::default().with_exclusive_relays([url("r1")]);
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
-        let (_, id, replies) = accept(&mut connections).await;
-        replies
-            .send(Ok(fava_relay::RelayMessage::Eose {
-                subscription_id: id,
-            }))
-            .await
-            .unwrap();
         while !first.requests().snapshot()[0].progress.snapshot().eose {
             tokio::task::yield_now().await;
         }
@@ -1194,22 +1095,9 @@ mod tests {
 
     #[tokio::test]
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
-        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
-        let transport = Arc::new(Answered(connect));
-        let owner = FavaSubscriptions::new(
-            FavaRouting::new(),
-            Arc::new(move |url| {
-                Relay::new(
-                    url.clone(),
-                    transport.clone(),
-                    fava_event_model::EventInput {
-                        record: Arc::new(|_, _| {}),
-                        settled: Arc::new(|task| task()),
-                    },
-                )
-            }),
-            Arc::new(|task| task()),
-        );
+        let transport = MockTransport::new();
+        let owner =
+            FavaSubscriptions::new(FavaRouting::new(), relays_over(&transport), Arc::new(|task| task()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
@@ -1217,30 +1105,12 @@ mod tests {
         let requests = subscription.requests();
         let held = requests.snapshot()[0].clone();
 
-        // Accept the connection by hand to read the messages written after the REQ.
-        let (connected, session) = connections.recv().await.unwrap();
-        assert_eq!(connected, relay);
-        let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
-        let (_replies, incoming) = tokio::sync::mpsc::channel(4);
-        assert!(
-            session
-                .send(TransportSession {
-                    connection: Arc::new(Writer(written)),
-                    incoming,
-                })
-                .is_ok()
-        );
-        let id = match outbound.recv().await.unwrap() {
-            fava_relay::ClientMessage::Req {
-                subscription_id, ..
-            } => subscription_id,
-            message => panic!("expected a REQ, got {message:?}"),
-        };
+        let id = nth_req(&transport, 1).await;
+        assert_eq!(transport.reqs()[0].0, relay);
 
         subscription.close();
-        match outbound.recv().await.unwrap() {
-            fava_relay::ClientMessage::Close { subscription_id } => assert_eq!(subscription_id, id),
-            message => panic!("expected a CLOSE, got {message:?}"),
+        while !transport.closed(&id) {
+            tokio::task::yield_now().await;
         }
         assert!(requests.snapshot().is_empty());
         assert!(
@@ -1265,20 +1135,6 @@ mod tests {
 
     fn url(name: &str) -> RelayUrl {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
-    }
-
-    /// Never connects, and keeps no timer that paused time could advance.
-    struct Silent;
-    impl Transport for Silent {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            Box::pin(std::future::pending())
-        }
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Ok(None) })
-        }
     }
 
     /// A router that sends each author's part of a read to that author's relays.
@@ -1338,20 +1194,11 @@ mod tests {
             (bob, vec![r1.clone(), r2.clone()]),
             (carol, vec![r1.clone(), r3.clone()]),
         ])));
-        let owner = FavaSubscriptions::new(
-            routing,
-            Arc::new(|url| {
-                Relay::new(
-                    url.clone(),
-                    Arc::new(Silent),
-                    fava_event_model::EventInput {
-                        record: Arc::new(|_, _| {}),
-                        settled: Arc::new(|task| task()),
-                    },
-                )
-            }),
-            Arc::new(|task| task()),
-        );
+        // Relays answer nothing, so no REQ reaches EOSE and none counts as a check.
+        let transport = MockTransport::new();
+        transport.silent(true);
+        let owner =
+            FavaSubscriptions::new(routing, relays_over(&transport), Arc::new(|task| task()));
         let profile = |author| FilterSnapshot::new().kind(KIND_METADATA).author(author);
         let check = |relay: &RelayUrl, author| {
             owner
@@ -1389,22 +1236,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_released_req_with_eose_is_a_check_and_a_covered_relay_is_skipped() {
-        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
-        let transport = Arc::new(Answered(connect));
-        let owner = FavaSubscriptions::new(
-            FavaRouting::new(),
-            Arc::new(move |url| {
-                Relay::new(
-                    url.clone(),
-                    transport.clone(),
-                    fava_event_model::EventInput {
-                        record: Arc::new(|_, _| {}),
-                        settled: Arc::new(|task| task()),
-                    },
-                )
-            }),
-            Arc::new(|task| task()),
-        );
+        let transport = MockTransport::new();
+        let owner =
+            FavaSubscriptions::new(FavaRouting::new(), relays_over(&transport), Arc::new(|task| task()));
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let alice = key(1);
@@ -1418,6 +1252,7 @@ mod tests {
         };
 
         // No EOSE yet: closing records nothing.
+        transport.silent(true);
         let first = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()));
         first.close();
         let (heard, hooks) = listening();
@@ -1429,17 +1264,10 @@ mod tests {
         );
         asked.close();
         tokio::task::yield_now().await;
-        while connections.try_recv().is_ok() {}
 
         // EOSE, then close: a check.
+        transport.silent(false);
         let second = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()));
-        let (_, id, replies) = accept(&mut connections).await;
-        replies
-            .send(Ok(fava_relay::RelayMessage::Eose {
-                subscription_id: id,
-            }))
-            .await
-            .unwrap();
         let mut progress = second.requests().snapshot()[0].progress.clone();
         while !progress.snapshot().eose {
             progress.changed().await.unwrap();

@@ -1467,6 +1467,7 @@ dependencies = [
  "fava-routing",
  "fava-scope",
  "fava-test-support",
+ "fava-transport-mock",
  "lru 0.19.0",
  "serde_json",
  "tokio",

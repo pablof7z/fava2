@@ -193,26 +193,17 @@ assert!(demand.requests().snapshot().is_empty());
 # async fn main() {
 use std::sync::Arc;
 use fava_live::Value;
-use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
+use fava_relay::Relay;
 use fava_routing::FavaRouting;
 use fava_scope::Scope;
 use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
-
-struct Offline;
-impl Transport for Offline {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("offline")) })
-    }
-    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+use fava_transport_mock::MockTransport;
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let owner = FavaSubscriptions::new(
     FavaRouting::new(),
-    Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
+    Arc::new(|url| Relay::new(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
     Arc::new(|task| task()),
 );
 let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
