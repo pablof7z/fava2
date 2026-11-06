@@ -147,9 +147,20 @@ pub trait Widget: Send + Sync + 'static {
     }
 }
 
+/// How a widget is presented on the screen: `/hide`, `/collapse` and `/expand` name one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presentation {
+    /// Not on the status bar and not in the body.
+    Hidden,
+    /// A chip on the status bar only.
+    Collapsed,
+    /// A chip on the status bar and its card in the body.
+    Expanded,
+}
+
 /// A widget the screen is handed: the `Live` a line gave and the widget that draws it.
 pub(crate) struct Shown {
-    /// The engine's number for it, which `/show` and `/hide` name.
+    /// The engine's number for it, which `/hide`, `/collapse` and `/expand` name.
     pub(crate) id: u64,
     /// The variable that holds the value, `$` included, such as `$p`.
     pub(crate) name: String,

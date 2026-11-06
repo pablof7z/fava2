@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::widget::Shown;
+use crate::widget::{Presentation, Shown};
 
 /// What the engine has to show.
 pub(crate) enum Printed {
@@ -89,10 +89,10 @@ pub(crate) enum Ask {
     Show(Shown),
     /// The variable that held widget `id`'s value holds another: its chip goes, with no summary.
     Forget { id: u64 },
-    /// `/show` (`visible`) or `/hide` for widget `id`. The reply is why it cannot, if it cannot.
-    Visibility {
+    /// `/hide`, `/collapse` or `/expand` for widget `id`. The reply is why it cannot, if it cannot.
+    Present {
         id: u64,
-        visible: bool,
+        presentation: Presentation,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// Everything before this is served; the server ends.
@@ -195,12 +195,16 @@ impl Console {
         let _ = self.asks.send(Ask::Forget { id });
     }
 
-    /// Expands widget `id`, or collapses it; the server says why it cannot.
-    pub(crate) async fn set_visible(&self, id: u64, visible: bool) -> Result<(), String> {
+    /// Hides widget `id`, collapses it or expands it; the server says why it cannot.
+    pub(crate) async fn present(&self, id: u64, presentation: Presentation) -> Result<(), String> {
         let (reply, answer) = oneshot::channel();
         let gone = || "the terminal is gone".to_owned();
         self.asks
-            .send(Ask::Visibility { id, visible, reply })
+            .send(Ask::Present {
+                id,
+                presentation,
+                reply,
+            })
             .map_err(|_| gone())?;
         answer.await.unwrap_or_else(|_| Err(gone()))
     }
@@ -321,7 +325,7 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
             }
             // Without a screen nothing is drawn; the engine asks neither here (A85).
             Ask::Show(_) | Ask::Forget { .. } => {}
-            Ask::Visibility { reply, .. } => {
+            Ask::Present { reply, .. } => {
                 let _ = reply.send(Err("there is no terminal screen".to_owned()));
             }
             Ask::Finish { reply } => {

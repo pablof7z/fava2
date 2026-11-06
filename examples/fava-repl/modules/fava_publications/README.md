@@ -99,7 +99,7 @@ assert!(fava.publication(id).unwrap().snapshot().record.stopped);
 ## The chip and the card
 
 A bound live publication is a chip on the status bar, a spinner and the relays that answered, such
-as `⠹ 1/2`. `/show $p` (or Enter on the chip) expands it to a card: a status badge, the post, and a
+as `⠹ 1/2`. `/expand $p` (or Enter on the chip) expands it to a card: a status badge, the post, and a
 row per relay with its answer. Option+Down moves into the bar and Up from the chip selects a row:
 `s` cancels, and `r` on a refused relay retries it into `$p_retry`, which gets a chip of its own.
 When the post is over the chip leaves a summary, such as `$p: stopped after 1 of 2 relays answered`.

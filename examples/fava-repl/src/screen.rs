@@ -56,7 +56,7 @@ use crate::console::{Ask, Printed};
 use crate::entry::{Entry, Kind, Step};
 use crate::render;
 use crate::value::{LiveView, Value};
-use crate::widget::{Action, Drawing, Pulse, Row, SWITCH_TAB, Shown};
+use crate::widget::{Action, Drawing, Presentation, Pulse, Row, SWITCH_TAB, Shown};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -275,7 +275,7 @@ struct Running {
     /// The value at the last wake. Only a wake replaces it.
     value: Value,
     started: Instant,
-    /// Whether `/show` put it back: it then stays on the bar until a person takes it off, even
+    /// Whether `/collapse` or `/expand` put it back: it then stays on the bar until a person takes it off, even
     /// once its value is over.
     pinned: bool,
     /// Whether its card is drawn between the output and the entry, not only its chip.
@@ -532,7 +532,7 @@ struct Screen {
     history: Vec<String>,
     /// The widgets on screen, oldest first.
     widgets: Vec<Running>,
-    /// Widgets off the screen, for `/show` to bring back.
+    /// Widgets off the screen, for `/collapse` and `/expand` to bring back.
     kept: Vec<Running>,
     /// Where widgets' values send their wakes.
     wakes: mpsc::UnboundedSender<Wake>,
@@ -797,8 +797,12 @@ impl Screen {
                 self.remove_chip(id);
                 self.kept.retain(|widget| widget.id != id);
             }
-            Ask::Visibility { id, visible, reply } => {
-                let _ = reply.send(self.set_visible(id, visible));
+            Ask::Present {
+                id,
+                presentation,
+                reply,
+            } => {
+                let _ = reply.send(self.present(id, presentation));
             }
             // The loop ends on it before it gets here.
             Ask::Finish { .. } => {}
@@ -868,28 +872,34 @@ impl Screen {
         }
     }
 
-    /// `/show` puts a widget on the bar if it is off, and expands it; it then stays on the bar until a person takes it off (even once over). `/hide` collapses it
-    /// to its chip.
-    /// Either on a widget already as asked does nothing.
-    fn set_visible(&mut self, id: u64, visible: bool) -> Result<(), String> {
+    /// `/hide` takes a widget off the bar and out of the body. `/collapse` and `/expand` put it on
+    /// the bar if it is off, as a chip or as a chip with its card; a widget they put back stays on
+    /// the bar until a person hides it (even once over). Asking for what a widget already is does
+    /// nothing.
+    fn present(&mut self, id: u64, presentation: Presentation) -> Result<(), String> {
+        let known = self.widgets.iter().chain(&self.kept).any(|w| w.id == id);
+        if !known {
+            return Err("the terminal no longer has its widget".to_owned());
+        }
+        if presentation == Presentation::Hidden {
+            self.remove_chip(id);
+            return Ok(());
+        }
         if let Some(index) = self.kept.iter().position(|widget| widget.id == id) {
-            if !visible {
-                return Ok(());
-            }
             let mut widget = self.kept.remove(index);
             widget.value = widget.view.read();
             widget.pinned = true;
             self.widgets.push(widget);
         }
-        match self.widgets.iter_mut().find(|widget| widget.id == id) {
-            Some(widget) => widget.expanded = visible,
-            None => return Err("the terminal no longer has its widget".to_owned()),
+        if let Some(widget) = self.widgets.iter_mut().find(|widget| widget.id == id) {
+            widget.expanded = presentation == Presentation::Expanded;
         }
         self.reselect();
         Ok(())
     }
 
-    /// Takes widget `id`'s chip off the bar. The value lives on; `/show` brings the chip back.
+    /// Takes widget `id` off the bar and out of the body: `/hide`, and `x` on its chip. The value lives
+    /// on; `/collapse` and `/expand` bring the widget back.
     fn remove_chip(&mut self, id: u64) {
         if let Some(index) = self.widgets.iter().position(|widget| widget.id == id) {
             let mut widget = self.widgets.remove(index);
@@ -901,7 +911,7 @@ impl Screen {
     }
 
     /// Widget `id`'s value woke: read it, once, and take the widget off the bar when it is over
-    /// or can change no more. A widget `/show` put back after it was over stays.
+    /// or can change no more. A widget `/collapse` or `/expand` put back after it was over stays.
     fn woke(&mut self, wake: &Wake) {
         if let Some(index) = self.widgets.iter().position(|widget| widget.id == wake.id) {
             let widget = &mut self.widgets[index];

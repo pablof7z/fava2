@@ -96,7 +96,7 @@ what arrives afterwards.
 ## The card
 
 At a terminal a bound `Feed::new` line is a chip on the status bar, `≡ ↓N` for the events held;
-`/show $feed` expands it to a card. The card lists the events newest first and a row per relay under
+`/expand $feed` expands it to a card. The card lists the events newest first and a row per relay under
 the list: its subscription, status, whether its first request answered, the pages loaded and where
 the next page starts.
 

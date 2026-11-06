@@ -56,7 +56,7 @@ let subscription = fava
 ```
 
 At a terminal a bound `subscribe` line is a chip on the status bar, an EOSE glyph and the events
-collected (`◐ ↓0`, then `● ↓5`); `/show $sub` expands it to a card: the badge, a row per relay with
+collected (`◐ ↓0`, then `● ↓5`); `/expand $sub` expands it to a card: the badge, a row per relay with
 its REQ's state and filters, and the events, live. A line that binds nothing drops the subscription
 at once and says so (`dropped: assign it to keep it open`). `c`, `s` and `d` on the card run
 `$sub.close()`, `$sub.stop()` and `drop($sub)`.

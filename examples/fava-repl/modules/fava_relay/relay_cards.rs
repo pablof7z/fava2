@@ -86,7 +86,7 @@ pub(crate) fn open_line(url: &RelayUrl) -> String {
     format!("{variable} = $fava.pool().relay(\"{url}\")")
 }
 
-/// The terminal instruction that collapses the card of `variable` to its chip.
+/// The terminal instruction that hides the widget of `variable`.
 fn hide(variable: &str) -> Action {
     Action::new('x', "hide", format!("/hide {variable}"))
 }

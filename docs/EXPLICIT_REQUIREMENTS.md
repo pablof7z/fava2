@@ -3880,6 +3880,20 @@ fava-scope).
     details are e2e-apps A85. This narrows "the slash
     built-ins are removed from the new language entirely" above: the language has none, and the
     terminal has these two (e2e-apps A85).
+  - Changed on 2026-11-06 (session id unavailable), which replaces `/show` and the meaning of
+    `/hide` above:
+
+    > I want fava-repl's /hide $widget to hide the widget from the status bar entirely
+    >
+    > /hide $x = hide it
+    > /collapse $x = show it and collapse to the status bar
+    > /expand $x = how it and expand the widget
+    >
+    > so /hide completely removes it,
+    > delete the /show command
+
+    The terminal now has `/hide`, `/collapse` and `/expand`; `/show` does not exist. Recorded in
+    [e2e-apps](specs/e2e-apps.md) A121.
   - An agent offered a relay-pool card, "a live table of every relay with connected or not, the
     connection error, and its open subscriptions", and said it would invent no action beyond what
     fava already offers. The user answered: "let's do a relay pool as well as a relay-specific

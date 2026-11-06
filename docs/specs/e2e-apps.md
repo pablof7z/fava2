@@ -865,6 +865,8 @@ relay that never answered reads `not sent · stopped`, and the progress line
 
 > go with /show and /hide
 
+(Changed on 2026-11-06 by "Hiding a widget" below: `/show` is deleted and `/hide` removes.)
+
 > no, I like /show and /hide better than show!
 
 The first answers how a finished widget comes back and goes away. The second answers an agent
@@ -872,7 +874,20 @@ who, under the macros ruling (A71), proposed `show!`. A slash line is an instruc
 terminal's screen, never part of the language: a script rejects it, and nothing else uses a
 slash. `/show $p` brings a finished widget back, live, until it is hidden; `/hide $p` removes it
 and prints its summary; a widget shown again offers `x hide`; `/show` on a value that never had a
-widget is an error. Answered by A85.
+widget is an error. Answered by A85; A121 (below) changed it.
+
+> I want fava-repl's /hide $widget to hide the widget from the status bar entirely
+>
+> /hide $x = hide it
+> /collapse $x = show it and collapse to the status bar
+> /expand $x = how it and expand the widget
+>
+> so /hide completely removes it,
+> delete the /show command
+
+**Hiding a widget** (2026-11-06; session id unavailable). The user's "how it" reads "show it".
+Answered by A121: `/hide $x` removes the widget from the bar and the body, `/collapse $x` and
+`/expand $x` show it as a chip or as a chip with its card, and `/show` does not exist.
 
 > let's do a relay pool as well as a relay-specific view with some more details of the relay?
 
@@ -1265,6 +1280,24 @@ The user then corrected the operator, which changes the first request's `||`:
   script, as do the lines in `account-accounts` and `nip19-events` where making or encoding the
   key is the point. (6) No follow or unfollow command ships and `new-profile` stays; both wait on
   the user.
+- A121. **`/hide` removes a widget; `/collapse` and `/expand` show it; `/show` is deleted
+  (2026-11-06; built).** The user's words are under "Hiding a widget", Requested, and change the
+  earlier "go with /show and /hide". The terminal has three instructions, each naming a bound
+  variable that holds a value a line showed a widget for:
+  - `/hide $x` takes the widget off the status bar and out of the body. It is what `x` does on a
+    focused chip. It prints nothing, and neither does anything that later happens to the value
+    while the widget is hidden: a widget hidden while live prints no summary when its value ends,
+    and a hidden pool or relay widget prints none when the program exits (A86 and A89 limit that
+    summary to chips still on the bar). Hiding a widget that is already off does nothing.
+  - `/collapse $x` puts the widget on the bar as a chip with no card; `/expand $x` puts it on the
+    bar as a chip with its card. Either brings back a widget that is off, and that widget then
+    stays on the bar even once its value is over, until it is hidden. On a widget already on the
+    bar they change only the card, and do not pin it, so it still leaves when its value is over.
+  - There is no `/show`. `` `/show` `` is an unknown instruction and the unknown-instruction error
+    lists the three. A script rejects all three as terminal instructions.
+  - The cards' `x hide` action runs `/hide $x`, so it removes the widget and no longer collapses
+    the card; collapsing a card is Down to its chip, then Enter. This supersedes the statements
+    in A85, A86, A89 and A105 that `/show` expands and `/hide` or `x hide` collapses.
 - A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
   rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
   as expected from a human perspective it could just use zellij instead of remaking a terminal
@@ -1438,7 +1471,7 @@ The user then corrected the operator, which changes the first request's `||`:
   `showcase/relays-traffic-folding/relays-traffic-folding.fava` is the dedicated complete demonstration, from
   setup through the growth and callback-removal statements a person enters at the prompt.
   The existing terminal `-c` init-file workflow runs its setup with a relay URL supplied as
-  `$relay`, executes `/show $traffic`, and leaves capture and the subscriptions active.
+  `$relay`, executes `/expand $traffic`, and leaves capture and the subscriptions active.
   The file also documents the growth, peer-drop and stop statements to enter while watching the
   card. A terminal run against the ordinary local fixture exercises the same file. There is
   one scenario file and no separate launcher or split setup script.
@@ -1455,8 +1488,8 @@ The user then corrected the operator, which changes the first request's `||`:
   the REPL supplies its own collector where Rust takes a callback. The collector appends complete raw observations in callback order, assigns their
   capture numbers and notifies its change signal. `TrafficLog` supplies its own `Widget`
   and change notifications through the existing type binding. Binding it creates a status-bar
-  chip; normal chip selection or `/show $traffic` expands its card, and `/hide $traffic`
-  collapses it. The card wraps complete message text; PageUp/PageDown browse its history, Home
+  chip; normal chip selection or `/expand $traffic` expands its card, `/collapse $traffic`
+  collapses it and `/hide $traffic` removes it (A121). The card wraps complete message text; PageUp/PageDown browse its history, Home
   reaches the beginning, and End resumes following new observations. Its browsing state belongs
   to the traffic widget. A generic widget key hook routes input only to the selected expanded
   widget through `Widget::key`, whose default leaves a key unhandled. Each widget handles its
@@ -1899,7 +1932,7 @@ The user then corrected the operator, which changes the first request's `||`:
   their own (A11). They are the REPL's own and no fava operation: `assert_eq!`, `assert_ne!` and
   `assert!` take Rust's names, `wait!` and `help!` exist only here, and `cmd!` (A110) runs a shell
   command. The slash built-ins are not in
-  this language; the terminal's `/show` and `/hide` are not statements (A85).
+  this language; the terminal's `/hide`, `/collapse` and `/expand` are not statements (A85, A121).
   - `assert_eq!(a, b)` and `assert_ne!(a, b)`, `assert!(a == b)`, `assert!(a != b)` and
     `assert!(a)` (A48).
   - `wait!(<expr> == <expr>)` and `!=` evaluate as `assert!` does. While the comparison fails, the
@@ -2345,7 +2378,7 @@ The user then corrected the operator, which changes the first request's `||`:
   - A line at a terminal that binds a variable to a `Live` currently holding a type with a widget
     shows the widget in place of the value's JSON (A89 says where: a chip on the status bar,
     expanded into the card on request), and the widget follows the `Live`'s changes while the
-    person types other lines. A line that only reads a variable (`$p`) prints it; `/show` brings
+    person types other lines. A line that only reads a variable (`$p`) prints it; `/expand` brings
     its widget back. In a script nothing is drawn and the value prints as JSON, as before.
   - A widget's actions are ordinary lines, which it writes on the value's variable. A key runs
     the line as if typed: echoed, answered to the prompt and kept in the history, so an action
@@ -2370,10 +2403,11 @@ The user then corrected the operator, which changes the first request's `||`:
     defaults sends a plain `ESC [ B`, the same as Down, so there "Use Option as Meta key" must be
     on.
   - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
-    grammar and never part of the language. There are two, which A89 redefined: `/show $p` puts
-    the widget of `$p`'s value on the bar if it is off and expands its card; `/hide $p` collapses
-    it to its chip. `$p` must be bound and hold the value a line showed a widget for (`/show: $p
-    never had a widget` otherwise). A script rejects either: `` `/show` is a terminal
+    grammar and never part of the language. There are three, which A121 defined (A89 had two,
+    `/show` and `/hide`): `/hide $p` takes the widget of `$p`'s value off the screen, `/collapse
+    $p` puts it on the bar as a chip and `/expand $p` as a chip with its card. `$p` must be bound
+    and hold the value a line showed a widget for (`/hide: $p never had a widget` otherwise). A
+    script rejects any: `` `/hide` is a terminal
     instruction, not part of the language: a script cannot use it``.
   - The publication card is `fava_publications`' widget for `PublicationState` (proposal A): a
     title bar with a status badge (awaiting signature, sending, delivered, partly delivered,
@@ -2396,7 +2430,7 @@ The user then corrected the operator, which changes the first request's `||`:
     `tools/fava-repl`, then `$fallback_router.add(..)` or exclusive
     relays in a scope.
   - The pty tests of the card (the live redraw, the summary's place and scroll, selection and
-    stop by key, the retry line, `/show` and `/hide`, the last rows and a resize) are deleted
+    stop by key, the retry line, `/show` and `/hide` (since replaced by A121), the last rows and a resize) are deleted
     (A117). The engine's tests check the card's lines run as ordinary lines, that only a bound value has a
     widget and that a script rejects slash lines.
 - A86. **Relay pool and relay cards (2026-10-28; the user's words are under "Live widgets",
@@ -2431,7 +2465,7 @@ The user then corrected the operator, which changes the first request's `||`:
     relay's, and the relay card adds `nip11`. `wait!` leaves `nip11` out because asking for it
     starts a fetch. Nothing polls.
   - Neither widget ends: the pool and its relays live as long as fava. Each stays on the bar
-    until taken off, and every row offers `x hide`, which collapses the card to its chip (A89).
+    until taken off, and every row offers `x hide`, which removes the widget (A121).
     The summaries, printed when the program ends with the chips on the bar:
     `$pool: 2 relays, 1 connected, 0 connecting, 1 retrying, 0 disconnected, 2 REQs (127.0.0.1:9: <error>)` and
     `$relay_relay_example: wss://relay.example connected, 1 REQ`.
@@ -2501,12 +2535,12 @@ The user then corrected the operator, which changes the first request's `||`:
 
     A focused chip reads `$sub ◐ ↓37`. An expanded chip's mark column is `▾`.
   - **Expanded cards** render where A85 draws cards (between the output and the entry), in start
-    order; several may be expanded; their rows' keys are unchanged. A card's `x hide` collapses
-    it to its chip.
+    order; several may be expanded; their rows' keys are unchanged. A card's `x hide` removes
+    the widget (A121).
   - **Keyboard (one way in).** Option+Down at the prompt (no menu open) moves into the bar, onto
     the first chip. Left and Right move between chips, Enter expands or collapses the focused
     chip's card, `x` takes the chip off the bar (the value stays alive until its variable drops
-    or is rebound; `/show` brings the chip back), Esc returns to the prompt. Up from a chip
+    or is rebound; `/collapse` or `/expand` brings the chip back), Esc returns to the prompt. Up from a chip
     selects the rows of the expanded cards (the focused chip's own card first), where Up and Down
     move between rows, a row's listed keys run their lines, Down from the last row goes back to
     the chip, and Esc returns to the prompt. The agent chose Option+Down and removed A85's
@@ -2514,9 +2548,10 @@ The user then corrected the operator, which changes the first request's `||`:
     widget, and the cards (above the input) are reached from the bar. The user's "some
     combination to go down to them" asked for a combination; the key reader still folds
     `ESC ESC [ B` into Alt+Down (A85's Option notes apply).
-  - **`/show $x` and `/hide $x`.** `/show` puts the widget on the bar if it is off (it then stays
-    even once its value is over, until `x`) and expands it; `/hide` collapses it to its chip and
-    prints nothing. They no longer print a summary.
+  - **`/hide $x`, `/collapse $x` and `/expand $x`** (A121 replaced `/show` and `/hide`). `/hide`
+    takes the widget off the bar and prints nothing; `/collapse` and `/expand` put it on the bar
+    (it then stays even once its value is over, until hidden) as a chip or with its card. None
+    prints a summary.
   - **Finishing.** When a value is over (a publication settles, a subscription is dropped) its
     one-line summary is printed into the output as A85 has it and its chip leaves the bar.
     Widgets that never end (the pool, a relay) print their summary only when the program exits.

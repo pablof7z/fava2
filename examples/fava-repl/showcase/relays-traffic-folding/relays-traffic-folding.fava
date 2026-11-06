@@ -23,7 +23,7 @@ $bootstrap = $fava.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
 wait!($bootstrap.heard.eose == [$relay])
 $r = $fava.pool().relay($relay)
 $traffic = TrafficLog::new($r)
-/show $traffic
+/expand $traffic
 
 # 3. Two independent subscriptions start inside the same debounce window.
 # One wire REQ asks for Alice AND Bob. Each subscription receives only its own note.
@@ -53,6 +53,6 @@ assert_eq!($r.subscriptions().count, 2)
 
 # Select the expanded traffic chip (Option+Down, then Left/Right); PgUp/PgDn scroll,
 # Home reaches the first record, and End follows the latest. Full messages wrap across pages.
-# /hide $traffic and /show $traffic use the normal widget controls without stopping capture.
+# /collapse, /expand and /hide $traffic use the normal widget controls without stopping capture.
 # $traffic.stop() stops capture while retaining the widget and complete history.
 # $traffic.entries reads the retained structured history explicitly, when needed.

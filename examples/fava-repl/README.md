@@ -308,8 +308,8 @@ A publication card:
 When the value is over, its chip leaves the bar and its summary (`$p: delivered to 1 of 1
 relays`) goes into the output at that moment and scrolls with it.
 
-`/show $p` puts a widget on the bar if it is off and expands it; `/hide $p` collapses it to its
-chip. These two are instructions to the terminal, not statements: a script rejects them. A script
+`/hide $p` takes a widget off the status bar entirely; `/collapse $p` puts it on the bar as a chip
+and `/expand $p` as a chip with its card. These three are instructions to the terminal, not statements: a script rejects them. A script
 draws nothing and prints the value as JSON.
 
 The relay pool's relays (`$pool = $fava.pool().relays()`) are a card with a row per relay:
@@ -318,12 +318,12 @@ runs `$relay_relay_example = $fava.pool().relay("wss://relay.example")`, whose `
 its own chip and card: the connection and each REQ with its id, state, EOSE, holders and filters on the Overview tab,
 and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected card switches tabs;
 expanding the card fetches the document). Neither ends, so each
-stays on the bar until you remove it; `x hide` on a card collapses it to its chip.
+stays on the bar until you remove it; `x hide` on a card removes it from the bar.
 
 Raw traffic uses the same widget controls. `$traffic = TrafficLog::new($relay)` starts capturing
 that relay's raw messages, on its current connection and on every reconnect, and creates a chip
-with its captured count. `/show $traffic`
-expands the live traffic card; `/hide $traffic` collapses it. The card keeps access to complete
+with its captured count. `/expand $traffic`
+expands the live traffic card; `/collapse $traffic` collapses it to its chip and `/hide $traffic` removes it. The card keeps access to complete
 wrapped messages and earlier observations while capture continues. Select the expanded widget
 to browse with PageUp/PageDown, reach the beginning with Home, or follow arrivals with End.
 `$traffic.entries` reads the entire ordered history; `$traffic.stop()` awaits callback removal

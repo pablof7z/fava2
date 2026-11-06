@@ -55,5 +55,5 @@ REQs. Bob is absent from the new filter. The second remaining REQ is the kind:0 
 
 Select the expanded traffic chip with Option+Down and Left/Right. PageUp/PageDown browse the
 complete wrapped history; Home reaches the beginning, End follows arrivals, and Esc returns to
-the prompt. `/hide $traffic` collapses it; `/show $traffic` opens it again. `$traffic.stop()` stops
+the prompt. `/collapse $traffic` collapses it to its chip, `/hide $traffic` removes it from the bar and `/expand $traffic` brings it back open. `$traffic.stop()` stops
 capture and keeps the history available.

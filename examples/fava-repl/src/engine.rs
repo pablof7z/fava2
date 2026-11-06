@@ -21,7 +21,7 @@ use crate::syntax::{
     self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Statement, Template,
 };
 use crate::value::{LiveView, Native, Value};
-use crate::widget::{Drawing, Shown};
+use crate::widget::{Drawing, Presentation, Shown};
 
 /// No statement runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -1076,7 +1076,7 @@ Modules:",
             }
         }
         // A value held by a variable gets a chip on the status bar (A89); a value held by none
-        // gets no widget. A bare variable prints its value; `/show` brings its widget back.
+        // gets no widget. A bare variable prints its value; `/expand` brings its widget back.
         let interactive = reader.interactive() && !named;
         if interactive
             && binding.is_none()
@@ -1156,21 +1156,22 @@ Modules:",
         Some((view, drawing))
     }
 
-    /// A screen instruction (A85, A89): `/show $p` puts the widget `$p`'s value had on the status
-    /// bar if it is off and expands it, `/hide $p` collapses it to its chip. They are the
-    /// terminal's, not the language's: a script cannot use them.
+    /// A screen instruction (A85, A89, A121): `/hide $p` takes the widget `$p`'s value had off the
+    /// screen entirely, `/collapse $p` puts it on the status bar as a chip, `/expand $p` as a
+    /// chip with its card. They are the terminal's, not the language's: a script cannot use them.
     pub(crate) async fn screen_instruction(
         &self,
         text: &str,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let words: Vec<&str> = text.split_whitespace().collect();
-        let visible = match words.first().copied() {
-            Some("/show") => true,
-            Some("/hide") => false,
+        let presentation = match words.first().copied() {
+            Some("/hide") => Presentation::Hidden,
+            Some("/collapse") => Presentation::Collapsed,
+            Some("/expand") => Presentation::Expanded,
             _ => {
                 return Err(CommandError::new(format!(
-                    "`{}` is not a terminal instruction; the terminal has `/show $x` and `/hide $x`",
+                    "`{}` is not a terminal instruction; the terminal has `/hide $x`, `/collapse $x` and `/expand $x`",
                     words.first().copied().unwrap_or("/")
                 )));
             }
@@ -1201,7 +1202,7 @@ Modules:",
             )));
         };
         reader
-            .set_visible(*id, visible)
+            .present(*id, presentation)
             .await
             .map_err(|message| CommandError::new(format!("{instruction}: {message}")))?;
         Ok(Reply::Silent)

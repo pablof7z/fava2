@@ -1739,7 +1739,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_script_rejects_the_terminal_s_slash_instructions() {
-        for line in ["/show $p", "/hide $p", "/other"] {
+        for line in ["/hide $p", "/collapse $p", "/expand $p", "/other"] {
             let mut lines = PUBLICATION.to_vec();
             lines.push(line);
             let outcome = script(&lines).await;
@@ -1766,11 +1766,12 @@ pub(crate) mod tests {
             "$w = $fava.publication($id)",
             // An unbound value has no widget, so it prints as JSON.
             "$fava.publication($id)",
-            "/show $w",
+            "/expand $w",
+            "/collapse $w",
             "/hide $w",
-            "/show $k",
-            "/show $nobody",
-            "/show $w extra",
+            "/collapse $k",
+            "/expand $nobody",
+            "/hide $w extra",
             // A line that only reads a variable prints it and shows no widget.
             "$q = $w",
             "/hide $q",
@@ -1789,9 +1790,9 @@ pub(crate) mod tests {
         assert!(!outcome.out.contains("not bound"), "{}", outcome.out);
         assert!(!outcome.out.contains("dropped"), "{}", outcome.out);
         for expected in [
-            "error: /show: $k never had a widget",
+            "error: /collapse: $k never had a widget",
             "error: `$nobody` is not bound",
-            "error: `/show` takes one variable, such as `/show $p`",
+            "error: `/hide` takes one variable, such as `/hide $p`",
             "error: /hide: $q never had a widget",
             "error: /hide: $w never had a widget",
         ] {

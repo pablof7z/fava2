@@ -77,7 +77,7 @@ traffic card shows each message as the relay saw it, which makes REQ merging vis
 ```text
 $r = $fava.pool().relay($relay)
 $traffic = TrafficLog::new($r)
-/show $traffic
+/expand $traffic
 $traffic.entries          # the complete ordered history, exact raw message strings
 $traffic.stop()           # removes the callback, stops following; the card and history stay
 ```
@@ -98,12 +98,12 @@ if let Some(connection) = fava.pool().relay(url).transport() {
 
 Each observation has a capture number and the relay URL. The card wraps full messages; select the
 expanded card and use PageUp/PageDown to browse, Home to reach the beginning and End to follow
-arrivals. `/hide $traffic` collapses it to its chip.
+arrivals. `/collapse $traffic` collapses it to its chip; `/hide $traffic` removes it from the bar.
 
 ## The cards
 
 At a terminal each bound value is a chip on the status bar (the pool as `● 1 ✕ 1`, a relay as
-`● relay.damus.io ⇄1`); `/show` or Enter expands it to a live card, and `o` on a pool row opens that
+`● relay.damus.io ⇄1`); `/expand` or Enter expands it to a live card, and `o` on a pool row opens that
 relay into `$relay_HOST` with its own chip and card. The relay card opens on its Overview tab
 (connection and REQs); `Tab` switches to the NIP-11 tab and back.
 
