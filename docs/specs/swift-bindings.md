@@ -512,14 +512,17 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   the deployment targets the package declares (iOS 17, macOS 14, the least `@Observable` needs).
   It generates Swift with `uniffi_bindgen`'s Swift generator from the first library, writes one
   module map that declares one C module per crate (`<crate>FFI`, over `<crate>FFI.h`), and emits a
-  Swift package named `Fava`: `FavaFFI.xcframework` (the static libraries and headers) and a `Fava`
-  target with every generated file and the top-level `swift/*.swift` files of each crate whose
-  UniFFI module the library has; two files of one name are an error. The set comes from the
-  library `generate` read, not from Cargo's metadata: the metadata unifies features across the
-  workspace, so a crate can show `uniffi` on that the native crate's own build left off, and its
-  Swift would name types that were never generated. Generated files are build output, never committed. The generated Swift compiles in
-  Swift 5 language mode (Swift 6 mode rejects UniFFI 0.32.2's async callback code); the app itself
-  uses Swift 6. `fava-cli` turns no feature on itself: it builds the app's native crate, whose
+  Swift package named `Fava` with two Swift targets over `FavaFFI.xcframework` (the static
+  libraries and headers). `FavaGenerated` holds every generated file and compiles in Swift 5
+  language mode, because Swift 6 mode rejects UniFFI 0.32.2's async callback code. `Fava` holds
+  the top-level `swift/*.swift` files of each crate whose UniFFI module the library has (two files
+  of one name are an error), compiles in Swift 6 language mode so the compiler checks the
+  hand-written concurrency, depends on `FavaGenerated` and re-exports it, so an app writes
+  `import Fava`; each hand-written file imports `FavaGenerated` itself. The set of crates comes
+  from the library `generate` read, not from Cargo's metadata: the metadata unifies features
+  across the workspace, so a crate can show `uniffi` on that the native crate's own build left
+  off, and its Swift would name types that were never generated. Generated files are build
+  output, never committed. The app itself uses Swift 6. `fava-cli` turns no feature on itself: it builds the app's native crate, whose
   `Cargo.toml` turns `uniffi` on for each crate it lists, so the feature set is declared once, in
   that manifest.
 
@@ -739,9 +742,10 @@ public final class Observed<Source: LiveSource> {
     fileprivate func reread() { value = source.snapshot() }
 }
 
-private final class Wake<Source: LiveSource>: LiveListener, @unchecked Sendable {
-    @MainActor weak var observed: Observed<Source>?
-    func changed() async { await MainActor.run { observed?.reread() } }
+@MainActor
+private final class Wake<Source: LiveSource>: LiveListener {   // main-actor isolated, so Sendable
+    weak var observed: Observed<Source>?
+    func changed() async { observed?.reread() }
 }
 ```
 
@@ -779,8 +783,10 @@ public final class FeedRows: RandomAccessCollection {
 ```
 
 `FeedWake` is the same weak, main-actor hop as `Wake` above. Each projected live type
-conforms to `LiveSource` with one line in its crate's `swift/`. The generated code compiles in
-Swift 5 mode (A14), so the compiler does not check this file's `@unchecked Sendable`; review does.
+conforms to `LiveSource` with one line in its crate's `swift/`. These files compile in Swift 6
+mode (A14), so the compiler checks their concurrency; none uses `@unchecked Sendable` (`Wake` is
+`@MainActor`, which makes it `Sendable`). A file that needs `@unchecked` states the reason in a
+comment beside it.
 
 ### Threads
 

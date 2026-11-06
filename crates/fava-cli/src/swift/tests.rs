@@ -157,13 +157,39 @@ fn the_module_map_has_one_c_module_per_header() {
 }
 
 #[test]
-fn the_package_builds_the_generated_code_in_swift_5_mode_for_the_platforms_the_libraries_target() {
+fn the_package_checks_the_hand_written_swift_in_swift_6_mode_on_top_of_the_generated_swift_5_target()
+ {
     let package = package_swift();
 
     assert!(package.contains(".iOS(.v17), .macOS(.v14)"), "{package}");
-    assert!(package.contains(".swiftLanguageMode(.v5)"), "{package}");
     assert!(
         package.contains("path: \"FavaFFI.xcframework\""),
         "{package}"
+    );
+    let generated = package
+        .split(".target(")
+        .find(|target| target.contains("name: \"FavaGenerated\""))
+        .expect("a generated target");
+    assert!(generated.contains(".swiftLanguageMode(.v5)"), "{package}");
+    assert!(
+        generated.contains("dependencies: [\"FavaFFI\"]"),
+        "{package}"
+    );
+    let hand_written = package
+        .rsplit(".target(")
+        .next()
+        .expect("a hand-written target");
+    assert!(hand_written.contains("name: \"Fava\","), "{package}");
+    assert!(
+        hand_written.contains(".swiftLanguageMode(.v6)"),
+        "{package}"
+    );
+    assert!(
+        hand_written.contains("dependencies: [\"FavaGenerated\"]"),
+        "{package}"
+    );
+    assert_eq!(
+        exports_swift(),
+        "// Written by fava-cli.\n@_exported import FavaGenerated\n"
     );
 }

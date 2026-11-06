@@ -1,7 +1,9 @@
 import Fava
 import XCTest
 
-/// Counts the wakes a live value pushes.
+/// Counts the wakes a live value pushes. Rust calls it from its own thread while the test reads
+/// the count, so the compiler cannot see that `lock` guards every mutable property: hence
+/// `@unchecked Sendable`, the one place this package needs it.
 private final class Wakes: LiveListener, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

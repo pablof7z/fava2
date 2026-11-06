@@ -30,11 +30,13 @@ The command:
    silently ending a task, and with the deployment targets the package declares;
 2. generates the Swift API of every projected crate in the library with `uniffi_bindgen`, one Swift
    file and one C module per crate;
-3. writes `<out>/FavaFFI.xcframework` (the libraries and headers), `<out>/Sources/Fava/` (the
-   generated files, and the `swift/*.swift` files of each crate whose UniFFI module the built
-   library has, which is read from the library and not from Cargo's feature resolution) and
-   `<out>/Package.swift`, a package named `Fava` that compiles the generated code in Swift 5
-   language mode.
+3. writes `<out>/FavaFFI.xcframework` (the libraries and headers), `<out>/Sources/FavaGenerated/`
+   (the generated files), `<out>/Sources/Fava/` (the `swift/*.swift` files of each crate whose
+   UniFFI module the built library has, which is read from the library and not from Cargo's
+   feature resolution) and `<out>/Package.swift`, a package named `Fava`. `FavaGenerated`
+   compiles in Swift 5 language mode, because UniFFI's async callback code does not compile in
+   Swift 6; `Fava` compiles in Swift 6 mode on top of it and re-exports it, so an app writes
+   `import Fava`. A crate's own `swift/` files `import FavaGenerated`.
 
 `<out>` is replaced on every run and is build output: do not commit it. Nothing else is
 configurable: another tool, a second module layout or another output shape is another

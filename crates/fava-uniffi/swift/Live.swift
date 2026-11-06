@@ -1,3 +1,4 @@
+import FavaGenerated
 import Observation
 
 /// A projected live value: `snapshot()` is its current value and `listen(listener:)` wakes the
@@ -32,10 +33,13 @@ public final class Observed<Source: LiveSource> {
     }
 }
 
-private final class Wake<Source: LiveSource>: LiveListener, @unchecked Sendable {
-    @MainActor weak var observed: Observed<Source>?
+/// The listener Rust calls from its own thread. It is main-actor isolated, which also makes it
+/// `Sendable`, and `changed()` runs on the main actor, so the read happens where the view reads.
+@MainActor
+private final class Wake<Source: LiveSource>: LiveListener {
+    weak var observed: Observed<Source>?
 
     func changed() async {
-        await MainActor.run { observed?.reread() }
+        observed?.reread()
     }
 }

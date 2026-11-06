@@ -8,8 +8,12 @@ use camino::{Utf8Path, Utf8PathBuf};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
 use uniffi_bindgen::bindings::{SwiftBindingsOptions, generate_swift_bindings};
 
-/// The name of the Swift package, its library and the target that holds the Swift files.
+/// The name of the Swift package, its library and the target an app imports: the crates'
+/// hand-written Swift, in Swift 6 language mode, which re-exports [`GENERATED`].
 const PACKAGE: &str = "Fava";
+/// The target that holds the Swift UniFFI generates, in Swift 5 language mode: UniFFI 0.32.2's
+/// async callback code does not compile in Swift 6 mode.
+const GENERATED: &str = "FavaGenerated";
 /// The oldest OS the package supports. The libraries are built for it too, so the linker has no
 /// newer version to warn about.
 const IOS: &str = "17";
@@ -38,15 +42,19 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         std::fs::remove_dir_all(out).with_context(|| format!("clearing {out}"))?;
     }
     let sources = out.join("Sources").join(PACKAGE);
-    std::fs::create_dir_all(&sources).with_context(|| format!("creating {sources}"))?;
+    let generated = out.join("Sources").join(GENERATED);
+    for directory in [&sources, &generated] {
+        std::fs::create_dir_all(directory).with_context(|| format!("creating {directory}"))?;
+    }
     let headers = out.join("headers");
     std::fs::create_dir_all(&headers).with_context(|| format!("creating {headers}"))?;
 
     // Every slice carries the same UniFFI metadata, so the first one describes the API.
-    let modules = generate(&libraries[0], &sources, &headers)?;
+    let modules = generate(&libraries[0], &generated, &headers)?;
     for (name, file) in &swift_files(&metadata, &modules)? {
         std::fs::copy(file, sources.join(name)).with_context(|| format!("copying {file}"))?;
     }
+    std::fs::write(sources.join("Exports.swift"), exports_swift())?;
     std::fs::write(headers.join("module.modulemap"), module_map(&modules))?;
     create_xcframework(
         &libraries,
@@ -199,14 +207,25 @@ let package = Package(
         .binaryTarget(name: "{FRAMEWORK}", path: "{FRAMEWORK}.xcframework"),
         // UniFFI's generated async callback code does not compile in Swift 6 mode.
         .target(
-            name: "{PACKAGE}",
+            name: "{GENERATED}",
             dependencies: ["{FRAMEWORK}"],
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        // The crates' own Swift, checked for data races, on top of the generated target.
+        .target(
+            name: "{PACKAGE}",
+            dependencies: ["{GENERATED}"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
         ),
     ]
 )
 "#
     )
+}
+
+/// What the `Fava` target exports, so an app that imports it sees the generated API too.
+fn exports_swift() -> String {
+    format!("// Written by fava-cli.\n@_exported import {GENERATED}\n")
 }
 
 /// The Swift files of the crates whose API the built library projects, by file name. A crate's
