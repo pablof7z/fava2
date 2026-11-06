@@ -90,7 +90,9 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
   The exit syncs the two encodings (A13).
 - A9. Not included: `lud06`, removing a key, a multi-value tag API, and presence-only tags such as
   `["bot"]` (a tag without a value is not read). A live profile query was excluded too; A15 adds it.
-- A15. `profile(&fava, key) -> Live<Option<Profile>>` is the key's newest kind 0 as a live value,
+- A15. `fava.profile(key) -> Live<Option<Profile>>` (the `FavaProfile` extension trait, imported
+  with `use fava_profile::FavaProfile`; it was the free function `profile(&fava, key)` until the
+  Swift review, [Swift bindings](swift-bindings.md) A20) is the key's newest kind 0 as a live value,
   `None` until one is known. It is one `fava.subscribe` of `{kinds: [0], authors: [key]}` under the
   routers installed on `fava`, so the load goes where they send a kind 0 for that author (with the
   outbox router: the indexers and, once known, the author's write relays); `fava-profile` names no
@@ -118,6 +120,12 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
   tags survive. Syncing at the exit and not on read keeps `From<&Event>` free of work.
 - A14. Raw `Draft::tag` and `retain_tags` stay raw. Removing a `name` tag with `retain_tags` brings
   it back from the content at the exit.
+- A19. `Profile::name_to_show() -> Option<String>` is the name an app draws, the user's "give me
+  the name" (2026-05-25 10:32, [Swift bindings](swift-bindings.md) A22): `display_name`, else
+  `name` (NIP-24), where tags win as in `get`, skipping a value that is empty or only whitespace
+  and a value that is not text. `None` when neither has text, so the app draws its own placeholder
+  (the user: how a pubkey is shortened is the app's call). It reads the content once. The profile
+  is the editing draft, so the parse is not cached in it.
 
 ## Design
 
