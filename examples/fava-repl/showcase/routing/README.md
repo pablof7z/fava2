@@ -12,5 +12,5 @@ relays and passes them with `--var`. The script puts its events on the relays wi
 `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test routing routing_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:routing --test_arg=routing_script_runs_against_the_ordinary_fixture
 ```

@@ -874,7 +874,8 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   1001 keys; the new route lacked that key's relays (A45). `OutboxRouter` now evicts only lists no
   open route names, and the test asserts exact counts: on the added step 4 note REQs and 4 CLOSEs
   (the fold of A57, on the two write relays only), and nothing written on the removed step. Rerun with
-  `cargo test -p fava --test list_change_cost -- --nocapture` (add `--release` for the release
+  `tools/bazelw test //crates/fava:list-change-cost --nocache_test_results --test_output=streamed
+  --test_arg=--nocapture` (add `-c opt` for the release
   column); it asserts the REQ counts of the pinned rows and the outbox rows. The
   outbox rows use `fava_router_outbox::OutboxRouter`, an indexer relay that answers kind-10002
   lookups and 20 write relays (key `i` writes to `w(i % 20)` and `w((i*7+3) % 20)`). The old

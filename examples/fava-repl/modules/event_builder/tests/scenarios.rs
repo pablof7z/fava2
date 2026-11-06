@@ -1,4 +1,4 @@
-//! Process assertions shared by the Cargo and Bazel harnesses. The app needs no relay.
+//! Process assertions for the Bazel harness. The app needs no relay.
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};

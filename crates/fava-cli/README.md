@@ -4,8 +4,11 @@ The fava command. Today it has one subcommand: `fava-cli swift` packages an app'
 a Swift package, the way [Swift bindings](../../docs/specs/swift-bindings.md) describes.
 
 ```sh
-fava-cli swift examples/fava-showcase/crates/fava-showcase-native --out examples/fava-showcase/ios/build
+tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-pipeline" --out "$PWD/fixtures/swift-pipeline/build" --target aarch64-apple-darwin
 ```
+
+Run this repository command from its root; file arguments are absolute because Bazel runs the
+command from its runfiles directory. A built `fava-cli` takes the same arguments directly.
 
 The native crate is a Cargo package whose `[lib]` is a `staticlib` and whose dependencies are the
 fava2 crates the app uses, each with its `uniffi` feature on. That manifest is the app's whole

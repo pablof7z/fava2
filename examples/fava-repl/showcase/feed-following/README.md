@@ -11,5 +11,5 @@ cache. The test harness starts the relay and passes both with `--var`. The scrip
 on the relay with `nak event`, so `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test feed following_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:feed --test_arg=following_script_runs_against_the_ordinary_fixture
 ```

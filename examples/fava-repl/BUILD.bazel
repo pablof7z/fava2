@@ -1,5 +1,6 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 LOCAL_DEPS = [
     "//examples/crates/e2e-support:lib",
@@ -68,6 +69,20 @@ FIXTURE = [
     "//:nostr-rs-relay",
     "//examples/crates/e2e-support/live:fixture_files",
 ]
+
+sh_binary(
+    name = "with-relay",
+    srcs = ["with-relay.sh"],
+    args = [
+        "$(rootpath //examples/crates/e2e-support/live:run-supervised.py)",
+        "$(rootpath //:nostr-rs-relay)",
+        "$(rootpath :fava-repl)",
+    ],
+    data = [
+        ":fava-repl",
+        "//examples/crates/e2e-support/live:run-supervised.py",
+    ] + FIXTURE,
+)
 
 rust_test(
     name = "terminal",

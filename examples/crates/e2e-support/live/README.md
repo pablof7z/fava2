@@ -38,8 +38,7 @@ without a Nostr `OK`; it is not a
 substitute for the HTTP discovery failure.
 
 The profiles with ordinary relays require the declared `--relay-bin`. The launcher never
-downloads or compiles a fixture during test execution. Cargo integration tests
-invoke the runner with the path `tools/cargow` prepared. Bazel tests pass fixture
+downloads or compiles a fixture during test execution. Bazel tests pass fixture
 executables from runfiles. The launcher
 uses process groups, ownership-descriptor closure, bounded cancellation, and
 event-loop descriptor readiness; callers must not launch detached children or
@@ -77,10 +76,14 @@ the pinned ordinary relay is declared as `//:nostr-rs-relay`. its reviewed
 patch uses `Server::try_bind`, writes `BOUND:<actual socket address>` to
 `FAVA_E2E_READY_FIFO` after binding, and reports bind errors through that FIFO.
 
-prepare this executable with `tools/bazelw build` before running Cargo
-scenarios. resolve the label with `tools/bazelw cquery --output=files` and
-pass its absolute executable path as `--relay-bin`.
-Cargo's `fava-e2e-relay-fixture` package carries dependencies; it is not a
-relay executable. Bazel app tests already declare and resolve their required
-executable runfiles. the runner refuses missing required inputs before
+For a manual REPL scenario, run from the repository root:
+
+```sh
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'
+```
+
+The first argument selects the existing fixture profile (`ordinary`, `feed` or
+`publication-progress`); the remaining arguments go to the REPL. This target supplies the built
+relay, REPL and supervisor as runfiles. The standalone `fava-e2e-relay-fixture` package carries
+dependency metadata; it is not a relay executable. The runner refuses missing required inputs before
 fixture startup; it does not search caches or prepare replacements.

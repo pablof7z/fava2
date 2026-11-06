@@ -13,7 +13,7 @@ reports per-table bytes.
 
 ## Scope and reproduction
 
-Run the baseline command at integrated revision `1ccf785`; its runtime and diagnostic source is
+The baseline was captured at integrated revision `1ccf785`; its runtime and diagnostic source is
 identical to the captured baseline tree. Its additional changes are target documentation.
 Production behavior is the baseline at `8e894e5`. The after revision is `96f2a2d`, including the
 parsed schema and coherent read transaction. The diagnostic source, dependency declarations,
@@ -24,12 +24,22 @@ pending-write bookkeeping, physical writes, matching, held-event changes and cal
 It excludes relay transport, wire decoding, edge validation, signing and application rendering.
 The callbacks update diagnostic clocks/counters rather than an application-owned collection.
 
+The captured runs used this command in their historical trees:
+
 ```sh
 tools/cargow test -p fava-observations --release sqlite_ingestion -- \
   --ignored --nocapture --test-threads=1
 ```
 
-Run alone, with `ps` available for untimed RSS samples. The diagnostic creates a fresh SQLite file
+Run the current diagnostic through Bazel from the repository root:
+
+```sh
+tools/bazelw test -c opt //crates/fava-observations:tests --nocache_test_results --test_output=streamed \
+  --test_arg=sqlite_ingestion --test_arg=--ignored --test_arg=--nocapture --test_arg=--test-threads=1
+```
+
+The command above runs the current diagnostic through Bazel; historical captures used the Cargo
+release profile. Run alone, with `ps` available for untimed RSS samples. The diagnostic creates a fresh SQLite file
 in the OS temporary directory per case, commits its initial state, and removes the database after
 verification. It needs no network or external database service. The [baseline](sqlite-ingestion-baseline.txt),
 [after](sqlite-ingestion-after.txt), [baseline repeat](sqlite-ingestion-baseline-repeat.txt) and

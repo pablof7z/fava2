@@ -1,17 +1,18 @@
 # Showcase scripts
 
 Runnable `fava-repl` scripts, each in its own directory with a README that explains it. Each
-builds its own `$fava`. Run one with (`--` is cargo's):
+builds its own `$fava`. Run one from the repository root:
 
 ```sh
-cargo run -p fava-repl -- ./examples/fava-repl/showcase/<slug>/<slug>.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/<slug>/<slug>.fava"
 ```
 
 At a terminal the statements run as if typed and leave you at the prompt; piped, they run as a script.
 
 Scripts that read a relay take its address from `--var` (`$relay` and the like). The test harness
 starts the relays and passes them (`run-supervised.py ... --var relay={relay}`); each README names
-the Cargo test that runs its script. Each module's test is also a Bazel target.
+the Bazel target that runs its script. File arguments are absolute because Bazel runs the binary
+from its runfiles directory; shell redirections resolve in the invoking directory.
 
 | Script | What it shows |
 | --- | --- |

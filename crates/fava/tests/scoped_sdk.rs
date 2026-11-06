@@ -880,7 +880,7 @@ async fn a_restart_binds_unsigned_publications_to_the_signer_logged_in() {
 /// Release-only diagnostic: what `on_event_seen` adds per frame through the real event worker,
 /// signature check and cache included. Every frame is queued before the connection is handed
 /// over, so the clock runs from the first read to the last event delivered.
-/// `tools/cargow test -p fava --release --test scoped_sdk event_seen_cost -- --ignored --nocapture`
+/// `tools/bazelw test -c opt //crates/fava:scoped-sdk --test_arg=event_seen_cost --test_arg=--ignored --test_arg=--nocapture`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "release-only diagnostic; run alone"]
 async fn event_seen_cost_through_the_worker() {

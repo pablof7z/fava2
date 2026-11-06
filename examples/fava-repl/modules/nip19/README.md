@@ -9,7 +9,7 @@ The lines are [`fava-repl`](../../README.md)'s language; the formats and the `Ni
 in [`fava-nip19`'s README](../../../../crates/fava-nip19/README.md).
 
 ```sh
-tools/cargow run -p fava-repl < examples/fava-repl/showcase/nip19-events/nip19-events.fava
+tools/bazelw run //examples/fava-repl:fava-repl < examples/fava-repl/showcase/nip19-events/nip19-events.fava
 ```
 
 ## Share a profile

@@ -286,6 +286,24 @@ agent asked three questions with options and a recommendation each:
   feature per crate, or one crate projecting all. The user chose "Cargo feature per crate" (A1).
 - Feed lists as snapshots measured first (recommended) or deltas. The user chose "Deltas now" (A5).
 
+> give me the proposal to clean this up properly
+>
+> go for it
+
+2026-11-06 09:41 (proposal request) and 10:12 (approval), Codex session
+`01a1b02a-dfa0-71b1-b649-32cb138fd5f7`, goal message
+`go for it`. An agent proposed one Bazel workflow for repository builds, runs and checks;
+the user approved. Repository invocation of `fava-cli` follows that workflow. The native-library
+compiler used inside Swift packaging remains described in A14.
+
+> Keep consumer-app packaging; clean repository workflow
+
+2026-11-06 10:23, Codex session `01a1b02a-dfa0-71b1-b649-32cb138fd5f7`. An agent asked whether
+the cleanup should require a consumer app to supply a Bazel project/target instead of its existing
+Cargo native package, or preserve the consumer packaging behavior while cleaning the repository
+workflow; the user chose preservation. `fava-cli swift` keeps its Cargo-package input and Cargo
+compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
+
 ## Assumptions
 
 - A1. **One projection per crate, behind its `uniffi` feature** (the user's choice, 2026-11-06).
@@ -476,7 +494,9 @@ agent asked three questions with options and a recommendation each:
     20:50, [Product](product.md)). It needs its own design (what a follow does before the latest
     list has arrived) and is not in the first showcase.
   - None for `fava-live`: a pull plus a wake-only cursor is the shape FFI wants (A4).
-- A14. **Build.** `fava-cli swift <native crate> --out <dir>` builds the native library with Cargo
+- A14. **Consumer-app build (confirmed 2026-11-06).** `fava-cli` is built and invoked through
+  Bazel in this repository. `fava-cli swift <native crate> --out <dir>` retains its consumer
+  Cargo-package input and builds that native library with Cargo
   in release for each `--target` (default `aarch64-apple-ios` and `aarch64-apple-ios-sim`; the
   macOS `swift test` and the bench pass `aarch64-apple-darwin`), with `panic = "abort"` (A8) and
   the deployment targets the package declares (iOS 17, macOS 14, the least `@Observable` needs).
@@ -571,6 +591,10 @@ fava-nip19 = { workspace = true, features = ["uniffi"] }
 
 `fava-cli swift examples/fava-showcase/crates/fava-showcase-native --out examples/fava-showcase/ios/build`
 builds the package the Xcode project depends on (A14).
+Repository maintainers build and invoke `fava-cli` through `tools/bazelw run
+//crates/fava-cli:fava-cli -- swift ...`, with absolute input/output paths. The packaging command
+accepts the consumer app's Cargo native package and compiles it with Cargo; consumers supply no
+Bazel project. This consumer packaging contract is separate from the repository build workflow.
 
 The app's Swift. Everything outside `body` is the non-UI Swift; names illustrative:
 
@@ -783,17 +807,15 @@ on the Mac's CPU and says little about a phone.
 - **No polling, no Swift logic**: the review checks the generated package's hand-written files
   against A7 and the app's Swift for timers, sleeps and Nostr data branching.
 - **Rust owners**: each Rust API change (A13) has its own tests in its crate; the projections
-  compile and run under Bazel with `--//:uniffi` and under Cargo with `--features uniffi` on the
+  compile and run under Bazel with `--//:uniffi` on the
   host, and a macOS `swift test` crosses an event, a live wake and (from step 4) a scripted
   `FeedChange` run whose `FeedRows` must equal `events()`. The pipeline's whole proof today:
 
   ```sh
-  cargo clippy --workspace --all-targets -- -D warnings
-  cargo test -p fava-primitives -p fava-nip19 -p fava-uniffi -p fava-cli                 # without the feature
-  cargo test -p fava-primitives -p fava-nip19 -p fava-uniffi --features fava-primitives/uniffi,fava-nip19/uniffi
+  tools/bazelw build --config=clippy //crates/... //examples/...
   tools/bazelw test //...
   tools/bazelw test --//:uniffi //...
-  cargo run -p fava-cli -- swift fixtures/swift-pipeline --out fixtures/swift-pipeline/build --target aarch64-apple-darwin
+  tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-pipeline" --out "$PWD/fixtures/swift-pipeline/build" --target aarch64-apple-darwin
   swift test --package-path fixtures/swift-pipeline
   ```
 

@@ -10,5 +10,5 @@ The script reads `$relay`, the ordinary fixture's relay, which the test harness 
 with `--var relay={relay}`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test subscriptions req_debounce_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:subscriptions --test_arg=req_debounce_script_runs_against_the_ordinary_fixture
 ```

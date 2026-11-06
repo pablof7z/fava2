@@ -7,7 +7,7 @@ is told in [`event_builder`](../../modules/event_builder/README.md).
 ## Run
 
 ```sh
-cargo run -p fava-repl -- -c /dev/null ./examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava"
 ```
 
-Checked by `tools/cargow test -p fava-repl --test event_builder replying_to_events_yields_nip10_tags`.
+Checked by `tools/bazelw test //examples/fava-repl:event_builder --test_arg=replying_to_events_yields_nip10_tags`.

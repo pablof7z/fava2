@@ -11,20 +11,18 @@ The scripts open the SQLite file `$cache` as their event cache and build their o
 (hence `-c /dev/null`: no init file), and get their relays from the launcher:
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-LAUNCH="python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin $RELAY"
-$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
-  --var relay={relay} --var fallback={fallback} --var cache=/tmp/feed.db \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
+  --var 'relay={relay}' --var 'fallback={fallback}' --var cache=/tmp/feed.db \
   < examples/fava-repl/showcase/feed-load-older/feed-load-older.fava
-$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
-  --var relay={relay} --var cache=/tmp/following.db \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
+  --var 'relay={relay}' --var cache=/tmp/following.db \
   < examples/fava-repl/showcase/feed-following/feed-following.fava
-$LAUNCH --profile ordinary -- tools/cargow run -p fava-repl -- -c /dev/null \
-  --var relay={relay} \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
+  --var 'relay={relay}' \
   < examples/fava-repl/showcase/feed-composition/feed-composition.fava
-$LAUNCH --profile feed -- tools/cargow run -p fava-repl -- -c /dev/null \
-  --var relay={relay} --var fallback={fallback} --var offline={offline} --var closing={closing} \
-  --var reversed={reversed} --var capped={capped} --var cache=/tmp/relays.db \
+tools/bazelw run //examples/fava-repl:with-relay -- feed -c /dev/null \
+  --var 'relay={relay}' --var 'fallback={fallback}' --var 'offline={offline}' --var 'closing={closing}' \
+  --var 'reversed={reversed}' --var 'capped={capped}' --var cache=/tmp/relays.db \
   < examples/fava-repl/showcase/feed-relay-cases/feed-relay-cases.fava
 ```
 

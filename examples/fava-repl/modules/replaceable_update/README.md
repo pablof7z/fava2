@@ -11,9 +11,7 @@ The lines are [`fava-repl`](../../README.md)'s language; the rules for the edits
 ordinary fixture's relay, which the launcher gives it as `$relay`:
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}' \
   < examples/fava-repl/showcase/replaceable-update/replaceable-update.fava
 ```
 

@@ -1,29 +1,21 @@
 //! What every showcase's tests share: where the `fava-repl` binary, a showcase's scripts and the
-//! relay fixture are under Cargo and under Bazel, and running a script and checking that every
+//! relay fixture are among Bazel's declared runfiles, and running a script and checking that every
 //! statement ran.
 #![allow(dead_code)] // Each test crate uses a different subset.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-/// Under Bazel, a file of the repository among the test's runfiles; under Cargo, in the checkout.
+/// A file of the repository among the test's declared runfiles.
 pub fn repository_file(path: &str) -> PathBuf {
-    match std::env::var_os("TEST_SRCDIR") {
-        Some(runfiles) => PathBuf::from(runfiles)
-            .join(std::env::var("TEST_WORKSPACE").expect("Bazel workspace name"))
-            .join(path),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(path),
-    }
+    PathBuf::from(std::env::var_os("TEST_SRCDIR").expect("Bazel runfiles directory"))
+        .join(std::env::var("TEST_WORKSPACE").expect("Bazel workspace name"))
+        .join(path)
 }
 
 /// The `fava-repl` binary.
 pub fn binary() -> PathBuf {
-    match option_env!("CARGO_BIN_EXE_fava-repl") {
-        Some(path) if std::env::var_os("TEST_SRCDIR").is_none() => PathBuf::from(path),
-        _ => repository_file("examples/fava-repl/fava-repl"),
-    }
+    repository_file("examples/fava-repl/fava-repl")
 }
 
 /// The path of the showcase script `showcase/<slug>/<slug>.fava`.
@@ -43,15 +35,11 @@ pub fn fixture_file(name: &str) -> PathBuf {
     repository_file(&format!("examples/crates/e2e-support/live/{name}"))
 }
 
-/// The ordinary relay executable: Bazel's runfile, else `FAVA_TEST_RELAY_BIN`, which
-/// `tools/cargow` sets.
+/// The ordinary relay executable declared by this test's target.
 pub fn ordinary_relay() -> PathBuf {
     match option_env!("FAVA_E2E_ORDINARY_RELAY_RUNFILE") {
-        Some(runfile) if std::env::var_os("TEST_SRCDIR").is_some() => repository_file(runfile),
-        _ => PathBuf::from(
-            std::env::var_os("FAVA_TEST_RELAY_BIN")
-                .expect("FAVA_TEST_RELAY_BIN must name the declared ordinary relay executable"),
-        ),
+        Some(runfile) => repository_file(runfile),
+        None => panic!("this target declares no ordinary relay fixture"),
     }
 }
 

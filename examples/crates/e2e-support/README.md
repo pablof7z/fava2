@@ -65,7 +65,7 @@ it launches after `--`. `fava-repl`'s showcase tests (`examples/fava-repl/tests/
 exactly this, against the compiled `fava-repl`:
 
 ```sh
-tools/cargow test -p fava-repl --test routing
+tools/bazelw test //examples/fava-repl:routing
 ```
 
 which runs `run-supervised.py --profile ordinary --relay-bin <relay> -- fava-repl --var relay={relay}

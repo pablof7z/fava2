@@ -643,7 +643,36 @@ user agreed:
 2026-10-24 14:33, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`. This authorizes binding
 the existing cache-visibility expectation.
 
+> give me the proposal to clean this up properly
+>
+> go for it
+
+2026-11-06 09:41 (proposal request) and 10:12 (approval), Codex session
+`01a1b02a-dfa0-71b1-b649-32cb138fd5f7`, goal message
+`go for it`. An agent proposed one Bazel workflow for repository builds, runs, checks and
+optimized diagnostics, removing the Cargo wrapper and Cargo-specific fixture paths while retaining
+Cargo package/dependency metadata, the internal dependency resolver and consumer Cargo instructions;
+the user approved. This completes the earlier Bazel direction and replaces the manual Cargo
+app/benchmark workflow retained by an agent.
+
+> Keep consumer-app packaging; clean repository workflow
+
+2026-11-06 10:23, Codex session `01a1b02a-dfa0-71b1-b649-32cb138fd5f7`. An agent asked whether
+the cleanup should replace `fava-cli swift`'s compilation of a consumer app's Cargo package, or
+retain that packaging behavior while consolidating repository work around Bazel; the user chose
+the latter. The Bazel repository workflow does not change the consumer packaging contract.
+
 ## Assumptions
+
+- A29. **One repository build workflow (2026-11-06).** `tools/bazelw` is the entry point for
+  repository builds, program runs, checks, documentation and optimized diagnostics. Cargo manifests
+  and lockfiles describe packages and dependencies and feed Crate Universe; Cargo may run inside
+  dependency resolution. Repository fixture tests use declared Bazel runfiles. Consumer-facing
+  Cargo dependency instructions remain valid. Repository Rust targets have one Bazel workflow;
+  there is no Cargo command wrapper. `fava-cli swift` retains Cargo compilation of its supplied
+  consumer native package, as explicitly selected by the user and specified in
+  [Swift bindings](swift-bindings.md) A14. Existing Crate Universe helpers supply external
+  dependencies; Bazel targets declare their local dependency labels.
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
   `fava-observations` diagnostic compares full-scan and indexed routing over the same
@@ -672,12 +701,12 @@ the existing cache-visibility expectation.
   test results disabled; `fmt-check` and strict Clippy pass over their 30-target graph.
 
 - A23. **Complete the migrated example graph (2026-10-18).** The current example cleanup restores
-  the supported account, replacement, publication-record and query/routing programs to the same
-  Cargo/Bazel graph. Executable shells for absent group/auth implementations are removed; their
+  the supported account, replacement, publication-record and query/routing programs to the
+  Bazel graph. Executable shells for absent group/auth implementations are removed; their
   product requirements remain. The full repository commands below remain the completion checks.
   Report any outstanding
   infrastructure failure explicitly rather than calling the work verified.
-- A1. Bazel is the only test runner. The gates are three `tools/bazelw` commands in
+- A1. Bazel owns repository builds, runs and checks (A29). The gates are three `tools/bazelw` commands in
   `docs/testing.md`: `test //crates/... //examples/...` (unit, integration, end-to-end and doctests,
   `--nocache_test_results --repository_disable_download`), `build --config=fmt-check` and `build
   --config=clippy` over the same patterns. Cargo runs no gate. Agents choose and run them; the user did
@@ -857,15 +886,21 @@ fava2 is verified locally, by agents, with the repository's own tools. There is 
 
 ### Build
 
-Cargo and Bazel both build the whole workspace. `Cargo.toml`/`Cargo.lock` carry dependency
-metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the same crates and
+`tools/bazelw` builds and runs the workspace. `Cargo.toml`/`Cargo.lock` carry package and dependency
+metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the crates and
 the fixture binaries; its tests are the targets under `//crates/...` and `//examples/...` (A20).
 The Rust toolchain is the latest stable, 1.99.1 (`rust-toolchain.toml`, repeated in
 `MODULE.bazel`); the ordinary relay fixture builds with the same toolchain. Cargo dependencies are
 semver ranges at their latest releases, not `=` pins, except `nostr-rs-relay`, which stays at the
-version `nostr-rs-relay-post-bind.patch` applies to. `tools/cargow` and `tools/bazelw` run Cargo and Bazel with
-temporary files under the checkout's `tmp/`; `tools/bazelw` also gives each checkout its own Bazel
-output root there and shares the disk cache from `.bazelrc` (A17). Those two scripts are all of `tools/`.
+version `nostr-rs-relay-post-bind.patch` applies to. Crate Universe uses Cargo internally for
+dependency resolution. `tools/bazelw` keeps temporary files under the checkout's `tmp/`, gives each
+checkout its own Bazel output root there and shares the disk cache from `.bazelrc` (A17).
+Repository program runs and optimized diagnostics use the same targets, with `-c opt` for
+optimized builds. Paths passed to programs are absolute because Bazel runs them from their runfiles
+directory; shell redirections are resolved by the invoking shell. Consumer Cargo instructions
+describe using the libraries, not another repository development workflow.
+`fava-cli` itself is built and invoked through Bazel; its Swift packaging command compiles the
+consumer's supplied Cargo package with Cargo ([Swift bindings](swift-bindings.md) A14).
 
 ### Gates
 
@@ -928,8 +963,8 @@ combined-run-only explanation; no threshold was changed and no further investiga
 ### Correctness checks beyond unit tests
 
 The event store has one trait-level conformance suite (A12). The event matcher and the subscription
-index are checked against plain oracles (A13). The E2E apps run their real scenarios in both
-Cargo and Bazel.
+index are checked against plain oracles (A13). The E2E apps run their real scenarios through
+Bazel's declared executable and fixture runfiles.
 
 Per-crate executable BDD captures the user's expectations for the owning part of the system and
 supplements unit tests and other checks. Scenario selection is case by case: exclude completely
@@ -954,8 +989,8 @@ fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subsc
 `Subscription::demands`); one Transport-mock setup is built once, on `FavaSubscriptions::subscribe`
 (the entry point that actually creates relay demand) — `Demand`, `FavaSubscriptions::new` and
 `Subscription::demands` point to that example instead of each re-deriving their own copy of it
-(see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
---doc -p fava-subscriptions`. `fava-observations` applies that entry-point pattern to
+(see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests run through
+`//crates/fava-subscriptions:doc`. `fava-observations` applies that entry-point pattern to
 `FilterInput`, `FavaObservations` and `Observation`: opening/resolved delivery/event-only
 output, query, live refiltering and close. Its README examples and per-symbol examples run
 through `//crates/fava-observations:doc`. A25 governs the broader rollout.

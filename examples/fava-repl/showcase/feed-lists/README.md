@@ -11,5 +11,5 @@ with `--var relay={relay}`. It puts its events on the relay with `nak event`, so
 `PATH`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test feed lists_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:feed --test_arg=lists_script_runs_against_the_ordinary_fixture
 ```

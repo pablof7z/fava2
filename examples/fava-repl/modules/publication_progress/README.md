@@ -13,9 +13,8 @@ with the outbox and fallback routers and no relay (`OutboxRouter::build([])`,
 `FallbackRouter::build()`).
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-python3 examples/crates/e2e-support/live/run-supervised.py --profile publication-progress --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var accept={accept} --var refuse={refuse} --var indexer={indexer} \
+tools/bazelw run //examples/fava-repl:with-relay -- publication-progress -c /dev/null \
+  --var 'accept={accept}' --var 'refuse={refuse}' --var 'indexer={indexer}' \
   < examples/fava-repl/showcase/publication-progress/publication-progress.fava
 ```
 
@@ -90,7 +89,7 @@ assert_eq!($cancelled.record.stopped, true)
 
 At a terminal a bound live publication is a chip on the status bar, a spinner and the relays that
 answered, such as `⠹ 1/2`, and `/show $p` (or Enter on the chip) expands it to a card: a status
-badge, the post, and a row per relay with its answer. Start `tools/cargow run -p fava-repl` with
+badge, the post, and a row per relay with its answer. Start `tools/bazelw run //examples/fava-repl:fava-repl` with
 no environment and post to two relays that will not answer, so it stays up:
 
 ```text

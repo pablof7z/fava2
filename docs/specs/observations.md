@@ -339,8 +339,9 @@ exchange, with the ledger's other words, is in
   (about 4 s) plus about 2.8 s of counting 1,000,000 keys. Second, smaller
   spot: with 1000 observers of fifty keys each, a kind 3 finds 393 candidates, and each runs
   `matches` over its fifty values: 1.3 ms of the 4.2 ms.
-  Rerun: `tools/cargow test -p fava-observations --release match_cost -- --ignored --nocapture
-  --test-threads=1` (about 5 minutes under load). Source: `tests/match_cost.rs`.
+  Rerun: `tools/bazelw test -c opt //crates/fava-observations:tests --nocache_test_results
+  --test_output=streamed --test_arg=match_cost --test_arg=--ignored --test_arg=--nocapture
+  --test_arg=--test-threads=1` (about 5 minutes under load). Source: `tests/match_cost.rs`.
 
 - A20. **An observation reports which filters its delivered changes are for, and skips a refilter
   to filters it already delivered (2026-11-04, [fava](fava.md) A43).** `Observation::delivered()`

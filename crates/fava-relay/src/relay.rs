@@ -2692,7 +2692,7 @@ mod tests {
     /// Release-only diagnostic: the reader's cost per `EVENT` frame, with and without an
     /// `on_event_seen` hook. The sink runs inline and calls the continuation, so the difference
     /// is the lookup of the demands' hooks, the boxed continuation and the hook call itself.
-    /// `tools/cargow test -p fava-relay --release event_seen_cost -- --ignored --nocapture`
+    /// `tools/bazelw test -c opt //crates/fava-relay:tests --test_arg=event_seen_cost --test_arg=--ignored --test_arg=--nocapture`
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "release-only diagnostic; run alone"]
     async fn event_seen_cost_per_frame() {

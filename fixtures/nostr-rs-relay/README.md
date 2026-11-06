@@ -14,6 +14,7 @@ that label as `data` and pass its runfile location to the launcher as `--relay-b
 The launcher only receives that path; it never downloads or builds a
 relay while a test is running.
 
-Prepare a Cargo-run E2E test from the repository root with the fixture commands
-in [`docs/testing.md`](../../docs/testing.md). This is intentionally a mixed
-Bazel-preparation/Cargo-consumption flow: Cargo does not build the relay.
+Run a REPL scenario from the repository root with `tools/bazelw run
+//examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'`.
+The target supplies the relay and REPL as declared runfiles. The fixture commands and other
+profiles are described in [`docs/testing.md`](../../docs/testing.md).

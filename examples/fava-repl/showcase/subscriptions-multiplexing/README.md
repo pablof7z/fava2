@@ -12,5 +12,5 @@ passes it with `--var`. The script puts its events on the relay with `nak event`
 on `PATH`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test subscriptions multiplexing_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:subscriptions --test_arg=multiplexing_script_runs_against_the_ordinary_fixture
 ```

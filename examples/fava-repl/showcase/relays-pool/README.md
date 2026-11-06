@@ -9,5 +9,5 @@ The script reads `$relay`, the ordinary fixture's relay, and `$cache`, a SQLite 
 cache. The test harness starts the relay and passes both with `--var`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test relays relays_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:relays --test_arg=relays_script_runs_against_the_ordinary_fixture
 ```

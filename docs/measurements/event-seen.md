@@ -12,9 +12,20 @@ call. A request with no `on_event_seen` pays only the lookup and passes no conti
 
 ## Reproduce
 
+The captured runs used these commands in their historical tree:
+
 ```sh
 tools/cargow test -p fava-relay --release event_seen_cost -- --ignored --nocapture --test-threads=1
 tools/cargow test -p fava --release --test scoped_sdk event_seen_cost -- --ignored --nocapture --test-threads=1
+```
+
+Run the current diagnostics through Bazel from the repository root:
+
+```sh
+tools/bazelw test -c opt //crates/fava-relay:tests --nocache_test_results --test_output=streamed \
+  --test_arg=event_seen_cost --test_arg=--ignored --test_arg=--nocapture --test_arg=--test-threads=1
+tools/bazelw test -c opt //crates/fava:scoped-sdk --nocache_test_results --test_output=streamed \
+  --test_arg=event_seen_cost --test_arg=--ignored --test_arg=--nocapture --test_arg=--test-threads=1
 ```
 
 ## Reader alone (`fava-relay`)

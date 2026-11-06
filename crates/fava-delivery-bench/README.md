@@ -8,12 +8,12 @@ observation registry and a real store (SQLite or memory). Use it to re-measure a
 
 ## Run
 
-Always in release; debug numbers are meaningless.
+Use an optimized build; debug numbers are meaningless. Run from the repository root.
 
 ```sh
-cargo run --release -p fava-delivery-bench -- sqlite mix 100,1000,10000
-PACE_SLEEP_US=200 cargo run --release -p fava-delivery-bench -- sqlite every 100,1000
-RELAY=1 cargo run --release -p fava-delivery-bench -- memory all 1000 1000 2000
+tools/bazelw run -c opt //crates/fava-delivery-bench:fava-delivery-bench -- sqlite mix 100,1000,10000
+PACE_SLEEP_US=200 tools/bazelw run -c opt //crates/fava-delivery-bench:fava-delivery-bench -- sqlite every 100,1000
+RELAY=1 tools/bazelw run -c opt //crates/fava-delivery-bench:fava-delivery-bench -- memory all 1000 1000 2000
 ```
 
 Arguments: `<sqlite|memory> <scenario|every|a,b,...> <N,N,...> [paced=1000] [burst=2000]`

@@ -3,10 +3,11 @@
 run these commands from the repository root. use repository tooling directly;
 no agent-owned files or launchers are required.
 
-Bazel is the only test runner. `tools/bazelw` runs Bazel with a per-checkout
+Bazel builds, runs and checks repository code. `tools/bazelw` runs Bazel with a per-checkout
 output root and the shared disk cache from `.bazelrc`, so worktrees share build
-results and keep their own outputs. Cargo builds and runs the apps and the
-release benchmarks by hand; it runs no gate.
+results and keep their own outputs. Cargo manifests and lockfiles describe packages and
+dependencies for Crate Universe and for library consumers. Crate Universe uses Cargo internally
+to resolve dependencies.
 
 On macOS, `tools/bazelw` resolves the native compiler and SDK together. It prefers
 Command Line Tools when installed, otherwise the active developer tools. Explicit
@@ -16,19 +17,24 @@ compilation and Rust linking, including host proc macros.
 
 ## preparation
 
-Bazel builds the fixture executables its tests need. To run an app or a
-launcher by hand with Cargo, build the declared fixtures and export their
-paths. the ordinary relay lives in its own Cargo workspace and Bazel dependency
-graph so its SQLite dependency does not enter the root Cargo lockfile.
+Bazel builds the fixture executables its tests need and passes them through declared runfiles.
+The ordinary relay lives in its own Cargo workspace and Bazel dependency graph so its SQLite
+dependency does not enter the root Cargo lockfile.
 
-`tools/cargow test` and `tools/cargow run` do this themselves: unless
-`FAVA_TEST_RELAY_BIN` is already set, they build `//:nostr-rs-relay` with Bazel and
-export its absolute path (a Cargo-run app can start from its package directory, not the
-repository root). The tests hand that path to the launcher as `--relay-bin`. Plain `cargo test`
-does not set it, and its fixture tests panic on the unset variable.
+For a manual fixture run, use the REPL's `with-relay` target. Its first argument is the existing
+fixture profile; the remaining arguments go to the REPL:
 
-`cargo nextest` is unsupported: the `bdd` targets use cucumber with `harness = false`, which
-rejects the `--list` flag nextest passes. Bazel is the test runner.
+```sh
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'
+```
+
+The target supplies the built REPL and relay to the existing supervisor as declared runfiles.
+The supervisor starts no build. Its other profiles are documented in
+[`live/README.md`](../examples/crates/e2e-support/live/README.md).
+
+For a program without fixture relays, use `tools/bazelw run //examples/fava-repl:fava-repl`.
+Bazel runs programs from their runfiles directory, so pass absolute paths for file arguments
+(`"$PWD/examples/..."`); stdin and output redirections are resolved by the invoking shell.
 
 ## checks
 
@@ -47,9 +53,7 @@ it still compiles. `--keep_going` shows every failure in one run;
 `--test_output=errors` prints a failing test's output at once, and each target
 keeps its own `test.log` under `bazel-testlogs`.
 
-Bazel gives each test target its own timeout. The batch-head latency test in
-`fava-relay` shares the `//crates/fava-relay:tests` target, which is tagged
-`exclusive` so nothing else runs beside its 10 ms bound.
+Bazel gives each test target its own timeout.
 
 ## bdd
 
@@ -58,7 +62,7 @@ Executable Gherkin scenarios run with `cucumber` (cucumber-rs). Layout, per crat
 - `crates/<crate>/tests/features/*.feature`: the scenarios.
 - `crates/<crate>/tests/bdd.rs`: world and step definitions; `main` runs
   `W::cucumber().fail_on_skipped().run_and_exit(<CARGO_MANIFEST_DIR>/tests/features)`. It reads
-  `CARGO_MANIFEST_DIR` at runtime, which resolves under Cargo and in the Bazel runfiles tree.
+  `CARGO_MANIFEST_DIR` at runtime, which Bazel supplies in its runfiles tree.
 - a `bdd` test target in the crate's `BUILD.bazel`, and a `[[test]] name = "bdd"` with
   `harness = false` in its `Cargo.toml`.
 - `crates/fava-test-support`: deterministic accounts and signed events (`TestAccount`) shared by
@@ -66,7 +70,7 @@ Executable Gherkin scenarios run with `cucumber` (cucumber-rs). Layout, per crat
   test other than those and `fava-primitives` may use it.
 
 Run the selected deletion-authorship scenarios with
-`tools/bazelw test //crates/fava-events:bdd` or `cargo test -p fava-events --test bdd`.
+`tools/bazelw test //crates/fava-events:bdd`.
 `//crates/...` picks up each crate's `bdd` target. Adding a crate:
 
 1. `Cargo.toml` dev-dependencies: `cucumber.workspace = true`, `tokio.workspace = true`,
@@ -79,7 +83,7 @@ Run the selected deletion-authorship scenarios with
    expectations; ask the user when inclusion is unclear ([verification](specs/verification.md)).
 
 The accepted-event visibility scenario in `fava-event-store` runs with
-`tools/bazelw test //crates/fava-event-store:bdd` or `cargo test -p fava-event-store --test bdd`.
+`tools/bazelw test //crates/fava-event-store:bdd`.
 Its controlled backend keeps the physical writer blocked while the real cache is queried.
 
 ## performance
@@ -89,8 +93,8 @@ Run the self-contained `fava-observations` burst diagnostic in an otherwise idle
 checkout:
 
 ```sh
-tools/cargow test -p fava-observations --release observation_burst -- \
-  --ignored --nocapture --test-threads=1
+tools/bazelw test -c opt //crates/fava-observations:tests --nocache_test_results --test_output=streamed \
+  --test_arg=observation_burst --test_arg=--ignored --test_arg=--nocapture --test_arg=--test-threads=1
 ```
 
 It generates 640 stored backfill events and 1,024 distinct live events, delivering each live
@@ -106,8 +110,8 @@ metric definitions are in [the measurement report](measurements/observation-burs
 For the full ingestion pipeline with a fresh file-backed SQLite database:
 
 ```sh
-tools/cargow test -p fava-observations --release sqlite_ingestion -- \
-  --ignored --nocapture --test-threads=1
+tools/bazelw test -c opt //crates/fava-observations:tests --nocache_test_results --test_output=streamed \
+  --test_arg=sqlite_ingestion --test_arg=--ignored --test_arg=--nocapture --test_arg=--test-threads=1
 ```
 
 This diagnostic feeds preconstructed events through `FavaEvents::accept`, its real worker,
@@ -122,11 +126,11 @@ For separate corpus-driven experiments, generate or refresh the corpora with net
 
 ```sh
 mkdir -p tmp/bench
-tools/cargow run -p event-samples --release --bin fetch-events -- \
-  --out tmp/bench/real.jsonl --limit 200000
-tools/cargow run -p event-samples --release --bin sign-events -- \
-  --count 1000000 --out tmp/bench/signed-1m.jsonl \
-  --from tmp/bench/real.jsonl
+tools/bazelw run -c opt //examples/crates/event-samples:fetch-events -- \
+  --out "$PWD/tmp/bench/real.jsonl" --limit 200000
+tools/bazelw run -c opt //examples/crates/event-samples:sign-events -- \
+  --count 1000000 --out "$PWD/tmp/bench/signed-1m.jsonl" \
+  --from "$PWD/tmp/bench/real.jsonl"
 ```
 
 Record commands, corpus size, machine core count, every threshold result, and

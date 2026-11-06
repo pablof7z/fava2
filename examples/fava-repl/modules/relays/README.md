@@ -6,9 +6,8 @@ document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap
 `fava_relay` (`Relay`), and draws both as chips and live cards at a terminal.
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var cache=/tmp/relays.db \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
+  --var 'relay={relay}' --var cache=/tmp/relays.db \
   < examples/fava-repl/showcase/relays-pool/relays-pool.fava
 ```
 
@@ -49,7 +48,7 @@ session. Supply an existing relay URL as `$relay` and run it at a terminal throu
 init-file option:
 
 ```sh
-tools/cargow run -p fava-repl -- -c examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava --var relay=ws://127.0.0.1:7777
+tools/bazelw run //examples/fava-repl:fava-repl -- -c "$PWD/examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava" --var relay=ws://127.0.0.1:7777
 ```
 
 The relay at that URL must already be running. The script leaves you at the prompt with the
@@ -140,7 +139,7 @@ shows both). The relay card opens on its Overview tab (connection and REQs); `Ta
 or a row switches to the NIP-11 tab, which shows the fetched document, and back. With no environment:
 
 ```text
-tools/cargow run -p fava-repl
+tools/bazelw run //examples/fava-repl:fava-repl
 $pool = $fava.relays().relays()
 $sub = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.damus.io"]).start()
 $damus = $fava.relays().relay("wss://relay.damus.io")

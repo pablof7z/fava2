@@ -1065,7 +1065,24 @@ me npub: <npub1....> as well as pubkey: <hex-pubkey>") for what a method result 
 the fake outputs were removed, the user added: "before removing those faked outputs, check with
 digdig to make sure I didn't specifically ask for them". Recorded as A111.
 
+> give me the proposal to clean this up properly
+>
+> go for it
+
+2026-11-06 09:41 (proposal request) and 10:12 (approval), Codex session
+`01a1b02a-dfa0-71b1-b649-32cb138fd5f7`, goal message
+`go for it`. An agent proposed one Bazel repository build/run workflow, including REPL and fixture
+launches, removing the Cargo wrapper and Cargo-specific fixture discovery; the user approved.
+The illustrative Cargo invocation in the earlier showcase request is replaced by this direction.
+
 ## Assumptions
+
+- A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
+  `tools/bazelw run //examples/fava-repl:fava-repl`. The `:with-relay` target takes the existing
+  fixture profile as its first argument and the REPL's arguments after it; it supplies the REPL,
+  ordinary relay and existing supervisor as declared runfiles. The supervisor owns the fixture
+  lifecycle and substitutes the profile's addresses as before. File arguments are absolute;
+  stdin redirection resolves in the invoking shell. Tests resolve only declared Bazel runfiles.
 
 - A111. **A key prints as its hex and a `LocalSigner` as its private key (2026-11-05; built; the
   user's words are under "What a method result prints" above).**
@@ -1160,8 +1177,8 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
     standard input would (echo `> line`, JSON results, exit 1 at the first failure), and standard
     input is not read. A file that cannot be read is a usage error (exit 2). A second file is a
     usage error. No flag (agent decision: the user named none).
-  - **Cargo.** Cargo reads a path before `--` as its own argument, so the command is
-    `cargo run -p fava-repl -- <path>` (agent finding; the READMEs say so).
+  - **Invocation.** `tools/bazelw run //examples/fava-repl:fava-repl -- <absolute-path>` passes
+    the file to the REPL (A112).
   - **Showcase scripts.** Each builds its own `$fava`, so it runs with the default init file or
     `-c /dev/null`. `relay-pool-states` drives the pool through every `Relay::connection()` state
     ([Relays](relays.md) A51) with real public relays and `ws://127.0.0.1:9`, with `$pool` bound
@@ -1272,8 +1289,8 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
   script, as the user demanded on 2026-08-27 20:24. Its showcases are `account`,
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
   `relays` and `routing`.
-- A3. **Changed by A87.** Every showcase script has an automated run in Cargo
-  (`cargo test -p fava-repl --test <showcase>`) and Bazel (`//examples/fava-repl:<showcase>`)
+- A3. **Changed by A87 and A112.** Every checked showcase script has an automated Bazel run
+  (`//examples/fava-repl:<showcase>`)
   that runs the `fava-repl` binary through the shared launcher against local relays; a showcase
   whose scripts need no relay (`event_builder`, `nip19`, `account`'s `account-accounts`) starts the
   binary directly.
@@ -1446,9 +1463,9 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
   value of its own type (`Native::App`, A72). The engine keeps no app-specific field and no
   session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
-  the REPL with `tools/cargow run -p fava-repl`; a showcase's script drives the same binary, piped
+  the REPL with `tools/bazelw run //examples/fava-repl:fava-repl`; a showcase's script drives the same binary, piped
   into the launcher's fixture profile, and its test (`modules/<showcase>/tests/scripts.rs`, one
-  file for Cargo and Bazel, A87) asserts the script exits 0, that every statement was echoed, so a
+  file per showcase, A87) asserts the script exits 0, that every statement was echoed, so a
   script that stops early fails, and that nothing was printed on standard error.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
   same-second ID ordering. `/scope apply
@@ -2118,8 +2135,8 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
   - The REPL binding these lines needed: `PublicationRecord`'s public fields `id` and `event` read
     as the bound `PublicationId` and `Event` (A68's field rule), so they pass where fava takes
     them. No fava change.
-  - `publication-progress` starts with no environment (A83): `cargo run -p
-    fava2-publication-progress`, then `$fallback_router.add(..)` or exclusive
+  - `publication-progress` starts with no environment (A83):
+    `tools/bazelw run //examples/fava-repl:fava-repl`, then `$fallback_router.add(..)` or exclusive
     relays in a scope.
   - The pty tests (`examples/fava-repl/modules/publication_progress/tests/pty.rs` since A87) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
@@ -2273,7 +2290,7 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
     `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one directory per
     showcase. A showcase directory holds the binding that gives the REPL its
     feature (`mod.rs`, when it has one), a `README.md` that tells what an app does with it in
-    runnable lines (A7), its scripts in `showcase/` (A107), and `tests/`, its Cargo and Bazel tests.
+    runnable lines (A7), its scripts in `showcase/` (A107), and `tests/`, its Bazel tests.
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
@@ -2318,7 +2335,7 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
     documented behaviour); with the profile's indexer it finds no list and fava-router-fallback's
     two relays are the targets, as before.
   - **Tests.** `tests/support.rs` finds the binary, a showcase's scripts and the fixture under
-    Cargo or Bazel, so each showcase has one test file where each app had a Cargo and a Bazel
+    Bazel, so each showcase has one test file where each app had a Cargo and a Bazel
     twin. The engine's own terminal tests (the account app's `tests/pty.rs`) are
     `examples/fava-repl/tests/terminal.rs`; the publication and relay card pty tests stay with
     their showcases.
@@ -2529,9 +2546,9 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
     configured it are flags too: `--total-timeout`, `--cleanup-timeout`,
     `--fault-required-fixture`, and the app command is only what follows `--` (the JSON command
     override is gone). What stays environment is the contract with the processes it starts (the
-    relay script's binary, port and ready FIFO, and the ownership descriptor) and `TMPDIR`. Under
-    Cargo, `tools/cargow` exports the relay path as `FAVA_TEST_RELAY_BIN` for the tests, which
-    pass it on as `--relay-bin`.
+    relay script's binary, port and ready FIFO, and the ownership descriptor) and `TMPDIR`.
+    Bazel supplies the relay executable through declared runfiles, and tests pass its path as
+    `--relay-bin`.
   - **Scripts.** The module scripts bind what they use with `--var` (`relay`, `fallback`,
     `indexer`, `offline`, `closing`, `reversed`, `capped`, `accept`, `refuse`, `cache`) and build
     their own `$fava` in their opening statements (A100); their tests pass
@@ -2679,8 +2696,8 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
-  own, needs no relay, and has two checked scripts (`nip19-events`, `nip19-decode`) and Cargo and
-  Bazel `e2e` tests like the other apps. Replaces the design-only README of A42 to A47.
+  own, needs no relay, and has two checked scripts (`nip19-events`, `nip19-decode`) and
+  Bazel tests like the other showcases. Replaces the design-only README of A42 to A47.
   - `fava_nip19` binds `encode(&Nip19)`, `decode(&str)`, `Nip19::encode_event(&Event, relays)` and
     `Nip19::encode_pubkey(&PublicKey, relays)` (the user's rulings, under "NIP-19 REPL", Requested) and the one-field values as functions named for
     their variants, `Nip19::Npub(key)`, `Nsec(key)`, `Note(id)`, `Nrelay(text)`, the way Rust
@@ -2788,13 +2805,13 @@ publication profile supplies accepting/refusing destinations and an indexer for 
 progress. The support package retains its own fixture checks separately.
 
 Each checked script runs the same binary a person uses. A person opens the REPL on a terminal
-with `tools/cargow run -p fava-repl` (without relay fixtures: no `--var` names a relay). To use
+with `tools/bazelw run //examples/fava-repl:fava-repl` (without relay fixtures: no `--var` names a relay). To use
 the fixture relays, a person runs the binary under the launcher, for example
-`python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin <relay> -- tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay}`
+`tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'`
 (profile `publication-progress` for that showcase), with the script on standard input to replay it;
 the scripts build their own `$fava`, so they run with no init file (A100). A file path as the
 last argument is the session's input in place of standard input (A106).
-Automated Cargo/Bazel runners pass `-c /dev/null` and fail if a command fails or
+Automated Bazel runners pass `-c /dev/null` and fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands
 are described in [Testing](../testing.md).
 

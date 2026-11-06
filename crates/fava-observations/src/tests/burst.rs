@@ -161,7 +161,7 @@ impl Measurement {
 #[ignore = "release delivery measurement; run alone with --nocapture --test-threads=1"]
 async fn observation_burst() {
     if cfg!(debug_assertions) {
-        panic!("run with cargo test --release");
+        panic!("run with tools/bazelw test -c opt //crates/fava-observations:tests");
     }
     // Isolate finite computation-state storage from event payloads and held membership.
     let before = LIVE_BYTES.load(Ordering::Relaxed);

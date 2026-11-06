@@ -11,14 +11,22 @@ The earlier full-scan/index comparison is replaced here; it does not measure thi
 
 ## Reproduce
 
-Run in an otherwise idle worktree:
+The captured runs used this command in their historical trees:
 
 ```sh
 tools/cargow test -p fava-observations --release observation_burst -- \
   --ignored --nocapture --test-threads=1
 ```
 
-The snapshot baseline is commit `5e19fce`, with the same command. Incremental production source
+Run the current diagnostic through Bazel in an otherwise idle worktree:
+
+```sh
+tools/bazelw test -c opt //crates/fava-observations:tests --nocache_test_results --test_output=streamed \
+  --test_arg=observation_burst --test_arg=--ignored --test_arg=--nocapture --test_arg=--test-threads=1
+```
+
+The snapshot baseline is commit `5e19fce`; historical captures used the Cargo release profile.
+The command above runs the current diagnostic through Bazel. Incremental production source
 is `77a7a15`; the commit containing this report supplies its adapted diagnostic and correctness
 checks. The diagnostic generates its corpus and uses an in-memory SQLite cache; it needs no
 network or external services. Captured values are in [aggregate results](observation-burst.csv)

@@ -1261,8 +1261,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacen
   and this crate's own `#[cfg(test)] mod tests`
   (`local_only_filters_need_neither_relay_nor_tokio_runtime`,
   `refilter_moves_held_req_and_empty_filters_release_demand`); none is invented; the three resulting
-  doctests pass under `cargo test --doc -p
-  fava-subscriptions`. Every example uses only this crate's own public API
+  doctests run through `//crates/fava-subscriptions:doc`. Every example uses only this crate's own public API
   (`fava_subscriptions::{FavaSubscriptions, Subscription, Demand}`) plus the test doubles
   (`Transport`, `FavaRouting`, `ResolvedScope`) its own signatures take; none adapts anything from
   `fava`'s assembly. See [Verification](verification.md) A24 for the scope this satisfies, A25 for

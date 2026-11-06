@@ -7,11 +7,11 @@ change to `fava-uniffi`, its export attribute, or the UniFFI version, and on a d
 
 ## Run
 
-Always in release; debug numbers are meaningless. From this directory:
+Always in release; debug numbers are meaningless. From the repository root:
 
 ```sh
-cargo run -p fava-cli -- swift . --out build --target aarch64-apple-darwin
-swift run -c release crossing-bench
+tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/crates/fava-uniffi-bench" --out "$PWD/crates/fava-uniffi-bench/build" --target aarch64-apple-darwin
+swift run --package-path crates/fava-uniffi-bench -c release crossing-bench
 ```
 
 The first command builds this crate's native library and writes the Swift package `build/`; the

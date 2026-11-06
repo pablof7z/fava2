@@ -8,7 +8,7 @@ told in [`event_builder`](../../modules/event_builder/README.md).
 ## Run
 
 ```sh
-cargo run -p fava-repl -- -c /dev/null ./examples/fava-repl/showcase/event-builder-tampering/event-builder-tampering.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-tampering/event-builder-tampering.fava"
 ```
 
-Checked by `tools/cargow test -p fava-repl --test event_builder built_events_fail_verification_by_name`.
+Checked by `tools/bazelw test //examples/fava-repl:event_builder --test_arg=built_events_fail_verification_by_name`.

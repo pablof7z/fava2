@@ -10,7 +10,7 @@ The lines are [`fava-repl`](../../README.md)'s language; key formats are in
 needs no relay:
 
 ```sh
-tools/cargow run -p fava-repl -- -c /dev/null examples/fava-repl/showcase/account-accounts/account-accounts.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/account-accounts/account-accounts.fava"
 ```
 
 [`account-events`](../../showcase/account-events/) and
@@ -18,9 +18,8 @@ tools/cargow run -p fava-repl -- -c /dev/null examples/fava-repl/showcase/accoun
 gives them as `$relay` (`--var relay={relay}`):
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} < examples/fava-repl/showcase/account-events/account-events.fava
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}' \
+  < examples/fava-repl/showcase/account-events/account-events.fava
 ```
 
 ## Join and keep a backup

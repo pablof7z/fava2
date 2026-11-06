@@ -12,7 +12,7 @@ below is one of the `event-builder-*` scripts in [`showcase/`](../../showcase/),
 replay:
 
 ```sh
-tools/cargow run -p fava-repl < examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava
+tools/bazelw run //examples/fava-repl:fava-repl < examples/fava-repl/showcase/event-builder-reply/event-builder-reply.fava
 ```
 
 ## Three people, one client

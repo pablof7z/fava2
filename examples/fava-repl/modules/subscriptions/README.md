@@ -7,9 +7,8 @@ the builder, and reads `events` and `heard` as they change. `Fava::subscribe`, i
 [`feed`](../feed/README.md). The language is [`fava-repl`](../../README.md)'s.
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var fallback={fallback} \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
+  --var 'relay={relay}' --var 'fallback={fallback}' \
   --var cache=/tmp/subscribe.db < examples/fava-repl/showcase/subscriptions-subscribe/subscriptions-subscribe.fava
 ```
 

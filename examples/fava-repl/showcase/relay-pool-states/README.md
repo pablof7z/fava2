@@ -11,11 +11,12 @@ unreachable relay is `ws://127.0.0.1:9`, which refuses connections.
 ## Run
 
 ```sh
-cargo run -p fava-repl -- ./examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava"
 ```
 
-`--` is cargo's: without it cargo reads the path as its own argument. From the built binary it is
-`fava-repl <file>`. Add `-c /dev/null` to skip your init file.
+Run from the repository root. `--` separates Bazel's arguments from the REPL's; the file path is
+absolute because Bazel runs the binary from its runfiles directory. Add `-c /dev/null` after `--`
+to skip your init file.
 
 At a terminal the statements run as if you typed them: each is echoed after the prompt, the chip
 and cards are drawn, and you stay at the prompt when the file ends. Piped (`| cat`) or redirected,

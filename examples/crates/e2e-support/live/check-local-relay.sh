@@ -33,7 +33,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-for command in cargo jq nak python3 timeout; do
+for command in jq nak python3 timeout; do
   command -v "$command" >/dev/null || {
     echo "$command is required by this infrastructure check" >&2
     exit 127

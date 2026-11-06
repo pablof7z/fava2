@@ -10,7 +10,7 @@ The script reads `$relay`, an existing relay URL. Start any relay (for example
 script stores its notes with `nak event`, so `nak` must be on `PATH`:
 
 ```sh
-cargo run -p fava-repl -- -c ./examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava --var relay=ws://127.0.0.1:7777
+tools/bazelw run //examples/fava-repl:fava-repl -- -c "$PWD/examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava" --var relay=ws://127.0.0.1:7777
 ```
 
 The script opens the traffic card and leaves you at the prompt. It uses a two-second REQ
@@ -50,5 +50,5 @@ capture and keeps the history available.
 The terminal test drives it against the ordinary fixture's relay:
 
 ```sh
-tools/cargow test -p fava-repl --test relays_terminal traffic_is_a_live_widget_with_complete_navigable_history
+tools/bazelw test //examples/fava-repl:relays_terminal --test_arg=traffic_is_a_live_widget_with_complete_navigable_history
 ```

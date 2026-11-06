@@ -12,5 +12,5 @@ scripted relays, passed with `--var relay`, `fallback`, `offline`, `closing`, `r
 the relays with `nak event`, so `nak` must be on `PATH`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test feed relays_script_runs_against_the_feed_fixture
+tools/bazelw test //examples/fava-repl:feed --test_arg=relays_script_runs_against_the_feed_fixture
 ```

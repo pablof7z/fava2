@@ -276,7 +276,7 @@ fn mapped_layer(events: &[Arc<Event>]) {
 #[ignore = "release matching measurement; run alone with --nocapture --test-threads=1"]
 async fn match_cost() {
     if cfg!(debug_assertions) {
-        panic!("run with cargo test --release");
+        panic!("run with tools/bazelw test -c opt //crates/fava-observations:tests");
     }
     five_observers_all_match().await;
     let events = contact_lists().await;

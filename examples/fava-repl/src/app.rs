@@ -30,7 +30,6 @@ const USAGE: &str = "usage: fava-repl [-c <init>] [--var <name>=<text>]... [<fil
 Reads fava calls from a terminal, or runs standard input as a script. With a <file>, that file is
 the session's input: at a terminal its statements run as if typed (echoed, widgets drawn) and
 leave you at the prompt; with output that is not a terminal it runs as a script, as if piped.
-With cargo, put `--` before the file: cargo run -p fava-repl -- <file>.
 
 Before the first input it runs an init file, which builds $fava (and anything else the session
 starts with) in the same language: $XDG_CONFIG_HOME/fava-repl/init.fava, else

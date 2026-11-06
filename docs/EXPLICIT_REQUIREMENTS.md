@@ -4066,6 +4066,17 @@ them". The design is A111 in [e2e-apps](specs/e2e-apps.md).
   metadata, and as the critical requirement that worktrees build concurrently with "one shared Bazel
   disk cache without cross-worktree artifact contamination" (2026-08-17); the point of Bazel is that
   worktrees reuse build caches instead of each using gigabytes (2026-08-25).
+- On 2026-11-06, after asking "give me the proposal to clean this up properly", the user
+  approved with "go for it" a proposal to make Bazel the only repository build, run, check and
+  benchmark workflow; remove the Cargo command wrapper and the Cargo-specific fixture paths;
+  retain Cargo manifests and lockfiles as package/dependency metadata and Cargo's internal
+  dependency-resolution role; and retain legitimate consumer Cargo instructions. This completes
+  the earlier choice of Bazel as authoritative rather than keeping manual Cargo app and benchmark
+  commands alongside it. Codex session `01a1b02a-dfa0-71b1-b649-32cb138fd5f7`.
+- Asked whether the cleanup should also replace Cargo compilation of a consumer app's native
+  package inside `fava-cli swift`, the user chose "Keep consumer-app packaging; clean repository
+  workflow" (2026-11-06 10:23 UTC, same Codex session). The existing consumer Cargo-package input
+  and compilation remain; the repository workflow is consolidated around Bazel.
 - A measurement recorded without its conditions "is probably either completely useless or actively
   harmful" (2026-08-19). The user asked
   for a report pad whose performance section says what makes sense to measure under load and why,

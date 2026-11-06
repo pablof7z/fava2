@@ -7,7 +7,7 @@ decodes back to the fields it came from. No relay is needed. The story is told i
 ## Run
 
 ```sh
-cargo run -p fava-repl -- -c /dev/null ./examples/fava-repl/showcase/nip19-events/nip19-events.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/nip19-events/nip19-events.fava"
 ```
 
-Checked by `tools/cargow test -p fava-repl --test nip19 events_encode_to_the_references_they_should`.
+Checked by `tools/bazelw test //examples/fava-repl:nip19 --test_arg=events_encode_to_the_references_they_should`.

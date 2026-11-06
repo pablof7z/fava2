@@ -7,7 +7,7 @@ needed. The story is told in [`event_builder`](../../modules/event_builder/READM
 ## Run
 
 ```sh
-cargo run -p fava-repl -- -c /dev/null ./examples/fava-repl/showcase/event-builder-tagging/event-builder-tagging.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-tagging/event-builder-tagging.fava"
 ```
 
-Checked by `tools/cargow test -p fava-repl --test event_builder tagging_a_draft_adds_the_builders_rows`.
+Checked by `tools/bazelw test //examples/fava-repl:event_builder --test_arg=tagging_a_draft_adds_the_builders_rows`.

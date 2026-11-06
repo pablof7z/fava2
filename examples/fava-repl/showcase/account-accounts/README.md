@@ -6,7 +6,7 @@ no relay is needed. The story is told in [`account`](../../modules/account/READM
 ## Run
 
 ```sh
-cargo run -p fava-repl -- -c /dev/null ./examples/fava-repl/showcase/account-accounts/account-accounts.fava
+tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/account-accounts/account-accounts.fava"
 ```
 
-Checked by `tools/cargow test -p fava-repl --test account accounts_script_passes`.
+Checked by `tools/bazelw test //examples/fava-repl:account --test_arg=accounts_script_passes`.

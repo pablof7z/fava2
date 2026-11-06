@@ -9,8 +9,8 @@ The script reads `$relay`, the ordinary fixture's relay, which the test harness 
 with `--var relay={relay}`. Run it through the harness:
 
 ```sh
-tools/cargow test -p fava-repl --test account events_script_runs_against_the_ordinary_fixture
+tools/bazelw test //examples/fava-repl:account --test_arg=events_script_runs_against_the_ordinary_fixture
 ```
 
 To run it by hand, start a relay and pass its address:
-`cargo run -p fava-repl -- -c /dev/null --var relay=ws://127.0.0.1:7777 ./examples/fava-repl/showcase/account-events/account-events.fava`.
+`tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null --var relay=ws://127.0.0.1:7777 "$PWD/examples/fava-repl/showcase/account-events/account-events.fava"`.

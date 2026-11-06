@@ -1,7 +1,7 @@
 //! What a 1000-key kind-3 list costs on the wire when it arrives, gains a key and loses a key,
 //! with the list feeding a note subscription's `authors`: over three pinned relays, and over 20
 //! write relays chosen by outbox routing (A37).
-//! `cargo test -p fava --test list_change_cost -- --nocapture` prints the numbers.
+//! `tools/bazelw test //crates/fava:list-change-cost --test_arg=--nocapture --test_output=all` prints the numbers.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

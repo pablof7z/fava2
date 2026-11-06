@@ -20,10 +20,8 @@ The fallback covers what the earlier routers leave, so it goes last. The shipped
 ([the init file](../../README.md#the-init-file)).
 
 ```sh
-RELAY=...   # the ordinary relay executable (docs/testing.md)
-python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin "$RELAY" -- \
-  tools/cargow run -p fava-repl -- -c /dev/null --var relay={relay} --var indexer={indexer} \
-  --var fallback={fallback} --var cache=/tmp/routing.db \
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null \
+  --var 'relay={relay}' --var 'indexer={indexer}' --var 'fallback={fallback}' --var cache=/tmp/routing.db \
   < examples/fava-repl/showcase/routing/routing.fava
 ```
 
