@@ -88,4 +88,4 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
 - Requested behavior works by default, never behind a runtime feature flag.
 - Fix tooling structurally, not with workarounds. Edit files with the editor tools, never with
   scripts.
-- Remove an item from the `fava2/loose-ends` pad when it lands.
+- Remove an item from the `/Users/pablofernandez/Work/fava2/pads/loose-ends` pad when it lands.

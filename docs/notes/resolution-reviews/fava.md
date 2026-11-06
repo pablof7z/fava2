@@ -1,7 +1,7 @@
 # Resolution review: fava
 
 Reviewed against local `master` 40187b4 (`git show master:docs/specs/fava.md`, `crates/fava/src/lib.rs`,
-`docs/specs/{misc,product,accounts,authentication,events}.md`, `AGENTS.md`, pad `fava2/loose-ends`
+`docs/specs/{misc,product,accounts,authentication,events}.md`, `AGENTS.md`, pad `/Users/pablofernandez/Work/fava2/pads/loose-ends`
 `default.md` and `questions-from-specs.md`). The corpus was searched in full (`fava2-person.jsonl`,
 `predecessors-person.jsonl`), not only `areas/fava.jsonl`. Line numbers are `git show master:<path> | cat -n`.
 

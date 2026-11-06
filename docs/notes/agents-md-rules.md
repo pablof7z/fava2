@@ -70,7 +70,7 @@ specs "exactly the same" as DigDig (f00727); the DigDig rules rest on the user's
 31. Keep nothing "just in case"; remove dead code without asking. — p01976, p02172, p01128
 32. No bureaucracy that stops work; governance is pragmatic, not removed; a red build, even on
     master for a while, is fine while work lands. — p00738, p01000, f00701, p00754, p01772, f00518
-33. Remove items from `fava2/loose-ends` when they land. — f00397, p02212, f00452
+33. Remove items from `/Users/pablofernandez/Work/fava2/pads/loose-ends` when they land. — f00397, p02212, f00452
 34. Never add security guardrails nobody asked for; test data, keys included, is test data. —
     p02115, p02116
 35. Requested behavior works by default, never behind a runtime feature flag. — p00582

@@ -766,7 +766,7 @@ Each step lands on master on its own.
 
 ### Decisions
 
-The three questions on the `fava2/questions` pad (19 to 21) are answered (2026-11-06):
+The three questions on the `/Users/pablofernandez/Work/fava2/pads/questions` pad (19 to 21) are answered (2026-11-06):
 
 - **Handles** (A3): events cross as handles read field by field; no FlatBuffers, JSON or records.
 - **Cargo feature per crate** (A1, A14): each crate's projection is in its `uniffi` module behind

@@ -2,7 +2,7 @@
 
 Reviewer's own reading of master at 40187b4 (`git show master:…` / `git grep … master`, run this
 turn), the whole person corpus (fava2 and predecessors), the raw digdig chat logs for the agent
-messages he answered (archives 58 and 1456, 1828), and the pad `fava2/loose-ends` (`default.md`,
+messages he answered (archives 58 and 1456, 1828), and the pad `/Users/pablofernandez/Work/fava2/pads/loose-ends` (`default.md`,
 `questions-from-specs.md`). No active OpenSpec change on master touches scope
 (`git ls-tree master openspec/changes/` lists only `archive`).
 

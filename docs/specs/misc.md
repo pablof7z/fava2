@@ -748,7 +748,7 @@ published the loose ends as a web page.
 > put the loose ends thing on a fava2/loose-ends pad and delete the the fava2-pad bullshit you made
 
 2026-09-14 14:00, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The pad
-`fava2/loose-ends` is the result.
+`/Users/pablofernandez/Work/fava2/pads/loose-ends` is the result.
 
 ### Landing work
 
@@ -1865,7 +1865,7 @@ Agents working on fava2:
 
 Standing work runs in loops a session creates (A8): an hourly check that nothing has stalled;
 two-hourly notes on what client libraries (Applesauce, NDK, Welshman, Quartz) give developers and on the developer experience of the e2e
-apps; a three-hourly refresh of the `fava2/loose-ends` pad, which lists only what is still open
+apps; a three-hourly refresh of the `/Users/pablofernandez/Work/fava2/pads/loose-ends` pad, which lists only what is still open
 and deletes an item when it lands. The pad is shared with the user over ngrok, without
 authentication.
 

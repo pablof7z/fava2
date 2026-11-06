@@ -1,6 +1,6 @@
 # Resolution review: misc
 
-Reviewer for `docs/specs/misc.md` at `master` 40187b4 (no git remote; `git remote -v` prints nothing). Inputs read in full: `docs/specs/misc.md`, `AGENTS.md`, `docs/notes/agents-md-rules.md`, pad `fava2/loose-ends` paths `directives.md`, `default.md`, `questions-from-specs.md`; `notes-dx.md` and `notes-client-capabilities.md` were audited by two Sonnet agents against master, and I re-checked their disputed claims (below). Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` (text, injected goal text, and the preceding agent message where noted).
+Reviewer for `docs/specs/misc.md` at `master` 40187b4 (no git remote; `git remote -v` prints nothing). Inputs read in full: `docs/specs/misc.md`, `AGENTS.md`, `docs/notes/agents-md-rules.md`, pad `/Users/pablofernandez/Work/fava2/pads/loose-ends` paths `directives.md`, `default.md`, `questions-from-specs.md`; `notes-dx.md` and `notes-client-capabilities.md` were audited by two Sonnet agents against master, and I re-checked their disputed claims (below). Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` (text, injected goal text, and the preceding agent message where noted).
 
 ## OpenSpec (A6)
 
@@ -251,7 +251,7 @@ Verdict: RULE-DECIDED: delete `directives.md`; the reviewer loop primes from `AG
 | Decisions: `get` dropped; store deletes a hidden event's row; Nostr rules in one shared implementation; `imbl::OrdMap`; publications never depend on the cache; AUTH reads visible to every account; a relay's first answer settles a delivery | no words found (searched `imbl\|OrdMap`, `hidden\|tombstone`, `one implementation\|shared through`, `depend.{0,30}cache`, `AUTH.{0,80}(visible\|see)`, `resend\|sent again`, `get\(\)\|by id`); some may be numbered "Yes" answers to agent lists (f00391 "2. Yes, replace whatever policy", f00393 "9. Yes"), which I could not map to items | agent-originated or unmapped reactions: belong in specs as Assumptions, not as "Pablo's rules" |
 | Decisions: latest SQLite; 1M signed events + Damus/Primal samples | "SQLite version whatever is the latest one I don’t know"; "just fucking sign a million events using fava" (f00393) | his |
 
-Work: doc (pad): `pad remove fava2/loose-ends directives.md`, after confirming each "his" row is in a spec Requested section (the verifiers already checked the specs' quotes). Size S. Also correct memory note `fava2-autonomy-loops.md` (says directives live on the pad).
+Work: doc (pad): read `/Users/pablofernandez/Work/fava2/pads/loose-ends`, then `pad apply /Users/pablofernandez/Work/fava2/pads/loose-ends --base <revision-read> --remove directives.md`, after confirming each "his" row is in a spec Requested section (the verifiers already checked the specs' quotes). Size S. Also correct memory note `fava2-autonomy-loops.md` (says directives live on the pad).
 
 ### default.md: stale or wrong entries
 

@@ -1,7 +1,7 @@
 # Resolution review: authentication
 
 Reviewer's own reading of `docs/specs/authentication.md` at master 40187b4 against the whole corpus
-(`fava2-person.jsonl`, `predecessors-person.jsonl`), the pad (`fava2/loose-ends` default.md,
+(`fava2-person.jsonl`, `predecessors-person.jsonl`), the pad (`/Users/pablofernandez/Work/fava2/pads/loose-ends` default.md,
 questions-from-specs.md), `AGENTS.md`, `docs/specs/product.md` and the code. Every master claim
 below was checked this turn with `git -C ~/Work/fava2 grep … master` or `git show master:…`.
 No active OpenSpec change touches this area (`git ls-tree master openspec/changes/` lists only

@@ -1,7 +1,7 @@
 # Resolution review: event-store
 
 Reviewer read `docs/specs/event-store.md`, `product.md`, `misc.md` and `AGENTS.md` at master
-40187b4, the `fava2/loose-ends` pad (`default.md`, `questions-from-specs.md`), and the code
+40187b4, the `/Users/pablofernandez/Work/fava2/pads/loose-ends` pad (`default.md`, `questions-from-specs.md`), and the code
 (`crates/fava-event-store`, `crates/fava-event-store-sqlite`, `crates/fava-event-model`, the store
 calls in `crates/fava-events/src/lib.rs`). Line numbers are master's (`git show master:<path>`).
 Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` with the concept and

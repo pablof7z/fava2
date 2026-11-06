@@ -1,7 +1,7 @@
 # Resolution review: protocols
 
 Reviewer's own pass over `docs/specs/protocols.md` at `master` 40187b4, the corpus
-(`fava2-person.jsonl`, `predecessors-person.jsonl`), the `fava2/loose-ends` pad (`default.md`,
+(`fava2-person.jsonl`, `predecessors-person.jsonl`), the `/Users/pablofernandez/Work/fava2/pads/loose-ends` pad (`default.md`,
 `questions-from-specs.md`) and the code of `crates/fava-follows`, `crates/fava-simple-groups` and
 `crates/fava`. Every master fact below was read with `git show master:<path>` or
 `git grep ... master` this turn.
