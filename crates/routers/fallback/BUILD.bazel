@@ -26,7 +26,7 @@ rust_test(
         "//crates/fava-event-builder:lib",
         "//crates/fava-event-store:lib",
         "//crates/event-store/memory:lib",
-        "//crates/fava-publications-store-json:lib",
+        "//crates/publications-store/json:lib",
         "//crates/fava-relay:lib",
         "//crates/fava-relay-pools:lib",
         "//crates/fava-test-support:lib",

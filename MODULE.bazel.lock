@@ -570,7 +570,7 @@
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
           "REPO_MAPPING:rules_rust+,rules_rust rules_rust+",
-          "FILE:@@//Cargo.lock a2103a9d801049b6567c10c2c88780a1cadcd388d878d4383f2166a8c7e2d784",
+          "FILE:@@//Cargo.lock 74bdbccf7b528e8ae6e936c2185ca021b18c32570771457ad733ea53fb1895f3",
           "FILE:@@//Cargo.toml 13b166f4a796f020873056d6b43600fb6867e42ca1fc8c8ba05291e57505bff4",
           "FILE:@@//examples/fava-repl/Cargo.toml d34230bdf89a806e17bfc524cd25c694baeacb0dbeebd4b90b79a1990604c602",
           "FILE:@@//crates/fava/Cargo.toml afbacd9e74e3fce6324ef2d83e1ec8d54e2c851baa529dcac84cd250cdf24e60",
@@ -615,7 +615,7 @@
           "FILE:@@//crates/fava-uniffi-bench/Cargo.toml 6a912875e9b1be2621242d4c5054c354ffc7fc2a1e730d0939cdc83a07c2f7cf",
           "FILE:@@//fixtures/swift-pipeline/Cargo.toml f4b799088ede65aec1bbd5ccf0a638d13620357b971a991e8299d9e873895f28",
           "FILE:@@//fixtures/swift-fava/Cargo.toml f0bcef8a0a8c55d6013165de1c383a11d4968c3b7b2555d3a1cc5c69e501c32e",
-          "FILE:@@//examples/fava-showcase/crates/fava-showcase-native/Cargo.toml 4eea32175b451deb45fa9d039c4e0a59d02eca99fe2a1faa8d2c65f9d0d9084f",
+          "FILE:@@//examples/fava-showcase/crates/fava-showcase-native/Cargo.toml 0ec88ac212bbfec80f0d3d832c3593e1c2d284526245becbd68466eefe53d962",
           "FILE:@@//fixtures/nostr-rs-relay/Cargo.lock 6565d9ae386b38722a7eff0c8a504318422c28be6d3cfb1bb491524f7b6ab0a1",
           "FILE:@@//fixtures/nostr-rs-relay/Cargo.toml dd29e21ba3f9d248f5320a2bed59cb42b34c9ba7a7fa4b1dc245d62f66839142"
         ],
