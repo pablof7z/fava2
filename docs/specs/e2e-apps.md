@@ -1082,7 +1082,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
 > commands would basically just be like inlining, like if I do
 
 The user's example, which the second quote introduces, as the user wrote it (the first line is
-the text of a `commands/print.fava`):
+the text of a command file):
 
 ```text
 "hello $hello, $1"
@@ -1155,7 +1155,8 @@ On building it, the user wrote:
     Calls nest, so the message reads `a.fava line 2: b.fava line 3: ..`, and the prompt or script
     puts its own `line N:` first. A variable moved inside a command is told as `moved on <file>
     line N`. A name with no file and no bundled command is an error naming both places.
-  - **Bundled.** `print` returns `"hello <$hello>, <$1>"`. `new-profile` takes a profile object as
+  - **Bundled.** No `print` command ships: the user gave it as an example, and on 2026-11-06 told an
+    agent to delete it ("delete the run! repl \"print\" --- it was an example!"). `new-profile` takes a profile object as
     `$1` and requires its `name` field (`$1.name` fails the call before anything is published; the
     object's JSON is the kind 0 content), generates a `LocalSigner`, publishes the kind 0 through
     the caller's `$fava` as that signer (`with_session`, so the session is untouched), and returns
@@ -1164,8 +1165,8 @@ On building it, the user wrote:
     publication starts, not when a relay accepts it. Both are in
     `examples/fava-repl/commands/` with their usage.
   - **Checks.** In-process tests cover override, subdirectory names, missing commands, ownership
-    and errors. `examples/fava-repl/tests/commands.rs` runs the binary: the `print`
-    example (proving the bundling), and two `new-profile` calls against the ordinary relay fixture, read
+    and errors. `examples/fava-repl/tests/commands.rs` runs the binary: a bundled
+    command with no user configuration (proving the bundling), and two `new-profile` calls against the ordinary relay fixture, read
     back through a second `Fava` with an empty cache of its own, and a later event signed by the
     returned signer, read back the same way.
 

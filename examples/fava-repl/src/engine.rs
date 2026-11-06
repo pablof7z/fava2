@@ -736,7 +736,7 @@ impl Engine {
                                          of a live value it read; fails at the 30 s deadline
   $x = cmd!(\"nak event ..\")              runs the text with `sh -c`; binds its output, JSON if it
                                          parses as JSON and text otherwise; fails on a non-zero exit
-  $x = run!(\"print\", args..)             runs the command `print.fava` (a file in the commands
+  $x = run!(\"new-profile\", args..)       runs the command `new-profile.fava` (a file in the commands
                                          directory, else a bundled one) on these variables; `$1`,
                                          `${2.name}` are its arguments, null if missing; gives
                                          its last statement's value

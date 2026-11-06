@@ -4087,6 +4087,14 @@ On building it, the user wrote:
 
 The design is A118 in [e2e-apps](specs/e2e-apps.md).
 
+Later the same day (exact UTC message time unavailable), after an agent had shipped the `print`
+example as a bundled command, the user wrote:
+
+> delete the run! repl "print" --- it was an example!
+
+No `print` command ships; the examples that used it use a bundled command or one defined in a test
+fixture.
+
 On what lives in `fava-repl/modules/<crate>` and `fava-repl/showcase/<slug>` (2026-11-06; session
 and exact UTC message time unavailable), after the module READMEs had been moved to
 `showcase/stories/`, the user wrote:

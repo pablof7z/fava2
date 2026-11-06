@@ -397,12 +397,12 @@ fn run_call(args: Vec<MacroArg>, binding: Option<String>) -> ModalResult<Kind> {
             MacroArg::Expr(expr) => expr,
             MacroArg::Path(path) => Expr::Path(path),
             MacroArg::Comparison(_) => {
-                return label("`run!` takes values, not comparisons: `run!(\"print\", \"bob\")`");
+                return label("`run!` takes values, not comparisons: `run!(\"new-profile\", { name: \"bob\" })`");
             }
         });
     }
     if exprs.is_empty() || matches!(exprs[0], Expr::Path(_)) {
-        return label("`run!` takes the command's name as text first: `run!(\"print\", \"bob\")`");
+        return label("`run!` takes the command's name as text first: `run!(\"new-profile\", { name: \"bob\" })`");
     }
     let name = exprs.remove(0);
     Ok(Kind::Run {
@@ -1030,12 +1030,12 @@ mod tests {
             binding,
             name,
             args,
-        } = kind("$x = run!(\"print\", \"bob\", $1,)")
+        } = kind("$x = run!(\"greet\", \"bob\", $1,)")
         else {
             panic!()
         };
         assert_eq!(binding.as_deref(), Some("x"));
-        assert_eq!(name, Expr::String(text("print")));
+        assert_eq!(name, Expr::String(text("greet")));
         assert_eq!(args, [Expr::String(text("bob")), Expr::Var("1".into())]);
         assert!(matches!(
             kind("run!(\"profiles/alice\")"),
@@ -1058,13 +1058,13 @@ mod tests {
         };
         assert_eq!(args, [Expr::Path(vec!["identifier".into()])]);
         assert!(matches!(
-            kind("run!(\n  \"print\",\n  \"bob\"\n)"),
+            kind("run!(\n  \"greet\",\n  \"bob\"\n)"),
             Kind::Run { .. }
         ));
-        assert!(unfinished("run!(\"print\","));
+        assert!(unfinished("run!(\"greet\","));
         for input in [
             "run!()",
-            "run!(print)",
+            "run!(greet)",
             "run!(\"a\" == \"b\")",
             "run!(\"a\", \"b\" == 1)",
             "run!(\"a\").x()",

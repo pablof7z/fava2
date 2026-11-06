@@ -1799,22 +1799,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn the_bundled_print_reads_the_callers_variables_as_they_are_at_each_call() {
-        let outcome = script(&[
-            "$hello = \"world\"",
-            "run!(\"print\", \"bob\")",
-            "$hello = \"nicer bob\"",
-            "$full = run!(\"print\", \"sam\")",
-            "assert_eq!($full, \"hello nicer bob, sam\")",
-            "assert_eq!($1, null)",
-        ])
+    async fn a_command_reads_the_callers_variables_as_they_are_at_each_call() {
+        let directory = commands_dir(&[("greet", "\"hello ${hello}, ${1}\"\n")]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$hello = \"world\"",
+                "run!(\"greet\", \"bob\")",
+                "$hello = \"nicer bob\"",
+                "$full = run!(\"greet\", \"sam\")",
+                "assert_eq!($full, \"hello nicer bob, sam\")",
+                "assert_eq!($1, null)",
+            ],
+        )
         .await;
         assert!(outcome.passed, "{}", outcome.err);
         // The unbound call shows its result once, through the caller's ordinary printing.
         assert!(
             outcome
                 .out
-                .contains("> run!(\"print\", \"bob\")\n\"hello world, bob\"\n"),
+                .contains("> run!(\"greet\", \"bob\")\n\"hello world, bob\"\n"),
             "{}",
             outcome.out
         );
@@ -2058,15 +2063,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_user_file_overrides_the_bundled_command_and_a_slash_names_a_subdirectory() {
         let directory = commands_dir(&[
-            ("print", "\"custom ${1}\"\n"),
+            ("new-profile", "\"custom ${1}\"\n"),
             ("profiles/alice", "\"alice says ${1}\"\n"),
         ]);
         let outcome = play_commands::<Mounts>(
             &directory,
             false,
             &[
-                "$hello = \"unused\"",
-                "$a = run!(\"print\", \"bob\")",
+                "$a = run!(\"new-profile\", \"bob\")",
                 "assert_eq!($a, \"custom bob\")",
                 "$b = run!(\"profiles/alice\", \"hi\")",
                 "assert_eq!($b, \"alice says hi\")",
@@ -2080,9 +2084,8 @@ pub(crate) mod tests {
             &other,
             false,
             &[
-                "$hello = \"w\"",
-                "$a = run!(\"print\", \"x\")",
-                "assert_eq!($a, \"hello w, x\")",
+                "$a = run!(\"showcase/plain\")",
+                "assert_eq!($fava.current_pubkey(), null)",
             ],
         )
         .await;

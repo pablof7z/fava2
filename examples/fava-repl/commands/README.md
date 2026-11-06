@@ -15,16 +15,6 @@ fallback routers) and `showcase/real-relays` (public relays).
 run!("showcase/plain-sqlite", "/tmp/cache.db")
 ```
 
-## `print`
-
-Needs `$hello` bound. Takes `$1`, any value. Returns `"hello <$hello>, <$1>"`.
-
-```text
-$hello = "world"
-run!("print", "bob")
-# "hello world, bob"
-```
-
 ## `new-profile`
 
 Needs `$fava`, a `Fava` with routers that choose relays for the publication. Takes `$1`, a

@@ -7,29 +7,14 @@ mod support;
 const ASSEMBLE_ROUTED: &str = "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([$relay])])";
 
 #[test]
-fn the_bundled_print_command_reads_the_callers_variables_at_each_call() {
-    let script = "$hello = \"world\"
-run!(\"print\", \"bob\")
-$hello = \"nicer bob\"
-$full = run!(\"print\", \"sam\")
-assert_eq!($full, \"hello nicer bob, sam\")
+fn a_bundled_command_runs_with_no_user_configuration() {
+    let script = "run!(\"showcase/plain\")
+assert_eq!($fava.current_pubkey(), null)
 ";
     // No user configuration: only the bundled command can answer.
-    let config = support::config_dir("print-bundled");
+    let config = support::config_dir("bundled");
     let run = support::run_with_config(&config, script);
-    support::assert_script(&run, "print", script);
-    assert!(
-        run.stdout
-            .contains("> run!(\"print\", \"bob\")\n\"hello world, bob\"\n"),
-        "{}",
-        run.stdout
-    );
-    assert!(
-        run.stdout
-            .contains("> $full = run!(\"print\", \"sam\")\n\"hello nicer bob, sam\"\n"),
-        "{}",
-        run.stdout
-    );
+    support::assert_script(&run, "bundled", script);
 }
 
 #[test]

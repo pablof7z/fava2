@@ -70,8 +70,8 @@ mod tests {
     #[test]
     fn a_user_path_that_cannot_be_read_is_an_error_and_not_a_fallback() {
         // A directory where the file should be.
-        let user = directory(&[("print.fava/inside", "1")]);
-        let error = find(Some(&user), "print").unwrap_err();
-        assert!(error.contains("print.fava"), "{error}");
+        let user = directory(&[("greet.fava/inside", "1")]);
+        let error = find(Some(&user), "greet").unwrap_err();
+        assert!(error.contains("greet.fava"), "{error}");
     }
 }
