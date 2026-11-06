@@ -474,9 +474,9 @@ boilerplate (the feed adds behavior: merging, order, paging).
     it (measured in
     [Swift showcase scroll, simulator](../measurements/swift-showcase-scroll-simulator.md)).
     `Feed::boundary()` is a `Live<Option<Timestamp>>`: the boundary, `None` when no relay can
-    page. An app calls `load_older` when a row at or older than it appears; each call moves the
-    boundary to the next relay, so the trigger fires again as the user scrolls while any relay can
-    page. `FeedRows.reachesBoundary(row)` (Swift) is that one comparison.
+    page. A view pages by `Feed::row_appeared` (A24), which compares a row with it; each page
+    moves the boundary to the next relay, so the trigger fires again as the user scrolls while any
+    relay can page.
   - *A page that gets no deeper.* A page includes its cursor second, so one that returns nothing
     older leaves the boundary where it was. The feed asks that relay again at once with the same
     count (A8's repeat rule turns the repeat into the probe one second below, and that into the
@@ -484,6 +484,24 @@ boilerplate (the feed adds behavior: merging, order, paging).
   - *Dropped:* a rule that showed only events newer than the newest cursor. It kept the list
     contiguous by withholding loaded events and moving rows in and out; the user's model shows
     everything received.
+- A24. **`Feed::row_appeared(created_at, page_size)` is the one call a view makes to page (built
+  2026-11-06; the user ruled that `fava-feed` owns pagination, relayed by the coordinating
+  session, his words not at hand).** Before it, every app copied the decision into its view code
+  (`if rows.reachesBoundary(row) { rows.feed.loadOlder(count: 100) }` in each row's `onAppear`).
+  The call is made for every row that appears, and Rust decides:
+  - a row at or older than the boundary: `load_older(page_size)` (A23);
+  - a row newer than it: nothing;
+  - *no boundary yet* (no relay can page): the row is remembered, as the oldest such row and the
+    latest `page_size`, and the first boundary that appears after it is compared with that row
+    (the feed watches its own boundary, no view involved). This closes the hole of a list shorter
+    than the screen: all its rows appear before the relays answer, no row appears again, and with
+    a view-side trigger no page was ever asked. It is consumed once; a row that appeared while a
+    boundary existed is not remembered, so a user at the very end of the list pages one relay
+    per appearance as before, not every relay in a row.
+  - The page size is the caller's argument. The feed has no default, and the Swift `rows.appeared(_:pageSize:)`
+    has none either. `load_older(count)` stays for a "load more" button.
+  - `Feed::boundary()` stays public for an app that shows it, as the REPL does (`$feed.boundary`).
+    Swift does not project it: the one door for paging from Swift is `rowAppeared`.
 
 ## Design
 
@@ -498,6 +516,7 @@ impl Feed {
     pub fn relays(&self) -> Live<Vec<RelayPaging>>;
     pub fn boundary(&self) -> Live<Option<Timestamp>>;
     pub fn load_older(&self, count: usize);
+    pub fn row_appeared(&self, created_at: Timestamp, page_size: usize);
 }
 
 pub struct FeedChange {

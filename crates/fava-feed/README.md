@@ -7,7 +7,7 @@ merging, ordering, de-duplication and paging are the feed's.
 ```rust
 use fava::{Fava, Filter};
 use fava_feed::Feed;
-use fava_primitives::{KIND_TEXT_NOTE, PublicKey, RelayUrl};
+use fava_primitives::{KIND_TEXT_NOTE, PublicKey, RelayUrl, Timestamp};
 
 # fn example(fava: &Fava, relay_a: RelayUrl, relay_b: RelayUrl, author: PublicKey) {
 let notes = Filter::new().kinds(KIND_TEXT_NOTE).authors(author).limit(20);
@@ -18,7 +18,8 @@ let feed = Feed::new([
 
 let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
 let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each relay stands
-let boundary = feed.boundary();        // Live<Option<Timestamp>>: when a row this old shows, page
+let boundary = feed.boundary();        // Live<Option<Timestamp>>: where the next page starts
+feed.row_appeared(Timestamp::now(), 20); // a row showed on screen: pages if it reaches the boundary
 feed.load_older(20);                   // "load more": up to 20 older events from the relays at the boundary
 # }
 ```
@@ -109,8 +110,11 @@ Events join the list as they arrive.
 The boundary is the newest of the relays' positions among the relays that can page now (connected,
 answered, not ended). `load_older` asks only those, and `feed.boundary()` is a `Live<Option<Timestamp>>`
 of it. Events sort into the list by time wherever that puts them, so the last row may not change
-when a page arrives: an app calls `load_older` when a row at or older than the boundary appears
-(it moves older with each call while any relay can page), not when the last row appears.
+when a page arrives. A view does not compare rows with it: for each row that appears on screen it
+calls `feed.row_appeared(row.created_at, page_size)`, and the feed pages when that row is at or
+older than the boundary (the boundary moves older with each page while any relay can page). A row
+that appears before any relay can page is remembered and compared with the first boundary that
+appears, so a list shorter than the screen still pages. `load_older` stays for a "load more" button.
 
 Every filter is its own request, and the feed's requests are never shared with another
 subscription's: what a relay sent on a request is the answer to that one filter. The feed takes
@@ -164,7 +168,7 @@ needs attention most. `load_older` asks no relay that is `Ended` or `Unpaged`.
 ## Swift
 
 With the `uniffi` feature the crate projects `Feed` for Swift: `Feed(subscriptions:)` takes the
-unstarted builders, `loadOlder(count:)` and `listen(listener:)`, which hands a `FeedListener` the
+unstarted builders, `loadOlder(count:)`, `rowAppeared(createdAt:pageSize:)` and `listen(listener:)`, which hands a `FeedListener` the
 feed's `FeedChange` steps (positions, as `Feed::changes` returns them) in batches from a task on
 the projection runtime; dropping the returned `Listening` stops it and releases the feed. `events()`
 is not projected: its snapshot would cross every event on every change. `swift/` holds `FeedRows`,
@@ -174,7 +178,7 @@ searches. A Rust app sees none of it. See [Swift bindings](../../docs/specs/swif
 
 ```swift
 let rows = FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))   // @MainActor @Observable
-// In body: List(rows.items) { row in ... row.event ... }, and, when rows.reachesBoundary(row) for a row that appears, rows.feed.loadOlder(count: 100).
+// In body: List(rows.items) { row in ... row.event ... .onAppear { rows.appeared(row, pageSize: 100) } }
 // Read the array: a List over `rows` itself never redraws (A24).
 ```
 

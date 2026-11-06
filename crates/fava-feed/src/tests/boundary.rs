@@ -73,3 +73,43 @@ async fn five_relays_are_paged_one_boundary_at_a_time_and_the_list_stays_sorted(
     assert_eq!(last_rows[0], NOW - 12 * HOUR - 540);
     assert_eq!(last_rows[1], last_rows[0]);
 }
+
+/// A view reports each row that appears; Rust compares it with the boundary.
+#[tokio::test]
+async fn row_appeared_pages_only_for_a_row_at_or_older_than_the_boundary() {
+    let harness = Harness::new();
+    let (feed, events) = two_relays_with_history(&harness).await;
+    assert_eq!(*feed.boundary().snapshot(), Some(Timestamp::from_secs(106)));
+
+    feed.row_appeared(Timestamp::from_secs(110), 2);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        harness.world.page_requests().is_empty(),
+        "a row newer than the boundary asks nothing"
+    );
+
+    feed.row_appeared(Timestamp::from_secs(106), 2);
+    eventually("relay A's page", || events.snapshot().len() == 8).await;
+    assert_eq!(harness.world.page_requests().len(), 1);
+}
+
+/// The list fits the screen before any relay can page: the rows appeared with no boundary, and
+/// no row appears again.
+#[tokio::test]
+async fn row_appeared_before_any_relay_can_page_pages_when_one_can() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104, 102]).await);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(3))]);
+    assert_eq!(*feed.boundary().snapshot(), None);
+
+    feed.row_appeared(Timestamp::from_secs(106), 2);
+
+    let events = feed.events();
+    eventually("the page the early row asked for", || {
+        events.snapshot().len() == 5
+    })
+    .await;
+    assert_eq!(harness.world.page_requests().len(), 1);
+}

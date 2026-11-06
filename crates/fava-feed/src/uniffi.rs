@@ -14,12 +14,6 @@ use fava_uniffi::Listening;
 
 use crate::{Feed, FeedChange};
 
-fava_uniffi::live!(
-    /// The `created_at` of the row whose appearance means the list needs older events
-    /// (`Feed.boundary`), live: `nil` when no relay can page.
-    LiveBoundary, copy Option<Timestamp>
-);
-
 /// An event at a position of the list, with its id read once by Rust.
 #[derive(uniffi::Record)]
 struct PlacedEvent {
@@ -98,10 +92,11 @@ impl Feed {
         self.load_older(count as usize);
     }
 
-    /// Where the next page starts: call `loadOlder` when a row at or older than it appears.
-    #[uniffi::method(name = "boundary")]
-    fn uniffi_boundary(&self) -> Arc<LiveBoundary> {
-        LiveBoundary::new(self.boundary())
+    /// The call a view makes when a row appears: `createdAt` is the row's, `pageSize` the count of
+    /// the page it may ask for. Rust decides whether the row reaches the boundary and pages.
+    #[uniffi::method(name = "rowAppeared")]
+    fn uniffi_row_appeared(&self, created_at: Timestamp, page_size: u64) {
+        self.row_appeared(created_at, page_size as usize);
     }
 
     /// Hands `listener` the feed's steps until the returned `Listening` drops, which also

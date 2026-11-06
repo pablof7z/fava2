@@ -439,7 +439,8 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   In Swift, `fava-feed`'s `swift/` holds the ordered array: an `@MainActor @Observable` `FeedRows`
   whose `items` are rows, each with the event's id (crossed once, in the change) and its `Event`
   handle, and whose `feed` is the `Feed` it follows (`public let feed: Feed`), so a screen holds
-  one value, `@Held var rows: FeedRows`, and calls `rows.feed.loadOlder(count: 100)` (A7). It is
+  one value, `@Held var rows: FeedRows`, and calls `rows.appeared(row, pageSize: 100)` from each
+  row's `onAppear` (A31; `rows.feed.loadOlder(count:)` stays for a "load more" button). It is
   not a `Collection` (A24). Its one method applies a batch of `FeedChange`s exactly as
   above: `remove(at:)`, `insert(_:at:)` and assignment at the given positions. It never sorts,
   deduplicates, filters or searches; a position it is given is the only thing that places a row. A
@@ -905,14 +906,17 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
 - A27. **The non-UI Swift of the showcase**, in full: `ShowcaseApp.swift` (the seed npub and the
   `guard case .npub` that takes its key, the data directory with the `SHOWCASE_DATA_DIRECTORY`
   override the tests use, `keyFile`, the one `Fava` construction and its log-in) and, in
-  `Tabs.swift`, the create-key handler (`generate`, `privateKeyBytes().write(to:)`, `logIn`, an
+  `Tabs.swift` (a key file that is not a key leaves the app read-only as the seed and Account
+  shows the error text, A28), the create-key handler (`generate`, `privateKeyBytes().write(to:)`, `logIn`, an
   error shown on failure), the Compose handler (`publish(...).start()`, an error shown on failure,
   `fava.publication(id)`), the short npub placeholder, one-line `Held` and `Live` closures, and
   `appearances.emitEvent` marking a row appearance for the scroll measurement. Nothing sorts,
   filters, dedupes, branches on a relay's or the signer's result, or formats event data, and
   nothing polls or sleeps. The branches A25 earlier listed (`RelayAnswer.message`, `sig() ??
   signingError ?? "unsigned"`) are gone: Rust gives the text (A29).
-- A28. **The behavior tests.** `ShowcaseUITests` has three. The read half launches with an empty
+- A28. **The behavior tests.** `ShowcaseUITests` has four; the fourth writes a key file that is
+  not a key, launches, and finds Home's rows, Account's error text and its "Create a key" button.
+  The read half launches with an empty
   data directory, waits for a home row and for an author name that is not a shortened npub (a
   name Rust resolved from a kind 0), opens a profile and waits for its notes. The cancellation
   test reads the Relays tab's open REQs, opens a profile, sees the count rise, goes back and waits
@@ -940,6 +944,17 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   test marks its phases and results (`fava2.uitest`). The p95 needs the whole sample, which
   XCTest's signpost metrics do not give, so `examples/fava-showcase/measure/signposts.py` reads
   them from `log stream`.
+- A31. **A view makes one paging call; `@Live` takes a source the view holds (final fixes,
+  2026-11-06).** The user ruled that `fava-feed` owns pagination; the first showcase copied the
+  decision into its row code (`if rows.reachesBoundary(row) { rows.feed.loadOlder(count: 100) }`).
+  Swift now has `FeedRows.appeared(_:pageSize:)`, which is `Feed.rowAppeared(createdAt:pageSize:)`
+  ([fava-feed](feed.md) A24): the comparison with the boundary is Rust's, the page size is the
+  app's explicit argument (no Swift default), and `Feed.boundary` and `LiveBoundary` are not
+  projected. The hole of a list that fits the screen before any relay can page (no row appears
+  again) is closed in Rust by remembering the oldest row that appeared with no boundary. `@Live`
+  gains `init(_ source)` for a source the view already holds (a `LivePublication` a screen was
+  given), keyed by the object's identity; the closure form stays for a source made from `Fava`.
+  Both are one door each: the old `Live(ObjectIdentifier(x)) { _ in x }` is deleted.
 
 ## Design
 
@@ -957,7 +972,7 @@ Rust surface (A2):
 | `Filter::new().kinds([1]).authors(fava.current_pubkey())` | `Filter().kinds([1]).authors(.live(fava.currentPubkey()))` |
 | `fava.subscribe(filter).on_change(f).start()` | none: the events reach Swift through a `Feed` (A18) |
 | `Filter::new().kinds([1]).authors(fava.follows(fava.current_pubkey()))` | `Filter().kinds([1]).authors(fava.follows(.live(fava.currentPubkey())))` (A20) |
-| `Feed::new([fava.subscribe(filter)])`, `.changes()`, `.load_older(n)` | `FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))` (which listens), `rows.items`, `rows.feed.loadOlder(count: n)` |
+| `Feed::new([fava.subscribe(filter)])`, `.changes()`, `.load_older(n)` | `FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))` (which listens), `rows.items`, `rows.appeared(row, pageSize: n)` for `feed.row_appeared(created_at, n)` (A31) |
 | `fava.profile(key) -> Live<Option<Profile>>`, `profile.name_to_show()` | `fava.profile(key)`, a live object whose snapshot is a `Profile` or `nil`; `profile.nameToShow()` (A20, A22) |
 | `fava.publish(builder).start()?` | `try fava.publish(.builder(builder)).start()` |
 | `fava.publication(id) -> Option<Live<PublicationState>>` | `fava.publication(id)`, a live object |
@@ -1058,7 +1073,7 @@ struct Home: View {
     var body: some View {
         List(rows.items) { row in                // identity: the event's id (A5), never the offset
             NoteRow(event: row.event)
-                .onAppear { if row.id == rows.items.last?.id { rows.feed.loadOlder(count: 100) } }
+                .onAppear { rows.appeared(row, pageSize: 100) }
         }
     }
 }

@@ -19,7 +19,7 @@ struct FeedScreen: View {
     var body: some View {
         List(rows.items) { row in
             NoteRow(event: row.event)
-                .onAppear { if row.id == rows.items.last?.id { rows.feed.loadOlder(count: 100) } }
+                .onAppear { rows.appeared(row, pageSize: 100) }
         }
     }
 }

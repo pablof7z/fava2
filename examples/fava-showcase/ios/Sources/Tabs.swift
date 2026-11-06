@@ -29,7 +29,7 @@ struct Account: View {
     @Environment(\.fava) private var fava
     @Live var canSign: Bool
     @State private var composing = false
-    @State private var failure: String?
+    @State private var failure: String? = savedKeyProblem
 
     init() {
         _canSign = Live("canSign") { fava in fava.canSign() }
@@ -88,10 +88,7 @@ struct NotesList<Inputs: Hashable>: View {
             NavigationLink(value: row.event.pubkey()) { NoteRow(event: row.event) }
                 .onAppear {
                     appearances.emitEvent("row appeared")
-                    if rows.reachesBoundary(row) {
-                        appearances.emitEvent("load older")
-                        rows.feed.loadOlder(count: 100)
-                    }
+                    rows.appeared(row, pageSize: 100)
                 }
         }
         .accessibilityIdentifier("notes")
@@ -223,7 +220,7 @@ struct PublicationStatus: View {
     @Live var state: PublicationState
 
     init(_ publication: LivePublication) {
-        _state = Live(ObjectIdentifier(publication)) { _ in publication }
+        _state = Live(publication)
     }
 
     var body: some View {

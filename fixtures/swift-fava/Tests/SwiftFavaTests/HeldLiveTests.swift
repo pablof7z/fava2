@@ -44,6 +44,22 @@ private struct KeyRow: View {
     }
 }
 
+/// A row over a live value the screen already holds: `Live(source)`, with no closure.
+private struct HeldSourceRow: View {
+    @Live var current: PublicKey?
+    let drew: @MainActor (PublicKey?) -> Void
+
+    init(_ source: LiveCurrentPubkey, drew: @escaping @MainActor (PublicKey?) -> Void) {
+        _current = Live(source)
+        self.drew = drew
+    }
+
+    var body: some View {
+        drew(current)
+        return Text(current?.toHex() ?? "nobody")
+    }
+}
+
 private struct Screen: View {
     let account: PublicKey
     let keys: [PublicKey]
@@ -164,6 +180,26 @@ final class HeldLiveTests: XCTestCase {
         await fulfillment(of: [drawn], timeout: 10)
 
         XCTAssertEqual(record.made, [one: 1, two: 1])
+        withExtendedLifetime(window) {}
+    }
+
+    func testALiveOverASourceTheViewHoldsRedrawsWhenItChanges() async throws {
+        let fava = try appFava(in: directory, routers: [])
+        let source = fava.currentPubkey()
+        let signer = LocalSigner.generate()
+        let drawn = expectation(description: "the row draws the signer's key")
+        drawn.assertForOverFulfill = false
+        let host = NSHostingController(
+            rootView: AnyView(HeldSourceRow(source) { key in
+                if key == signer.publicKey() { drawn.fulfill() }
+            }.environment(\.fava, fava))
+        )
+        let window = NSWindow(contentViewController: host)
+        window.setContentSize(NSSize(width: 300, height: 100))
+        host.view.layoutSubtreeIfNeeded()
+
+        fava.logIn(.signer(signer: signer.signer()))
+        await fulfillment(of: [drawn], timeout: 10)
         withExtendedLifetime(window) {}
     }
 

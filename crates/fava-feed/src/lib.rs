@@ -153,6 +153,7 @@ impl Feed {
             relay_revision: Value::new(0),
             next_key: AtomicU64::new(1),
             boundary: Value::new(None),
+            waiting: Mutex::new(None),
             sources: OnceLock::new(),
         });
         let sources: Vec<Arc<OpenSource>> = subscriptions
@@ -178,6 +179,22 @@ impl Feed {
             }
         });
         let boundary = shared.boundary.live();
+        // A row that appeared while no relay could page is paged for as soon as one can (A24).
+        let (waker, mut ended) = (Arc::clone(&shared), ended.clone());
+        let mut moved = boundary.changes();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = moved.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        waker.page_waiting();
+                    }
+                    _ = ended.changed() => break,
+                }
+            }
+        });
         let inner = Arc::new(Inner {
             shared,
             sources,
@@ -203,10 +220,10 @@ impl Feed {
 
     /// The `created_at` of the row whose appearance means the list needs older events (A22): the
     /// newest cursor among the relays that can page, which is the oldest event that relay sent.
-    /// [`load_older`](Self::load_older) asks those relays. An app that calls it when a row at or
-    /// older than the boundary appears never stalls while a relay can page: each call moves the
-    /// boundary to the next relay. `None` when no relay can page now. Keeping this value keeps
-    /// the feed open.
+    /// [`load_older`](Self::load_older) asks those relays, and
+    /// [`row_appeared`](Self::row_appeared) is the call that compares a row with it: each page
+    /// moves the boundary to the next relay. `None` when no relay can page now. Keeping this value
+    /// keeps the feed open.
     pub fn boundary(&self) -> Live<Option<Timestamp>> {
         self.inner
             .boundary
@@ -262,11 +279,29 @@ impl Feed {
     /// `load_older` goes on from the relay's cursor. Older events that only the new filter
     /// selects, and only a relay holds, are not fetched into the pages already loaded.
     pub fn load_older(&self, count: usize) {
-        // One boundary for the whole call: a relay paged first is in flight and no longer counts,
-        // which would make the next relay the boundary.
-        let boundary = self.inner.shared.boundary_now();
-        for source in &self.inner.sources {
-            source.load_older(count, boundary);
+        self.inner.shared.load_older(count);
+    }
+
+    /// The one call a view makes when a row appears on screen (A24): `created_at` is the row's
+    /// `created_at` and `page_size` the `count` of the page it may ask for. When the row is at or
+    /// older than the [`boundary`](Self::boundary) this is [`load_older`](Self::load_older)
+    /// `(page_size)`. When no relay can page yet it is remembered, and the first boundary that
+    /// appears after it is compared with the oldest row remembered, so a list that fits the screen
+    /// before its relays answer still pages. A row newer than the boundary does nothing.
+    pub fn row_appeared(&self, created_at: Timestamp, page_size: usize) {
+        let shared = &self.inner.shared;
+        let boundary = {
+            let mut waiting = shared.waiting.lock().expect("feed waiting poisoned");
+            // Under the lock, so a boundary that appears now finds the row.
+            let boundary = shared.boundary_now();
+            if boundary.is_none() {
+                let oldest = waiting.map_or(created_at, |(oldest, _)| oldest.min(created_at));
+                *waiting = Some((oldest, page_size));
+            }
+            boundary
+        };
+        if boundary.is_some_and(|boundary| created_at <= boundary) {
+            shared.load_older(page_size);
         }
     }
 }
@@ -1421,11 +1456,42 @@ struct Shared {
     next_key: AtomicU64,
     /// Where the next page starts (A22). Changes with what [`Feed::relays`] shows.
     boundary: Value<Option<Timestamp>>,
+    /// The oldest `created_at` of the rows that appeared while no relay could page, with the page
+    /// size of the latest such call (A24).
+    waiting: Mutex<Option<(Timestamp, usize)>>,
     /// The feed's sources, for the boundary. Set once, right after they are opened.
     sources: OnceLock<Vec<Weak<OpenSource>>>,
 }
 
 impl Shared {
+    /// Asks the relays at the boundary for `count` older events (`Feed::load_older`).
+    fn load_older(&self, count: usize) {
+        // One boundary for the whole call: a relay paged first is in flight and no longer counts,
+        // which would make the next relay the boundary.
+        let boundary = self.boundary_now();
+        let Some(sources) = self.sources.get() else {
+            return;
+        };
+        for source in sources.iter().filter_map(Weak::upgrade) {
+            source.load_older(count, boundary);
+        }
+    }
+
+    /// The boundary moved: pages for the rows that appeared before there was one.
+    fn page_waiting(&self) {
+        let mut waiting = self.waiting.lock().expect("feed waiting poisoned");
+        let Some(boundary) = self.boundary_now() else {
+            return;
+        };
+        let Some((oldest, count)) = waiting.take() else {
+            return;
+        };
+        drop(waiting);
+        if oldest <= boundary {
+            self.load_older(count);
+        }
+    }
+
     /// The list changed (a cursor can follow it).
     fn bump(&self) {
         self.revision
