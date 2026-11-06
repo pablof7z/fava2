@@ -39,9 +39,14 @@ report("280-byte content string", perOperation(perRound: calls) {
     for _ in 0..<calls { sink &+= event.content().utf8.count }
 }, per: "read")
 
-report("hex public key", perOperation(perRound: calls) {
-    for _ in 0..<calls { sink &+= event.pubkey().utf8.count }
+report("public key object", perOperation(perRound: calls) {
+    for _ in 0..<calls { _ = event.pubkey(); sink &+= 1 }
 }, per: "read")
+
+let hex = String(repeating: "ab", count: 32)
+report("public key from hex (parse)", perOperation(perRound: calls) {
+    for _ in 0..<calls { _ = try! PublicKey.fromHex(text: hex); sink &+= 1 }
+}, per: "call")
 
 report("whole event as a record", perOperation(perRound: calls / 10) {
     for _ in 0..<calls / 10 { sink &+= eventRecord().content.utf8.count }

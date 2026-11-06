@@ -13,49 +13,47 @@ use crate::{
     is_addressable, is_ephemeral, is_replaceable,
 };
 
-::uniffi::custom_type!(EventId, String, {
-    try_lift: |hex| Ok(EventId::from_hex(&hex)?),
-    lower: |id| id.to_hex(),
-});
-
-::uniffi::custom_type!(PublicKey, String, {
-    try_lift: |hex| Ok(PublicKey::from_hex(&hex)?),
-    lower: |key| key.to_hex(),
-});
-
-::uniffi::custom_type!(Signature, String, {
-    try_lift: |hex| Ok(Signature::from_hex(&hex)?),
-    lower: |signature| signature.to_hex(),
-});
-
 ::uniffi::custom_type!(Timestamp, u64, {
     try_lift: |secs| Ok(Timestamp::from_secs(secs)),
     lower: |timestamp| timestamp.as_secs(),
 });
 
-::uniffi::custom_type!(RelayUrl, String, {
-    try_lift: |text| Ok(RelayUrl::parse(&text)?),
-    lower: |url| url.as_str().to_owned(),
-});
+// Keys, ids, signatures and relay URLs are objects, built only by a parser that throws, so Swift
+// has a distinct type for each and no way to hold a malformed one. `Nip19` and `Coordinate` carry
+// them by value.
+fava_uniffi::by_value!(EventId, PublicKey, Signature, RelayUrl);
 
-#[fava_uniffi::export(name = "publicKeyFromHex")]
-fn uniffi_public_key_from_hex(text: String) -> Result<PublicKey, Arc<ParseError>> {
-    PublicKey::from_hex(&text).map_err(Arc::new)
+/// A hex value's Swift constructor and text.
+macro_rules! hex_object {
+    ($($name:ident),+) => {$(
+        #[fava_uniffi::export]
+        impl $name {
+            #[uniffi::constructor(name = "fromHex")]
+            fn uniffi_from_hex(text: String) -> Result<Self, Arc<ParseError>> {
+                Self::from_hex(&text).map_err(Arc::new)
+            }
+
+            #[uniffi::method(name = "toHex")]
+            fn uniffi_to_hex(&self) -> String {
+                self.to_hex()
+            }
+        }
+    )+};
 }
 
-#[fava_uniffi::export(name = "eventIdFromHex")]
-fn uniffi_event_id_from_hex(text: String) -> Result<EventId, Arc<ParseError>> {
-    EventId::from_hex(&text).map_err(Arc::new)
-}
+hex_object!(EventId, PublicKey, Signature);
 
-#[fava_uniffi::export(name = "signatureFromHex")]
-fn uniffi_signature_from_hex(text: String) -> Result<Signature, Arc<ParseError>> {
-    Signature::from_hex(&text).map_err(Arc::new)
-}
+#[fava_uniffi::export]
+impl RelayUrl {
+    #[uniffi::constructor(name = "parse")]
+    fn uniffi_parse(text: String) -> Result<Self, Arc<ParseError>> {
+        Self::parse(&text).map_err(Arc::new)
+    }
 
-#[fava_uniffi::export(name = "relayUrl")]
-fn uniffi_relay_url(text: String) -> Result<RelayUrl, Arc<ParseError>> {
-    RelayUrl::parse(&text).map_err(Arc::new)
+    #[uniffi::method(name = "asStr")]
+    fn uniffi_as_str(&self) -> String {
+        self.as_str().to_owned()
+    }
 }
 
 #[fava_uniffi::export(name = "isReplaceable")]

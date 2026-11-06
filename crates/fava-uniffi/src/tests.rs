@@ -173,3 +173,36 @@ fn a_private_key_crosses_as_exactly_32_bytes() {
     let short = <Vec<u8> as Lower<UniFfiTag>>::lower(vec![5; 31]);
     assert!(<PrivateKeyBytes as Lift<UniFfiTag>>::try_lift(short).is_err());
 }
+
+by_value!(Counter);
+
+#[derive(uniffi::Record)]
+struct Pair {
+    first: Counter,
+    second: Option<Counter>,
+}
+
+#[crate::export]
+fn swap(pair: Pair) -> Pair {
+    Pair {
+        first: pair.second.unwrap_or(Counter(0)),
+        second: Some(pair.first),
+    }
+}
+
+#[test]
+fn an_object_crosses_by_value_as_a_field_and_as_an_argument() {
+    use uniffi::{Lift, Lower};
+
+    let pair = Pair {
+        first: Counter(1),
+        second: Some(Counter(2)),
+    };
+    let buffer = <Pair as Lower<UniFfiTag>>::lower_into_rust_buffer(swap(pair));
+    let swapped = <Pair as Lift<UniFfiTag>>::try_lift_from_rust_buffer(buffer).unwrap();
+    assert_eq!(swapped.first.0, 2);
+    assert_eq!(swapped.second.unwrap().0, 1);
+
+    let handle = <Counter as Lower<UniFfiTag>>::lower(Counter(9));
+    assert_eq!(<Counter as Lift<UniFfiTag>>::try_lift(handle).unwrap().0, 9);
+}

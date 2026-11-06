@@ -13,6 +13,11 @@ use crate::ParseError;
 /// Equality, ordering and hashing use the parsed URL, so `wss://a` equals `wss://a/`. The URL
 /// keeps the trailing-slash spelling it was parsed from when shown.
 #[derive(Clone)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(::uniffi::Object),
+    ::uniffi::export(Eq, Hash)
+)]
 pub struct RelayUrl {
     url: Url,
     trailing_slash: bool,

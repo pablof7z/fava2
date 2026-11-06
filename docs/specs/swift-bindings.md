@@ -345,8 +345,9 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   does not exist, and with it on a Rust app still sees one door.
 - A3. **No payload format.** Events, profiles, lists and live values cross as UniFFI objects:
   a handle to the Rust value, whose fields Swift reads one call at a time. Nothing is serialized
-  ahead of being read, so FlatBuffers, JSON and UniFFI records of events are all unused. Small
-  values (keys, ids, timestamps, kinds, relay URLs, relay answers) cross as UniFFI values. Measured
+  ahead of being read, so FlatBuffers, JSON and UniFFI records of events are all unused. Numbers
+  (timestamps, kinds) and text (relay answers) cross as UniFFI values; keys, ids, signatures and
+  relay URLs cross as small objects (A16). Measured
   on the development Mac (Apple silicon, release build, UniFFI 0.32.2, Swift 6.4, one call each):
   an object handle 38 ns, a `u64` field 5 ns, a 280-byte `content` string 80 ns, a hex public key
   78 ns; a whole event as a UniFFI record 4,450 ns; 5,000 events as records 21 ms; a `Vec<u64>` of
@@ -541,6 +542,24 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `wss://relay.primal.net` as indexers (2026-07-12) and `FallbackRouter`, and shows that account's
   follows' notes. Creating a key turns it into a signing session that publishes real signed notes
   where routing sends them.
+- A16. **Keys, ids, signatures and relay URLs are objects** (the orchestrating session's decision,
+  2026-11-06). `PublicKey`, `EventId`, `Signature` and `RelayUrl` derive `uniffi::Object` where
+  they are defined (A1) and cross as handles to a Rust value. Their only Swift constructors are
+  `fromHex(text:)` (`parse(text:)` for a relay URL), which throw `ParseError`, so a malformed one
+  cannot exist in Swift. They had crossed as `String` through a UniFFI custom type; UniFFI calls
+  a non-throwing function with `try!` on its arguments, so a malformed string from Swift crashed
+  the app, and Swift could not tell a key from an id. Now Swift has a distinct type for each.
+  `toHex()` and `asStr()` are the Rust accessors; equality and hashing come from Rust's `Eq` and
+  `Hash` through UniFFI's trait export, so the Swift classes are `Equatable` and `Hashable` with
+  no hand-written Swift. Cost, on the development Mac, release: reading a public key from an event
+  40 ns as an object (it allocates a handle and Swift frees it) against 77 ns as a hex string,
+  and 150 ns to parse a key from hex, which only the edge pays. `Nip19` and `Coordinate` carry
+  keys by value in their fields: UniFFI's object derive covers `Arc<T>`, `&T` and a returned `T`
+  but not `T` in a field or a bare argument, so `fava_uniffi::by_value!` adds `Lower` and `Lift`
+  for a `Clone` object (a lowered value is a new handle to a copy; a lifted one is a copy of what
+  the handle points at). The bech32 text of a key is `fava-nip19`'s `encode(.npub(key))`;
+  `PublicKey` has no bech32 method of its own, because an inherent method cannot be added to
+  `fava-primitives`'s type from another crate and `fava-primitives` does not know NIP-19.
 
 ## Design
 
@@ -841,9 +860,9 @@ Each step lands on master on its own.
    `--//:uniffi` Bazel flag, projections of `fava-primitives` and `fava-nip19`, `fava-cli swift`,
    and the crossing bench (`fava-uniffi-bench`); a macOS `swift test` (`fixtures/swift-pipeline`)
    crosses an event, errors, NIP-19 values and a live wake. It proves the pipeline on one thing
-   first. The projection covers: the key, id, signature, timestamp and relay URL values, `Event`
-   (every field, `coordinate`, `computeId`, `verify`), `Coordinate`, the three kind rules, the
-   `FromHex`/`RelayUrl` parsers, and `fava-nip19`'s `Nip19`, `encode`, `decode`, `encodeEvent` and
+   first. The projection covers: the key, id, signature and relay URL objects (A16) with their
+   throwing constructors, the timestamp, `Event`
+   (every field, `coordinate`, `computeId`, `verify`), `Coordinate`, the three kind rules, and `fava-nip19`'s `Nip19`, `encode`, `decode`, `encodeEvent` and
    `encodePubkey`. Left out until an app needs them: `Tag` and `Tags` as arguments, the
    `KIND_*` constants (UniFFI exports no constants), `FilterSnapshot`, `PreparedEvent`,
    `matches_filter` and the `event_ids`-style mapping functions, which exist to feed Rust's

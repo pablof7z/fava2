@@ -125,6 +125,8 @@ in the event's tags, for tag-based lookups.
 
 ## Swift
 
-With the `uniffi` feature the crate projects its values, `Event` and parsers for Swift through
-`fava-uniffi`; a Rust app that leaves it off sees none of it. See
+With the `uniffi` feature the crate projects its values and `Event` for Swift through
+`fava-uniffi`; a Rust app sees none of it, with the feature on or off. `PublicKey`, `EventId`,
+`Signature` and `RelayUrl` are Swift objects built only by `fromHex` or `parse`, which throw on
+malformed text, with `toHex()` or `asStr()`, equality and hashing from Rust. See
 [Swift bindings](../../docs/specs/swift-bindings.md).

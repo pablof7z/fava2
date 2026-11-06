@@ -29,6 +29,53 @@ uniffi::custom_type!(PrivateKeyBytes, Vec<u8>, {
     lower: |bytes| bytes.to_vec(),
 });
 
+/// Lets a small `Clone` object type cross by value, in a record or enum field or as a bare
+/// argument, as well as behind an `Arc`.
+///
+/// UniFFI's `Object` derive covers `Arc<T>`, `&T` and a returned `T`, but not `T` in a field or
+/// argument. Swift sees the same object either way: a lowered `T` is a new handle to a copy, and
+/// a lifted one is a copy of the object the handle points at. Used for keys, ids and signatures,
+/// which are objects so that Swift has a distinct type for each and no way to build a malformed
+/// one, and which `Nip19` and `Coordinate` carry by value.
+#[macro_export]
+macro_rules! by_value {
+    ($($type:ty),+ $(,)?) => {$(
+        unsafe impl<UT> ::uniffi::Lower<UT> for $type
+        where
+            $type: ::uniffi::FfiConverterArc<UT>,
+        {
+            type FfiType = <$type as ::uniffi::FfiConverterArc<UT>>::FfiType;
+
+            fn lower(obj: Self) -> Self::FfiType {
+                <$type as ::uniffi::FfiConverterArc<UT>>::lower(::std::sync::Arc::new(obj))
+            }
+
+            fn write(obj: Self, buf: &mut ::std::vec::Vec<u8>) {
+                <$type as ::uniffi::FfiConverterArc<UT>>::write(::std::sync::Arc::new(obj), buf)
+            }
+        }
+
+        unsafe impl<UT> ::uniffi::Lift<UT> for $type
+        where
+            $type: ::uniffi::FfiConverterArc<UT>,
+        {
+            type FfiType = <$type as ::uniffi::FfiConverterArc<UT>>::FfiType;
+
+            fn try_lift(handle: Self::FfiType) -> ::uniffi::Result<Self> {
+                Ok(::std::sync::Arc::unwrap_or_clone(
+                    <$type as ::uniffi::FfiConverterArc<UT>>::try_lift(handle)?,
+                ))
+            }
+
+            fn try_read(buf: &mut &[u8]) -> ::uniffi::Result<Self> {
+                Ok(::std::sync::Arc::unwrap_or_clone(
+                    <$type as ::uniffi::FfiConverterArc<UT>>::try_read(buf)?,
+                ))
+            }
+        }
+    )+};
+}
+
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
 fn runtime() -> &'static Runtime {

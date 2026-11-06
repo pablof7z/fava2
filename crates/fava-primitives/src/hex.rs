@@ -41,6 +41,7 @@ macro_rules! hex_value {
     ($(#[$meta:meta])* $name:ident, $len:expr) => {
         $(#[$meta])*
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[cfg_attr(feature = "uniffi", derive(::uniffi::Object), ::uniffi::export(Eq, Hash))]
         pub struct $name([u8; $len]);
 
         impl $name {

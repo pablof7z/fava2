@@ -28,7 +28,7 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(event.content(), "hello")
         XCTAssertEqual(event.kind(), 1)
         XCTAssertEqual(event.createdAt(), 1_700_000_000)
-        XCTAssertEqual(event.pubkey(), String(repeating: "07", count: 32))
+        XCTAssertEqual(event.pubkey().toHex(), String(repeating: "07", count: 32))
         XCTAssertEqual(event.id(), event.computeId())
         XCTAssertEqual(event.tags(), [["t", "nostr"], ["e", String(repeating: "09", count: 32)]])
         XCTAssertNil(event.sig())
@@ -40,16 +40,19 @@ final class PipelineTests: XCTestCase {
             guard case VerifyError.Unsigned(let message) = error else { return XCTFail("\(error)") }
             XCTAssertEqual(message, "event has no signature")
         }
-        XCTAssertThrowsError(try publicKeyFromHex(text: "zz")) { error in
+        // A malformed key never becomes a `PublicKey`, so no later call can receive one.
+        XCTAssertThrowsError(try PublicKey.fromHex(text: "zz")) { error in
             XCTAssertTrue(error is ParseError)
         }
+        XCTAssertThrowsError(try EventId.fromHex(text: String(repeating: "07", count: 31)))
+        XCTAssertThrowsError(try RelayUrl.parse(text: "https://relay.example"))
         XCTAssertThrowsError(try decode(text: "npub1nope")) { error in
             XCTAssertTrue(error is Nip19Error)
         }
     }
 
     func testNip19RoundTripsThroughRust() throws {
-        let key = try publicKeyFromHex(text: String(repeating: "07", count: 32))
+        let key = try PublicKey.fromHex(text: String(repeating: "07", count: 32))
         let npub = try encode(value: .npub(key))
         XCTAssertTrue(npub.hasPrefix("npub1"))
         guard case .npub(let decoded) = try decode(text: npub) else { return XCTFail() }
@@ -58,6 +61,18 @@ final class PipelineTests: XCTestCase {
         guard case .nsec(let bytes) = try decode(text: nsec) else { return XCTFail() }
         XCTAssertEqual(bytes, Data(repeating: 3, count: 32))
         XCTAssertTrue(try encodeEvent(event: sampleEvent(), relays: ["wss://relay.example"]).hasPrefix("nevent1"))
+    }
+
+    func testKeysAreEqualAndHashedByRust() throws {
+        let hex = String(repeating: "07", count: 32)
+        let one = try PublicKey.fromHex(text: hex)
+        let same = try PublicKey.fromHex(text: hex.uppercased())
+        let other = try PublicKey.fromHex(text: String(repeating: "08", count: 32))
+        XCTAssertEqual(one, same)
+        XCTAssertNotEqual(one, other)
+        XCTAssertEqual(Set([one, same, other]).count, 2)
+        XCTAssertEqual(try RelayUrl.parse(text: "wss://relay.example"), try RelayUrl.parse(text: "wss://relay.example/"))
+        XCTAssertEqual(try RelayUrl.parse(text: "wss://relay.example/").asStr(), "wss://relay.example/")
     }
 
     func testKindRulesAreRusts() {

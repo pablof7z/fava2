@@ -1,46 +1,59 @@
 use uniffi::{Lift, Lower};
 
-use crate::{EventId, PublicKey, RelayUrl, Signature, Timestamp, UniFfiTag};
+use crate::{Coordinate, EventId, PublicKey, RelayUrl, Signature, Timestamp, UniFfiTag};
 
-/// Crosses `value` to Swift as its text and back.
-fn through_text<T>(text: &str) -> uniffi::Result<T>
+/// Crosses `value` to Swift as a handle and back, as a record field does.
+fn through_handle<T>(value: T) -> T
 where
-    T: Lift<UniFfiTag, FfiType = <String as Lower<UniFfiTag>>::FfiType>,
+    T: Lower<UniFfiTag> + Lift<UniFfiTag, FfiType = <T as Lower<UniFfiTag>>::FfiType>,
 {
-    T::try_lift(<String as Lower<UniFfiTag>>::lower(text.to_owned()))
+    T::try_lift(T::lower(value)).unwrap()
 }
 
 #[test]
-fn keys_ids_and_signatures_cross_as_lowercase_hex() {
-    let key = PublicKey::from_byte_array([0xab; 32]);
-    let lowered = <PublicKey as Lower<UniFfiTag>>::lower(key);
-    let text = <String as Lift<UniFfiTag>>::try_lift(lowered).unwrap();
+fn keys_ids_and_signatures_are_objects_built_from_hex() {
+    let key = PublicKey::uniffi_from_hex("ab".repeat(32)).unwrap();
 
-    assert_eq!(text, "ab".repeat(32));
-    assert_eq!(through_text::<PublicKey>(&text).unwrap(), key);
+    assert_eq!(key, PublicKey::from_byte_array([0xab; 32]));
+    assert_eq!(key.uniffi_to_hex(), "ab".repeat(32));
+    assert_eq!(through_handle(key), key);
     assert_eq!(
-        through_text::<EventId>(&text).unwrap(),
+        EventId::uniffi_from_hex("ab".repeat(32)).unwrap(),
         EventId::from_byte_array([0xab; 32])
     );
     assert_eq!(
-        through_text::<Signature>(&"cd".repeat(64)).unwrap(),
+        Signature::uniffi_from_hex("cd".repeat(64)).unwrap(),
         Signature::from_byte_array([0xcd; 64])
     );
 }
 
 #[test]
-fn text_that_is_not_the_right_hex_is_refused() {
-    assert!(through_text::<PublicKey>("zz").is_err());
-    assert!(through_text::<PublicKey>(&"ab".repeat(31)).is_err());
-    assert!(through_text::<Signature>(&"ab".repeat(32)).is_err());
+fn text_that_is_not_the_right_hex_throws_instead_of_crossing() {
+    assert!(PublicKey::uniffi_from_hex("zz".to_owned()).is_err());
+    assert!(PublicKey::uniffi_from_hex("ab".repeat(31)).is_err());
+    assert!(Signature::uniffi_from_hex("ab".repeat(32)).is_err());
 }
 
 #[test]
-fn a_relay_url_crosses_as_the_text_it_was_written_with() {
-    let url = through_text::<RelayUrl>("wss://relay.example/path").unwrap();
+fn a_relay_url_is_an_object_that_keeps_the_text_it_was_written_with() {
+    let url = RelayUrl::uniffi_parse("wss://relay.example/path".to_owned()).unwrap();
 
-    assert_eq!(url.as_str(), "wss://relay.example/path");
-    assert!(through_text::<RelayUrl>("https://relay.example").is_err());
+    assert_eq!(url.uniffi_as_str(), "wss://relay.example/path");
+    assert_eq!(through_handle(url.clone()), url);
+    assert!(RelayUrl::uniffi_parse("https://relay.example".to_owned()).is_err());
+}
+
+#[test]
+fn a_record_carries_a_key_by_value() {
+    let coordinate = Coordinate {
+        kind: 30023,
+        public_key: PublicKey::from_byte_array([1; 32]),
+        identifier: "post".to_owned(),
+    };
+
+    let buffer = <Coordinate as Lower<UniFfiTag>>::lower_into_rust_buffer(coordinate.clone());
+    let lifted = <Coordinate as Lift<UniFfiTag>>::try_lift_from_rust_buffer(buffer).unwrap();
+    assert_eq!(lifted, coordinate);
 }
 
 #[test]
