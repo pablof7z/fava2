@@ -23,6 +23,7 @@ rust_test(
         "//crates/event-store/sqlite:lib",
         "//crates/publications-store/json:lib",
         "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )

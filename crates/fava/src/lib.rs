@@ -1024,8 +1024,8 @@ mod tests {
     use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::KIND_TEXT_NOTE;
     use fava_publications::PublicationRecord;
-    use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
     use fava_test_support::TestAccount;
+    use fava_transport_mock::MockTransport;
 
     fn cache() -> Arc<dyn EventCache> {
         Arc::new(fava_event_store::EventStore::new(
@@ -1048,21 +1048,6 @@ mod tests {
             records.retain(|record| record.id != publication.id);
             records.push(publication.clone());
             Ok(())
-        }
-    }
-
-    struct UnavailableTransport;
-
-    impl Transport for UnavailableTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            Box::pin(async { Err(TransportError::new("no test connection")) })
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Err(TransportError::new("no test document")) })
         }
     }
 
@@ -1488,7 +1473,7 @@ mod tests {
     }
 
     fn pool() -> FavaRelayPoolsBuilder {
-        FavaRelayPools::builder(Arc::new(UnavailableTransport))
+        FavaRelayPools::builder(Arc::new(MockTransport::new()))
     }
 
     #[test]
