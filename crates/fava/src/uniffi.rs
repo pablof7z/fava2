@@ -1,18 +1,15 @@
 //! The Swift projection of this crate, compiled with the `uniffi` feature.
 //!
 //! `Fava`, a `Filter`, the subscribe and publish builders and a `Subscription` are objects. A
-//! builder step returns a changed copy (`Arc<Self> -> Arc<Self>`). A subscription's callbacks are
-//! listeners the app implements (`ChangeListener` and the others): Rust calls one on the thread
-//! that delivers the event and does not return to its work until the listener returns, as with the
-//! closures of a Rust app, so a listener hands the change on and returns.
+//! builder step returns a changed copy (`Arc<Self> -> Arc<Self>`). A subscription's events reach
+//! Swift through `fava-feed`'s `Feed`, not through a callback of the builder.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use fava_event_builder::Publishable;
 use fava_event_store::{AnyEventCache, EventCache};
-use fava_observations::ObservationChange;
-use fava_primitives::{Coordinate, Event, EventId, PublicKey, RelayUrl, Timestamp};
+use fava_primitives::{Coordinate, EventId, PublicKey, RelayUrl, Timestamp};
 use fava_publications::{
     AnyPublicationStore, PublicationId, PublicationState, PublicationStore, PublishError,
     StoreFailure,
@@ -20,11 +17,14 @@ use fava_publications::{
 use fava_relay_pools::FavaRelayPoolsBuilder;
 use fava_scope::Session;
 
-use crate::{Fava, Filter, PreparedRouter, PublishBuilder, SubscribeBuilder, Subscription};
+use crate::filter::FieldValue;
+use crate::{
+    Fava, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Subscription, Values,
+};
 
 fava_uniffi::live!(
     /// The logged-in key, live: `nil` when nobody is logged in.
-    LiveCurrentPubkey, Option<PublicKey>
+    pub LiveCurrentPubkey, Option<PublicKey>
 );
 
 fava_uniffi::live!(
@@ -32,45 +32,41 @@ fava_uniffi::live!(
     LivePublication, PublicationState
 );
 
-/// The values of a filter field that holds public keys: fixed keys, or the logged-in key as it
-/// changes.
+/// A set of public keys that changes when the keys it is read from change: what `fava-follows`'
+/// `follows` gives. It is the `LiveQuery<PublicKey>` of Rust, which is generic and so cannot be
+/// exported itself.
+#[derive(uniffi::Object)]
+pub struct PublicKeyQuery {
+    query: LiveQuery<PublicKey>,
+}
+
+impl PublicKeyQuery {
+    /// Wraps the query for the foreign side.
+    pub fn new(query: LiveQuery<PublicKey>) -> Arc<Self> {
+        Arc::new(Self { query })
+    }
+}
+
+/// The values of a filter field that holds public keys: fixed keys, the logged-in key as it
+/// changes, or the keys a query reads.
+///
+/// It is `Values<PublicKey>` as Rust's `impl Values<PublicKey>` parameters take it, so the
+/// functions that project one (`Filter::authors`, `fava-follows`' `follows`) pass it on.
 #[derive(uniffi::Enum)]
-enum PublicKeyValues {
+pub enum PublicKeyValues {
     Keys(Vec<PublicKey>),
     Live(Arc<LiveCurrentPubkey>),
+    Query(Arc<PublicKeyQuery>),
 }
 
-/// Hears the events a subscription selects: the initial ones before `start` returns, later added
-/// or updated events and removed ids afterwards, serialized (`SubscribeBuilder::on_change`).
-#[uniffi::export(with_foreign)]
-trait ChangeListener: Send + Sync {
-    fn changed(&self, change: Arc<ObservationChange>);
-}
-
-/// Hears every verified `EVENT` frame on a subscription's requests, repeats included, with the
-/// relay it came from (`SubscribeBuilder::on_event_seen`).
-#[uniffi::export(with_foreign)]
-trait EventSeenListener: Send + Sync {
-    fn seen(&self, event: Arc<Event>, relay: RelayUrl);
-}
-
-/// Hears a relay's `EOSE` on one of a subscription's requests (`SubscribeBuilder::on_eose`).
-#[uniffi::export(with_foreign)]
-trait EoseListener: Send + Sync {
-    fn eose(&self, subscription: Arc<Subscription>, relay: RelayUrl);
-}
-
-/// Hears a relay closing one of a subscription's requests, with its message
-/// (`SubscribeBuilder::on_closed`).
-#[uniffi::export(with_foreign)]
-trait ClosedListener: Send + Sync {
-    fn closed(&self, subscription: Arc<Subscription>, relay: RelayUrl, message: String);
-}
-
-/// Hears a relay that was wanted but not asked (`SubscribeBuilder::on_skipped`).
-#[uniffi::export(with_foreign)]
-trait SkippedListener: Send + Sync {
-    fn skipped(&self, subscription: Arc<Subscription>, relay: RelayUrl);
+impl Values<PublicKey> for PublicKeyValues {
+    fn into_field(self) -> FieldValue<PublicKey> {
+        match self {
+            Self::Keys(keys) => keys.into_field(),
+            Self::Live(live) => live.live.clone().into_field(),
+            Self::Query(query) => query.query.clone().into_field(),
+        }
+    }
 }
 
 #[fava_uniffi::export]
@@ -153,10 +149,7 @@ impl Filter {
 
     #[uniffi::method(name = "authors")]
     fn uniffi_authors(&self, authors: PublicKeyValues) -> Arc<Self> {
-        Arc::new(match authors {
-            PublicKeyValues::Keys(keys) => self.authors(keys),
-            PublicKeyValues::Live(live) => self.authors(live.live.clone()),
-        })
+        Arc::new(self.authors(authors))
     }
 
     #[uniffi::method(name = "kinds")]
@@ -173,10 +166,7 @@ impl Filter {
     /// Requires a `p` tag with one of these public keys.
     #[uniffi::method(name = "pubkeys")]
     fn uniffi_pubkeys(&self, pubkeys: PublicKeyValues) -> Arc<Self> {
-        Arc::new(match pubkeys {
-            PublicKeyValues::Keys(keys) => self.pubkeys(keys),
-            PublicKeyValues::Live(live) => self.pubkeys(live.live.clone()),
-        })
+        Arc::new(self.pubkeys(pubkeys))
     }
 
     /// Requires a `t` tag with one of these values.
@@ -240,47 +230,6 @@ impl SubscribeBuilder {
     fn uniffi_with_filters(&self, filters: Vec<Arc<Filter>>) -> Arc<Self> {
         let filters: Vec<Filter> = filters.iter().map(|filter| Filter::clone(filter)).collect();
         Arc::new(self.clone().with_filters(filters))
-    }
-
-    #[uniffi::method(name = "onChange")]
-    fn uniffi_on_change(&self, listener: Arc<dyn ChangeListener>) -> Arc<Self> {
-        Arc::new(
-            self.clone()
-                .on_change(move |change| listener.changed(Arc::new(change))),
-        )
-    }
-
-    #[uniffi::method(name = "onEventSeen")]
-    fn uniffi_on_event_seen(&self, listener: Arc<dyn EventSeenListener>) -> Arc<Self> {
-        Arc::new(
-            self.clone()
-                .on_event_seen(move |event, relay| listener.seen(Arc::clone(event), relay.clone())),
-        )
-    }
-
-    #[uniffi::method(name = "onEose")]
-    fn uniffi_on_eose(&self, listener: Arc<dyn EoseListener>) -> Arc<Self> {
-        Arc::new(self.clone().on_eose(move |subscription, relay| {
-            listener.eose(Arc::new(subscription.clone()), relay.clone());
-        }))
-    }
-
-    #[uniffi::method(name = "onClosed")]
-    fn uniffi_on_closed(&self, listener: Arc<dyn ClosedListener>) -> Arc<Self> {
-        Arc::new(self.clone().on_closed(move |subscription, relay, message| {
-            listener.closed(
-                Arc::new(subscription.clone()),
-                relay.clone(),
-                message.to_owned(),
-            );
-        }))
-    }
-
-    #[uniffi::method(name = "onSkipped")]
-    fn uniffi_on_skipped(&self, listener: Arc<dyn SkippedListener>) -> Arc<Self> {
-        Arc::new(self.clone().on_skipped(move |subscription, relay| {
-            listener.skipped(Arc::new(subscription.clone()), relay.clone());
-        }))
     }
 
     #[uniffi::method(name = "acceptedStaleness")]

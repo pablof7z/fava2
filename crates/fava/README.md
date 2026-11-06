@@ -375,8 +375,10 @@ Protocol crates spell common cases as functions that return a `LiveQuery`, such 
 
 With the `uniffi` feature the crate projects `Fava` (construction, `logIn`, `logOut`,
 `currentPubkey`, `subscribe`, `publish`, `publication`, `stopPublication`), `Filter`, the subscribe
-and publish builders and `Subscription` for Swift through `fava-uniffi`; a Rust app sees none of
-it, with the feature on or off. A builder step returns a changed copy. A subscription's callbacks
-are listeners the app implements (`ChangeListener`, `EventSeenListener`, `EoseListener`,
-`ClosedListener`, `SkippedListener`), called on the thread that delivers the event. See
+and publish builders and `Subscription` for Swift through `fava-uniffi`, and `swift/` holds the
+`@Held` and `@Live` property wrappers. With the feature on, a Rust app sees none of it
+but the hidden `PublicKeyValues`, `PublicKeyQuery` and `LiveCurrentPubkey`, the Swift-only types
+`fava-follows`' projection takes. A builder step returns a changed copy. A
+subscription has no callbacks in Swift: its events reach Swift through `fava-feed`'s `Feed`, and
+its per-relay progress through `Subscription::requests()` once an app needs it. See
 [Swift bindings](../../docs/specs/swift-bindings.md).

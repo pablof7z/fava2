@@ -9,15 +9,6 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::tests::quiet_fava;
 
-/// A listener written in Rust, standing in for the app's Swift class: it records what Rust pushed.
-struct Recorder(Mutex<mpsc::UnboundedSender<Arc<ObservationChange>>>);
-
-impl ChangeListener for Recorder {
-    fn changed(&self, change: Arc<ObservationChange>) {
-        let _ = self.0.lock().unwrap().send(change);
-    }
-}
-
 async fn next<T>(received: &mut mpsc::UnboundedReceiver<T>) -> T {
     tokio::time::timeout(Duration::from_secs(3), received.recv())
         .await
@@ -26,7 +17,7 @@ async fn next<T>(received: &mut mpsc::UnboundedReceiver<T>) -> T {
 }
 
 #[tokio::test]
-async fn a_change_listener_is_pushed_what_the_filter_selects_after_a_log_in() {
+async fn a_projected_filter_holding_the_live_key_selects_what_the_key_publishes_after_a_log_in() {
     let fava = Arc::new(quiet_fava());
     let alice = TestAccount::new("alice");
     let (sender, mut changes) = mpsc::unbounded_channel();
@@ -35,11 +26,16 @@ async fn a_change_listener_is_pushed_what_the_filter_selects_after_a_log_in() {
     let filter = Filter::uniffi_new()
         .uniffi_kinds(vec![KIND_TEXT_NOTE])
         .uniffi_authors(PublicKeyValues::Live(fava.uniffi_current_pubkey()));
+    let sender = Mutex::new(sender);
     let _subscription = fava
         .uniffi_subscribe(vec![filter])
         .uniffi_use_relays(false)
-        .uniffi_on_change(Arc::new(Recorder(Mutex::new(sender))))
-        .uniffi_start();
+        .as_ref()
+        .clone()
+        .on_change(move |change| {
+            let _ = sender.lock().unwrap().send(change);
+        })
+        .start();
     fava.uniffi_log_in(&Arc::new(Session::from(alice.signer())));
 
     let note = alice.note("pushed", 1).await;

@@ -33,7 +33,6 @@ uniffi = [
     "dep:fava-uniffi",
     "fava-event-builder/uniffi",
     "fava-event-store/uniffi",
-    "fava-observations/uniffi",
     "fava-primitives/uniffi",
     "fava-publications/uniffi",
     "fava-relay-pools/uniffi",

@@ -43,6 +43,11 @@ use live_query::{Config, NestedQueries};
 pub use live_query::{LiveQuery, SortedQuery, ValueSubscription};
 pub use values::Values;
 
+/// The Swift-only types another crate's projection takes or returns (`fava-follows`' `follows`).
+#[cfg(feature = "uniffi")]
+#[doc(hidden)]
+pub use uniffi::{LiveCurrentPubkey, PublicKeyQuery, PublicKeyValues};
+
 struct Inner {
     observations: FavaObservations,
     routing: FavaRouting,
@@ -947,8 +952,6 @@ struct SubscriptionOwner {
 
 /// A live event observation and the relay demand that supplies it, from
 /// [`SubscribeBuilder::start`]. The handle the callbacks receive controls the same subscription.
-/// A clone is another handle to it.
-#[derive(Clone)]
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Subscription {
     owner: Arc<SubscriptionOwner>,
