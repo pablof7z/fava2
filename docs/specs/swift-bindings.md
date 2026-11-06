@@ -812,15 +812,24 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   and there is no option for another level; a method cannot be exported on an object another
   crate defines (the object would be declared a second time in the exporting crate's module);
   and `Config::rename` and `exclude` change names and presence, not visibility. So the export
-  name starts with `package` and an uppercase letter (`name = "packageProfile"`; a leading
-  underscore is stripped by the case conversion, so it cannot mark the name), and `fava-cli
-  swift` rewrites each generated `public func packageX` to `package func packageX`
-  (`PACKAGE_PREFIX`, tested in `crates/fava-cli`). The `Fava` target, where the extension lives,
-  is in the same package and sees it; an app, in another package, does not (checked: a line in
-  the fixture's test target that names `packageProfile` fails with "cannot find 'packageProfile'
-  in scope"). The generated
-  declaration would otherwise be a second door next to the extension, with the `fava:` argument
-  that the user asked to remove. The rule is in `fava-uniffi`'s README.
+  is named `packageProfile` and listed in the crate's `uniffi.toml`
+  (`[bindings.swift] package_functions = ["packageProfile"]`), a key the repository's patched
+  UniFFI adds (below), so the generated declaration is `package func packageProfile`.
+  `fava-cli` rewrites nothing. The `Fava` target, where the extension lives, is in the same
+  package and sees it; an app, in another package, does not (checked: a line in the fixture's
+  test target that names `packageProfile` fails with "cannot find 'packageProfile' in scope").
+  The generated declaration would otherwise be a second door next to the extension, with the
+  `fava:` argument that the user asked to remove. The rule is in `fava-uniffi`'s README.
+  **The UniFFI patch.** `third_party/uniffi_bindgen` is uniffi_bindgen 0.32.2 as published, plus
+  one change (every changed line is marked `FAVA PATCH`): `Config` in
+  `src/bindings/swift/gen_swift/mod.rs` gains `package_functions` (a set of Swift function names)
+  and `function_keywords(name)`, and `TopLevelFunctionTemplate.swift` writes
+  `config.function_keywords(func.name())` where it wrote `public func`. Cargo uses it through
+  `[patch.crates-io]` in the root `Cargo.toml`; crate_universe reads the same `[patch]` for Bazel,
+  so there is one copy. It corresponds to an upstream change that does not exist yet: a
+  `[bindings.swift]` option to set the access level of generated top-level functions. When
+  UniFFI has one, delete `third_party/uniffi_bindgen`, the `[patch]` and the `exclude`, and
+  rename the key in the two `uniffi.toml` files.
 - A21. **Argument labels follow the Swift API Design Guidelines, set per crate** (the user:
   "I don't know rust/kotlin/swift and I'm not familiar with its best practices, use your
   judgement"). UniFFI's `omit_argument_labels` is per module, so a crate's `uniffi.toml`

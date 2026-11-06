@@ -2,3 +2,6 @@
 # The live profile's `listen(_:)` is the shape `LiveSource` requires, as in `fava`.
 [bindings.swift]
 omit_argument_labels = true
+# The function behind `fava.profile(key)` (swift/FavaProfile.swift) is visible to the package's
+# `Fava` target and to no app.
+package_functions = ["packageProfile"]

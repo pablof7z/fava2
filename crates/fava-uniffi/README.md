@@ -65,10 +65,10 @@ fn main() {
   (`fava.profile(key)`, `use fava_profile::FavaProfile`), and Swift as an extension in that crate's
   `swift/` (`extension Fava { func profile(_ key: PublicKey) -> LiveProfile }`). UniFFI 0.32.2
   writes every top-level function `public` and cannot export a method on a type another crate
-  defines, so the projected function is the extension's body and would be a second door. Its
-  export name starts with `package` and an uppercase letter (`name = "packageProfile"`), and
-  `fava-cli swift` rewrites the generated declaration to `package func`: visible to the package's
-  `Fava` target, where the extension lives, and to no app.
+  defines, so the projected function is the extension's body and would be a second door. The
+  crate's `uniffi.toml` lists it under `[bindings.swift] package_functions = ["packageProfile"]`
+  (a key of the patched `third_party/uniffi_bindgen`), and the generated declaration is
+  `package func`: visible to the package's `Fava` target, where the extension lives, and to no app.
 - **Swift.** `swift/Live.swift` turns a projected live value into an `@Observable` the main actor
   reads. It is the only Swift here and it keeps no state but the current handle.
 

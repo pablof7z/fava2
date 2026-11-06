@@ -199,33 +199,6 @@ fn bindgen_config(metadata: &Metadata) -> Result<String> {
     Ok(config)
 }
 
-/// The prefix of a projected function that only a crate's own `swift/` code may call.
-///
-/// UniFFI 0.32.2 writes every top-level function `public`, and a Swift file cannot make it less.
-/// A crate whose Swift API is an extension (`fava.profile(key)`) exports the function under a
-/// name that starts with this prefix and one uppercase letter (`packageProfile`), and
-/// [`package_visible`] turns the generated declaration into a `package` one: visible to the
-/// package's `Fava` target, which holds the extension, and to no app. The extension is then the
-/// only door.
-const PACKAGE_PREFIX: &str = "package";
-
-/// `source` with each generated `public func packageX` declaration made `package`.
-fn package_visible(source: &str) -> String {
-    let public = format!("public func {PACKAGE_PREFIX}");
-    let mut result = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
-        match line.strip_prefix(&public) {
-            Some(rest) if rest.starts_with(|c: char| c.is_ascii_uppercase()) => {
-                result.push_str("package func ");
-                result.push_str(PACKAGE_PREFIX);
-                result.push_str(rest);
-            }
-            _ => result.push_str(line),
-        }
-    }
-    result
-}
-
 /// Writes each projected crate's Swift file into `sources` and its C header into `headers`,
 /// and returns the C modules' names.
 fn generate(
@@ -253,8 +226,7 @@ fn generate(
         let name = path.file_name().context("a generated file has a name")?;
         match path.extension() {
             Some("swift") => {
-                let source = package_visible(&std::fs::read_to_string(&path)?);
-                std::fs::write(sources.join(name), source)?;
+                std::fs::copy(&path, sources.join(name))?;
             }
             Some("h") => {
                 std::fs::copy(&path, headers.join(name))?;

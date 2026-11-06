@@ -1,1 +1,1 @@
-{%- call swift::func_decl("public func", func, 0) %}{% endcall %}
+{%- call swift::func_decl(config.function_keywords(func.name()), func, 0) %}{% endcall %}

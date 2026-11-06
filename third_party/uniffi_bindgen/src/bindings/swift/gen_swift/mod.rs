@@ -186,6 +186,9 @@ pub struct Config {
     pub(super) exclude: Vec<String>,
     #[serde(default)]
     pub(super) rename: toml::Table,
+    /// FAVA PATCH: names of top-level functions generated `package` instead of `public`.
+    #[serde(default)]
+    package_functions: HashSet<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -263,6 +266,15 @@ impl Config {
     /// Whether to omit argument labels in Swift function definitions.
     pub fn omit_argument_labels(&self) -> bool {
         self.omit_argument_labels.unwrap_or(false)
+    }
+
+    /// FAVA PATCH: the declaration keywords of the top-level function `name`.
+    pub fn function_keywords(&self, name: &str) -> &'static str {
+        if self.package_functions.contains(name) {
+            "package func"
+        } else {
+            "public func"
+        }
     }
 
     /// Whether to generate immutable records (`let` instead of `var`)

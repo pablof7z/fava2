@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["third_party"]
 members = [
     "examples/fava-repl",
     "examples/crates/e2e-support",
@@ -140,3 +141,8 @@ opt-level = 3
 
 [profile.dev.package.secp256k1-sys]
 opt-level = 3
+
+# UniFFI 0.32.2 with one added `[bindings.swift]` key, `package_functions`
+# (docs/specs/swift-bindings.md A20). MODULE.bazel applies the same change.
+[patch.crates-io]
+uniffi_bindgen = { path = "third_party/uniffi_bindgen" }

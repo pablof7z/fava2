@@ -1,0 +1,5 @@
+# Options for the Swift that UniFFI generates for this crate; `fava-cli swift` applies them.
+# The function behind `fava.follows(_:)` (swift/FavaFollows.swift) is visible to the package's
+# `Fava` target and to no app.
+[bindings.swift]
+package_functions = ["packageFollows"]
