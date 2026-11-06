@@ -171,3 +171,16 @@ assert_eq!(followed_keys(&first), vec![alice]);
 let next = EventBuilder::from(FollowList::from(&first).unfollow(alice)).finalize(author).unwrap();
 assert!(followed_keys(&next).is_empty());
 ```
+
+## Swift
+
+With the `uniffi` feature `follows(fava:authors:)` takes the values a filter's `authors` takes
+(`.keys([PublicKey])`, `.live(fava.currentPubkey())` or another `.query(...)`) and returns the
+query that goes in a filter as `.query(...)`:
+
+```swift
+Filter().kinds(kinds: [1]).authors(authors: .query(follows(fava: fava, authors: .live(fava.currentPubkey()))))
+```
+
+`followed_keys` and `FollowList` are not projected. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

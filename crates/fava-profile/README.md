@@ -100,3 +100,11 @@ let profile = fava_profile::profile(&fava, author);
 let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name());
 # }
 ```
+
+## Swift
+
+With the `uniffi` feature `profile(fava:key:)` returns the key's profile as a live object whose
+snapshot is a `Profile` or `nil` until a kind 0 is known; `Profile` has the readers `name()`,
+`displayName()`, `about()`, `picture()`, `banner()`, `website()`, `nip05()` and `lud16()`. Editing
+a profile is not projected. `swift/` makes the live object an `Observed` source, which `@Live`
+holds per view. See [Swift bindings](../../docs/specs/swift-bindings.md).

@@ -11,6 +11,8 @@ use serde_json::{Map, Value};
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 
 /// The newest kind 0 of `key` as a live profile, `None` until one is known.
 ///
@@ -91,6 +93,7 @@ pub fn profile(fava: &Fava, key: PublicKey) -> Live<Option<Profile>> {
 /// assert_eq!(edited.about().as_deref(), Some("my new bio"));
 /// ```
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Profile(EventBuilder);
 
 impl Default for Profile {
@@ -274,6 +277,9 @@ impl Profile {
         self.set("nip05", value)
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {

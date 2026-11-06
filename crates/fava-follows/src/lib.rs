@@ -6,6 +6,9 @@ use fava_event_builder::{Draft, EventBuilder};
 use fava_nip51::List;
 use fava_primitives::{Event, KIND_CONTACT_LIST, PublicKey, Tag};
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
 /// The keys named by the current kind-3 contact lists of `authors`: the contact lists'
 /// subscription [`flat_map`](fava::SubscribeBuilder::flat_map)ped by [`followed_keys`].
 ///
@@ -158,6 +161,9 @@ fn followed_key(tag: &Tag) -> Option<PublicKey> {
         .and_then(|key| PublicKey::from_hex(key).ok())
         .filter(|key| row[1] == key.to_hex())
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {
