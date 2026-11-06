@@ -1,0 +1,154 @@
+//! What every fava2 UniFFI projection shares.
+#![doc = include_str!("../README.md")]
+
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+
+use tokio::runtime::{EnterGuard, Runtime};
+use tokio::task::AbortHandle;
+
+pub use fava_live::{Changes, Live};
+pub use fava_uniffi_macros::export;
+
+// The `export` attribute names this crate by its public name in the code it writes.
+extern crate self as fava_uniffi;
+
+uniffi::setup_scaffolding!();
+
+/// The 32 bytes of a private key, which Swift reads as `Data`.
+///
+/// Every projection that carries a private key uses this one type, through
+/// `uniffi::use_remote_type!(fava_uniffi::PrivateKeyBytes)`.
+pub type PrivateKeyBytes = [u8; 32];
+
+uniffi::custom_type!(PrivateKeyBytes, Vec<u8>, {
+    remote,
+    try_lift: |bytes| Ok(PrivateKeyBytes::try_from(bytes).map_err(|bytes| {
+        uniffi::deps::anyhow::anyhow!("a private key is 32 bytes, not {}", bytes.len())
+    })?),
+    lower: |bytes| bytes.to_vec(),
+});
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+fn runtime() -> &'static Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .thread_name("fava-uniffi")
+            .enable_all()
+            .build()
+            .expect("the projection runtime starts")
+    })
+}
+
+/// Enters the process-wide runtime, starting it on first use, until the guard drops.
+///
+/// [`export`] calls this around every synchronous projected call.
+pub fn enter() -> EnterGuard<'static> {
+    runtime().handle().enter()
+}
+
+/// Polls `future` with the runtime entered on every poll.
+///
+/// [`export`] wraps every `async` projected call in this. The foreign side polls a projected
+/// future from whichever thread it likes, and a future that spawns or sleeps needs the runtime
+/// entered each time.
+pub async fn in_runtime<F: Future>(future: F) -> F::Output {
+    let handle = runtime().handle().clone();
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|context| {
+        let _entered = handle.enter();
+        future.as_mut().poll(context)
+    })
+    .await
+}
+
+/// The foreign side's answer to a wake: it receives a live value's wake and rereads.
+///
+/// A wake means only that the value may have changed. The listener reads
+/// [`snapshot`](live) again; a wake carries no value.
+#[uniffi::export(with_foreign)]
+#[async_trait::async_trait]
+pub trait LiveListener: Send + Sync {
+    /// Called once per wake, and not again until it returns, so changes that land meanwhile
+    /// give one more call.
+    async fn changed(&self);
+}
+
+/// A live value's listener, held by the foreign side. Dropping it stops the wakes and releases
+/// what the wake task held.
+#[derive(uniffi::Object)]
+pub struct Listening {
+    task: AbortHandle,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Starts the task that wakes `listener` after each change `changes` reports.
+///
+/// [`live!`] calls this from `listen`; `changes` is taken before `listen` returns, so a change
+/// between `listen` and the foreign side's first read gives a redundant wake instead of a lost
+/// one.
+pub fn listen(mut changes: Changes, listener: Arc<dyn LiveListener>) -> Arc<Listening> {
+    let task = runtime().spawn(async move {
+        while changes.changed().await.is_ok() {
+            listener.changed().await;
+        }
+    });
+    Arc::new(Listening {
+        task: task.abort_handle(),
+    })
+}
+
+/// Declares the UniFFI object that projects one `Live<$value>`.
+///
+/// `snapshot()` is the current value, a handle; `listen(listener)` pushes a wake after each
+/// change (`LiveListener`). `$value` is a UniFFI object. The object has no constructor: the
+/// projected function that returns a `Live` wraps it with `$name::new`.
+///
+/// ```ignore
+/// fava_uniffi::live!(
+///     /// The current profile of one key.
+///     pub LiveProfile, Profile
+/// );
+/// ```
+#[macro_export]
+macro_rules! live {
+    ($(#[$meta:meta])* $vis:vis $name:ident, $value:ty) => {
+        $(#[$meta])*
+        #[derive(::uniffi::Object)]
+        $vis struct $name {
+            live: $crate::Live<$value>,
+        }
+
+        impl $name {
+            /// Wraps the live value for the foreign side.
+            $vis fn new(live: $crate::Live<$value>) -> ::std::sync::Arc<Self> {
+                ::std::sync::Arc::new(Self { live })
+            }
+        }
+
+        #[$crate::export]
+        impl $name {
+            /// The current value.
+            pub fn snapshot(&self) -> ::std::sync::Arc<$value> {
+                self.live.snapshot()
+            }
+
+            /// Wakes `listener` after each change until the returned `Listening` drops.
+            pub fn listen(
+                &self,
+                listener: ::std::sync::Arc<dyn $crate::LiveListener>,
+            ) -> ::std::sync::Arc<$crate::Listening> {
+                $crate::listen(self.live.changes(), listener)
+            }
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests;

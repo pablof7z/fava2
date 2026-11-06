@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
 exports_files([
     "nostr-rs-relay-post-bind.patch",
 ])
@@ -5,5 +7,18 @@ exports_files([
 alias(
     name = "nostr-rs-relay",
     actual = "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
+    visibility = ["//visibility:public"],
+)
+
+# `--//:uniffi` builds every crate with its `uniffi` Cargo feature, which adds the Swift
+# projections and changes nothing else. Cargo's equivalent is `--features uniffi`.
+bool_flag(
+    name = "uniffi",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "uniffi_enabled",
+    flag_values = {":uniffi": "true"},
     visibility = ["//visibility:public"],
 )

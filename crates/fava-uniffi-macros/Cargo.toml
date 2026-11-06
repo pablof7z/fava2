@@ -1,0 +1,15 @@
+[package]
+name = "fava-uniffi-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The export attribute behind fava-uniffi, which runs projected calls inside the shared runtime"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

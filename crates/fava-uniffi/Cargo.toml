@@ -1,0 +1,16 @@
+[package]
+name = "fava-uniffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "What every fava2 UniFFI projection shares: the runtime, the export attribute and the live-value projection"
+
+[dependencies]
+async-trait.workspace = true
+fava-live.workspace = true
+fava-uniffi-macros.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
+
+

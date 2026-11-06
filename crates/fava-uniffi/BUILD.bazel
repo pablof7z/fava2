@@ -1,0 +1,35 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+LOCAL_DEPS = ["//crates/fava-live:lib"]
+
+LOCAL_PROC_MACROS = ["//crates/fava-uniffi-macros:lib"]
+
+rust_library(
+    name = "lib",
+    crate_name = "fava_uniffi",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + LOCAL_DEPS,
+    proc_macro_deps = all_crate_deps(proc_macro = True) + LOCAL_PROC_MACROS,
+    compile_data = ["Cargo.toml", "README.md"],
+    visibility = ["//visibility:public"],
+)
+
+rust_doc_test(
+    name = "doc",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
+    name = "tests",
+    crate_name = "fava_uniffi_tests",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + LOCAL_DEPS,
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True) + LOCAL_PROC_MACROS,
+    compile_data = ["Cargo.toml", "README.md"],
+)

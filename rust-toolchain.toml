@@ -2,3 +2,5 @@
 channel = "1.99.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
+# The iOS libraries `fava-cli swift` builds by default.
+targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]

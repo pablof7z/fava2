@@ -1,0 +1,154 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use fava_live::Value;
+use tokio::sync::Notify;
+
+use crate::{LiveListener, PrivateKeyBytes, UniFfiTag};
+
+#[derive(uniffi::Object)]
+struct Counter(u64);
+
+live!(LiveCounter, Counter);
+
+#[crate::export]
+fn spawn_and_wait() -> u64 {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    tokio::spawn(async move { sender.send(7).unwrap() });
+    receiver.recv().unwrap()
+}
+
+#[crate::export]
+async fn sleep_then_spawn() -> u64 {
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::spawn(async { 9 }).await.unwrap()
+}
+
+#[crate::export]
+impl Counter {
+    fn spawn_and_wait(&self) -> u64 {
+        tokio::spawn(async {}).abort_handle().is_finished() as u64
+    }
+}
+
+/// Counts wakes, and holds each one for `busy`.
+struct Wakes {
+    count: AtomicUsize,
+    woken: Notify,
+    busy: Duration,
+}
+
+impl Wakes {
+    fn new(busy: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            count: AtomicUsize::new(0),
+            woken: Notify::new(),
+            busy,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl LiveListener for Wakes {
+    async fn changed(&self) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.woken.notify_one();
+        tokio::time::sleep(self.busy).await;
+    }
+}
+
+#[test]
+fn exported_functions_run_with_the_runtime_entered() {
+    // A plain thread has no Tokio context of its own.
+    assert_eq!(spawn_and_wait(), 7);
+    assert_eq!(Counter(0).spawn_and_wait(), 0);
+}
+
+#[tokio::test]
+async fn exported_async_functions_are_polled_with_the_runtime_entered() {
+    // The test's own runtime polls this; the call spawns onto the projection's.
+    assert_eq!(sleep_then_spawn().await, 9);
+}
+
+#[tokio::test]
+async fn a_change_wakes_the_listener_and_the_snapshot_is_the_new_value() {
+    let value = Value::new(Counter(1));
+    let live = LiveCounter::new(value.live());
+    assert_eq!(live.snapshot().0, 1);
+
+    let wakes = Wakes::new(Duration::ZERO);
+    let _listening = live.listen(wakes.clone());
+    value.set(Counter(2)).unwrap();
+    wakes.woken.notified().await;
+    assert_eq!(live.snapshot().0, 2);
+}
+
+#[tokio::test]
+async fn a_change_before_the_tasks_first_poll_is_not_lost() {
+    let value = Value::new(Counter(1));
+    let live = LiveCounter::new(value.live());
+    let wakes = Wakes::new(Duration::ZERO);
+    let _listening = live.listen(wakes.clone());
+    // `listen` has returned, so its cursor exists; the change lands whether or not the task ran.
+    value.set(Counter(2)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), wakes.woken.notified())
+        .await
+        .expect("the change wakes the listener");
+}
+
+#[tokio::test]
+async fn changes_during_a_wake_give_one_more_wake() {
+    let value = Value::new(Counter(0));
+    let live = LiveCounter::new(value.live());
+    let wakes = Wakes::new(Duration::from_millis(100));
+    let _listening = live.listen(wakes.clone());
+    value.set(Counter(1)).unwrap();
+    wakes.woken.notified().await;
+    for count in 2..=200 {
+        value.set(Counter(count)).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(wakes.count.load(Ordering::SeqCst), 2);
+    assert_eq!(live.snapshot().0, 200);
+}
+
+#[tokio::test]
+async fn dropping_the_listening_stops_the_wakes() {
+    let value = Value::new(Counter(0));
+    let live = LiveCounter::new(value.live());
+    let wakes = Wakes::new(Duration::ZERO);
+    let listening = live.listen(wakes.clone());
+    value.set(Counter(1)).unwrap();
+    wakes.woken.notified().await;
+    drop(listening);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    value.set(Counter(2)).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(wakes.count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_closed_value_ends_the_task() {
+    let value = Value::new(Counter(0));
+    let live = LiveCounter::new(value.live());
+    let wakes = Wakes::new(Duration::ZERO);
+    let _listening = live.listen(wakes.clone());
+    value.close();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(wakes.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_private_key_crosses_as_exactly_32_bytes() {
+    use uniffi::{Lift, Lower};
+
+    let key = <PrivateKeyBytes as Lower<UniFfiTag>>::lower([5; 32]);
+    assert_eq!(
+        <PrivateKeyBytes as Lift<UniFfiTag>>::try_lift(key).unwrap(),
+        [5; 32]
+    );
+
+    let short = <Vec<u8> as Lower<UniFfiTag>>::lower(vec![5; 31]);
+    assert!(<PrivateKeyBytes as Lift<UniFfiTag>>::try_lift(short).is_err());
+}

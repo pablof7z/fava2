@@ -1,0 +1,41 @@
+import Observation
+
+/// A projected live value: `snapshot()` is its current value and `listen(listener:)` wakes the
+/// listener after each change until the returned `Listening` is released.
+public protocol LiveSource: AnyObject, Sendable {
+    associatedtype Value
+    func snapshot() -> Value
+    func listen(listener: LiveListener) -> Listening
+}
+
+/// A live value the main actor reads: `value` is the source's snapshot, read again after each
+/// wake. It keeps no state other than the current handle.
+@MainActor @Observable
+public final class Observed<Source: LiveSource> {
+    public private(set) var value: Source.Value
+    @ObservationIgnored private let source: Source
+    @ObservationIgnored private var listening: Listening?
+
+    public init(_ source: Source) {
+        let wake = Wake<Source>()
+        // Listening first, so a change between here and the snapshot is a redundant wake and
+        // never a lost one.
+        let listening = source.listen(listener: wake)
+        self.source = source
+        self.value = source.snapshot()
+        self.listening = listening
+        wake.observed = self
+    }
+
+    fileprivate func reread() {
+        value = source.snapshot()
+    }
+}
+
+private final class Wake<Source: LiveSource>: LiveListener, @unchecked Sendable {
+    @MainActor weak var observed: Observed<Source>?
+
+    func changed() async {
+        await MainActor.run { observed?.reread() }
+    }
+}
