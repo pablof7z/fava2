@@ -11,6 +11,12 @@ fava.workspace = true
 fava-live.workspace = true
 fava-primitives.workspace = true
 fava-routing.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava/uniffi", "fava-primitives/uniffi"]
 
 [dev-dependencies]
 fava-event-builder.workspace = true

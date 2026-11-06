@@ -23,6 +23,22 @@ fava-routing.workspace = true
 fava-scope.workspace = true
 fava-subscriptions.workspace = true
 tokio.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = [
+    "dep:uniffi",
+    "dep:fava-uniffi",
+    "fava-event-builder/uniffi",
+    "fava-event-store/uniffi",
+    "fava-observations/uniffi",
+    "fava-primitives/uniffi",
+    "fava-publications/uniffi",
+    "fava-relay-pools/uniffi",
+    "fava-scope/uniffi",
+]
 
 [dev-dependencies]
 fava-event-store-memory.workspace = true

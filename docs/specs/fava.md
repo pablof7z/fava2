@@ -750,8 +750,11 @@ ahead". A50, A51.
     and cache-only use is unchanged. Each element is a `PreparedRouter`, one concrete type, so
     routers of different types make one list. `PreparedRouter::new(|fava: &Fava| router)` is the
     only constructor: a router crate's `build` calls it, and an app's own router uses it. The
-    closure runs once, in list order, with the `Fava` the router will run on; `fava` names no
-    router crate. It is not `Clone`.
+    closure runs in list order, with the `Fava` the router will run on; `fava` names no router
+    crate. **Changed 2026-11-06 ([Swift bindings](swift-bindings.md) A13):** the closure is a
+    `Fn` and the value is `Clone`, a recipe that builds one router for each `Fava` it is listed
+    for, because a Swift object cannot be given up to `Fava::new`; it ran once and was not
+    `Clone` before.
   - Order: open the publication store; create fava-events and fava-observations; complete the pool;
     create the routing owner and `Fava`; build each router; install them; start delivery of the
     restored and new publications (`publications.start_delivery`); return. Delivery starts last,

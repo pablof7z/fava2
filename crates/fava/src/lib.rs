@@ -10,6 +10,8 @@ mod live_query_tests;
 mod meet;
 #[cfg(test)]
 mod sorted_query_tests;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 mod values;
 
 use std::collections::BTreeSet;
@@ -111,17 +113,24 @@ impl Settings {
 ///
 /// An app's own router is `PreparedRouter::new(|_| MyRouter::default())`; a router that reads
 /// through `Fava`, as the outbox router does, uses the `&Fava` it is given.
+///
+/// A prepared router is a recipe: each `Fava` it is listed for builds its own router from it, so
+/// one value can be listed for several (a Swift app holds it as an object and cannot give it up).
+#[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct PreparedRouter(Build);
 
-/// What a prepared router does once: add its router to the list, given the `Fava` it runs on.
-type Build = Box<dyn FnOnce(&Fava, Routers) -> Routers + Send>;
+/// What a prepared router does for each `Fava`: add its router to the list, given the `Fava` it
+/// runs on.
+type Build = Arc<dyn Fn(&Fava, Routers) -> Routers + Send + Sync>;
 
 impl PreparedRouter {
-    /// Builds the router once, when `Fava::new` assembles, with the `Fava` it will run on. The
-    /// routers are installed after every one is built, so `fava.router::<R>()` inside `build`
-    /// panics; a subscription started there gets its route when the routers are installed.
-    pub fn new<R: Router>(build: impl FnOnce(&Fava) -> R + Send + 'static) -> Self {
-        Self(Box::new(move |fava, routers| routers.with(build(fava))))
+    /// Builds the router when `Fava::new` assembles, with the `Fava` it will run on, once for
+    /// each `Fava` this value is listed for. The routers are installed after every one is built,
+    /// so `fava.router::<R>()` inside `build` panics; a subscription started there gets its route
+    /// when the routers are installed.
+    pub fn new<R: Router>(build: impl Fn(&Fava) -> R + Send + Sync + 'static) -> Self {
+        Self(Arc::new(move |fava, routers| routers.with(build(fava))))
     }
 }
 
@@ -135,6 +144,7 @@ impl PreparedRouter {
 ///
 /// See the [crate-level example](crate) for the operations used together in one flow.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Fava {
     inner: Arc<Inner>,
     subscriptions: FavaSubscriptions,
@@ -508,6 +518,7 @@ impl QueryBuilder {
 /// # }
 /// ```
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 #[must_use = "a publication does nothing until `.start()`"]
 pub struct PublishBuilder {
     ops: Ops,
@@ -590,6 +601,7 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 /// # }
 /// ```
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 #[must_use = "a subscription does nothing until `.start()`"]
 pub struct SubscribeBuilder {
     ops: Ops,
@@ -935,6 +947,9 @@ struct SubscriptionOwner {
 
 /// A live event observation and the relay demand that supplies it, from
 /// [`SubscribeBuilder::start`]. The handle the callbacks receive controls the same subscription.
+/// A clone is another handle to it.
+#[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Subscription {
     owner: Arc<SubscriptionOwner>,
 }
@@ -994,6 +1009,9 @@ impl Subscription {
         self.owner.nested.stop();
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests {
@@ -1542,9 +1560,22 @@ mod tests {
     async fn router_returns_the_installed_handle() {
         let installed = Marked::default();
         let handle = installed.clone();
-        let fava = fava_with([PreparedRouter::new(move |_| handle)]);
+        let fava = fava_with([PreparedRouter::new(move |_| handle.clone())]);
         let found = fava.router::<Marked>().expect("installed");
         assert!(Arc::ptr_eq(&found.0, &installed.0));
+    }
+
+    #[tokio::test]
+    async fn a_prepared_router_builds_its_own_router_for_each_fava_it_is_listed_for() {
+        let prepared = PreparedRouter::new(|_| Marked::default());
+        let first = fava_with([prepared.clone()]);
+        let second = fava_with([prepared]);
+
+        let (one, two) = (
+            first.router::<Marked>().expect("installed"),
+            second.router::<Marked>().expect("installed"),
+        );
+        assert!(!Arc::ptr_eq(&one.0, &two.0));
     }
 
     #[tokio::test]

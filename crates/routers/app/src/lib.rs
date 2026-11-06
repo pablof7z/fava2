@@ -35,7 +35,7 @@ impl AppRouter {
     /// router list. `fava.router::<AppRouter>()` hands back the installed handle.
     pub fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter {
         let relays: Vec<_> = relays.into_iter().collect();
-        PreparedRouter::new(move |_| Self::new(relays))
+        PreparedRouter::new(move |_| Self::new(relays.clone()))
     }
 
     fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
@@ -121,6 +121,11 @@ impl RouterWork for AppWork {
         Some(self.relays.live().changes())
     }
 }
+
+#[cfg(feature = "uniffi")]
+mod uniffi;
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

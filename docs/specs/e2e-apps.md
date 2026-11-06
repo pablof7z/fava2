@@ -2628,7 +2628,9 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   - **Clones.** `MemoryStoreBackend`, `SqliteStoreBackend` and `MemoryPublicationStore` derive
     `Clone`, so they are cloned where a call takes them (A69). The pool builder and the prepared
     routers (`PreparedRouter`) are not `Clone`: they are moved by A69's rule, including inside the
-    router array (**superseded 2026-11-04: `Routers` is no longer a REPL value**). Two `Fava`s can
+    router array (**superseded 2026-11-04: `Routers` is no longer a REPL value**; **the pool
+    builder and `PreparedRouter` are `Clone` since 2026-11-06**, [Swift bindings](swift-bindings.md)
+    A13). Two `Fava`s can
     share an event cache (`fixture::seed` built a second `Fava`; deleted, A110).
   - **Installed routers (superseded 2026-11-04).** The `ReplFava` record of an install binding
     and the install error are gone with `FavaRouting::install` in the REPL.

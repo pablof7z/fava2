@@ -42,8 +42,9 @@ let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(6
 ```
 
 A router crate's `build` returns a `PreparedRouter`. An app's own router is
-`PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once, in list order,
-before the routers are installed, so `fava.router::<R>()` returns `None` inside it. A router that
+`PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once for each `Fava` the
+value is listed for (the value is `Clone`: a recipe, not a router), in list order, before the
+routers are installed, so `fava.router::<R>()` returns `None` inside it. A router that
 took a `Fava` clone there keeps the default recent-check memory that `with_recent_check_capacity`
 does not reach.
 
@@ -369,3 +370,13 @@ least one selected event gives it, and `f` skips whatever it cannot read.
 
 Protocol crates spell common cases as functions that return a `LiveQuery`, such as
 `fava_follows::follows(&fava, authors)`.
+
+## Swift
+
+With the `uniffi` feature the crate projects `Fava` (construction, `logIn`, `logOut`,
+`currentPubkey`, `subscribe`, `publish`, `publication`, `stopPublication`), `Filter`, the subscribe
+and publish builders and `Subscription` for Swift through `fava-uniffi`; a Rust app sees none of
+it, with the feature on or off. A builder step returns a changed copy. A subscription's callbacks
+are listeners the app implements (`ChangeListener`, `EventSeenListener`, `EoseListener`,
+`ClosedListener`, `SkippedListener`), called on the thread that delivers the event. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

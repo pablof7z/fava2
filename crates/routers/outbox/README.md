@@ -218,3 +218,8 @@ while !requests
 }
 # }
 ```
+
+## Swift
+
+With the `uniffi` feature `outboxRouter(indexers:)` returns the router for `Fava`'s router list.
+See [Swift bindings](../../../docs/specs/swift-bindings.md).

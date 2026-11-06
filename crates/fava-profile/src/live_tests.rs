@@ -101,7 +101,7 @@ fn fava(relay: &RelayUrl) -> (Fava, Connections) {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(TestTransport(connects))),
-        [PreparedRouter::new(move |_| FixedRelay(relay))],
+        [PreparedRouter::new(move |_| FixedRelay(relay.clone()))],
     )
     .unwrap();
     (fava, awaiting)

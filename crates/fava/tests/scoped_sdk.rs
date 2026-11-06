@@ -390,7 +390,9 @@ async fn a_restored_publication_starts_delivery_inside_new() {
         store.clone(),
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(TestTransport { connects })),
-        [fava::PreparedRouter::new(move |_| FixedRelay(routed))],
+        [fava::PreparedRouter::new(move |_| {
+            FixedRelay(routed.clone())
+        })],
     )
     .unwrap();
     first.log_in(alice.signer());

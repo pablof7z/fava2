@@ -1,5 +1,6 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+load("//tools:uniffi.bzl", "uniffi_deps", "uniffi_features", "without_uniffi")
 
 rust_doc_test(
     name = "doc",
@@ -78,7 +79,8 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + [
+    crate_features = uniffi_features(),
+    deps = without_uniffi(all_crate_deps(normal = True)) + [
         "//crates/fava-encryption-store:lib",
         "//crates/fava-event-builder:lib",
         "//crates/fava-signer:lib",
@@ -94,7 +96,7 @@ rust_library(
         "//crates/fava-routing:lib",
         "//crates/fava-scope:lib",
         "//crates/fava-subscriptions:lib",
-    ],
+    ] + uniffi_deps(["//crates/fava-uniffi:lib"]),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
