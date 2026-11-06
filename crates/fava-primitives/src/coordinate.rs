@@ -7,6 +7,7 @@ use crate::{ParseError, PublicKey};
 
 /// The address of a replaceable or addressable event: `<kind>:<pubkey>:<d identifier>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Record))]
 pub struct Coordinate {
     /// The event kind.
     pub kind: u16,

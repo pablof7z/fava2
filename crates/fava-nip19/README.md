@@ -111,3 +111,9 @@ Decoding accepts lowercase or uppercase Bech32 and rejects a bad checksum, bad p
 required field, or a key, id or kind of the wrong size. Unknown TLV fields are ignored; the first
 occurrence of a singular field is used. Text fields must be UTF-8. Each TLV value holds up to 255
 bytes; encoding fails if a field is longer.
+
+## Swift
+
+With the `uniffi` feature (which turns on `fava-primitives`'s) the crate projects `Nip19`,
+`encode`, `decode`, `encode_event` and `encode_pubkey` for Swift through `fava-uniffi`. In Swift
+`Error` is `Nip19Error`. See [Swift bindings](../../docs/specs/swift-bindings.md).

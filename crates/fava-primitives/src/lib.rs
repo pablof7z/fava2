@@ -13,6 +13,8 @@ mod mapping;
 mod relay_url;
 mod tag;
 mod time;
+#[cfg(feature = "uniffi")]
+mod uniffi;
 
 pub use coordinate::Coordinate;
 pub use error::ParseError;
@@ -29,6 +31,7 @@ pub use time::Timestamp;
 
 /// A Nostr event. A locally created event may not have its signature yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Event {
     /// The event id: a hash over the signed fields, fixed once the event is created.
     pub id: EventId,
@@ -110,6 +113,7 @@ pub fn compute_id(
 
 /// Why an event failed [`Event::verify`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Error), uniffi(flat_error))]
 pub enum VerifyError {
     /// `id` is not the hash of the other fields.
     Id,
@@ -130,6 +134,9 @@ impl std::fmt::Display for VerifyError {
 }
 
 impl std::error::Error for VerifyError {}
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

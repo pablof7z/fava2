@@ -5,6 +5,9 @@ use std::fmt;
 use bech32::{Bech32, Checksum, Hrp, primitives::decode::CheckedHrpstring};
 use fava_primitives::{Event, EventId, PublicKey, is_addressable};
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
 /// A decoded NIP-19 value. Relay hints keep their original spelling and order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nip19 {
@@ -40,6 +43,12 @@ pub enum Nip19 {
 
 /// Why a NIP-19 value could not be encoded or decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Swift's own `Error` protocol takes the name `Error`.
+#[cfg_attr(
+    feature = "uniffi",
+    derive(::uniffi::Object),
+    uniffi(name = "Nip19Error")
+)]
 pub struct Error(&'static str);
 
 impl fmt::Display for Error {
@@ -276,6 +285,9 @@ fn decode_tlv(prefix: &str, mut bytes: &[u8]) -> Result<Nip19, Error> {
         _ => unreachable!("only TLV prefixes reach this decoder"),
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;

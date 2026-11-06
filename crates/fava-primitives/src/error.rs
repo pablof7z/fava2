@@ -2,6 +2,7 @@ use std::fmt;
 
 /// Why a Nostr value failed to parse.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct ParseError(&'static str);
 
 impl ParseError {

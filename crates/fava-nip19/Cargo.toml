@@ -9,3 +9,9 @@ description = "NIP-19 encoding and decoding of Nostr keys, ids and shareable ref
 [dependencies]
 bech32.workspace = true
 fava-primitives.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi"]

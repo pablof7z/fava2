@@ -122,3 +122,9 @@ let hits: Vec<&FilterSnapshot> = subscriptions.iter().filter(|f| prepared.matche
 
 `prepared.tag_values()` yields each distinct pair of single-letter tag name and first value found
 in the event's tags, for tag-based lookups.
+
+## Swift
+
+With the `uniffi` feature the crate projects its values, `Event` and parsers for Swift through
+`fava-uniffi`; a Rust app that leaves it off sees none of it. See
+[Swift bindings](../../docs/specs/swift-bindings.md).

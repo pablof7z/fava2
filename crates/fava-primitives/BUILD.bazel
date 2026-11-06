@@ -1,5 +1,8 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+load("//tools:uniffi.bzl", "uniffi_deps", "uniffi_features", "without_uniffi")
+
+UNIFFI_DEPS = ["//crates/fava-uniffi:lib"]
 
 rust_doc_test(
     name = "doc",
@@ -13,7 +16,8 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True),
+    crate_features = uniffi_features(),
+    deps = without_uniffi(all_crate_deps(normal = True)) + uniffi_deps(UNIFFI_DEPS),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
@@ -25,7 +29,8 @@ rust_test(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True),
+    crate_features = uniffi_features(),
+    deps = without_uniffi(all_crate_deps(normal = True, normal_dev = True)) + uniffi_deps(UNIFFI_DEPS),
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml", "README.md", "tests/corpus.jsonl"],
 )
