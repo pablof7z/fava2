@@ -1092,7 +1092,7 @@ $hello = "nicer bob"
 $full = run!("print", "sam")
 ```
 
-The last result is `hello nicer bob, sam`. It is an example; A115 spells the interpolation with the
+The last result is `hello nicer bob, sam`. It is an example; A116 spells the interpolation with the
 REPL's existing `${..}`. The user also floated, as later
 capabilities and not as part of the first one, a `profiles/alice` command that publishes only if
 the profile is missing and a `publish` with `count: 10`. In reply to an agent about the variable
@@ -1104,11 +1104,11 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-2026-11-06; session id and exact UTC message times unavailable. The first milestone: A115.
+2026-11-06; session id and exact UTC message times unavailable. The first milestone: A116.
 
 ## Assumptions
 
-- A115. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
+- A116. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
   (2026-11-06; the user's words are under "Packaged commands" above).** Agent decisions, each an
   assumption:
   - **Form.** `[ $name = ] run!(name, args..)`. `name` is an expression that evaluates to text;
@@ -1489,14 +1489,14 @@ On building it, the user wrote:
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A115
+  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A116
   comment    = "#" { any character up to the end of the line }
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / struct / literal
-  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A115
+  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A116
   call       = path "(" [ args ] ")"
   struct     = path "{" [ init { "," init } [ "," ] ] "}"
   init       = name ":" expr
@@ -1533,7 +1533,7 @@ On building it, the user wrote:
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
   a statement: it is not chained, passed or a method, and only `cmd!` and `run!` are bound (A110,
-  A115), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
+  A116), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
   array or object whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
   `"wss://a"`. The one bare path is a function named and not called, passed to `flat_map`
@@ -1674,7 +1674,7 @@ On building it, the user wrote:
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A115); a
+  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A116); a
   `cmd!` or `run!` that fails ends the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
 - A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
@@ -1690,7 +1690,7 @@ On building it, the user wrote:
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
   `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!`, `help!`
-    (A71), `cmd!` (A110) and `run!` (A115), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (A71), `cmd!` (A110) and `run!` (A116), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up

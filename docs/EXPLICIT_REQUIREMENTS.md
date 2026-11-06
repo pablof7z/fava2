@@ -4085,7 +4085,7 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-The design is A115 in [e2e-apps](specs/e2e-apps.md).
+The design is A116 in [e2e-apps](specs/e2e-apps.md).
 
 On what lives in `fava-repl/modules/<crate>` and `fava-repl/showcase/<slug>` (2026-11-06; session
 and exact UTC message time unavailable), after the module READMEs had been moved to
