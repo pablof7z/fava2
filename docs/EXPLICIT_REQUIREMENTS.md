@@ -4860,6 +4860,13 @@ as directions on how agents work with the user.
   Built as `examples/fava-repl/showcase/feed-hashtags` and `feed-hashtags-reactive`. Recorded in
   [e2e-apps](specs/e2e-apps.md) A115.
 
+  Then (2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > make pubkey use input!(...) with option pablof7z (fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52) and fiatjaf (find his pubkey at _@fiatjaf.com)
+
+  `_@fiatjaf.com` resolved to `3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d`.
+  The script asks unless `--var pubkey` is given.
+
 - The user complained about the command to run a showcase,
   `tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null --var pubkey=… "$PWD/examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava"`
   (2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`):
