@@ -93,4 +93,6 @@ unicode-width.workspace = true
 winnow.workspace = true
 
 [dev-dependencies]
+fava-test-support.workspace = true
+fava-transport-mock.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

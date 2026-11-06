@@ -9,6 +9,7 @@ rust_test(
         "//crates/fava-event-builder:lib",
         "//crates/fava-live:lib",
         "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
     ],
 )
 

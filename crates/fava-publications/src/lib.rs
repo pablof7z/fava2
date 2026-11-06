@@ -1203,14 +1203,26 @@ mod tests {
         }
     }
 
+    /// Waits until `count` `EVENT`s were written to the transport's relays.
+    async fn written_events(transport: &MockTransport, count: usize) -> Vec<(RelayUrl, Event)> {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let events = transport.events();
+                if events.len() >= count {
+                    return events;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the EVENTs were written")
+    }
+
     use fava_event_builder::{Draft, EventBuilder};
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
     use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
-    use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
-        TransportSession,
-    };
+    use fava_transport_mock::MockTransport;
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
@@ -1218,7 +1230,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc as std_mpsc;
     use std::time::Duration;
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn progress_wakes_after_commit_and_allows_reentrant_read_and_stop() {
@@ -1346,10 +1358,10 @@ mod tests {
         );
         let store = MemoryStore::default();
         let relay_url = RelayUrl::parse("wss://failure.example").unwrap();
-        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = MockTransport::new();
         let relay = Relay::new(
             relay_url.clone(),
-            Arc::new(TestTransport(connects)),
+            Arc::new(transport.clone()),
             relay_input(discarded()),
         );
         let publications = open_with_delivery(
@@ -1389,7 +1401,7 @@ mod tests {
         assert_eq!(failed.record, initial.record);
         assert!(!failed.record.is_terminal());
         assert_eq!(store.load().unwrap(), saved);
-        assert!(requested.try_recv().is_err());
+        assert_eq!(transport.relay(&relay_url).connects(), 0);
         let reopened = FavaPublications::open(store).unwrap();
         let restored = reopened.publication(id).unwrap().snapshot();
         assert_eq!(restored.record, failed.record);
@@ -1558,41 +1570,6 @@ mod tests {
             records.retain(|record| record.id != publication.id);
             records.push(publication.clone());
             Ok(())
-        }
-    }
-
-    #[derive(Clone)]
-    struct TestTransport(mpsc::UnboundedSender<oneshot::Sender<TransportSession>>);
-
-    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
-
-    impl TransportConnection for TestWriter {
-        fn close(&self) {}
-        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(message);
-            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
-        }
-    }
-
-    impl Transport for TestTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            let connects = self.0.clone();
-            Box::pin(async move {
-                let (session, received) = oneshot::channel();
-                connects
-                    .send(session)
-                    .map_err(|_| TransportError::new("test transport stopped"))?;
-                received
-                    .await
-                    .map_err(|_| TransportError::new("test connection refused"))
-            })
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Err(TransportError::new("test transport has no document")) })
         }
     }
 
@@ -2017,10 +1994,13 @@ mod tests {
         let id = saved.publish(Arc::new(unsigned), scope).unwrap();
         drop(saved);
 
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
+        let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
+        let relay = Relay::new(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(sink(records)),
+        );
         let publications = open_with_delivery(
             store,
             FavaRouting::new(),
@@ -2031,38 +2011,13 @@ mod tests {
         publications.bind_signer(other.signer());
         publications.bind_signer(alice.signer());
 
-        let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(2);
-        assert!(
-            request
-                .send(TransportSession {
-                    connection: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                })
-                .is_ok()
-        );
-        let event = match written.recv().await.unwrap() {
-            ClientMessage::Event(event) => event,
-            _ => panic!("publication wrote a non-event"),
-        };
+        let event = written_events(&transport, 1).await.remove(0).1;
         assert_eq!(event.id, signed.id);
         assert_eq!(event.pubkey, signed.pubkey);
         assert_eq!(event.created_at, signed.created_at);
         assert_eq!(event.kind, signed.kind);
         assert_eq!(event.tags, signed.tags);
         assert_eq!(event.content, signed.content);
-        incoming
-            .send(Ok(RelayMessage::Ok {
-                event_id: event.id,
-                accepted: true,
-                message: Some("stored".into()),
-            }))
-            .await
-            .unwrap();
         let publication = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
                 let publication = publications
@@ -2082,7 +2037,7 @@ mod tests {
         assert!(publication.event.sig.is_some());
         assert!(matches!(
             publication.answers.get(&relay_url),
-            Some(RelayAnswer::Accepted { message }) if message == "stored"
+            Some(RelayAnswer::Accepted { .. })
         ));
     }
 
@@ -2191,10 +2146,9 @@ mod tests {
             .unwrap();
         drop(saved);
 
-        let (connects, _requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             relay_url,
-            Arc::new(TestTransport(connects)),
+            Arc::new(MockTransport::new()),
             relay_input(discarded()),
         );
         let publications = open_with_delivery(
@@ -2251,10 +2205,9 @@ mod tests {
             )
             .unwrap();
         drop(saved);
-        let (connects, _requested) = mpsc::unbounded_channel();
         let relay = Relay::new(
             relay_url,
-            Arc::new(TestTransport(connects)),
+            Arc::new(MockTransport::new()),
             relay_input(discarded()),
         );
         let publications = open_with_delivery(
@@ -2324,11 +2277,11 @@ mod tests {
             .unwrap();
         drop(saved);
 
-        let (connects, mut requested) = mpsc::unbounded_channel();
+        let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
         let relay = Relay::new(
-            relay_url,
-            Arc::new(TestTransport(connects)),
+            relay_url.clone(),
+            Arc::new(transport.clone()),
             relay_input(sink(records)),
         );
         let publications = open_with_delivery(
@@ -2342,7 +2295,7 @@ mod tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
-        assert!(requested.try_recv().is_err());
+        assert_eq!(transport.relay(&relay_url).connects(), 0);
         assert!(
             publications
                 .publication(id)
@@ -2363,10 +2316,12 @@ mod tests {
             .unwrap();
         let relay = RelayUrl::parse("wss://route.example").unwrap();
         let routing = FavaRouting::new();
-        let (connects, _) = mpsc::unbounded_channel();
-        let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
-        let runtime = Relay::new(relay.clone(), transport, relay_input(sink(records)));
+        let runtime = Relay::new(
+            relay.clone(),
+            Arc::new(MockTransport::new()),
+            relay_input(sink(records)),
+        );
         let first_runtime = runtime.clone();
         let publications = open_with_delivery(
             MemoryStore::default(),
@@ -2452,10 +2407,13 @@ mod tests {
             final_state,
             passes,
         };
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let transport = Arc::new(TestTransport(connects));
+        let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let runtime = Relay::new(direct.clone(), transport, relay_input(sink(records)));
+        let runtime = Relay::new(
+            direct.clone(),
+            Arc::new(transport.clone()),
+            relay_input(sink(records)),
+        );
         let publications =
             open_with_delivery(store, routing, move |_| runtime.clone(), discarded()).unwrap();
         let id = publications
@@ -2467,32 +2425,7 @@ mod tests {
             )
             .unwrap();
 
-        let connect = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(2);
-        assert!(
-            connect
-                .send(TransportSession {
-                    connection: Arc::new(TestWriter(writes)),
-                    incoming: received,
-                })
-                .is_ok()
-        );
-        let event = match written.recv().await.unwrap() {
-            ClientMessage::Event(event) => event,
-            message => panic!("expected EVENT, got {message:?}"),
-        };
-        incoming
-            .send(Ok(RelayMessage::Ok {
-                event_id: event.id,
-                accepted: true,
-                message: Some("stored".into()),
-            }))
-            .await
-            .unwrap();
+        written_events(&transport, 1).await;
         let publication = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             loop {
                 let publication = publications
@@ -2526,10 +2459,12 @@ mod tests {
         let offline = RelayUrl::parse("wss://offline.example").unwrap();
         let later = RelayUrl::parse("wss://later.example").unwrap();
         let routing = FavaRouting::new();
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
+        let transport = MockTransport::new();
+        // The first relay accepts the connection and never answers.
+        transport.relay(&offline).silent(true);
         let relays = Arc::new(Mutex::new(BTreeMap::new()));
         let relays_for_delivery = Arc::clone(&relays);
+        let transport_for_delivery = transport.clone();
         let publications = open_with_delivery(
             MemoryStore::default(),
             routing.clone(),
@@ -2539,7 +2474,11 @@ mod tests {
                     .entry(url.clone())
                     .or_insert_with(|| {
                         let (records, _) = mpsc::unbounded_channel();
-                        Relay::new(url, Arc::clone(&transport), relay_input(sink(records)))
+                        Relay::new(
+                            url,
+                            Arc::new(transport_for_delivery.clone()),
+                            relay_input(sink(records)),
+                        )
                     })
                     .clone()
             },
@@ -2553,27 +2492,23 @@ mod tests {
             )
             .unwrap();
 
-        let first = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (first_writes, _first_written) = mpsc::unbounded_channel();
-        let (_first_incoming, first_received) = mpsc::channel(1);
-        assert!(
-            first
-                .send(TransportSession {
-                    connection: Arc::new(TestWriter(first_writes)),
-                    incoming: first_received,
-                })
-                .is_ok()
-        );
+        let connects = |url: &RelayUrl| transport.relay(url).connects();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while connects(&offline) == 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
 
-        routing.install(Routers::new().with(StaticRelay(later)));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
-                .await
-                .is_ok()
-        );
+        routing.install(Routers::new().with(StaticRelay(later.clone())));
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while connects(&later) == 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -2581,18 +2516,20 @@ mod tests {
         let event = TestAccount::new("alice").note("give up", 1).await;
         let accepted_relay = RelayUrl::parse("wss://accepted.example").unwrap();
         let unreachable_relay = RelayUrl::parse("wss://unreachable.example").unwrap();
-        let (accepted_connects, mut accepted_requested) = mpsc::unbounded_channel();
-        let (unreachable_connects, mut unreachable_requested) = mpsc::unbounded_channel();
+        let transport = MockTransport::new();
+        // The unreachable relay takes every connection and never answers.
+        let unreachable = transport.relay(&unreachable_relay);
+        unreachable.silent(true);
         let (records, _) = mpsc::unbounded_channel();
         let accepted_runtime = Relay::new(
             accepted_relay.clone(),
-            Arc::new(TestTransport(accepted_connects)),
+            Arc::new(transport.clone()),
             relay_input(sink(records)),
         );
         let (records, _) = mpsc::unbounded_channel();
         let unreachable_runtime = Relay::new(
             unreachable_relay.clone(),
-            Arc::new(TestTransport(unreachable_connects)),
+            Arc::new(transport.clone()),
             relay_input(sink(records)),
         );
         let accepted_for_delivery = accepted_relay.clone();
@@ -2624,130 +2561,98 @@ mod tests {
             Default::default(),
         );
 
+        let wait_for = |what: &'static str, mut done: Box<dyn FnMut() -> bool>| async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !done() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .expect(what);
+        };
+        // Each attempt writes the REQ and the EVENT; the connection then ends.
         for attempt in 1..=20 {
-            let connection = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                unreachable_requested.recv(),
+            let held = unreachable.clone();
+            let connected = unreachable.clone();
+            wait_for(
+                "an attempt reached the relay",
+                Box::new(move || connected.connects() == attempt && held.held() == 2),
             )
-            .await
-            .unwrap()
-            .unwrap();
-            let (writes, mut written) = mpsc::unbounded_channel();
-            let (incoming, received) = mpsc::channel(1);
-            assert!(
-                connection
-                    .send(TransportSession {
-                        connection: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                    })
-                    .is_ok()
-            );
-            let mut sent_event = None;
-            for _ in 0..2 {
-                if let ClientMessage::Event(event) = written.recv().await.unwrap() {
-                    sent_event = Some(event);
-                }
-            }
-            let event = sent_event.expect("unreachable relay did not receive EVENT");
+            .await;
             if attempt < 20 {
-                drop(incoming);
-                continue;
+                unreachable.disconnect();
             }
-            let late_incoming = incoming;
-            assert!(
-                !publications
-                    .publication(id)
-                    .unwrap()
-                    .snapshot()
-                    .record
-                    .answers
-                    .contains_key(&unreachable_relay)
-            );
-
-            let connection =
-                tokio::time::timeout(std::time::Duration::from_secs(1), accepted_requested.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            let (writes, mut written) = mpsc::unbounded_channel();
-            let (incoming, received) = mpsc::channel(1);
-            assert!(
-                connection
-                    .send(TransportSession {
-                        connection: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                    })
-                    .is_ok()
-            );
-            let accepted_event = match written.recv().await.unwrap() {
-                ClientMessage::Event(event) => event,
-                message => panic!("expected EVENT, got {message:?}"),
-            };
-            incoming
-                .send(Ok(RelayMessage::Ok {
-                    event_id: accepted_event.id,
-                    accepted: true,
-                    message: Some("stored".into()),
-                }))
-                .await
-                .unwrap();
-
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
-                loop {
-                    if matches!(
-                        publications
-                            .publication(id)
-                            .unwrap()
-                            .snapshot()
-                            .record
-                            .answers
-                            .get(&accepted_relay),
-                        Some(RelayAnswer::Accepted { .. })
-                    ) {
-                        return;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-
-            assert!(!matches!(
-                tokio::time::timeout(std::time::Duration::from_millis(50), written.recv()).await,
-                Ok(Some(ClientMessage::Event(_)))
-            ));
-            late_incoming
-                .send(Ok(RelayMessage::Ok {
-                    event_id: event.id,
-                    accepted: true,
-                    message: Some("late stored".into()),
-                }))
-                .await
-                .unwrap();
-
-            tokio::time::timeout(std::time::Duration::from_secs(1), async {
-                loop {
-                    if matches!(
-                        publications.publication(id).unwrap().snapshot().record.answers.get(&unreachable_relay),
-                        Some(RelayAnswer::Accepted { message }) if message == "late stored"
-                    ) {
-                        return;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(matches!(
-                store.load().unwrap()[0].answers.get(&unreachable_relay),
-                Some(RelayAnswer::Accepted { message }) if message == "late stored"
-            ));
-
-            drop(late_incoming);
-            drop(keep_connection);
-            return;
         }
-        panic!("unreachable relay never made twenty attempts");
+        assert!(
+            !publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .answers
+                .contains_key(&unreachable_relay)
+        );
+
+        wait_for("the accepted relay answered", {
+            let publications_for_wait = publications.clone();
+            let accepted_relay = accepted_relay.clone();
+            Box::new(move || {
+                matches!(
+                    publications_for_wait
+                        .publication(id)
+                        .unwrap()
+                        .snapshot()
+                        .record
+                        .answers
+                        .get(&accepted_relay),
+                    Some(RelayAnswer::Accepted { .. })
+                )
+            })
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            transport
+                .events()
+                .iter()
+                .filter(|(relay, _)| relay == &accepted_relay)
+                .count(),
+            1,
+            "an answered target is not sent to again"
+        );
+        assert_eq!(
+            transport
+                .events()
+                .iter()
+                .filter(|(relay, _)| relay == &unreachable_relay)
+                .count(),
+            20
+        );
+
+        // The twentieth connection answers late; the publication keeps the fact.
+        unreachable.answer_held().await;
+        wait_for("the late answer was kept", {
+            let publications_for_wait = publications.clone();
+            let unreachable_relay = unreachable_relay.clone();
+            Box::new(move || {
+                matches!(
+                    publications_for_wait
+                        .publication(id)
+                        .unwrap()
+                        .snapshot()
+                        .record
+                        .answers
+                        .get(&unreachable_relay),
+                    Some(RelayAnswer::Accepted { .. })
+                )
+            })
+        })
+        .await;
+        assert!(matches!(
+            store.load().unwrap()[0].answers.get(&unreachable_relay),
+            Some(RelayAnswer::Accepted { .. })
+        ));
+        drop(keep_connection);
     }
 
     #[tokio::test]
@@ -2759,10 +2664,13 @@ mod tests {
             .finalize(alice.public_key())
             .unwrap();
         let relay_url = RelayUrl::parse("wss://stop.example").unwrap();
-        let (connects, mut requested) = mpsc::unbounded_channel();
-        let transport = Arc::new(TestTransport(connects));
+        let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
+        let relay = Relay::new(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(sink(records)),
+        );
         let publications = open_with_delivery(
             MemoryStore::default(),
             FavaRouting::new(),
@@ -2779,11 +2687,8 @@ mod tests {
             )
             .unwrap();
         publications.stop(id).unwrap();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), requested.recv())
-                .await
-                .is_err()
-        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(transport.relay(&relay_url).connects(), 0);
 
         publications
             .answer(

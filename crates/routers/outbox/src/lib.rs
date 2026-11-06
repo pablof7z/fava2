@@ -746,15 +746,10 @@ mod tests {
     use fava_primitives::Event;
     use fava_primitives::{KIND_TEXT_NOTE, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-    use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
-        TransportSession,
-    };
     use fava_relay_pools::FavaRelayPools;
     use fava_routing::{FavaRouting, Routers};
     use fava_test_support::TestAccount;
     use fava_transport_mock::MockTransport;
-    use tokio::sync::{mpsc, oneshot};
 
     #[derive(Default)]
     struct MemoryPublications;
@@ -764,41 +759,6 @@ mod tests {
         }
         fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
             Ok(())
-        }
-    }
-
-    #[derive(Clone)]
-    struct TestTransport(mpsc::UnboundedSender<(RelayUrl, oneshot::Sender<TransportSession>)>);
-    impl Transport for TestTransport {
-        fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            let (sender, receiver) = oneshot::channel();
-            self.0
-                .send((relay, sender))
-                .expect("test receives connection");
-            Box::pin(async move {
-                receiver
-                    .await
-                    .map_err(|_| TransportError::new("test connection dropped"))
-            })
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Err(TransportError::new("test transport has no document")) })
-        }
-    }
-
-    struct Writer(mpsc::UnboundedSender<ClientMessage>);
-    impl TransportConnection for Writer {
-        fn close(&self) {}
-        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(message).is_ok();
-            Box::pin(async move {
-                sent.then_some(())
-                    .ok_or_else(|| TransportError::new("test writer dropped"))
-            })
         }
     }
 
@@ -1163,7 +1123,10 @@ mod tests {
 
     #[tokio::test]
     async fn removing_the_indexer_still_unanswered_concludes_the_lookup() {
-        let (connections, mut pending) = mpsc::unbounded_channel();
+        let transport = MockTransport::new();
+        // "a" answers by closing its request; "b" never answers.
+        transport.relay(&relay("a")).refuse(true);
+        transport.relay(&relay("b")).silent(true);
         let fava = Fava::new(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
@@ -1171,7 +1134,7 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
             [],
         )
         .unwrap();
@@ -1185,36 +1148,13 @@ mod tests {
             .author(author.public_key())]));
 
         // Both indexers are asked; only "a" answers, by closing its request.
-        let mut sessions = BTreeMap::new();
-        for _ in 0..2 {
-            let (connected, session) = pending.recv().await.expect("indexer connection");
-            sessions.insert(connected, session);
-        }
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (incoming, receiver) = mpsc::channel(2);
-        assert!(
-            sessions
-                .remove(&relay("a"))
-                .unwrap()
-                .send(TransportSession {
-                    connection: Arc::new(Writer(writes)),
-                    incoming: receiver,
-                })
-                .is_ok()
-        );
-        let ClientMessage::Req {
-            subscription_id, ..
-        } = written.recv().await.expect("relay-list REQ")
-        else {
-            panic!("expected REQ");
-        };
-        incoming
-            .send(Ok(RelayMessage::Closed {
-                subscription_id,
-                message: "restricted".to_owned(),
-            }))
-            .await
-            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while transport.reqs().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("both indexers are asked");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(!route.snapshot().finished(), "b has not answered");
 

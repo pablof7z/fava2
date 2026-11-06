@@ -436,80 +436,19 @@ pub(super) fn monitor_binding() -> TypeBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_relay::{BoxFuture, ClientMessage, TransportError};
-
-    use fava_relay::{Transport, TransportSession};
-
-    /// One connection; it holds the callback so a test can play the relay's frames through it.
-    #[derive(Default)]
-    struct Connection {
-        callback: Mutex<Option<fava_relay::TrafficCallback>>,
-    }
-    impl Connection {
-        fn receive(&self, raw: &str) {
-            let callback = self.callback.lock().unwrap().clone().expect("installed");
-            callback(&url(), Traffic::Received(raw));
-        }
-        fn installed(&self) -> bool {
-            self.callback.lock().unwrap().is_some()
-        }
-    }
-    impl TransportConnection for Connection {
-        fn write(&self, _: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn close(&self) {}
-        fn on_traffic(
-            &self,
-            callback: Option<fava_relay::TrafficCallback>,
-        ) -> BoxFuture<Result<(), TransportError>> {
-            *self.callback.lock().unwrap() = callback;
-            Box::pin(async { Ok(()) })
-        }
-    }
+    use fava_test_support::TestAccount;
+    use fava_transport_mock::MockTransport;
 
     fn url() -> RelayUrl {
         RelayUrl::parse("ws://127.0.0.1:7777").unwrap()
     }
 
-    /// Every connect succeeds with a new `Connection`; the test ends a session by dropping its
-    /// sender.
-    #[derive(Default)]
-    struct Connects {
-        sessions: Mutex<
-            Vec<(
-                Arc<Connection>,
-                tokio::sync::mpsc::Sender<Result<fava_relay::RelayMessage, TransportError>>,
-            )>,
-        >,
-    }
-    impl Transport for Connects {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            let connection = Arc::new(Connection::default());
-            let (sender, incoming) = tokio::sync::mpsc::channel(8);
-            self.sessions
-                .lock()
-                .unwrap()
-                .push((Arc::clone(&connection), sender));
-            Box::pin(async move {
-                Ok(TransportSession {
-                    connection,
-                    incoming,
-                })
-            })
-        }
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Ok(None) })
-        }
-    }
-
-    fn relay(transport: Arc<Connects>) -> Relay {
+    /// A relay over a mock transport that answers nothing by itself.
+    fn relay(transport: &MockTransport) -> Relay {
+        transport.relay(&url()).silent(true);
         Relay::new(
             url(),
-            transport,
+            Arc::new(transport.clone()),
             fava_event_model::EventInput {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
@@ -583,8 +522,8 @@ mod tests {
 
     #[tokio::test]
     async fn traffic_log_new_takes_a_relay_and_prints_no_callback_traffic() {
-        let transport = Arc::new(Connects::default());
-        let relay = relay(Arc::clone(&transport));
+        let transport = MockTransport::new();
+        let relay = relay(&transport);
         // Demand keeps the relay connecting again after each session.
         let _req = relay.request(Vec::new(), fava_relay::ReqOptions::default());
         until(|| relay.transport().is_some()).await;
@@ -607,34 +546,68 @@ mod tests {
         assert_eq!(outcome.out, "0\n", "callbacks never print to the console");
     }
 
+    /// The entries that are `EVENT` frames the relay sent, as (sequence, raw text).
+    fn event_frames(capture: &Capture) -> Vec<(u64, String)> {
+        capture
+            .transcript
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| {
+                let raw = entry["raw"].as_str()?;
+                raw.starts_with("[\"EVENT\",")
+                    .then(|| (entry["sequence"].as_u64().unwrap(), raw.to_owned()))
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn capture_installs_on_each_new_connection_and_stop_removes_it() {
-        let transport = Arc::new(Connects::default());
-        let relay = relay(Arc::clone(&transport));
-        let _req = relay.request(Vec::new(), fava_relay::ReqOptions::default());
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        let relay = relay(&transport);
+        let _req = relay.request(
+            vec![fava_primitives::FilterSnapshot::new().kind(fava_primitives::KIND_TEXT_NOTE)],
+            fava_relay::ReqOptions::default(),
+        );
         until(|| relay.transport().is_some()).await;
         let capture = Capture::start(relay.clone(), Arc::new(Transcript::default())).await;
-        let first = Arc::clone(&transport.sessions.lock().unwrap()[0].0);
-        assert!(first.installed());
-        first.receive("one");
+        let account = TestAccount::new("traffic");
+        let (one, two, three) = (
+            account.note("one", 1).await,
+            account.note("two", 2).await,
+            account.note("three", 3).await,
+        );
+        until(|| transport.reqs().len() == 1).await;
+        mock.push(one.clone()).await;
+        until(|| event_frames(&capture).len() == 1).await;
 
         // End the session: the relay reconnects, which is a new connection.
-        // Dropping the only sender closes the session's receiver.
-        transport.sessions.lock().unwrap()[0].1 = tokio::sync::mpsc::channel(1).0;
-        until(|| transport.sessions.lock().unwrap().len() == 2).await;
-        let second = Arc::clone(&transport.sessions.lock().unwrap()[1].0);
-        until(|| second.installed()).await;
-        second.receive("two");
-        {
-            let entries = capture.transcript.entries.lock().unwrap();
-            assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0]["raw"], "one");
-            assert_eq!(entries[1]["raw"], "two");
-            assert_eq!(entries[1]["sequence"], 2, "one history across connections");
-        }
+        mock.disconnect();
+        until(|| mock.connects() == 2 && transport.reqs().len() == 2).await;
+        // Wait until the callback sits on the new connection.
+        until(|| {
+            let installed = capture.installed.lock().unwrap().clone();
+            match (installed, relay.transport()) {
+                (Some(installed), Some(current)) => {
+                    std::ptr::addr_eq(Arc::as_ptr(&installed), Arc::as_ptr(&current))
+                }
+                _ => false,
+            }
+        })
+        .await;
+        mock.push(two.clone()).await;
+        until(|| event_frames(&capture).len() == 2).await;
+        let frames = event_frames(&capture);
+        assert!(frames[0].1.contains(&one.id.to_string()));
+        assert!(frames[1].1.contains(&two.id.to_string()));
+        assert!(frames[1].0 > frames[0].0, "one history across connections");
 
         capture.stop().await;
-        assert!(!second.installed());
+        mock.push(three).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(event_frames(&capture).len(), 2, "stop removed the callback");
     }
 
     #[tokio::test]

@@ -2136,49 +2136,17 @@ mod tests {
 
     #[tokio::test]
     async fn reconnect_retries_an_unfinished_request_and_not_a_finished_one() {
-        use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+        use fava_relay::RelayMessage;
 
-        // Stays a local stand-in: `MockTransport` cannot end a connection yet, and this test ends
-        // each one to see which REQs the relay writes on the next.
-        type Connection = (RelayUrl, tokio::sync::oneshot::Sender<TransportSession>);
-        struct Answered(tokio::sync::mpsc::UnboundedSender<Connection>);
-        impl Transport for Answered {
-            fn connect(
-                &self,
-                relay: RelayUrl,
-            ) -> BoxFuture<Result<TransportSession, TransportError>> {
-                let (session, answer) = tokio::sync::oneshot::channel();
-                let sent = self.0.send((relay, session));
-                Box::pin(async move {
-                    sent.map_err(|_| TransportError::new("test stopped"))?;
-                    answer.await.map_err(|_| TransportError::new("refused"))
-                })
-            }
-            fn document(
-                &self,
-                _: RelayUrl,
-            ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-                Box::pin(async { Ok(None) })
-            }
-        }
-        struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::ClientMessage>);
-        impl fava_relay::TransportConnection for Writer {
-            fn close(&self) {}
-            fn write(
-                &self,
-                message: fava_relay::ClientMessage,
-            ) -> BoxFuture<Result<(), TransportError>> {
-                let sent = self.0.send(message);
-                Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
-            }
-        }
-
-        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
         let relay = url("r1");
+        // The relay holds every REQ until the test answers it.
+        let transport = fava_transport_mock::MockTransport::new();
+        let mock = transport.relay(&relay);
+        mock.silent(true);
         // One connection both subscriptions share.
         let shared = Relay::new(
             relay.clone(),
-            Arc::new(Answered(connect)),
+            Arc::new(transport.clone()),
             fava_event_model::EventInput {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
@@ -2202,69 +2170,33 @@ mod tests {
             ..SubscribeInput::new(metadata.live(), scope)
         });
 
-        // One connection per attempt: its replies, and the REQs it was written.
-        async fn session(
-            connections: &mut tokio::sync::mpsc::UnboundedReceiver<Connection>,
-        ) -> (
-            tokio::sync::mpsc::Sender<Result<fava_relay::RelayMessage, TransportError>>,
-            Vec<(String, Vec<FilterSnapshot>)>,
-            tokio::sync::mpsc::UnboundedReceiver<fava_relay::ClientMessage>,
-            usize,
-        ) {
-            let (_, session) = tokio::time::timeout(Duration::from_secs(10), connections.recv())
-                .await
-                .expect("a connection attempt")
-                .unwrap();
-            let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
-            let (replies, incoming) = tokio::sync::mpsc::channel(4);
-            assert!(
-                session
-                    .send(TransportSession {
-                        connection: Arc::new(Writer(written)),
-                        incoming,
-                    })
-                    .is_ok()
-            );
-            let mut reqs = Vec::new();
-            while let Ok(Some(fava_relay::ClientMessage::Req {
-                subscription_id,
-                filters,
-            })) = tokio::time::timeout(Duration::from_millis(300), outbound.recv()).await
-            {
-                reqs.push((subscription_id, filters));
-            }
-            let count = reqs.len();
-            (replies, reqs, outbound, count)
-        }
-
         // The first session ends before any EOSE: both are unfinished and both are retried.
-        let (replies, reqs, _outbound, count) = session(&mut connections).await;
-        assert_eq!(count, 2);
-        drop(replies);
-        let (replies, reqs_again, _outbound, count) = session(&mut connections).await;
-        assert_eq!(count, 2, "{reqs:?} then {reqs_again:?}");
+        until(|| transport.reqs().len() == 2).await;
+        mock.disconnect();
+        until(|| transport.reqs().len() == 4).await;
 
         // The closing one finishes on this connection; the other keeps its REQ.
-        let notes_id = reqs_again
-            .iter()
-            .find(|(_, filters)| *filters == *notes.snapshot())
+        let notes_id = transport
+            .reqs()
+            .into_iter()
+            .skip(2)
+            .find(|(_, _, filters)| *filters == *notes.snapshot())
             .unwrap()
-            .0
-            .clone();
-        replies
-            .send(Ok(fava_relay::RelayMessage::Eose {
-                subscription_id: notes_id,
-            }))
-            .await
-            .unwrap();
+            .1;
+        mock.reply(RelayMessage::Eose {
+            subscription_id: notes_id,
+        })
+        .await;
         until(|| asked(&finishing).is_empty()).await;
         assert_eq!(asked(&staying), BTreeSet::from([relay.clone()]));
 
         // After a reconnect only the unfinished request is written again.
-        drop(replies);
-        let (_replies, reqs_last, _outbound, count) = session(&mut connections).await;
-        assert_eq!(count, 1, "{reqs_last:?}");
-        assert_eq!(reqs_last[0].1, *metadata.snapshot());
+        mock.disconnect();
+        until(|| transport.reqs().len() == 5).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let reqs = transport.reqs();
+        assert_eq!(reqs.len(), 5, "{reqs:?}");
+        assert_eq!(reqs[4].2, *metadata.snapshot());
         assert!(asked(&finishing).is_empty());
     }
 }
