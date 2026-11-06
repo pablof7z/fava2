@@ -26,11 +26,18 @@ assert_eq!($feed.events.1.id, $a14.id)
 assert_eq!($feed.events.2.id, $b13.id)
 assert_eq!($feed.events.3.id, $a12.id)
 
-# One older note per relay: relay A from before its oldest shown note (12), relay B from before
-# its own (13). Pages add up.
+# The boundary is the newest of the relays' oldest events: relay B's 13 (relay A's is 12).
+wait!($feed.boundary == 1700000013)
+
+# `load_older` asks only the relay at the boundary, B, for one note older than its 13.
+$feed.load_older(1)
+wait!($feed.event_count == 5)
+assert_eq!($feed.events.4.id, $b11.id)
+
+# B's oldest is now 11, so the boundary moved to A's 12, and the next call asks A. Pages add up.
+wait!($feed.boundary == 1700000012)
 $feed.load_older(1)
 wait!($feed.event_count == 6)
-assert_eq!($feed.events.4.id, $b11.id)
 assert_eq!($feed.events.5.id, $a10.id)
 
 # A live arrival on relay B joins the head of the list.

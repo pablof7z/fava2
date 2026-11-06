@@ -7,7 +7,9 @@ reaches the end of its history. The module is [`fava_feed`](../../modules/fava_f
 ## How it works
 
 The feed keeps a row per subscription and relay with a status, and every misbehaviour lands in one.
-An unreachable relay is `not_connected` and the others fill the feed. A relay that answers `CLOSED`
+`load_older` asks only the relays at the boundary (`$feed.boundary`), the newest of the relays'
+oldest events, so one call pages one relay here. An unreachable relay is `not_connected`, never at
+the boundary, and the others fill the feed. A relay that answers `CLOSED`
 is `closed` with its message, and the next `load_older` asks it again. A relay that sends events
 oldest first is paged from the `created_at` of the last event before EOSE, so a page can repeat; a
 page that repeats is asked once more one second lower, and when that returns nothing the relay is

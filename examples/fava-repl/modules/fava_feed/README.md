@@ -35,17 +35,23 @@ let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each rel
 
 ## Load older
 
-`load_older(count)` asks each relay for up to `count` events older than the oldest that relay sent
-before its EOSE. Each relay has its own position, so a relay with a deeper history is not skipped
-past by a shallower one. A live arrival joins the head of the list.
+Each relay has its own position: the `created_at` of the oldest event it sent. The boundary,
+`$feed.boundary`, is the newest of those positions among the relays that can page. `load_older(count)`
+asks only the relays at the boundary for up to `count` events older than their position, so a
+relay with a deeper history is not skipped past by a shallower one, and a relay that sent older
+events than the others is not asked again while they catch up. A live arrival joins the head of
+the list, and a page lands where its times put it.
 
 ```text
-$feed.load_older(1)
-wait!($feed.event_count == 6)
+wait!($feed.boundary == 1700000013)    # relay B's oldest event is the newest of the two relays' oldest
+$feed.load_older(1)                    # asks relay B only
+wait!($feed.event_count == 5)
+wait!($feed.boundary == 1700000012)    # now relay A's
 ```
 
 ```rust,ignore
-feed.load_older(20);                   // "load more": up to 20 older events per relay
+feed.load_older(20);                   // "load more": up to 20 older events from each relay at the boundary
+let boundary = feed.boundary();        // Live<Option<Timestamp>>
 ```
 
 ## Where each relay stands
@@ -60,8 +66,8 @@ reaching the end of its history.
 ```text
 wait!($feed.relays.2.status == "not_connected")   # the third relay is offline; the others fill the feed
 assert_eq!($feed.relays.0.cursor, 1700000012)     # the next page starts at the oldest event relay A sent
-$feed.load_older(1)
-wait!($feed.relays.0.pages == 1)
+$feed.load_older(1)                               # relay B (13) is at the boundary, relay A (12) is not
+wait!($feed.relays.1.pages == 1)
 ```
 
 ```rust,ignore

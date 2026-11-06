@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use fava_feed::{Feed, RelayPaging, RelayStatus};
 use fava_live::{Changes, Live};
-use fava_primitives::Event;
+use fava_primitives::{Event, Timestamp};
 use serde_json::json;
 
 mod feed_card;
@@ -56,11 +56,19 @@ pub fn fava_feed() -> Module {
                     |call| Ok(native!(Live, call.app::<FeedObject>()?.relays_view())),
                 ),
                 Function::sync(
+                    "boundary",
+                    Some(Receiver::Ref),
+                    params![],
+                    "pub fn boundary(&self) -> Live<Option<Timestamp>>",
+                    "The created_at (seconds) of the oldest event of the relay that load_older asks next: the newest of the relays' positions among the relays that can page now. Null when no relay can page.",
+                    |call| Ok(native!(Live, call.app::<FeedObject>()?.boundary_view())),
+                ),
+                Function::sync(
                     "load_older",
                     Some(Receiver::Ref),
                     params![("count", "usize")],
                     "pub fn load_older(&self, count: usize)",
-                    "Asks every relay of every subscription for up to count events older than the oldest the feed shows from that relay. Pages add up; events join the list as they arrive.",
+                    "Asks the relays at the boundary (the ones whose oldest event is the newest) for up to count events older than the oldest each sent. Pages add up; events join the list as they arrive, wherever their times put them.",
                     |call| {
                         let count = call.convert(0, convert::unsigned_32)?;
                         call.app::<FeedObject>()?
@@ -100,18 +108,24 @@ pub(crate) struct FeedObject {
     feed: Feed,
     events: Live<Vec<Arc<Event>>>,
     relays: Live<Vec<RelayPaging>>,
+    boundary: Live<Option<Timestamp>>,
     held: Mutex<Held>,
 }
 
 impl FeedObject {
     fn new(feed: Feed) -> Self {
-        let (events, relays) = (feed.events(), feed.relays());
+        let (events, relays, boundary) = (feed.events(), feed.relays(), feed.boundary());
         Self {
             feed,
             events,
             relays,
+            boundary,
             held: Mutex::new(Held::default()),
         }
+    }
+
+    fn boundary_view(&self) -> LiveView {
+        LiveView::new(self.boundary.clone(), |boundary| boundary_value(*boundary))
     }
 
     fn events_view(&self) -> LiveView {
@@ -163,6 +177,10 @@ pub(crate) fn status_word(status: &RelayStatus) -> (&'static str, Option<&str>) 
     }
 }
 
+fn boundary_value(boundary: Option<Timestamp>) -> Value {
+    boundary.map_or(Value::Null, |at| Value::Number(at.as_secs().into()))
+}
+
 fn relays_value(rows: &[RelayPaging]) -> Value {
     Value::List(
         rows.iter()
@@ -205,6 +223,7 @@ impl AppObject for FeedObject {
             "event_count": events.len(),
             "events": events_value(&events).to_json(),
             "relays": relays_value(&self.relays.snapshot()).to_json(),
+            "boundary": boundary_value(*self.boundary.snapshot()).to_json(),
             "pending": self.pending(),
         })
     }
@@ -214,13 +233,18 @@ impl AppObject for FeedObject {
             "events" => Some(Value::Native(Native::Live(self.events_view()))),
             "event_count" => Some(Value::Number(self.events.snapshot().len().into())),
             "relays" => Some(Value::Native(Native::Live(self.relays_view()))),
+            "boundary" => Some(Value::Native(Native::Live(self.boundary_view()))),
             "pending" => Some(Value::Number(self.pending().into())),
             _ => None,
         }
     }
 
     fn watch(&self) -> Vec<Changes> {
-        vec![self.events.changes(), self.relays.changes()]
+        vec![
+            self.events.changes(),
+            self.relays.changes(),
+            self.boundary.changes(),
+        ]
     }
 
     fn as_any(&self) -> &dyn Any {

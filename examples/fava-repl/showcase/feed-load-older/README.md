@@ -6,10 +6,12 @@ described by [`fava_feed`](../../modules/fava_feed/README.md).
 ## How it works
 
 The feed merges its subscriptions into one list, newest first, each event once. Relays send newest
-first, so the last event a relay sent before its EOSE is the oldest it has shown. `load_older(n)`
-asks each relay for up to `n` events older than that, per relay: a relay with a deeper history is
-not skipped past by a shallower one. The page's events join the list as they arrive, and the relay's
-position moves to the oldest of them.
+first, so the last event a relay sent before its EOSE is the oldest it has shown. The boundary
+(`$feed.boundary`) is the newest of those: the relay whose oldest event is the newest has the
+least to show. `load_older(n)` asks only the relays at the boundary for up to `n` events older than
+their oldest, so a relay with a deeper history is not skipped past by a shallower one. The page's
+events join the list as they arrive, wherever their times put them, and the relay's position moves
+to the oldest of them, which moves the boundary to the next relay.
 
 ## Run
 

@@ -144,7 +144,7 @@ impl Widget for FeedCard {
         Paragraph::new(Self::lines(feed, focus, usize::from(area.width))).render(area, buffer);
     }
 
-    /// The title bar offers `l load older`, which runs `load_older` for a page per relay, and,
+    /// The title bar offers `l load older`, which runs `load_older` for a page from the relays at the boundary, and,
     /// while arrivals are held back, `n show new`.
     fn rows(&self, feed: &FeedObject, variable: &str) -> Vec<Row> {
         let mut actions = vec![Action::new(
