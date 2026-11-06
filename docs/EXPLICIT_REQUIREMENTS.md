@@ -4976,3 +4976,15 @@ as directions on how agents work with the user.
   > I want to be able to have an "offline" simulator on the repl. the idea would be to be able to easily play with the offline-first featues of fava.
 
   Recorded in [e2e-apps](specs/e2e-apps.md) A122.
+
+- The user learned that about 37 hand-written fake `Transport` implementations exist across tests and
+  READMEs and asked for them to go (2026-11-07; session
+  `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > holly shit, that's insane.... we should fucking get rid of all that shit; does fava-transport-mock provide everything needed?
+
+  He then limited what grows `fava-transport-mock` (2026-11-07; same session):
+
+  > let's not just add blindly all the mock is missing just because a fake is using it; let's consider whether the thing that might be missing is justified to exist before blindly adding things
+
+  Recorded in [verification](specs/verification.md) A30.

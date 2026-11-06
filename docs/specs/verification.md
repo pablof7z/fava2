@@ -696,9 +696,12 @@ writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io while the
   ```
   It is its own crate rather than part of `fava-test-support` because it depends on `fava-relay`,
   whose tests use `fava-test-support`. `fava-feed`'s tests use it; its private `WorldTransport` is
-  deleted. The other crates' own `Transport` stand-ins (in `fava`, `fava-follows`, `fava-profile`,
-  `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-subscriptions`, the routers,
-  `fava-uniffi-bench` and the REPL) are left as they are in this change.
+  deleted.
+
+  Every other hand-written `Transport` stand-in is replaced by it (2026-11-07, on the user's words
+  in the ledger). The mock grows only by what a test of the owning crate needs and the mock should
+  offer to every consumer; each candidate is judged before it is added, not added because a fake had
+  it. Stand-ins that remain wait on such a judgement.
 
 - A29. **One repository build workflow (2026-11-06).** `tools/bazelw` is the entry point for
   repository builds, program runs, checks, documentation and optimized diagnostics. Cargo manifests
