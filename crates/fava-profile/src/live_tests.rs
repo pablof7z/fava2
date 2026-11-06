@@ -104,7 +104,13 @@ async fn a_profile_requests_the_kind_0_follows_its_replacements_and_closes_when_
     let live = fava.profile(alice.public_key());
     assert!(live.snapshot().is_none());
 
-    transport.until_reqs(1).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while transport.reqs().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the profile requests its kind 0");
     let (_, subscription_id, filters) = transport.reqs().remove(0);
     assert_eq!(filters.len(), 1);
     assert_eq!(filters[0].kinds, Some(BTreeSet::from([KIND_METADATA])));
