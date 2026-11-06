@@ -109,5 +109,4 @@ $k = LocalSigner::generate()
 $p = $fava.publication($fava.publish(EventBuilder::new().kind(1).set_content("hello")).with_session($k).only_on_relays(["wss://relay.example", "ws://127.0.0.1:9"]).start())
 ```
 
-[`tests/pty.rs`](tests/pty.rs) drives the card through a pseudo-terminal;
-[`fava-repl`'s README](../../README.md#live-widgets) shows it.
+[`fava-repl`'s README](../../README.md#live-widgets) shows the card.

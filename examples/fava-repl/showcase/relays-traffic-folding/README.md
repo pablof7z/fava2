@@ -57,9 +57,3 @@ Select the expanded traffic chip with Option+Down and Left/Right. PageUp/PageDow
 complete wrapped history; Home reaches the beginning, End follows arrivals, and Esc returns to
 the prompt. `/hide $traffic` collapses it; `/show $traffic` opens it again. `$traffic.stop()` stops
 capture and keeps the history available.
-
-The terminal test drives it against the ordinary fixture's relay:
-
-```sh
-tools/bazelw test //examples/fava-repl:fava_relay_terminal --test_arg=traffic_is_a_live_widget_with_complete_navigable_history
-```

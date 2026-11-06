@@ -113,5 +113,4 @@ $damus = $fava.pool().relay("wss://relay.damus.io")
 ```
 
 [`relay_cards.rs`](relay_cards.rs) draws both, [`requests.rs`](requests.rs) the relay's retained request,
-[`traffic.rs`](traffic.rs) the collector; [`tests/pty.rs`](tests/pty.rs) drives the cards through a
-pseudo-terminal. [`fava-repl`'s README](../../README.md#live-widgets) shows them.
+[`traffic.rs`](traffic.rs) the collector. [`fava-repl`'s README](../../README.md#live-widgets) shows them.

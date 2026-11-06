@@ -6,7 +6,7 @@
 //! drawing the live cards share. Every other file or directory is named after the fava crate it
 //! binds and exports that crate's module: `fava_feed/` is `fava_feed`, `fava_relay_pools.rs` is
 //! `fava_relay_pools`. A directory also holds what is drawn or tested only through that crate (its
-//! cards, its pty tests); `objects` holds the values the assembly crates' constructors hand to
+//! cards); `objects` holds the values the assembly crates' constructors hand to
 //! `Fava.new`. A directory's `README.md` shows how an app uses the feature; the showcase scripts
 //! are in `showcase/`.
 

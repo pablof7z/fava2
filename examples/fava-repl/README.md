@@ -441,7 +441,7 @@ emacs-style line editing (`ratatui-textarea`), multi-line statements, session hi
 Down, bracketed paste, and Tab, which completes and cycles a list of choices. Echoed commands,
 results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while
 a command runs wait for the next prompt; Ctrl-C then ends the program. The viewport follows window
-resizes and its own height changes; `e2e-terminal` drives it in the tests. Any other
+resizes and its own height changes. Any other
 input runs as a script: each statement is echoed as `> line`, results print on standard output, the
 run stops at the first failing statement. No pty is involved. Every statement fails after 30
 seconds.

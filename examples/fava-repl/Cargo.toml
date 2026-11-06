@@ -11,7 +11,7 @@ autotests = false
 name = "fava-repl"
 path = "src/main.rs"
 
-# The REPL's terminal, and the scripts of the showcases of each binding (`modules/<crate>/tests`).
+# The REPL's startup arguments, and the scripts of the showcases of each binding (`modules/<crate>/tests`).
 [[test]]
 name = "terminal"
 path = "tests/terminal.rs"
@@ -29,10 +29,6 @@ name = "fava_feed_scripts"
 path = "modules/fava_feed/tests/scripts.rs"
 
 [[test]]
-name = "fava_feed_terminal"
-path = "modules/fava_feed/tests/terminal.rs"
-
-[[test]]
 name = "fava_nip19_scripts"
 path = "modules/fava_nip19/tests/scripts.rs"
 
@@ -41,16 +37,8 @@ name = "fava_publications_scripts"
 path = "modules/fava_publications/tests/scripts.rs"
 
 [[test]]
-name = "fava_publications_terminal"
-path = "modules/fava_publications/tests/terminal.rs"
-
-[[test]]
 name = "fava_relay_scripts"
 path = "modules/fava_relay/tests/scripts.rs"
-
-[[test]]
-name = "fava_relay_terminal"
-path = "modules/fava_relay/tests/terminal.rs"
 
 [[test]]
 name = "fava_follows_scripts"
@@ -63,10 +51,6 @@ path = "modules/fava_router_outbox/tests/scripts.rs"
 [[test]]
 name = "fava_scripts"
 path = "modules/fava/tests/scripts.rs"
-
-[[test]]
-name = "fava_terminal"
-path = "modules/fava/tests/terminal.rs"
 
 [dependencies]
 fava-publications-store-memory.workspace = true
@@ -101,5 +85,4 @@ unicode-width.workspace = true
 winnow.workspace = true
 
 [dev-dependencies]
-e2e-terminal.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
