@@ -1090,7 +1090,7 @@ already owns the per-relay requests and their reconciliation, with `fava` passin
   - **Finished work.** The subscription remembers the filters it holds now (the revision) and, per
     finished relay, what it wanted from that relay (routed, before `accepted_staleness` narrows it).
     Other filters start the memory over, so A, then B, then A asks for A both times; no history of
-    earlier filters is kept. Within one revision a refresh (a route change, a scope relay change)
+    earlier filters is kept. Within one revision a refresh (a route change)
     does not ask a finished relay again, and does not tell `on_skipped`, when it is wanted with
     equal filters, including a relay the route dropped and brings back. A relay wanted for
     different filters than it finished is asked again, and a relay not yet wanted is asked when it

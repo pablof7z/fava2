@@ -2225,13 +2225,14 @@ mod tests {
         };
         refresh_for(&wanted(&[&r1]));
         refresh_for(&wanted(&[&r1, &r2]));
+        // Before any await: a wrongly reopened request must not have time to finish.
+        assert!(asked(&subscription).is_empty());
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(
             mocked.transport.reqs().len(),
             2,
             "r2 finished these filters"
         );
-        assert!(asked(&subscription).is_empty());
 
         // Other filters are new work: both are asked.
         filters
