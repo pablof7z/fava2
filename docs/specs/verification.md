@@ -673,7 +673,7 @@ the latter. The Bazel repository workflow does not change the consumer packaging
 2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`; exact UTC times
 unavailable. "#1" is the feed in `examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava`
 writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io while the hashtags only grew
-([fava](fava.md) A51). See A30.
+([fava](fava.md) A53). See A30.
 
 ## Assumptions
 

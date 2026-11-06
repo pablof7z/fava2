@@ -628,6 +628,25 @@ ahead". A50, A51.
 
 ## Assumptions
 
+- A53. **A nested set that shrinks moves the REQ with it; the shrinking `#t` seen on damus was a
+  replaced list, not a stale read (2026-11-06, agent finding; the user's words are in
+  [verification](verification.md#a-controllable-mock-transport)).** The feed of
+  `feed-hashtags.fava` wrote kind 1 REQs whose `#t` count went down while the hashtags seemed to
+  grow. Run against the same relays (app router on primal, damus and nos.lol, outbox router on
+  purplepag.es; pablof7z's follows in three runs, fiatjaf's in one; `Feed` and a plain
+  `subscribe` alike), every decrease came right after the observation removed a kind 10015 list:
+  nos.lol and primal hold `0d092bca` by `c230edd3…` (`created_at` 1793987195, six `t` rows); the
+  author's own relay sends `08c8b7a0` (1793987690, no `t` rows, empty content), which replaces it,
+  so `poetry`, `metaphysics`, `hiking`, `anthropology`, `archaeology` and `geology` leave the set
+  and the next REQ (for example 26 → 25, 17 → 12). That is replacement as designed: the set is
+  the public `t` rows of each author's newest list. No decrease without a removed list was seen.
+  A one-off `fava-feed` test on `fava-transport-mock` (verification A30), 40 follows whose lists
+  arrive in batches, gave REQs of 25, 49, 73, 97 and 121 hashtags, each a superset of the last; it
+  was not kept, because a growing nested set is `fava`'s behavior and `tests/list_change_cost.rs`
+  covers it. Each change writes a new
+  REQ and closes the old one because the filter has `limit: 50`, and a filter with `limit` is
+  covered only by an equal one ([fava-relay](relays.md) A8). Nothing changed in code.
+
 - A52. **The pool accessor is `Fava::pool()` (2026-11-06; the user's words are in the
   [ledger](../EXPLICIT_REQUIREMENTS.md)).** `fava.relays().relays()` read badly. `Fava` holds one
   shared pool, so the accessor is singular: `fava.pool().relay(url)` and `fava.pool().relays()`.
