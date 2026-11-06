@@ -39,6 +39,8 @@ members = [
     "crates/fava-uniffi",
     "crates/fava-uniffi-macros",
     "crates/fava-cli",
+    "crates/fava-uniffi-bench",
+    "fixtures/swift-pipeline",
 ]
 
 [workspace.package]

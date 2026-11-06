@@ -7,3 +7,7 @@
 /.agents/
 **/.tmp/
 **/__pycache__/
+# SwiftPM's scratch, and the Swift packages `fava-cli swift` writes for the pipeline test and bench.
+.build/
+/fixtures/swift-pipeline/build/
+/crates/fava-uniffi-bench/build/

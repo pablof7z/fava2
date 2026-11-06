@@ -1,0 +1,1 @@
+extension LiveEvent: LiveSource {}

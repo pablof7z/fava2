@@ -1,0 +1,19 @@
+[package]
+name = "swift-pipeline-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The native library behind the Swift pipeline test: projected crates plus a live value to wake"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+fava-live.workspace = true
+fava-nip19 = { workspace = true, features = ["uniffi"] }
+fava-primitives = { workspace = true, features = ["uniffi"] }
+fava-uniffi.workspace = true
+tokio.workspace = true
+uniffi.workspace = true
