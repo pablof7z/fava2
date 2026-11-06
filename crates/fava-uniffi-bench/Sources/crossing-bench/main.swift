@@ -1,5 +1,6 @@
 import Fava
 import Foundation
+import Observation
 
 // What one Swift to Rust crossing costs, per kind of value. Run it in release.
 
@@ -130,6 +131,159 @@ for (observers, rounds) in [(1, 500), (100, 200), (1_000, 50)] {
     print("\(name.padding(toLength: 44, withPad: " ", startingAt: 0)) "
         + "\(microseconds(median)) us median, \(microseconds(times[times.count * 95 / 100])) us p95, "
         + "\(microseconds(median / Double(observers))) us / observer")
+}
+
+// A feed reaching Swift. The rig keeps a `Feed` of 5,000 notes in an in-memory cache and makes more
+// arrive at the head, as live arrivals do. `FeedRows` is the main actor's copy of the list.
+
+/// Opens once, from the main actor, and resumes whoever waits.
+@MainActor
+final class Gate {
+    private var opened = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func open() {
+        opened = true
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+}
+
+/// Waits until `condition` holds, woken by the change of what it read.
+@MainActor
+func waitUntil(_ condition: @MainActor () -> Bool) async {
+    while true {
+        let gate = Gate()
+        var satisfied = false
+        withObservationTracking {
+            satisfied = condition()
+        } onChange: {
+            MainActor.assumeIsolated { gate.open() }
+        }
+        if satisfied { return }
+        await gate.wait()
+    }
+}
+
+func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+
+func summary(_ times: [Double], rows: Int) -> String {
+    let sorted = times.sorted()
+    let median = sorted[sorted.count / 2]
+    return "\(microseconds(median)) us median, \(microseconds(sorted[sorted.count * 95 / 100])) us p95, "
+        + "\(microseconds(median / Double(rows))) us / row"
+}
+
+func printRow(_ name: String, _ text: String) {
+    print("\(name.padding(toLength: 44, withPad: " ", startingAt: 0)) \(text)")
+}
+
+/// Counts the rows a feed delivers and lets the benchmark wait for a total. It applies nothing,
+/// so what it times is Rust's delivery: the queue, the lowering of the steps and the foreign call.
+final class Tally: FeedListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inserted = 0
+    private var target = Int.max
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func changed(steps: [FeedChange]) async {
+        let resume: CheckedContinuation<Void, Never>? = lock.withLock {
+            inserted += steps.reduce(0) { $0 + $1.inserted.count }
+            guard inserted >= target, let continuation else { return nil }
+            self.continuation = nil
+            return continuation
+        }
+        resume?.resume()
+    }
+
+    var total: Int { lock.withLock { inserted } }
+
+    func wait(for count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ready = lock.withLock { () -> Bool in
+                if inserted >= count { return true }
+                target = count
+                self.continuation = continuation
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+}
+
+let loaded = 5_000
+
+/// The first batch: from making the rows to holding all `loaded` of them.
+@MainActor
+func firstBatch(loaded: Int, rounds: Int) async -> [Double] {
+    let rig = FeedRig()
+    await rig.load(count: UInt32(loaded))
+    var times: [Double] = []
+    for _ in 0..<rounds + 1 {
+        let feed = rig.feed(limit: UInt32(loaded))
+        let start = now()
+        let rows = FeedRows(feed)
+        await waitUntil { rows.count == loaded }
+        times.append(Double(now() - start))
+        withExtendedLifetime(rows) {}
+    }
+    return Array(times.dropFirst())
+}
+
+/// `changed` notes arrive at the head of a feed holding about `loaded`: the time from the Rust
+/// call until the main actor's rows hold them.
+@MainActor
+func rowsUpdate(loaded: Int, changed: Int, rounds: Int) async -> [Double] {
+    let rig = FeedRig()
+    await rig.load(count: UInt32(loaded))
+    let rows = FeedRows(rig.feed(limit: UInt32(loaded)))
+    await waitUntil { rows.count == loaded }
+    var times: [Double] = []
+    for _ in 0..<rounds + 1 {
+        await rig.prepare(count: UInt32(changed))
+        let target = rows.count + changed
+        let start = now()
+        rig.arrive()
+        await waitUntil { rows.count == target }
+        times.append(Double(now() - start))
+    }
+    return Array(times.dropFirst())
+}
+
+/// The same arrival, until a listener that applies nothing has been handed the steps, and how long
+/// the `arrive` call itself takes, which is Rust storing and merging the notes.
+func delivery(loaded: Int, changed: Int, rounds: Int) async -> (delivered: [Double], arriving: [Double]) {
+    let rig = FeedRig()
+    await rig.load(count: UInt32(loaded))
+    let tally = Tally()
+    let listening = rig.feed(limit: UInt32(loaded)).listen(listener: tally)
+    await tally.wait(for: loaded)
+    var delivered: [Double] = []
+    var arriving: [Double] = []
+    for _ in 0..<rounds + 1 {
+        await rig.prepare(count: UInt32(changed))
+        let target = tally.total + changed
+        let start = now()
+        rig.arrive()
+        arriving.append(Double(now() - start))
+        await tally.wait(for: target)
+        delivered.append(Double(now() - start))
+    }
+    withExtendedLifetime(listening) {}
+    return (Array(delivered.dropFirst()), Array(arriving.dropFirst()))
+}
+
+printRow("FeedRows first batch (\(loaded) rows)", summary(await firstBatch(loaded: loaded, rounds: 5), rows: loaded))
+for (count, changed, rounds) in [(loaded, 1, 100), (loaded, 10, 30), (loaded, 100, 8), (500, 10, 30), (50_000, 10, 30)] {
+    printRow("FeedRows update, \(changed) of ~\(count)", summary(await rowsUpdate(loaded: count, changed: changed, rounds: rounds), rows: changed))
+    let handed = await delivery(loaded: count, changed: changed, rounds: rounds)
+    printRow("feed delivery, \(changed) of ~\(count)", summary(handed.delivered, rows: changed))
+    printRow("  of it, the Rust arrive call", summary(handed.arriving, rows: changed))
 }
 
 print("sink \(sink)")

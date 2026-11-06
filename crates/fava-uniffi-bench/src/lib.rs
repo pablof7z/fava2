@@ -5,6 +5,10 @@ use std::sync::{Arc, LazyLock};
 
 use fava_primitives::{Event, EventId, PublicKey, Tag, Tags, Timestamp};
 
+mod feed_rig;
+
+pub use fava;
+pub use fava_feed;
 pub use fava_primitives;
 
 uniffi::setup_scaffolding!();

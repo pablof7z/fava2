@@ -29,3 +29,12 @@ its new snapshot on the main actor, in µs. `wake latency` is one observer; `fan
 observers` is one change reaching N `Observed` values on one live value (1, 100 and 1,000), with
 the median, the p95 and the median per observer. Each round registers its observation tracking
 before the clock starts.
+
+The `FeedRows` and `feed delivery` rows drive a `Feed` of about 5,000 notes in an in-memory cache
+(`FeedRig`, in this crate) and make `k` more arrive at its head. `FeedRows first batch` is the
+time from creating the rows to holding all 5,000. `FeedRows update` is the time from the Rust
+`arrive` call until the main actor's `FeedRows` holds the `k` new rows; `feed delivery` is the time
+until a listener that applies nothing has been handed them, and the row under it is how much of
+that is the `arrive` call itself, which is Rust storing and merging `k` notes. The difference
+between `FeedRows update` and `feed delivery` is the main-actor hop and the array operations.
+The `~500` and `~50000` rows keep `k` at 10 and change how many rows are loaded.
