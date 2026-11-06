@@ -80,3 +80,48 @@ pub fn event_records(count: u32) -> Vec<EventRecord> {
 pub fn numbers(count: u32) -> Vec<u64> {
     (0..u64::from(count)).collect()
 }
+
+/// A number a `Ticker` publishes.
+#[derive(uniffi::Object)]
+pub struct Tick(u64);
+
+#[fava_uniffi::export]
+impl Tick {
+    pub fn number(&self) -> u64 {
+        self.0
+    }
+}
+
+fava_uniffi::live!(
+    /// The newest `Tick` of a `Ticker`.
+    pub LiveTick, Tick
+);
+
+/// A value that changes when `tick` runs, for the wake and fan-out rows: one change reaching as
+/// many listeners as Swift attaches.
+#[derive(uniffi::Object)]
+pub struct Ticker {
+    value: fava_live::Value<Tick>,
+}
+
+#[fava_uniffi::export]
+impl Ticker {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            value: fava_live::Value::new(Tick(0)),
+        })
+    }
+
+    pub fn live(&self) -> Arc<LiveTick> {
+        LiveTick::new(self.value.live())
+    }
+
+    /// Publishes the next number.
+    pub fn tick(&self) {
+        let next = self.value.snapshot().0 + 1;
+        self.value
+            .set(Tick(next))
+            .expect("the ticker is open while it is held");
+    }
+}

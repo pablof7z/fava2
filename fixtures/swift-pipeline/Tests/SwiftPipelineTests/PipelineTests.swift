@@ -24,6 +24,21 @@ private final class Wakes: LiveListener, @unchecked Sendable {
     }
 }
 
+/// Counts the changes an `Observed` reports, tracking it again after each.
+@MainActor
+private final class Updates {
+    private(set) var count = 0
+
+    func track(_ observed: Observed<LiveEvent>) {
+        withObservationTracking { _ = observed.value } onChange: {
+            MainActor.assumeIsolated {
+                self.count += 1
+                self.track(observed)
+            }
+        }
+    }
+}
+
 final class PipelineTests: XCTestCase {
     func testEventCrossesAsHandleAndFieldsReadOneAtATime() throws {
         let event = sampleEvent()
@@ -128,6 +143,23 @@ final class PipelineTests: XCTestCase {
         source.publish(content: "two")
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(wakes.total, 1)
+    }
+
+    /// A4's claim: changes that land while the main actor is busy give one more update, not one
+    /// each. The burst runs on the main actor with no suspension, so no wake can run inside it.
+    @MainActor
+    func testABurstWhileTheMainActorIsBusyGivesAtMostOneMoreUpdate() async throws {
+        let source = Source()
+        let observed = Observed(source.live())
+        let updates = Updates()
+        updates.track(observed)
+
+        for index in 0..<2_000 { source.publish(content: "burst \(index)") }
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(observed.value.content(), "burst 1999")
+        XCTAssertGreaterThanOrEqual(updates.count, 1)
+        XCTAssertLessThanOrEqual(updates.count, 2, "2,000 changes gave \(updates.count) updates")
     }
 
     @MainActor

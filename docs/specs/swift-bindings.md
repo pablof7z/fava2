@@ -359,19 +359,33 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   the export attribute's runtime entry on every call, and which reruns on a device once an app
   hosts it. Rerun on the development Mac on 2026-11-06 through `fava-cli swift` (release, median
   of runs, two runs): an object handle 28 to 32 ns, a `u64` field 10 ns, a 280-byte `content`
-  85 to 89 ns, a hex public key 77 ns, a whole event as a record 4,490 to 4,520 ns, 5,000 events
-  as records 21.4 to 21.6 ms, 5,000 event handles with nothing read 1.16 to 1.19 ms and with one
-  field read each 1.54 ms, a `Vec<u64>` of 5,000 1.0 to 1.1 ms. The `u64` field costs 5 ns more
-  than the scratch figure: the export attribute enters the runtime on each call. The user chose
-  handles over FlatBuffers (2026-11-06).
+  85 to 89 ns, a hex public key as a string 77 ns, a whole event as a record 4,490 to 4,520 ns,
+  5,000 events as records 21.4 to 21.6 ms, 5,000 event handles with nothing read 1.16 to 1.19 ms
+  and with one field read each 1.54 ms, a `Vec<u64>` of 5,000 1.0 to 1.1 ms. The `u64` field costs
+  5 ns more than the scratch figure: the export attribute enters the runtime on each call. The
+  user chose handles over FlatBuffers (2026-11-06).
+
+  The same bench measures a Rust change reaching Swift (`Ticker.tick()` until every `Observed`
+  has read its new snapshot on the main actor, which is the Rust `set`, the wake task, the hop to
+  the main actor and one snapshot crossing per observer), on the same Mac, release, median of
+  rounds, two runs: 28 to 30 µs with one observer (p95 39 to 45 µs); with N observers listening
+  to one value, one change takes 27 µs at N=1, 394 to 414 µs at N=100 (4 µs per observer) and
+  3.5 to 3.7 ms at N=1,000 (3.5 to 3.7 µs per observer, p95 4.3 to 4.7 ms). The cost per
+  observer is flat from 100 to 1,000. The keys,
+  ids and signatures became objects in A16: the public key row changed from a 77 ns string to a
+  40 ns object, and parsing one from hex is 150 ns.
 - A4. **Push through a listener.** A projected live value has `snapshot()` (the current value, a
   handle) and `listen(listener) -> Listening`. `listen` takes the `Changes` cursor before it
   returns, then starts one task on the projection runtime (A6) that awaits `Changes::changed` and
   then awaits the Swift listener's async `changed()`. Swift calls `listen` before its first
   `snapshot()`, so a change between the two gives a redundant wake instead of a lost one (a fresh
-  cursor counts the current value as seen, `fava-live/src/lib.rs` `changes`). Dropping `Listening` aborts the task and releases the value, which ends the demand
-  behind it. Several Rust changes during one Swift update give one wake: measured, 2,000 changes in
-  a burst gave 10 main-actor updates, each simulating 1 ms of SwiftUI work. A wake already in flight
+  cursor counts the current value as seen, `fava-live/src/lib.rs` `changes`). Dropping `Listening`
+  aborts the task, which releases the listener it held; it does not release the live value. The
+  live object (and the `Live` it wraps, whose last drop ends the demand behind it) is released by
+  its Swift holder: `Observed` holds its source and drops it together with its `Listening`. Changes
+  that land while a wake is being handled give one more wake, not one each: a macOS `swift test`
+  makes 2,000 changes in a burst on the main actor with no suspension, so no wake can run inside
+  it, and sees at most 2 updates (the first wake and the one more). A wake already in flight
   when `Listening` drops may still arrive; it finds no holder and does nothing. The alternative,
   an async `changed()` exported to Swift, was rejected: UniFFI 0.32.2's Swift bindings do not pass
   Swift task cancellation to Rust (the generated code never calls `rust_future_cancel`), so a view
@@ -426,7 +440,12 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   it does in a Rust app. Listener tasks (A4) run on it. A projected async call (`Fava::sign`) is
   polled with the runtime entered on every poll, from whichever thread Swift resumes it on: it is
   not spawned, because a method's future borrows `&self` and a spawned task must own its data. A
-  future that spawns or sleeps inside still reaches the runtime. UniFFI's own
+  future that spawns or sleeps inside still reaches the runtime. A projected async call is
+  bounded and never blocks a thread: UniFFI's Swift bindings never cancel the Rust future (a
+  cancelled Swift task leaves it pending), and the future is polled on Swift's cooperative
+  thread pool, where a blocking call starves other tasks. A call that ends only when something
+  happens (an event arrives, a relay answers, a condition holds) is a live value (A4), not an
+  `async` function. UniFFI's own
   `async_runtime = "tokio"` is not used: it polls on a second runtime of its own. Swift sees no
   runtime. The attribute is a proc macro, so it lives in `fava-uniffi-macros`, which `fava-uniffi`
   re-exports (A11).
@@ -839,7 +858,9 @@ on the Mac's CPU and says little about a phone.
 - **No device attached**: the same tests run in the simulator and the results are recorded as
   simulator numbers, not as a pass; the device run is then still owed, and the report says so.
 - **FFI costs**: the crossing microbenchmark (A3) is the repo bench `fava-uniffi-bench`, beside
-  `fava-delivery-bench`. It runs on the Mac now; on the iPhone it runs once an app hosts it (step 7).
+  `fava-delivery-bench`. It covers single crossings, the wake latency of one change and its
+  fan-out to 1, 100 and 1,000 `Observed` values. It runs on the Mac now; on the iPhone it runs
+  once an app hosts it (step 7).
 - **No polling, no Swift logic**: the review checks the generated package's hand-written files
   against A7 and the app's Swift for timers, sleeps and Nostr data branching.
 - **Rust owners**: each Rust API change (A13) has its own tests in its crate; the projections

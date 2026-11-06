@@ -19,6 +19,13 @@ second times the calls. Every Rust function it calls returns a value built once,
 crossing.
 
 Rows: `object handle` is a call that returns an `Event` handle; `u64 field`, `280-byte content
-string` and `hex public key` are one read from that handle; `whole event as a record` is the same
-event as a UniFFI record, which copies every field; the `5,000` rows are one call returning a list.
-Each is the median of several runs, in ns per operation.
+string` and `public key object` are one read from that handle, and `public key from hex` parses
+one; `whole event as a record` is the same event as a UniFFI record, which copies every field; the
+`5,000` rows are one call returning a list. Each is the median of several runs, in ns per
+operation.
+
+The last rows are a Rust change reaching Swift: `Ticker.tick()` until every `Observed` has read
+its new snapshot on the main actor, in µs. `wake latency` is one observer; `fan-out to N
+observers` is one change reaching N `Observed` values on one live value (1, 100 and 1,000), with
+the median, the p95 and the median per observer. Each round registers its observation tracking
+before the clock starts.

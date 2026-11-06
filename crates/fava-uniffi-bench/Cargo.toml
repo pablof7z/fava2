@@ -11,6 +11,7 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+fava-live.workspace = true
 fava-primitives = { workspace = true, features = ["uniffi"] }
 fava-uniffi.workspace = true
 uniffi.workspace = true
