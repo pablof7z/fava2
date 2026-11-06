@@ -272,6 +272,11 @@ impl SubscribeBuilder {
         Arc::new(self.clone().groupable(groupable))
     }
 
+    #[uniffi::method(name = "closeOnEose")]
+    fn uniffi_close_on_eose(&self) -> Arc<Self> {
+        Arc::new(self.clone().close_on_eose())
+    }
+
     #[uniffi::method(name = "skipCache")]
     fn uniffi_skip_cache(&self) -> Arc<Self> {
         Arc::new(self.clone().skip_cache())

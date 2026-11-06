@@ -345,6 +345,7 @@ impl Native {
                 "skip_cache": builder.skips_cache(),
                 "accepted_staleness": builder.staleness().map(|age| age.as_secs()),
                 "groupable": builder.is_groupable(),
+                "close_on_eose": builder.closes_on_eose(),
             }),
             Self::Filter(filter) => json!([fava::snapshot(filter)]),
             Self::LiveQuery(_) => json!("LiveQuery"),

@@ -333,6 +333,7 @@ impl Fava {
             on_skipped: None,
             accepted_staleness: None,
             groupable: true,
+            close_on_eose: false,
             skip_cache: false,
         }
     }
@@ -622,6 +623,7 @@ pub struct SubscribeBuilder {
     on_skipped: Option<RelayHook>,
     accepted_staleness: Option<std::time::Duration>,
     groupable: bool,
+    close_on_eose: bool,
     skip_cache: bool,
 }
 
@@ -773,6 +775,18 @@ impl SubscribeBuilder {
         self
     }
 
+    /// Ends each relay's request at that relay's `EOSE` instead of keeping it open, so a relay
+    /// that answers at once is released without waiting for a slower one. The observation stays
+    /// open until [`Subscription::stop`]: events other subscriptions or publishes bring still
+    /// reach `on_change`. A relay that answered is not asked again for the same filters; changed
+    /// filters, or a relay newly routed, are asked. A `REQ` shared with another subscription stays
+    /// open for it. A nested query opts in on its own builder before
+    /// [`flat_map`](Self::flat_map); the outer setting does not reach it.
+    pub fn close_on_eose(mut self) -> Self {
+        self.close_on_eose = true;
+        self
+    }
+
     /// Reads nothing stored, at start or when the filters change: the subscription starts empty
     /// and receives every matching event that arrives afterwards, from its relays, from other
     /// subscriptions or from a local publish, repeats of events the cache holds included. It asks
@@ -809,6 +823,7 @@ impl SubscribeBuilder {
             on_skipped,
             accepted_staleness,
             groupable,
+            close_on_eose,
             skip_cache,
             ..
         } = self;
@@ -931,6 +946,7 @@ impl SubscribeBuilder {
             scope,
             accepted_staleness,
             groupable,
+            close_on_eose,
             hooks,
         });
         Subscription::of(observation, demand, nested, current)

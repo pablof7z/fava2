@@ -169,6 +169,19 @@ fn subscribe_builder_type() -> TypeBinding {
             },
         ),
         Function::sync(
+            "close_on_eose",
+            Some(Receiver::Value),
+            params![],
+            "pub fn close_on_eose(self) -> Self",
+            "Ends each relay's request at that relay's EOSE instead of keeping it open: a relay that answers at once is released without waiting for a slower one, and a relay that answered is not asked again for the same filters. The subscription stays open until `.stop()`.",
+            |call| {
+                Ok(native!(
+                    SubscribeBuilder,
+                    this!(call, SubscribeBuilder).close_on_eose()
+                ))
+            },
+        ),
+        Function::sync(
             "skip_cache",
             Some(Receiver::Value),
             params![],

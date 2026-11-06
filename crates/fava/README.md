@@ -274,6 +274,12 @@ only the frames after; `.groupable(false)` gives it a `REQ` of its own. The call
 Tokio runtime that was current at `start()`, so one can start another subscription, and one can
 call `close()` on the handle it receives. A callback that never returns stalls the worker.
 
+`close_on_eose()` ends each relay's `REQ` at that relay's `EOSE` instead of keeping it open: a relay
+that answers at once is released while slower ones are still asked. The observation stays open until
+`stop()`, a `REQ` another subscription shares stays on the wire for it, and a relay that answered is
+not asked again for the same filters (changed filters, or a newly routed relay, are asked). A nested
+query chooses for itself, on its own builder before `flat_map`.
+
 `skip_cache()` makes a subscription read nothing stored, at start or when its filters change: it
 starts empty and receives every matching event that arrives afterwards, from its relays, from other
 subscriptions or from a local publish, including repeats of events the cache holds. It always asks

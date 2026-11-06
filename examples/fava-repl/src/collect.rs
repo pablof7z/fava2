@@ -65,6 +65,7 @@ pub struct Subscribing {
     builder: SubscribeBuilder,
     accepted_staleness: Option<Duration>,
     groupable: bool,
+    close_on_eose: bool,
     skip_cache: bool,
 }
 
@@ -75,8 +76,22 @@ impl Subscribing {
             builder: fava.subscribe(filters),
             accepted_staleness: None,
             groupable: true,
+            close_on_eose: false,
             skip_cache: false,
         }
+    }
+
+    /// The same description with `close_on_eose` set.
+    #[must_use]
+    pub fn close_on_eose(&self) -> Self {
+        Self {
+            close_on_eose: true,
+            ..self.with(SubscribeBuilder::close_on_eose)
+        }
+    }
+
+    pub const fn closes_on_eose(&self) -> bool {
+        self.close_on_eose
     }
 
     /// The same description with `skip_cache` set.

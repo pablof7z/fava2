@@ -77,12 +77,23 @@ pub struct SubscribeInput {
     scope: Scope,
     accepted_staleness: Option<Duration>,
     groupable: bool,   // SubscribeInput::new(filters, scope): true
+    close_on_eose: bool, // SubscribeInput::new(filters, scope): false
     hooks: Hooks,
 }
 ```
 
 `groupable: false` gives each of the subscription's requests a relay `REQ` of its own, which no
 other request joins.
+
+`close_on_eose: true` ends each relay's request at that relay's `EOSE`, after the `on_eose` hook ran,
+without waiting for any other relay; a `REQ` another subscription holds stays on the wire. The
+subscription remembers the filters it holds and what it wanted from each finished relay (before
+`accepted_staleness` narrows it). Other filters start over, so A, B, A asks for A twice. For the same
+filters a route change asks a new relay, and one wanted for different filters than it finished, but
+not a finished relay wanted for the same ones again (a relay the route dropped and brings back
+included); a finished relay is neither asked nor told `on_skipped`. `requests()` lists the relays still being asked. `CLOSED` does not release it, and a
+reconnect rewrites the unfinished requests only. With this option a relay whose sent filters change
+gets a new request, opened before the old one is dropped.
 
 Changing the scope means calling `subscribe` again to start a new subscription. A relay-level failure surfaces inside one `RelayRequest`'s own `progress`, as
 `ReqState::Closed(message)` (see `fava-relay`'s README for `ReqState`).

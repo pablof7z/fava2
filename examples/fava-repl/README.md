@@ -245,7 +245,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 
 `$fava.subscribe(filters)` is Rust's `subscribe(..)` builder, with the relay settings
 `.on_relays([..])`, `.only_on_relays([..])` and `.use_relays(bool)`, `.with_session(..)`,
-`.accepted_staleness(seconds)`, `.groupable(bool)` and `.start()`. `$fava.publish(draft)` takes an
+`.accepted_staleness(seconds)`, `.groupable(bool)`, `.close_on_eose()` and `.start()`. `$fava.publish(draft)` takes an
 `EventBuilder` or a `FollowList`, which `.start()` finalizes as the session, or an `Event`,
 published as it is; it takes the same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
 A statement whose value is a query runs it: `$fava.query({ kinds: 1 })` shows the known events and
@@ -431,7 +431,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`new`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `PreparedRouter` (what a router's `build` returns; `Fava::new` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`, its card; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card), and the REPL's own `TagMapWidget` (`new($tags)`: a query of hashtags started sorted by `By::Count`, drawn as a ranking card) |
+| `fava` | `Fava` (`new`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `PreparedRouter` (what a router's `build` returns; `Fava::new` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`, its card; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `close_on_eose`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card), and the REPL's own `TagMapWidget` (`new($tags)`: a query of hashtags started sorted by `By::Count`, drawn as a ranking card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), and the functions `ids`, `authors`, `event_ids`, `public_keys`, `identifier` (to name, not call, for `flat_map`) |
