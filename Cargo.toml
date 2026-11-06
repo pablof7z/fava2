@@ -3,7 +3,6 @@ resolver = "3"
 members = [
     "examples/fava-repl",
     "examples/crates/e2e-support",
-    "examples/crates/e2e-terminal",
     "examples/crates/event-samples",
     "crates/fava",
     "crates/fava-signer",
@@ -27,6 +26,7 @@ members = [
     "crates/fava-live",
     "crates/fava-publications",
     "crates/publications-store/json",
+    "crates/publications-store/memory",
     "crates/fava-relay",
     "crates/fava-relay-pools",
     "crates/routers/app",
@@ -82,8 +82,6 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 ratatui-textarea = "0.9.3"
 unicode-width = "0.2.2"
 libc = "0.2"
-portable-pty = "0.9.0"
-vt100 = "0.18.1"
 winnow = "1.0.4"
 uniffi = { version = "0.32.2", default-features = false }
 uniffi_bindgen = { version = "0.32.2", default-features = false }
@@ -120,6 +118,7 @@ fava-profile = { path = "crates/fava-profile" }
 fava-live = { path = "crates/fava-live" }
 fava-publications = { path = "crates/fava-publications" }
 fava-publications-store-json = { path = "crates/publications-store/json" }
+fava-publications-store-memory = { path = "crates/publications-store/memory" }
 fava-relay = { path = "crates/fava-relay" }
 fava-relay-pools = { path = "crates/fava-relay-pools" }
 fava-router-app = { path = "crates/routers/app" }
@@ -133,7 +132,6 @@ fava-subscriptions = { path = "crates/fava-subscriptions" }
 fava-uniffi = { path = "crates/fava-uniffi" }
 fava-uniffi-macros = { path = "crates/fava-uniffi-macros" }
 e2e-support = { path = "examples/crates/e2e-support" }
-e2e-terminal = { path = "examples/crates/e2e-terminal" }
 
 # Signature verification runs on every relay event; unoptimized it costs ~25x release.
 # Only the secp256k1 crates are optimized in dev builds (MODULE.bazel does the same for Bazel).

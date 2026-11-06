@@ -15,7 +15,7 @@ The script decodes each result and compares the fields with the ones it started 
 ## Run
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/nip19-events/nip19-events.fava"
+tools/fava-repl -c /dev/null examples/fava-repl/showcase/nip19-events/nip19-events.fava
 ```
 
 Checked by `tools/bazelw test //examples/fava-repl:fava_nip19_scripts --test_arg=events_encode_to_the_references_they_should`.

@@ -1,7 +1,7 @@
 # The hashtags the people a person follows have subscribed to, and a feed of notes under them, all
 # live. Run against real relays (needs the public internet). `$pubkey` is the person whose follows
 # are shown (hex).
-#   tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52 "$PWD/examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava"
+#   tools/fava-repl -c /dev/null examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
 
 $fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(200000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build(["wss://relay.primal.net", "wss://relay.damus.io", "wss://nos.lol"]), OutboxRouter::build(["wss://purplepag.es"])])
 

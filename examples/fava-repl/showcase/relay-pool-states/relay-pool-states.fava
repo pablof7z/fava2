@@ -1,6 +1,6 @@
 # relay-pool-states: the relay pool walks through every connection state, and the status bar chip
 # counts them: connected `●`, connecting `◌`, retrying `✕`, disconnected `○`.
-# Run: tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava"
+# Run: tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava
 # It needs the public internet for the two real relays; the unreachable one needs nothing.
 
 # A client with its own in-memory cache. Nothing connects until something asks a relay for events.

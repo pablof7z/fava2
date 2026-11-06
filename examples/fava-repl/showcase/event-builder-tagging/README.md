@@ -17,7 +17,7 @@ its relay hint, is kept.
 ## Run
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null "$PWD/examples/fava-repl/showcase/event-builder-tagging/event-builder-tagging.fava"
+tools/fava-repl -c /dev/null examples/fava-repl/showcase/event-builder-tagging/event-builder-tagging.fava
 ```
 
 Checked by `tools/bazelw test //examples/fava-repl:fava_event_builder_scripts --test_arg=tagging_a_draft_adds_the_builders_rows`.

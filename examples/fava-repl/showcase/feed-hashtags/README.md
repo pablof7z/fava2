@@ -12,9 +12,8 @@ reads every list from `wss://relay.primal.net`, `wss://relay.damus.io`, `wss://n
 outbox relay lists, `wss://purplepag.es`:
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null \
-  --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52 \
-  "$PWD/examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava"
+tools/fava-repl -c /dev/null examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava \
+  --var pubkey=fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
 ```
 
 At a terminal the statements run as if typed and leave you at the prompt, where `$follows.live`,

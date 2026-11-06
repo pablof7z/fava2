@@ -1,4 +1,4 @@
-//! Shared fixtures for integration tests and examples.
+//! In-memory `fava-publications` store.
 #![doc = include_str!("../README.md")]
 
 use std::collections::BTreeMap;
@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use fava_publications::{PublicationId, PublicationRecord, PublicationStore, StoreFailure};
 
-/// Volatile publication-store fixture for tests and examples.
+/// Volatile publication store that forgets everything when the program ends.
 #[derive(Clone, Default)]
 pub struct MemoryPublicationStore {
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
 }
 
 impl MemoryPublicationStore {
-    /// Creates an empty test store.
+    /// Creates an empty store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()

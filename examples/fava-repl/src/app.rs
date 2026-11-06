@@ -226,7 +226,7 @@ pub(crate) mod tests {
                 crate::bindings::fava_event_store_memory(),
                 crate::bindings::fava_event_store_sqlite(),
                 crate::bindings::fava_transport_websocket(),
-                crate::bindings::e2e_support(),
+                crate::bindings::fava_publications_store_memory(),
                 hang(),
             ]
         }
@@ -302,7 +302,7 @@ pub(crate) mod tests {
                 std::num::NonZeroUsize::new(1000).unwrap(),
             ));
         let fava = fava::Fava::new(
-            e2e_support::MemoryPublicationStore::new(),
+            fava_publications_store_memory::MemoryPublicationStore::new(),
             Arc::new(cache),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(
                 fava_transport_websocket::WebSocketTransport::new(),

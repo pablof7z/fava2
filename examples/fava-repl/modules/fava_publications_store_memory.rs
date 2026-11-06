@@ -1,6 +1,6 @@
-//! `e2e_support`: `MemoryPublicationStore`, the example crates' publication store.
+//! `fava_publications_store_memory`: `MemoryPublicationStore`.
 
-use e2e_support::MemoryPublicationStore;
+use fava_publications_store_memory::MemoryPublicationStore;
 
 use super::objects::{app, named_object};
 use super::params;
@@ -10,8 +10,8 @@ use crate::value::AppObject;
 pub(super) struct PublicationStoreObject(pub(super) MemoryPublicationStore);
 named_object!(PublicationStoreObject, "MemoryPublicationStore");
 
-pub fn e2e_support() -> Module {
-    Module::new("e2e_support").with_type(TypeBinding::new(
+pub fn fava_publications_store_memory() -> Module {
+    Module::new("fava_publications_store_memory").with_type(TypeBinding::new(
         "MemoryPublicationStore",
         vec![Function::sync(
             "new",

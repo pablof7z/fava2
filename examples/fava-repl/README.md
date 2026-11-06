@@ -5,20 +5,21 @@ writes: calls on fava's own types. Nothing in fava2 depends on this program. It 
 end to end against real relays, and its showcases show what an app writes to do a thing.
 
 ```sh
-tools/bazelw run //examples/fava-repl:fava-repl                          # a person types, after the init file
-tools/bazelw run //examples/fava-repl:fava-repl < some-script.fava       # a script runs, after the init file
-tools/bazelw run //examples/fava-repl:fava-repl -- -c "$PWD/work.fava"    # run this init file instead of the default one
-tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null < some-script.fava   # run no init file: the script builds its own $fava
-tools/bazelw run //examples/fava-repl:fava-repl -- --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
-tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava"   # run a file, then stay at the prompt
+tools/fava-repl                                  # a person types, after the init file
+tools/fava-repl < some-script.fava               # a script runs, after the init file
+tools/fava-repl -c work.fava                     # run this init file instead of the default one
+tools/fava-repl -c /dev/null < some-script.fava  # run no init file: the script builds its own $fava
+tools/fava-repl --var indexer=wss://purplepag.es < script.fava   # $indexer is "wss://purplepag.es"
+tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.fava   # run a file, then stay at the prompt
 ```
+
+`tools/fava-repl` builds with `tools/bazelw run //examples/fava-repl:fava-repl` and runs the binary
+in the directory you call it from, so relative paths and redirections mean what they say.
 
 `fava-repl <file>` makes that file the session's input in place of standard input, after the init
 file. At a terminal its statements run as if typed (echoed after the prompt, widgets and chips
 drawn), the first failing one stops the file, and you are left at the prompt. When standard output
-is not a terminal it runs exactly as the file piped on standard input would. Run these commands
-from the repository root and pass absolute file arguments; shell redirections use the invoking
-directory. The runnable files are in
+is not a terminal it runs exactly as the file piped on standard input would. The runnable files are in
 [`showcase/`](showcase/).
 
 ## The init file
@@ -429,7 +430,7 @@ is from.
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
-| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `e2e_support` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from, with `FavaRelayPools::builder(transport)` |
+| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `fava_publications_store_memory` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from, with `FavaRelayPools::builder(transport)` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
 bare or after `Path::`. The prompt shows the current account (shortened
@@ -442,7 +443,7 @@ emacs-style line editing (`ratatui-textarea`), multi-line statements, session hi
 Down, bracketed paste, and Tab, which completes and cycles a list of choices. Echoed commands,
 results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while
 a command runs wait for the next prompt; Ctrl-C then ends the program. The viewport follows window
-resizes and its own height changes; `e2e-terminal` drives it in the tests. Any other
+resizes and its own height changes. Any other
 input runs as a script: each statement is echoed as `> line`, results print on standard output, the
 run stops at the first failing statement. No pty is involved. Every statement fails after 30
 seconds.

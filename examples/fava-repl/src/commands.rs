@@ -1,4 +1,4 @@
-//! Where the text of a packaged command comes from (`docs/specs/e2e-apps.md`, A116): the file
+//! Where the text of a packaged command comes from (`docs/specs/e2e-apps.md`, A118): the file
 //! `<name>.fava` in the user's commands directory, else the bundled command of that name. A name
 //! such as `profiles/alice` is the file `profiles/alice.fava`.
 

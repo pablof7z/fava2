@@ -4085,7 +4085,7 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-The design is A116 in [e2e-apps](specs/e2e-apps.md).
+The design is A118 in [e2e-apps](specs/e2e-apps.md).
 
 On what lives in `fava-repl/modules/<crate>` and `fava-repl/showcase/<slug>` (2026-11-06; session
 and exact UTC message time unavailable), after the module READMEs had been moved to
@@ -4844,3 +4844,21 @@ as directions on how agents work with the user.
 
   Built as `examples/fava-repl/showcase/feed-hashtags` and `feed-hashtags-reactive`. Recorded in
   [e2e-apps](specs/e2e-apps.md) A115.
+
+- The user complained about the command to run a showcase,
+  `tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null --var pubkey=… "$PWD/examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava"`
+  (2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > why such a crazy command line to simply run fava-repl? "tools/bazelw run //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?
+
+  Applied as `tools/fava-repl` with relative paths. Recorded in [e2e-apps](specs/e2e-apps.md) A116.
+
+- The user asked to delete `e2e-terminal` and every test that uses it, and to make the in-memory
+  publication store an adapter of its own (2026-11-06, Claude Code session
+  `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > I want to get rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works as expected from a human perspective it could just use zellij instead of remaking a terminal multiplexer from scratch... that makes no sense! but regardless, using a terminal emulator to test a widget sounds kinda like something stupid is being done somewhere....
+  >
+  > MemoryPublicationStore could just fuckign simply be an adapter in fava itself, instead of a fava-repl thing, like we havre for the event cache in-memory, this should be a publications-store/in-memory
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A117 and [publications](specs/publications.md) A44.

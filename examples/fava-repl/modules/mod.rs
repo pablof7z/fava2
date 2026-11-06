@@ -6,12 +6,11 @@
 //! drawing the live cards share. Every other file or directory is named after the fava crate it
 //! binds and exports that crate's module: `fava_feed/` is `fava_feed`, `fava_relay_pools.rs` is
 //! `fava_relay_pools`. A directory also holds what is drawn or tested only through that crate (its
-//! cards, its pty tests); `objects` holds the values the assembly crates' constructors hand to
+//! cards); `objects` holds the values the assembly crates' constructors hand to
 //! `Fava.new`. A directory's `README.md` shows how an app uses the feature; the showcase scripts
 //! are in `showcase/`.
 
 mod card;
-mod e2e_support;
 mod fava;
 mod fava_event_builder;
 mod fava_event_store;
@@ -21,6 +20,7 @@ mod fava_feed;
 mod fava_follows;
 mod fava_nip19;
 mod fava_publications;
+mod fava_publications_store_memory;
 mod fava_relay;
 mod fava_relay_pools;
 mod fava_router_app;
@@ -33,7 +33,6 @@ mod objects;
 mod primitives;
 mod relay_list;
 
-pub use e2e_support::e2e_support;
 pub(crate) use fava::Ending;
 pub use fava::fava;
 pub use fava_event_builder::fava_event_builder;
@@ -47,6 +46,7 @@ pub(crate) use fava_nip19::render as render_nip19;
 pub use fava_publications::fava_publications;
 #[cfg(test)]
 pub(crate) use fava_publications::publication_card;
+pub use fava_publications_store_memory::fava_publications_store_memory;
 pub use fava_relay::fava_relay;
 pub use fava_relay_pools::fava_relay_pools;
 pub use fava_router_app::fava_router_app;
@@ -81,7 +81,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_event_store_memory(),
         fava_event_store_sqlite(),
         fava_transport_websocket(),
-        e2e_support(),
+        fava_publications_store_memory(),
     ]
 }
 

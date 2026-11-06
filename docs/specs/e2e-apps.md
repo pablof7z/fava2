@@ -1092,7 +1092,7 @@ $hello = "nicer bob"
 $full = run!("print", "sam")
 ```
 
-The last result is `hello nicer bob, sam`. It is an example; A116 spells the interpolation with the
+The last result is `hello nicer bob, sam`. It is an example; A118 spells the interpolation with the
 REPL's existing `${..}`. The user also floated, as later
 capabilities and not as part of the first one, a `profiles/alice` command that publishes only if
 the profile is missing and a `publish` with `count: 10`. In reply to an agent about the variable
@@ -1104,11 +1104,11 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-2026-11-06; session id and exact UTC message times unavailable. The first milestone: A116.
+2026-11-06; session id and exact UTC message times unavailable. The first milestone: A118.
 
 ## Assumptions
 
-- A116. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
+- A118. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
   (2026-11-06; the user's words are under "Packaged commands" above).** Agent decisions, each an
   assumption:
   - **Form.** `[ $name = ] run!(name, args..)`. `name` is an expression that evaluates to text;
@@ -1183,12 +1183,26 @@ On building it, the user wrote:
     Rust samples against the crate's API. Agent decisions: the three flat router modules and
     `fava_relay_pools.rs` are described in the README of the directory module beside them
     (`fava_router_outbox/`, `fava_relay/`); the store and transport bindings (`fava_event_store*`,
-    `fava_transport_websocket.rs`, `objects.rs`, `e2e_support.rs`) get none, because the REPL adds
+    `fava_transport_websocket.rs`, `objects.rs`, `fava_publications_store_memory.rs`) get none, because the REPL adds
     nothing to them; `fava_primitives` and `fava_live` stay without one for the same reason. The
     Rust samples are marked `rust,ignore` unless they are copied from a crate README's compiled
     example.
   - `showcase/<slug>/README.md` says what the script shows, how to run it, and, in "How it works",
     how that fava behavior works inside, then links to the module README for the app's side.
+- A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
+  rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
+  as expected from a human perspective it could just use zellij instead of remaking a terminal
+  multiplexer from scratch... that makes no sense! but regardless, using a terminal emulator to
+  test a widget sounds kinda like something stupid is being done somewhere...."
+  ([EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). `examples/crates/e2e-terminal` and
+  every test that used it are deleted: `tests/pty.rs` and `modules/{fava,fava_feed,
+  fava_publications,fava_relay}/tests/{pty,terminal}.rs`, with their Cargo `[[test]]` and Bazel
+  targets, the workspace member, and the `portable-pty` and `vt100` pins. No other emulator
+  replaces them. The terminal tests of A7, A47, A84, A85, A86, A88 and A89 no longer exist; the
+  statements of those assumptions about what a card or the editor draws describe the product, not
+  a test. `tests/terminal.rs` keeps the startup-argument tests (init file, file argument), which
+  never used a terminal. Agent decision: the REPL's product code (resize handling, cursor
+  queries) stays.
 - A115. **Hashtags of the follows' interests, as a showcase (2026-11-06; built).** The user asked
   "what would it look like to make a subscription that shows a feed of hashtags the people that
   the user follows have subscribed to? everything should be reactive such that a change in my
@@ -1204,6 +1218,13 @@ On building it, the user wrote:
   `fava_primitives::hashtags`; A103's deferral of it is lifted. Agent decision: the live script
   sleeps between steps, because `wait!` compares for equality only and the counts on real relays
   are unknown.
+- A116. **`tools/fava-repl` runs the REPL in the caller's directory (2026-11-06; built).** The
+  user asked "why such a crazy command line to simply run fava-repl? "tools/bazelw run
+  //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?". `tools/fava-repl` is a
+  launcher like `tools/bazelw`: it runs `tools/bazelw run //examples/fava-repl:fava-repl` with
+  `--run_under="cd <caller>"`, so relative file arguments and redirections resolve where the
+  person is. Showcase run lines use it. Agent decision: `-c /dev/null` stays in the showcase run
+  lines; how showcases share setup instead of fighting the init file is a separate change.
 - A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
   (2026-11-06; built; the stories part is superseded by A114).** The user asked of `fava-repl`: "follows is defined in the repl as its own
   thing instead of using fava-follows?" It is not: `fava_follows` was bound in
@@ -1213,13 +1234,13 @@ On building it, the user wrote:
   `fava_event_builder/`, `fava_feed/`, `fava_follows/`, `fava_nip19/`, `fava_publications/`,
   `fava_relay/`, `fava_router_outbox/`, `fava_relay_pools.rs`, `fava_router_app.rs`,
   `fava_router_fallback.rs`, `fava_event_store.rs`, `fava_event_store_memory.rs`,
-  `fava_event_store_sqlite.rs`, `fava_transport_websocket.rs`, `e2e_support.rs`, `fava/`,
+  `fava_event_store_sqlite.rs`, `fava_transport_websocket.rs`, `fava_publications_store_memory.rs`, `fava/`,
   `primitives.rs` and `live.rs` (agent decision: the last two keep their short names, which the
   user left as they were). The old `assembly.rs` is split by crate; the shared pieces are
   `objects.rs` (the values `Fava.new` takes and the pool builder's moved handle) and
   `relay_list.rs` (the relay list the three routers have alike). A directory holds what is drawn
   or tested only through its crate: `fava/` holds `Subscription`'s card and the subscription
-  tests, `fava_relay/` the cards of the pool and of a relay and the relay pty tests (one card
+  tests, `fava_relay/` the cards of the pool and of a relay (one card
   file, since the two cards share their state words), `fava_router_outbox/` the routing
   script test. A module `README.md` told a story of an app, not the binding, so each moved to
   `showcase/stories/<story>.md` (`account`, `event-builder`, `feed`, `nip19`,
@@ -1230,7 +1251,8 @@ On building it, the user wrote:
   `modules/relays` and the like record history.
 
 - A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
-  `tools/bazelw run //examples/fava-repl:fava-repl`. The `:with-relay` target takes the existing
+  `tools/fava-repl` (a launcher over `tools/bazelw run //examples/fava-repl:fava-repl` that runs the
+  binary in the caller's directory, so file arguments are relative; A116). The `:with-relay` target takes the existing
   fixture profile as its first argument and the REPL's arguments after it; it supplies the REPL,
   ordinary relay and existing supervisor as declared runfiles. The supervisor owns the fixture
   lifecycle and substitutes the profile's addresses as before. File arguments are absolute;
@@ -1329,8 +1351,7 @@ On building it, the user wrote:
     standard input would (echo `> line`, JSON results, exit 1 at the first failure), and standard
     input is not read. A file that cannot be read is a usage error (exit 2). A second file is a
     usage error. No flag (agent decision: the user named none).
-  - **Invocation.** `tools/bazelw run //examples/fava-repl:fava-repl -- <absolute-path>` passes
-    the file to the REPL (A112).
+  - **Invocation.** `tools/fava-repl <path>` passes the file to the REPL (A112, A116).
   - **Showcase scripts.** Each builds its own `$fava`, so it runs with the default init file or
     `-c /dev/null`. `relay-pool-states` drives the pool through every `Relay::connection()` state
     ([Relays](relays.md) A51) with real public relays and `ws://127.0.0.1:9`, with `$pool` bound
@@ -1435,9 +1456,9 @@ On building it, the user wrote:
   member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are
   scripts in `examples/fava-repl/showcase/<slug>` (A107, A114), over the bindings in
   `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`. Example-only shared crates
-  live in `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal
-  with a screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
-  [Verification](verification.md)).
+  live in `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark
+  samples, see [Verification](verification.md)); `e2e-terminal` (a pseudo-terminal with a screen)
+  is deleted (A117).
 - A2. **Changed by A87.** `fava-repl` reads statements from its user and runs the same lines as a
   script, as the user demanded on 2026-08-27 20:24. Its showcases are `account`,
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
@@ -1461,7 +1482,7 @@ On building it, the user wrote:
   switching accounts), told in runnable lines, with the Rust behind anything the language cannot
   write and how to run its scripts. Its title is the showcase's directory name. Every REPL line it
   shows is a line of one of the showcase's scripts, so the scripts prove the story; a line only a
-  terminal can run (a password prompt, a live card) is proven by a pty test. It does
+  terminal can run (a password prompt, a live card) is not proven by a test (A117). It does
   not restate the language (`fava-repl`'s README) or a method's contract (the crate's README); it
   links to them. The user asked for a README that shows an app developer how the app uses fava2
   (2026-08-27 20:50), and on 2026-10-28 for one per showcase "that showcased the beauty of each
@@ -1489,14 +1510,14 @@ On building it, the user wrote:
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A116
+  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A118
   comment    = "#" { any character up to the end of the line }
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / struct / literal
-  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A116
+  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A118
   call       = path "(" [ args ] ")"
   struct     = path "{" [ init { "," init } [ "," ] ] "}"
   init       = name ":" expr
@@ -1533,7 +1554,7 @@ On building it, the user wrote:
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
   a statement: it is not chained, passed or a method, and only `cmd!` and `run!` are bound (A110,
-  A116), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
+  A118), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
   array or object whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
   `"wss://a"`. The one bare path is a function named and not called, passed to `flat_map`
@@ -1616,7 +1637,7 @@ On building it, the user wrote:
   value of its own type (`Native::App`, A72). The engine keeps no app-specific field and no
   session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
-  the REPL with `tools/bazelw run //examples/fava-repl:fava-repl`; a showcase's script drives the same binary, piped
+  the REPL with `tools/fava-repl`; a showcase's script drives the same binary, piped
   into the launcher's fixture profile, and its test (`modules/<crate>/tests/scripts.rs`, A113) asserts the script exits 0, that every statement was echoed, so a
   script that stops early fails, and that nothing was printed on standard error.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
@@ -1674,7 +1695,7 @@ On building it, the user wrote:
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A116); a
+  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A118); a
   `cmd!` or `run!` that fails ends the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
 - A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
@@ -1690,7 +1711,7 @@ On building it, the user wrote:
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
   `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!`, `help!`
-    (A71), `cmd!` (A110) and `run!` (A116), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (A71), `cmd!` (A110) and `run!` (A118), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up
@@ -2136,7 +2157,7 @@ On building it, the user wrote:
     which it is between the old author's event leaving and the new one arriving (A75 item 11).
   - `/status` is deleted with its `accounts` list, which only existed for slash commands naming
     accounts by public key. The script holds its signers in variables (A73), and
-    `$fava.default().account()` reads the selection. The password terminal tests call
+    `$fava.default().account()` reads the selection. The password terminal tests (deleted, A117) called
     `LocalSigner::try_from("ncryptsec1…")` (A60); the two tests that checked that
     a cancelled or wrong password "attaches nothing" now check that the call returns the error
     and the session reads the next line, since there is nothing to attach.
@@ -2225,10 +2246,9 @@ On building it, the user wrote:
     cannot be used: it holds the event reader while it waits and its wake-up on drop makes the
     next query time out. The viewport leaves two rows of the window above it, because
     xterm-like terminals ignore a scroll region under two rows.
-  - `examples/crates/e2e-terminal` runs a program on a pty of a given size, reads its screen
-    through `vt100` and answers the program's cursor-position queries. The `account` app's
-    terminal tests (`tests/pty.rs`) use it for password entry, line editing, completion, paste,
-    the viewport's height changes and a window resize.
+  - `examples/crates/e2e-terminal`, which ran a program on a pty of a given size and read its
+    screen through `vt100`, and the terminal tests that used it (password entry, line editing,
+    completion, paste, the viewport's height changes and a window resize) are deleted (A117).
 - A85. **Live widgets (2026-10-28; the user's words are under "Live widgets", Requested).** At a
   terminal, a value that keeps changing is drawn and redrawn between the output and the prompt.
   - A widget belongs to a value type, not to a call. The binding of a type supplies it
@@ -2288,13 +2308,11 @@ On building it, the user wrote:
     as the bound `PublicationId` and `Event` (A68's field rule), so they pass where fava takes
     them. No fava change.
   - `publication-progress` starts with no environment (A83):
-    `tools/bazelw run //examples/fava-repl:fava-repl`, then `$fallback_router.add(..)` or exclusive
+    `tools/fava-repl`, then `$fallback_router.add(..)` or exclusive
     relays in a scope.
-  - The pty tests (`examples/fava-repl/modules/fava_publications/tests/pty.rs` since A113) run the REPL with no
-    environment against a port nothing listens on and a refusing relay of their own: the card
-    and its live redraw, the summary's place and scroll, selection and stop by key, the retry
-    line, `/show` and `/hide`, the last rows and a resize (A89 rewrote them for the bar). The
-    engine's tests check the card's lines run as ordinary lines, that only a bound value has a
+  - The pty tests of the card (the live redraw, the summary's place and scroll, selection and
+    stop by key, the retry line, `/show` and `/hide`, the last rows and a resize) are deleted
+    (A117). The engine's tests check the card's lines run as ordinary lines, that only a bound value has a
     widget and that a script rejects slash lines.
 - A86. **Relay pool and relay cards (2026-10-28; the user's words are under "Live widgets",
   Requested).** Two more widgets in the publication card's visual language (A85), sharing its
@@ -2335,11 +2353,10 @@ On building it, the user wrote:
   - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
     holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
     holds a REQ closes it, and both cards follow.
-  - The pty test (`examples/fava-repl/modules/fava_relay/tests/pty.rs` since A113) runs the REPL with no
-    environment, against an ordinary relay of its own and a port nothing listens on: the empty
-    pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
-    name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
-    `x hide` collapsing a card to its chip (A89).
+  - The pty tests of the two cards (the empty pool, a row connecting and one failing, `o open`
+    and the relay card with the fixture's NIP-11 name and an active REQ with EOSE, the REQ
+    leaving both cards on `drop`, `/hide` and `x hide`, and the traffic history) are deleted
+    (A117).
 - A88. **Subscription card (2026-10-28; the user's words are under "Live widgets", Requested).**
   The third card of A85/A86, `Subscription`'s widget (`modules/fava/subscription_card.rs`),
   bound on the `fava` module's `Subscription` type. It draws only what fava exposes:
@@ -2364,16 +2381,15 @@ On building it, the user wrote:
     `Subscription` is a holder, so the screen must not hold one: `Widget::kept` gives the screen
     a value that reads the subscription through a `Weak` and takes short-lived `Live`s from it,
     and `Collected`'s `Drop` tells the card, which keeps the last reading. Dropping the variable
-    still closes the REQs (the pty test checks the relay card's REQ list empties).
+    still closes the REQs.
   - An unassigned `subscribe` line gets no widget (A89), so the subscription drops at once, as it
     does in a script, and the line says so: `dropped: assign it to keep it open`.
   - Not shown, because fava exposes none: whether `close()` or `stop()` was called (after
     `close()` the card reads `no relay requests`; `stop()` leaves nothing to read), the
     filter as the caller gave it, a subscription's age, and per-relay event counts.
-  - The pty test (`examples/fava-repl/modules/fava/tests/pty.rs`) runs the REPL against
-    an ordinary relay of its own: an unassigned `subscribe` is dropped and says so, a bound one is
-    a chip with EOSE, a published note arrives, `o open` reads the relay, and `drop($sub)` closes
-    the REQ, empties the relay card's REQs and leaves the summary.
+  - The pty test of this card (an unassigned `subscribe` is dropped and says so, a bound one is a
+    chip with EOSE, `o open` reads the relay, and `drop($sub)` closes the REQ and leaves the
+    summary) is deleted (A117).
 - A89. **Status bar of minimized widgets (2026-10-29; the user's words are under "Live widgets",
   Requested).** Replaces where A85 to A88 put a widget. Terminal only; a script draws nothing.
   - **Which values.** Only a value a variable holds gets a widget: a line that binds
@@ -2429,9 +2445,9 @@ On building it, the user wrote:
     it: publication retry runs `$p_retry = ...` (A85), `o open` runs
     `$relay_HOST = $fava.pool().relay(..)` (A86). Rebinding the same name (a second retry)
     replaces the earlier chip.
-  - **The pty tests** (the three showcases' `tests/pty.rs`) drive the bar: the chip, its glyphs
-    and counts, the hidden name, `/show` and `/hide`, ⌥↓ with the chips' keys, rows by Up,
-    removal and the unassigned warning. The engine's tests check that only
+  - **The pty tests** that drove the bar (the chip, its glyphs and counts, the hidden name,
+    `/show` and `/hide`, ⌥↓ with the chips' keys, rows by Up, removal and the unassigned warning)
+    are deleted (A117). The engine's tests check that only
     bound values have a widget and the screen's tests check the plan with a bar and the chip
     wrapping.
 - A87. **One REPL, with showcases (2026-10-28; the user's words are under "One REPL, with
@@ -2490,9 +2506,8 @@ On building it, the user wrote:
     two relays are the targets, as before.
   - **Tests.** `tests/support.rs` finds the binary, a showcase's scripts and the fixture under
     Bazel, so each showcase has one test file where each app had a Cargo and a Bazel
-    twin. The engine's own terminal tests (the account app's `tests/pty.rs`) are
-    `examples/fava-repl/tests/terminal.rs`; the publication and relay card pty tests stay with
-    their showcases.
+    twin. `examples/fava-repl/tests/terminal.rs` holds the startup-argument tests (init file, file
+    argument); its pseudo-terminal tests and the cards' are deleted (A117).
   - **The engine** is part of the binary, not a library: nothing but the apps depended on it, and
     the bindings reach into the engine's values (`Native` names every bound type), so a library
     split would have made that surface public for one consumer. `App` stays as the seam between
@@ -2792,7 +2807,7 @@ On building it, the user wrote:
   - **Scripts and tests.** Every script under `modules/*/scripts` that uses `$fava` builds it in its
     opening statements (memory cache, or `EventStore::new(SqliteStoreBackend::open($cache))`
     as `$event_cache`), and installs the routers it uses. The terminal tests type the statement that builds `$fava` as
-    their first line. `Terminal::spawn` takes the program's arguments.
+    their first line (A117 deleted them).
 - A103. **A mapping is a Rust function named by its path (2026-11-03; built; replaces the
   deferral in [fava](fava.md) A41).** `SubscribeBuilder.flat_map(f)` takes `f` as a path with no
   call: `$fava.subscribe({ kinds: 3, authors: $fava.current_pubkey() }).flat_map(followed_keys)`.
@@ -2965,7 +2980,7 @@ publication profile supplies accepting/refusing destinations and an indexer for 
 progress. The support package retains its own fixture checks separately.
 
 Each checked script runs the same binary a person uses. A person opens the REPL on a terminal
-with `tools/bazelw run //examples/fava-repl:fava-repl` (without relay fixtures: no `--var` names a relay). To use
+with `tools/fava-repl` (without relay fixtures: no `--var` names a relay). To use
 the fixture relays, a person runs the binary under the launcher, for example
 `tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}'`
 (profile `publication-progress` for that showcase), with the script on standard input to replay it;

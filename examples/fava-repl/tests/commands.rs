@@ -1,6 +1,6 @@
 //! `run!` on the `fava-repl` binary: the bundled commands and
 //! `new-profile` publishing kind 0 events that a second client reads back from a relay
-//! (`docs/specs/e2e-apps.md`, A116).
+//! (`docs/specs/e2e-apps.md`, A118).
 mod support;
 
 /// The assemble line of a `$fava` over an in-memory cache whose app router names `$relay`.

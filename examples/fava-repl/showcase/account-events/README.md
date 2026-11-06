@@ -21,4 +21,4 @@ tools/bazelw test //examples/fava-repl:fava_signer_local_scripts --test_arg=even
 ```
 
 To run it by hand, start a relay and pass its address:
-`tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null --var relay=ws://127.0.0.1:7777 "$PWD/examples/fava-repl/showcase/account-events/account-events.fava"`.
+`tools/fava-repl -c /dev/null examples/fava-repl/showcase/account-events/account-events.fava --var relay=ws://127.0.0.1:7777`.

@@ -32,9 +32,8 @@ The target supplies the built REPL and relay to the existing supervisor as decla
 The supervisor starts no build. Its other profiles are documented in
 [`live/README.md`](../examples/crates/e2e-support/live/README.md).
 
-For a program without fixture relays, use `tools/bazelw run //examples/fava-repl:fava-repl`.
-Bazel runs programs from their runfiles directory, so pass absolute paths for file arguments
-(`"$PWD/examples/..."`); stdin and output redirections are resolved by the invoking shell.
+For a program without fixture relays, use `tools/fava-repl`. It runs in the directory you call it from, so file arguments
+are relative to it (`tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.fava`).
 
 ## checks
 
