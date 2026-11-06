@@ -4878,3 +4878,20 @@ as directions on how agents work with the user.
   > can't we do a composition using the `run!()` thing so that each showcase can know what it's going to get insetad of repeating the same thing over and over?
 
   Recorded in [e2e-apps](specs/e2e-apps.md) A118.
+
+- The user asked for an `input!` macro that asks for a variable a script needs (2026-11-06; session
+  id unavailable), then corrected its operator:
+
+  > add to the repl an `input!("<question>", <optional-options...>)` macro so that things that depend on a variable like examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava that needs $relay can do
+  >
+  > $relay = $relay || input!("Relay to be used", [ ["Damus relay", "wss://relay.damus.io"], ["Primal relay", "wss://relay.primal.net"] ])
+  >
+  > which would show, if $relay variable is not set or provided, the "Relay to be used" as well as the labels of the options for me to choose from and also allowing me to type something else instead
+
+  The correction changes the `||` of the example (2026-11-06):
+
+  > I think the operator is actually `??`
+
+  `$relay ?? input!(..)` holds: the question and the option labels are shown when `$relay` is not
+  set, and the person can pick one or type something else. Recorded in
+  [e2e-apps](specs/e2e-apps.md) A119.

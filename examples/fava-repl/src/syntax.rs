@@ -188,6 +188,17 @@ pub(crate) enum Expr {
     Object(Vec<(Template, Expr)>),
     /// `$name`.
     Var(String),
+    /// `$name ?? fallback`: `$name` when it is bound, else `fallback` (A119).
+    Default {
+        name: String,
+        fallback: Box<Expr>,
+    },
+    /// `input!(question [, options])`: asks the person (A119). `options` is a list of
+    /// `[label, value]` pairs.
+    Input {
+        question: Box<Expr>,
+        options: Option<Box<Expr>>,
+    },
     /// `Path::function`: a function named and not called, passed to `flat_map` (A103).
     Path(Vec<String>),
     /// `Path::function(args)`.
@@ -367,6 +378,10 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
 fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let binding = opt(binding).parse_next(input)?;
     let macro_name = terminated(name, '!').parse_next(input)?;
+    if macro_name == "input" {
+        // An expression (A119): the statement reads it as one, bound or not.
+        return expected("a macro that is a statement");
+    }
     if !matches!(
         macro_name,
         "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run"
@@ -511,10 +526,31 @@ fn arguments(input: &mut Input<'_>) -> ModalResult<Vec<Expr>> {
     .parse_next(input)
 }
 
-/// `expr = primary { "." ( name arguments / field ) }`. A `.` starts a member only after a
+/// `expr = postfix [ "??" expr ]`: the left of `??` is a variable (A119). `nested` is true
+/// inside a bracket.
+pub(crate) fn expr<'i>(input: &mut Input<'i>, nested: bool) -> ModalResult<Expr> {
+    let left = postfix(input, nested)?;
+    let mut probe = *input;
+    gap_for(&mut probe, nested)?;
+    if !probe.starts_with("??") {
+        return Ok(left);
+    }
+    let Expr::Var(name) = left else {
+        return label("`??` takes a variable on its left: `$x ?? input!(\"..\")`");
+    };
+    *input = &probe[2..];
+    gap_for(input, nested)?;
+    let fallback = require(expr(input, nested), "an expression after `??`")?;
+    Ok(Expr::Default {
+        name,
+        fallback: Box::new(fallback),
+    })
+}
+
+/// `postfix = primary { "." ( name arguments / field ) }`. A `.` starts a member only after a
 /// finished primary, since a number such as `1.5` is read whole. `nested` is true inside a
 /// bracket, where the chain may break lines.
-pub(crate) fn expr<'i>(input: &mut Input<'i>, nested: bool) -> ModalResult<Expr> {
+fn postfix<'i>(input: &mut Input<'i>, nested: bool) -> ModalResult<Expr> {
     let value = primary(input, nested)?;
     let members: Vec<(&str, Option<Vec<Expr>>)> =
         repeat(0.., |input: &mut Input<'i>| member(input, nested)).parse_next(input)?;
@@ -610,6 +646,28 @@ fn word(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
         return Ok(literal);
     }
     let path = path(input)?;
+    if path.as_slice() == ["input"] && input.starts_with('!') && !input.starts_with("!=") {
+        *input = &input[1..];
+        gap_for(input, nested)?;
+        alt(('('.void(), |_: &mut Input<'_>| {
+            cut("`(` after the macro name")
+        }))
+        .parse_next(input)?;
+        let mut args = list(input, ')', "`,` or `)`", argument)?;
+        return match (args.pop(), args.pop(), args.pop()) {
+            (Some(question), None, None) => Ok(Expr::Input {
+                question: Box::new(question),
+                options: None,
+            }),
+            (Some(options), Some(question), None) => Ok(Expr::Input {
+                question: Box::new(question),
+                options: Some(Box::new(options)),
+            }),
+            _ => label(
+                "`input!` takes a question and optional options: `input!(\"Relay\", [[\"Damus\", \"wss://relay.damus.io\"]])`",
+            ),
+        };
+    }
     gap_for(input, nested)?;
     match input.chars().next() {
         Some('(') => Ok(Expr::Call {

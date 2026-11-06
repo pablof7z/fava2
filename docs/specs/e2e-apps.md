@@ -1106,7 +1106,43 @@ On building it, the user wrote:
 
 2026-11-06; session id and exact UTC message times unavailable. The first milestone: A118.
 
+### Asking for a value
+
+The user asked for a macro that asks for a variable a script depends on
+(2026-11-06; session id and exact UTC message times unavailable):
+
+> add to the repl an `input!("<question>", <optional-options...>)` macro so that things that depend on a variable like examples/fava-repl/showcase/relays-traffic-folding/relays-traffic-folding.fava that needs $relay can do
+>
+> $relay = $relay || input!("Relay to be used", [ ["Damus relay", "wss://relay.damus.io"], ["Primal relay", "wss://relay.primal.net"] ])
+>
+> which would show, if $relay variable is not set or provided, the "Relay to be used" as well as the labels of the options for me to choose from and also allowing me to type something else instead
+
+The user then corrected the operator, which changes the first request's `||`:
+
+> I think the operator is actually `??`
+
+`$relay ?? input!(..)` holds. The `||` spelling does not exist.
+
 ## Assumptions
+
+- A119. **`input!` asks for a value and `??` supplies a default (2026-11-06; built; the user's words
+  are under "Asking for a value" above).** Agent decisions, each an assumption:
+  - `$x ?? expr` yields `$x` when it is bound and evaluates `expr` otherwise. It is an expression
+    (`expr = postfix [ "??" expr ]`, right associative), so `$a ?? $b ?? input!("..")` chains. The
+    left side has to be a bare variable: a field or call on the left is a parse error, so a typo
+    in a path never reads as "unset". A variable bound to `null` is bound. A command's `$1` left
+    out is unbound, so `$1 ?? input!("Name")` works in a packaged command.
+  - `input!(question [, options])` is an expression, not a statement macro, so it is bound and
+    nested like a call (`$n = input!("Name")`). `question` is text. `options` is a list of
+    `[label, value]` pairs; the user's example passes the list as one argument, and that is the
+    form (not variadic pairs). The value of an option may be any value.
+  - At a terminal it prints the question and the numbered labels (values are not shown), then asks
+    one line with the question as the prompt, through the same prompt a missing function argument
+    uses (A13). A number in the list picks that option, an exact label picks it, anything else
+    is the answer as text. With no options it asks for text. An empty or cancelled answer fails
+    the statement. In a script with nobody to ask it fails and names `--var`.
+  - A typed value that is a number in range or equals a label cannot be typed as free text; a
+    relay URL never is.
 
 - A118. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
   (2026-11-06; the user's words are under "Packaged commands" above).** Agent decisions, each an
@@ -1535,10 +1571,11 @@ On building it, the user wrote:
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
-  expr       = primary { "." ( name "(" [ args ] ")" / field ) }
+  expr       = postfix [ "??" expr ]                   ; the left is a reference, A119
+  postfix    = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / struct / literal
   reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A118
-  call       = path "(" [ args ] ")"
+  call       = path "(" [ args ] ")" / "input!" "(" expr [ "," expr ] ")"   ; A119
   struct     = path "{" [ init { "," init } [ "," ] ] "}"
   init       = name ":" expr
   path       = name { "::" name }

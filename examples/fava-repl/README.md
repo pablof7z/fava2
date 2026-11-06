@@ -211,7 +211,7 @@ one by its Rust name and type (`kind: u16`), and fails in a script.
 
 `name!(..)` is the REPL's own, as Rust's `assert_eq!` and `println!` are Rust's. A macro takes its
 arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
-always available. A macro is a statement of its own: only `cmd!` and `run!` are bound
+always available. `$x ?? expr` is `$x` when it is bound and `expr` otherwise; its left is a bare variable. A macro is a statement of its own: only `cmd!` and `run!` are bound
 (`$x = assert!(..)` fails), none is chained or passed, and a `!` call is never a fava method
 (`$x.assert!(..)` fails).
 No fava operation is a macro, and no statement starts with `/`.
@@ -223,6 +223,7 @@ No fava operation is a macro, and no statement starts with `/`.
 | `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
 | `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
 | `wait!(a == b)`, `wait!(a != b)` | Evaluates the comparison as `assert!` does. While it fails, waits for a change of any live value the evaluation read (a `Live`, or a subscription's `events`) and evaluates again. Fails when every live value it waits on has closed, when the evaluation read none (`nothing in this line can change`), or at the 30 s deadline, showing the last value it found. |
+| `input!("question")`, `input!("question", [[label, value], ..])` | An expression, not a statement: `$x = input!("Name")`. At a terminal it asks one line, the question as the prompt. With options it first lists their labels, numbered; a number or an exact label picks that option's value, and anything else typed is the answer as text. An empty or cancelled answer fails. In a script with nobody to ask it fails. `$relay = $relay ?? input!("Relay", [["Damus relay", "wss://relay.damus.io"]])` asks only when `$relay` is not bound (not by `--var relay=..`, not earlier). |
 | `help!()`, `help!(path)`, `help!($x)` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
 
 A macro with the wrong number or shape of arguments is a parse error naming its form; a macro never

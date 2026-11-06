@@ -347,14 +347,21 @@ impl Engine {
                     }
                     Evaluated::aggregate(Value::Object(object), parts)
                 }
-                Expr::Var(name) => {
-                    let value = self.bindings.read(name)?;
-                    let origins = if value.is_clone() {
-                        Vec::new()
+                Expr::Var(name) => self.variable(name),
+                Expr::Default { name, fallback } => {
+                    if self.bindings.get(name).is_some() {
+                        self.variable(name)
                     } else {
-                        vec![name.clone()]
+                        self.eval(fallback, env, spine).await
+                    }
+                }
+                Expr::Input { question, options } => {
+                    let question = self.eval(question, env, false).await?.value;
+                    let options = match options {
+                        Some(options) => Some(self.eval(options, env, false).await?.value),
+                        None => None,
                     };
-                    Ok(Evaluated { value, origins })
+                    self.ask_input(question, options, env).await
                 }
                 Expr::Field { receiver, name } => {
                     let receiver = self.eval(receiver, env, spine).await?;
@@ -477,6 +484,78 @@ impl Engine {
             )));
         }
         Ok(given.into_iter().flatten().collect())
+    }
+
+    fn variable(&self, name: &str) -> Result<Evaluated, Failure> {
+        let value = self.bindings.read(name)?;
+        let origins = if value.is_clone() {
+            Vec::new()
+        } else {
+            vec![name.to_owned()]
+        };
+        Ok(Evaluated { value, origins })
+    }
+
+    /// `input!(question, options)` (A119): shows the option labels, then asks one line. A number
+    /// in the list or a label picks that option's value; anything else is the answer as text.
+    async fn ask_input(
+        &self,
+        question: Value,
+        options: Option<Value>,
+        env: &Env<'_>,
+    ) -> Result<Evaluated, Failure> {
+        const SHAPE: &str = "`input!` takes the question as text and options as a list of [label, value] pairs: `input!(\"Relay\", [[\"Damus\", \"wss://relay.damus.io\"]])`";
+        let Value::Text(question) = question else {
+            return Err(Failure::repl(SHAPE));
+        };
+        let mut choices: Vec<(String, Value)> = Vec::new();
+        match options {
+            None => {}
+            Some(Value::List(items)) => {
+                for item in items {
+                    match item {
+                        Value::List(mut pair) if pair.len() == 2 => {
+                            let value = pair.pop().unwrap_or(Value::Null);
+                            let Some(Value::Text(label)) = pair.pop() else {
+                                return Err(Failure::repl(SHAPE));
+                            };
+                            choices.push((label, value));
+                        }
+                        _ => return Err(Failure::repl(SHAPE)),
+                    }
+                }
+            }
+            Some(_) => return Err(Failure::repl(SHAPE)),
+        }
+        if !env.reader.interactive() {
+            return Err(Failure::repl(format!(
+                "`input!(\"{question}\")` needs a person to answer: bind the variable first, as `--var name=<text>` does"
+            )));
+        }
+        if !choices.is_empty() {
+            let mut text = format!("{question}\n");
+            for (index, (label, _)) in choices.iter().enumerate() {
+                text.push_str(&format!("  {}) {label}\n", index + 1));
+            }
+            text.push_str("Type a number from the list, or a value of your own.");
+            env.reader.print(Printed::Help(text));
+        }
+        let cancelled = || Failure::repl(format!("`input!(\"{question}\")` was not answered"));
+        let answer = env.reader.answer(&question).await.ok_or_else(cancelled)?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err(cancelled());
+        }
+        let picked = answer
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| choices.get(index))
+            .or_else(|| choices.iter().find(|(label, _)| label == answer));
+        Ok(Evaluated::of(match picked {
+            Some((_, value)) => value.clone(),
+            None => Value::Text(answer.to_owned()),
+        }))
     }
 
     async fn eval_args(&self, args: &[Expr], env: &mut Env<'_>) -> Result<Vec<Evaluated>, Failure> {
@@ -740,7 +819,10 @@ impl Engine {
                                          directory, else a bundled one) on these variables; `$1`,
                                          `${2.name}` are its arguments, null if missing; gives
                                          its last statement's value
-  help!([path | $x])                     lists modules, an item's functions or a value's methods
+  $x ?? expr                             $x when it is bound, else expr
+  input!(\"Question\", [[\"Label\", value]])  asks at a terminal: pick an option by number or label,
+                                         or type a value; without options, asks for text
+  help!([path | $x])                 lists modules, an item's functions or a value's methods
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
   A macro takes its arguments unevaluated and is always available; it is a statement of its own.

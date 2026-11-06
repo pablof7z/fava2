@@ -1,5 +1,7 @@
 # Interactive traffic widget: use this file as the terminal's -c init, or enter its statements.
-# Supply $relay as an existing relay URL, e.g. --var relay=ws://127.0.0.1:7777.
+# $relay is the relay URL. Pass it with --var relay=ws://127.0.0.1:7777, or leave it out and the
+# REPL asks: pick a listed relay or type another URL.
+$relay = $relay ?? input!("Relay to be used", [ ["Damus relay", "wss://relay.damus.io"], ["Primal relay", "wss://relay.primal.net"] ])
 
 # 1. Store one note by Alice, Bob and Carol outside this client's cache.
 # Two seconds makes the pending REQ window visible; the default is 0.005 seconds.

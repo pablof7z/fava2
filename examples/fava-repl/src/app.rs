@@ -699,6 +699,34 @@ pub(crate) mod tests {
         assert!(outcome.out.contains("> $d = {\n> "));
     }
 
+    const RELAY: &str = "$relay = $relay ?? input!(\"Relay to be used\", [[\"Damus relay\", \"wss://relay.damus.io\"], [\"Primal relay\", \"wss://relay.primal.net\"]])";
+
+    #[tokio::test]
+    async fn input_asks_only_for_an_unbound_variable() {
+        // A number picks an option's value.
+        let outcome = play(true, &[RELAY, "assert_eq!($relay, \"wss://relay.primal.net\")"], &["2"], &[]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.asked, ["Relay to be used"]);
+        assert!(outcome.out.contains("1) Damus relay"), "{}", outcome.out);
+        assert!(outcome.out.contains("2) Primal relay"), "{}", outcome.out);
+        // A label picks it too; anything else is the value itself.
+        let outcome = play(true, &[RELAY, "assert_eq!($relay, \"wss://relay.damus.io\")"], &["Damus relay"], &[]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = play(true, &[RELAY, "assert_eq!($relay, \"ws://127.0.0.1:7777\")"], &["ws://127.0.0.1:7777"], &[]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        // A bound variable is not asked, in a script too.
+        let outcome = script(&["$relay = \"ws://x\"", RELAY, "assert_eq!($relay, \"ws://x\")"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(outcome.asked.is_empty());
+        // Without options: free text. In a script with nobody to ask: a failure.
+        let outcome = play(true, &["$n = input!(\"Name\")", "assert_eq!($n, \"bob\")"], &["bob"], &[]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&[RELAY]).await;
+        assert!(outcome.err.contains("needs a person to answer"), "{}", outcome.err);
+        let outcome = script(&["$x ?? 1", "$x.a ?? 1"]).await;
+        assert!(outcome.err.contains("`??` takes a variable"), "{}", outcome.err);
+    }
+
     #[tokio::test]
     async fn a_person_is_asked_for_a_missing_argument_and_a_script_fails() {
         let outcome = play(true, &["$d = EventBuilder::new().kind()"], &["1"], &[]).await;
