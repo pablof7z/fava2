@@ -35,6 +35,31 @@ Calling it every 3 s instead reached 64,150 rows in 184 s. No relay was `Unpaged
 set, the outbox and fallback routers send every relay the same whole filter, which
 `add_filters` keeps as one.
 
+## After the boundary change (2026-11-06)
+
+[Feed A23](../specs/feed.md): `load_older` asks only the relays whose oldest event is the newest,
+`Feed::boundary()` says where that is, and Home pages when a row at or older than it appears
+(`FeedRows.reachesBoundary`). The first build (a page in flight counted in the boundary) gave
+1,775 rows in 904 s from an empty cache and 654 rows (stalled, 299 s) from a full one. The Rust
+repro of the same filter, routers and relays, calling `load_older(100)` whenever the boundary
+changed, showed why: with in-flight pages counted, a page that took 20 to 40 s held the boundary
+and the loop idled for that long (1,774 rows after 300 s, 81 calls). Fixed in the same change:
+an in-flight page does not hold the boundary, and one boundary is read per call.
+
+| run (final build) | rows | paging | row appearances while paging | `load_older` calls |
+|---|---|---|---|---|
+| Rust repro, boundary-driven, 290 s | 130,579 | no idle over 1 s | not a UI | 772 |
+| empty cache | 1,928 | 902 s (the test's 900 s cap) | 1,014 | 97 |
+| relaunch, cache full | 1,546 | 902 s (the cap) | 1,009 | 79 |
+
+Paging no longer stalls; both runs ended at the test's 900 s cap while the list still grew (the
+earlier build stopped on the 120 s no-growth rule at 215 s and 295 s). The list holds about 900
+rows more than the viewer has reached (1,928 loaded, 1,014 appearances), so the feed is ahead of
+the swipes: they cover about 1.1 rows per second, and 3,000 rows needs about 2,700 s at that
+rate. The target is out of reach of a 900 s cap, not of the feed. Rows per `load_older` call are
+about 20 in the app against about 170 in the Rust loop, because the app calls only when the viewer
+reaches the boundary; the loop calls whenever it moves.
+
 ## Main-actor intervals during the swipes (ms)
 
 | run | interval | count | p50 | p95 | max | mark |
