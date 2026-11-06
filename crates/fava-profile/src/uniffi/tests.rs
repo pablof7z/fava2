@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 use fava_test_support::TestAccount;
+use fava_transport_mock::MockTransport;
 
 use super::*;
 
@@ -18,24 +18,6 @@ impl PublicationStore for NoStore {
     }
 }
 
-struct NoTransport;
-
-impl Transport for NoTransport {
-    fn connect(
-        &self,
-        _: fava_primitives::RelayUrl,
-    ) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("no test connection")) })
-    }
-
-    fn document(
-        &self,
-        _: fava_primitives::RelayUrl,
-    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("no test document")) })
-    }
-}
-
 #[tokio::test]
 async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_nothing() {
     let fava = Arc::new(
@@ -46,7 +28,7 @@ async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+            fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
             [],
         )
         .unwrap(),

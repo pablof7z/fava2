@@ -32,4 +32,5 @@ fava-relay.workspace = true
 fava-relay-pools.workspace = true
 fava-routing.workspace = true
 fava-test-support.workspace = true
+fava-transport-mock.workspace = true
 tokio.workspace = true

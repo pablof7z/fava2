@@ -5,12 +5,8 @@ use std::time::Duration;
 use fava::{Fava, PreparedRouter, Signer};
 use fava_primitives::{KIND_METADATA, RelayUrl, Timestamp};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{
-    BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
-    TransportSession,
-};
 use fava_test_support::TestAccount;
-use tokio::sync::{mpsc, oneshot};
+use fava_transport_mock::MockTransport;
 
 use super::*;
 
@@ -23,40 +19,6 @@ impl PublicationStore for NoStore {
 
     fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
         Ok(())
-    }
-}
-
-struct TestTransport(mpsc::UnboundedSender<oneshot::Sender<TransportSession>>);
-
-impl Transport for TestTransport {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        let connects = self.0.clone();
-        Box::pin(async move {
-            let (session, received) = oneshot::channel();
-            connects
-                .send(session)
-                .map_err(|_| TransportError::new("test transport stopped"))?;
-            received
-                .await
-                .map_err(|_| TransportError::new("test connection refused"))
-        })
-    }
-
-    fn document(
-        &self,
-        _: RelayUrl,
-    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("no test document")) })
-    }
-}
-
-struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
-
-impl TransportConnection for TestWriter {
-    fn close(&self) {}
-    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-        let sent = self.0.send(message);
-        Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
     }
 }
 
@@ -88,10 +50,8 @@ impl fava_routing::RouterWork for FixedRelayWork {
     }
 }
 
-type Connections = mpsc::UnboundedReceiver<oneshot::Sender<TransportSession>>;
-
-fn fava(relay: &RelayUrl) -> (Fava, Connections) {
-    let (connects, awaiting) = mpsc::unbounded_channel();
+fn fava(relay: &RelayUrl) -> (Fava, MockTransport) {
+    let transport = MockTransport::new();
     let relay = relay.clone();
     let fava = Fava::new(
         NoStore,
@@ -100,11 +60,11 @@ fn fava(relay: &RelayUrl) -> (Fava, Connections) {
                 std::num::NonZeroUsize::new(1000).unwrap(),
             ),
         )),
-        fava_relay_pools::FavaRelayPools::builder(Arc::new(TestTransport(connects))),
+        fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
         [PreparedRouter::new(move |_| FixedRelay(relay.clone()))],
     )
     .unwrap();
-    (fava, awaiting)
+    (fava, transport)
 }
 
 async fn named(account: &TestAccount, name: &str, at: u64) -> Event {
@@ -138,30 +98,14 @@ async fn name_is(live: &Live<Option<Profile>>, expected: &str) {
 #[tokio::test]
 async fn a_profile_requests_the_kind_0_follows_its_replacements_and_closes_when_dropped() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    let (fava, mut connects) = fava(&relay);
+    let (fava, transport) = fava(&relay);
     let alice = TestAccount::new("alice");
 
     let live = fava.profile(alice.public_key());
     assert!(live.snapshot().is_none());
 
-    let session = connects.recv().await.unwrap();
-    let (written, mut outbound) = mpsc::unbounded_channel();
-    let (incoming, received) = mpsc::channel(8);
-    assert!(
-        session
-            .send(TransportSession {
-                connection: Arc::new(TestWriter(written)),
-                incoming: received,
-            })
-            .is_ok()
-    );
-    let ClientMessage::Req {
-        subscription_id,
-        filters,
-    } = outbound.recv().await.unwrap()
-    else {
-        panic!("expected REQ");
-    };
+    transport.until_reqs(1).await;
+    let (_, subscription_id, filters) = transport.reqs().remove(0);
     assert_eq!(filters.len(), 1);
     assert_eq!(filters[0].kinds, Some(BTreeSet::from([KIND_METADATA])));
     assert_eq!(
@@ -170,34 +114,28 @@ async fn a_profile_requests_the_kind_0_follows_its_replacements_and_closes_when_
     );
 
     for (name, at) in [("first", 1), ("second", 2)] {
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id: subscription_id.clone(),
-                event: named(&alice, name, at).await,
-            }))
-            .await
-            .unwrap();
+        transport
+            .relay(&relay)
+            .push(named(&alice, name, at).await)
+            .await;
         name_is(&live, name).await;
     }
 
     drop(live);
-    loop {
-        let message = tokio::time::timeout(Duration::from_secs(3), outbound.recv())
-            .await
-            .expect("dropping the profile closes its request")
-            .unwrap();
-        if matches!(message, ClientMessage::Close { subscription_id: ref closed } if *closed == subscription_id)
-        {
-            break;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !transport.closed(&subscription_id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    }
+    })
+    .await
+    .expect("dropping the profile closes its request");
 }
 
 /// A kind 0 already known shows, and another author's does not.
 #[tokio::test]
 async fn a_known_kind_0_shows_for_its_author_only() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    let (fava, _connects) = fava(&relay);
+    let (fava, _transport) = fava(&relay);
     let alice = TestAccount::new("alice");
     let bob = TestAccount::new("bob");
     fava.log_in(alice.signer());
