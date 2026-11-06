@@ -1091,7 +1091,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
     Rust samples against the crate's API. Agent decisions: the three flat router modules and
     `fava_relay_pools.rs` are described in the README of the directory module beside them
     (`fava_router_outbox/`, `fava_relay/`); the store and transport bindings (`fava_event_store*`,
-    `fava_transport_websocket.rs`, `objects.rs`, `e2e_support.rs`) get none, because the REPL adds
+    `fava_transport_websocket.rs`, `objects.rs`, `fava_publications_store_memory.rs`) get none, because the REPL adds
     nothing to them; `fava_primitives` and `fava_live` stay without one for the same reason. The
     Rust samples are marked `rust,ignore` unless they are copied from a crate README's compiled
     example.
@@ -1128,7 +1128,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   `fava_event_builder/`, `fava_feed/`, `fava_follows/`, `fava_nip19/`, `fava_publications/`,
   `fava_relay/`, `fava_router_outbox/`, `fava_relay_pools.rs`, `fava_router_app.rs`,
   `fava_router_fallback.rs`, `fava_event_store.rs`, `fava_event_store_memory.rs`,
-  `fava_event_store_sqlite.rs`, `fava_transport_websocket.rs`, `e2e_support.rs`, `fava/`,
+  `fava_event_store_sqlite.rs`, `fava_transport_websocket.rs`, `fava_publications_store_memory.rs`, `fava/`,
   `primitives.rs` and `live.rs` (agent decision: the last two keep their short names, which the
   user left as they were). The old `assembly.rs` is split by crate; the shared pieces are
   `objects.rs` (the values `Fava.new` takes and the pool builder's moved handle) and

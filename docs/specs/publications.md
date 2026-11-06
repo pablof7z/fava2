@@ -1485,6 +1485,16 @@ signer to use is the signer of that key; a publication whose author has no signe
   `Fava::sign` stays: the user
   asked for signing on its own (2026-09-03, 2026-09-06).
 
+- A44. **The in-memory publication store is an adapter crate (2026-11-06; built).** The user
+  asked: "MemoryPublicationStore could just fuckign simply be an adapter in fava itself, instead of
+  a fava-repl thing, like we havre for the event cache in-memory, this should be a
+  publications-store/in-memory" ([EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)).
+  `MemoryPublicationStore` lives in `crates/publications-store/memory` (package
+  `fava-publications-store-memory`), beside `crates/publications-store/json` as
+  `crates/event-store/memory` sits beside `crates/event-store/sqlite`. The old copy in
+  `examples/crates/e2e-support` is deleted. Agent decision: the directory is `memory`, not
+  `in-memory`, to match `crates/event-store/memory`.
+
 - A42. **Serialized form (2026-10-28).** `PublicationId` serializes as its `Display` text, 32
   lowercase hex digits, and deserializes only that form. A derived `u128` serialization cannot
   go through `serde_json::Value` (`number out of range`), so `serde_json::to_value` failed on every

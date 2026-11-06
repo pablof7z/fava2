@@ -838,14 +838,6 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "e2e-support"
 version = "0.1.0"
-dependencies = [
- "fava-event-builder",
- "fava-event-model",
- "fava-primitives",
- "fava-publications",
- "fava-scope",
- "fava-test-support",
-]
 
 [[package]]
 name = "e2e-terminal"
@@ -1269,6 +1261,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-publications-store-memory"
+version = "0.1.0"
+dependencies = [
+ "fava-event-builder",
+ "fava-event-model",
+ "fava-primitives",
+ "fava-publications",
+ "fava-scope",
+ "fava-test-support",
+]
+
+[[package]]
 name = "fava-relay"
 version = "0.1.0"
 dependencies = [
@@ -1301,7 +1305,6 @@ name = "fava-repl"
 version = "0.1.0"
 dependencies = [
  "crossterm",
- "e2e-support",
  "e2e-terminal",
  "fava",
  "fava-event-builder",
@@ -1316,6 +1319,7 @@ dependencies = [
  "fava-nip49",
  "fava-primitives",
  "fava-publications",
+ "fava-publications-store-memory",
  "fava-relay",
  "fava-relay-pools",
  "fava-router-app",

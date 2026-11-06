@@ -10,7 +10,7 @@ use fava_router_outbox::OutboxRouter;
 
 mod subscription_card;
 
-use super::e2e_support::PublicationStoreObject;
+use super::fava_publications_store_memory::PublicationStoreObject;
 use super::fava_event_store::EventCacheObject;
 use super::fava_relay_pools::PoolBuilderObject;
 use super::objects::{PreparedRouterObject, take};

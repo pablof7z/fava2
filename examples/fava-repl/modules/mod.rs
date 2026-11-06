@@ -11,7 +11,7 @@
 //! are in `showcase/`.
 
 mod card;
-mod e2e_support;
+mod fava_publications_store_memory;
 mod fava;
 mod fava_event_builder;
 mod fava_event_store;
@@ -33,7 +33,7 @@ mod objects;
 mod primitives;
 mod relay_list;
 
-pub use e2e_support::e2e_support;
+pub use fava_publications_store_memory::fava_publications_store_memory;
 pub use fava::fava;
 pub(crate) use fava::Ending;
 pub use fava_event_builder::fava_event_builder;
@@ -81,7 +81,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_event_store_memory(),
         fava_event_store_sqlite(),
         fava_transport_websocket(),
-        e2e_support(),
+        fava_publications_store_memory(),
     ]
 }
 

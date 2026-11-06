@@ -69,7 +69,7 @@ name = "fava_terminal"
 path = "modules/fava/tests/terminal.rs"
 
 [dependencies]
-e2e-support.workspace = true
+fava-publications-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-signer.workspace = true
 fava.workspace = true

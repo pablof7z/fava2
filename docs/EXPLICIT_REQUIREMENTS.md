@@ -4825,3 +4825,13 @@ as directions on how agents work with the user.
   > why such a crazy command line to simply run fava-repl? "tools/bazelw run //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?
 
   Applied as `tools/fava-repl` with relative paths. Recorded in [e2e-apps](specs/e2e-apps.md) A116.
+
+- The user asked to delete `e2e-terminal` and every test that uses it, and to make the in-memory
+  publication store an adapter of its own (2026-11-06, Claude Code session
+  `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > I want to get rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works as expected from a human perspective it could just use zellij instead of remaking a terminal multiplexer from scratch... that makes no sense! but regardless, using a terminal emulator to test a widget sounds kinda like something stupid is being done somewhere....
+  >
+  > MemoryPublicationStore could just fuckign simply be an adapter in fava itself, instead of a fava-repl thing, like we havre for the event cache in-memory, this should be a publications-store/in-memory
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A116 and [publications](specs/publications.md) A44.

@@ -3,7 +3,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 LOCAL_DEPS = [
-    "//examples/crates/e2e-support:lib",
+    "//crates/publications-store/memory:lib",
     "//crates/fava-signer:lib",
     "//crates/fava-event-builder:lib",
     "//crates/fava-event-model:lib",
