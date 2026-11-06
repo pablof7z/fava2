@@ -54,6 +54,12 @@ public struct Live<Value>: @MainActor DynamicProperty {
         }
     }
 
+    /// A source the view already holds, such as the `LivePublication` a screen was given. The
+    /// source itself is the input: another object makes the view read that one.
+    public init<Source: LiveSource & AnyObject>(_ source: Source) where Source.Value == Value {
+        self.init(ObjectIdentifier(source)) { _ in source }
+    }
+
     public var wrappedValue: Value {
         guard let read = slot.read else {
             preconditionFailure("@Live is read before SwiftUI updated it: read it in body, not in init")
