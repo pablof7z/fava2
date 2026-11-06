@@ -19,11 +19,21 @@ is still owed. Simulator numbers run on the Mac's CPU.
 
 The target was 3,000 rows. Paging stopped short in both runs: the list did not grow for two
 minutes of swiping to its end (earlier runs of the same test stopped at 1,983, 2,108 and 2,313
-rows from an empty cache, and at 620 from a full one). The swipes ran at the rows loaded. The
-cause is not found: `Feed::load_older` asks no older page of a relay whose request carries
-several filters (`RelayStatus::Unpaged`) or whose history it believes ended, and the showcase has
-no screen that shows `Feed::relays()`. A relaunch with the cache full loaded 613 rows where an
-empty cache loaded 1,926.
+rows from an empty cache, and at 620 from a full one). The swipes ran at the rows loaded. A
+relaunch with the cache full loaded 613 rows where an empty cache loaded 1,926.
+
+Cause (found 2026-11-06, reproduced in Rust against the same relays and routers): the app stops
+calling `load_older`, because the last row stops changing. Each relay pages from its own cursor
+(fava-feed A4). A relay that holds few of the follows' notes answers a page of 100 that reaches
+years back, and its oldest note becomes the last row; every later page of the busy relays lands
+above it. Home asks for a page only when the last row appears, and that row is already on screen,
+so no further call comes. Measured with a Rust feed of the same filter: calling `load_older(100)`
+only when the last row changes stopped at 5,182 rows after 8 calls from an empty cache (last row
+2023-06-18), and at 4,320 rows after 6 calls with the cache full (last row 2023-01-03), while
+4,230 of those 4,320 rows were older than the cursor of a relay still `Ready` an hour back.
+Calling it every 3 s instead reached 64,150 rows in 184 s. No relay was `Unpaged`: with `limit`
+set, the outbox and fallback routers send every relay the same whole filter, which
+`add_filters` keeps as one.
 
 ## Main-actor intervals during the swipes (ms)
 
