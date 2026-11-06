@@ -1,0 +1,4 @@
+$__profile_name = $1.name
+$__profile_signer = LocalSigner::generate()
+$__profile_publication = $fava.publish(EventBuilder::new().kind(0).set_content("${1}")).with_session($__profile_signer).start()
+$__profile_signer

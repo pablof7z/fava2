@@ -3,7 +3,7 @@
 //! statement ran.
 #![allow(dead_code)] // Each test crate uses a different subset.
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// A file of the repository among the test's declared runfiles.
@@ -136,6 +136,15 @@ pub fn checked_in(slug: &str) -> Run {
 /// `run-supervised.py --profile P --relay-bin R -- fava-repl --var relay={relay}`.
 pub fn against_the_fixture(profile: &str, slug: &str, vars: &[&str]) -> Run {
     let script = script(slug);
+    let run = fixture_run(profile, &script, vars, None);
+    assert_script(&run, slug, &script);
+    run
+}
+
+/// Runs `script` under the shared launcher's fixture `profile`, binding each of `vars`, with
+/// `config` as the user's configuration directory when given (the REPL's commands directory is
+/// `commands` in its `fava-repl` directory). The run is not checked.
+pub fn fixture_run(profile: &str, script: &str, vars: &[&str], config: Option<&Path>) -> Run {
     let mut command = Command::new("python3");
     command
         .arg(fixture_file("run-supervised.py"))
@@ -149,9 +158,25 @@ pub fn against_the_fixture(profile: &str, slug: &str, vars: &[&str]) -> Run {
         command.args(["--var", var]);
     }
     command.env("TMPDIR", temporary());
-    let run = finish(command, &script);
-    assert_script(&run, slug, &script);
-    run
+    if let Some(config) = config {
+        command.env("XDG_CONFIG_HOME", config);
+    }
+    finish(command, script)
+}
+
+/// Runs the script on the binary with no init file and `config` as the user's configuration
+/// directory, so the commands directory is `config/fava-repl/commands`.
+pub fn run_with_config(config: &Path, script: &str) -> Run {
+    let mut command = Command::new(binary());
+    command.args(NO_INIT).env("XDG_CONFIG_HOME", config);
+    finish(command, script)
+}
+
+/// A new empty directory for one test's user configuration.
+pub fn config_dir(name: &str) -> PathBuf {
+    let path = temporary().join(format!("fava-repl-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&path).expect("create the configuration directory");
+    path
 }
 
 /// The statement that gives a script a `$fava` over an in-memory cache, for scripts that run

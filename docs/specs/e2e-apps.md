@@ -1075,7 +1075,100 @@ digdig to make sure I didn't specifically ask for them". Recorded as A111.
 launches, removing the Cargo wrapper and Cargo-specific fixture discovery; the user approved.
 The illustrative Cargo invocation in the earlier showcase request is replaced by this direction.
 
+### Packaged commands
+
+> I do want to be able to call upon packaged fava commands, even when I'm interactign with the repl I might want to do something like
+
+> commands would basically just be like inlining, like if I do
+
+The user's example, which the second quote introduces, as the user wrote it (the first line is
+the text of a `commands/print.fava`):
+
+```text
+"hello $hello, $1"
+$hello = "world"
+run!("print", "bob")
+$hello = "nicer bob"
+$full = run!("print", "sam")
+```
+
+The last result is `hello nicer bob, sam`. It is an example; A113 spells the interpolation with the
+REPL's existing `${..}`. The user also floated, as later
+capabilities and not as part of the first one, a `profiles/alice` command that publishes only if
+the profile is missing and a `publish` with `count: 10`. In reply to an agent about the variable
+names a command leaves in the caller's scope (the agent's words are unavailable), the user wrote:
+
+> yeah, fair enough, the example should have been something more like $__profile_signer or something like that -- that's fine
+
+On building it, the user wrote:
+
+> implement a version in a worktree so we can choose whether its worth it
+
+2026-11-06; session id and exact UTC message times unavailable. The first milestone is a
+prototype on a branch that is not merged: A113.
+
 ## Assumptions
+
+- A113. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
+  (2026-11-06; prototype on a branch, not merged; the user's words are under "Packaged commands"
+  above).** Agent decisions, each an assumption:
+  - **Form.** `[ $name = ] run!(name, args..)`. `name` is an expression that evaluates to text;
+    `args` are expressions. It is a statement of its own, bound like `cmd!` (A110), and a failing
+    `run!` ends a script even under `$e =`, as a failing `cmd!` does (A49). An optional access, a
+    default operator, `input!`, `if`, loops, a `run!` inside an expression and a plugin
+    framework are not part of it.
+  - **Finding a command.** `<name>.fava` in `<config>/commands` (`<config>` is
+    `$XDG_CONFIG_HOME/fava-repl`, else `~/.config/fava-repl`, the directory of the init file, A98),
+    else the bundled command of that name. A user file overrides a bundled one. The user file is
+    read on each call. A name with `/` is a path under the directory (`profiles/alice` is
+    `profiles/alice.fava`); no check keeps a name inside the directory (an absolute name replaces
+    it, as `Path::join` does), and an unreadable user file is an error, not a fallback. The bundled
+    commands are the files `examples/fava-repl/commands/**/*.fava`, found by Bazel's `glob` and
+    compiled into the binary, so a new file needs no Rust registration. The binary is built only
+    by Bazel (A112).
+  - **Running.** The statements of the file run in order against the caller's variables, with the
+    statement splitting of a script and of the init file. Ordinary assignments persist in the
+    caller, including a command's own names (`$__profile_signer`; no private scope). `$1`, `$2`, ...
+    are the arguments as values, bound for the call and put back as the caller had them (a value or
+    moved) however the call ends, so a command that runs a command keeps its own. An argument the
+    call left out, and any `$N` outside a call, reads `null`. `$1 = x` is a parse error. Within a
+    string `${1}` and `${1.name}` interpolate as `${name}` does; a bare `$1` or `$HOME` in a string,
+    `cmd!` text included, stays text and is the shell's.
+  - **Ownership.** Arguments move or copy as the arguments of a function do (A69): a value that is
+    not `Clone` moves out of the caller's variable at the caller's line, once the command is
+    found; a variable given twice moves nothing. Nothing is serialized: a signer or a subscription
+    is the same value in the command and out of it.
+  - **Result.** The value of the last statement, when it is a bare expression, `cmd!` or `run!`;
+    any other last statement (an assignment, `assert_eq!`, `help!`) gives `null`, and so does an
+    empty file. The caller shows it once, as it shows any statement's value, and binds it under
+    `$x = run!(..)`. The other statements of a command show no value, whatever they are;
+    `help!` text is printed, an assertion fails the call, and widgets and password prompts work as at
+    the prompt. The command's own `$1`, `$2`, ... go with its frame. The caller's variables
+    the value carries are not moved by the command: they move as in inlining, under
+    `$x = run!(..)` (on the caller's line) and not under a bare `run!(..)`, which only shows the
+    value. So a returned `$__sub` is a moved variable in the caller once the result is bound.
+  - **Deadline.** The 30 s deadline of A16 covers a `run!`'s name and arguments together, and then
+    each statement of the command body on its own, so a command of many statements may take longer
+    than 30 s in all. There is no recursion
+    limit: a command that runs itself runs until memory ends.
+  - **Errors.** A failing statement of a command fails the call as `<file> line N: <message>`, `N`
+    the line the statement starts on. `<file>` is the user file's path, or `<name>.fava (bundled)`.
+    Calls nest, so the message reads `a.fava line 2: b.fava line 3: ..`, and the prompt or script
+    puts its own `line N:` first. A variable moved inside a command is told as `moved on <file>
+    line N`. A name with no file and no bundled command is an error naming both places.
+  - **Bundled.** `print` returns `"hello <$hello>, <$1>"`. `new-profile` takes a profile object as
+    `$1` and requires its `name` field (`$1.name` fails the call before anything is published; the
+    object's JSON is the kind 0 content), generates a `LocalSigner`, publishes the kind 0 through
+    the caller's `$fava` as that signer (`with_session`, so the session is untouched), and returns
+    the signer; it leaves `$__profile_name`, `$__profile_signer` and `$__profile_publication` bound. Which relays
+    receive the event is the caller's routers' choice, and the command returns once the
+    publication starts, not when a relay accepts it. Both are in
+    `examples/fava-repl/commands/` with their usage.
+  - **Checks.** In-process tests cover override, subdirectory names, missing commands, ownership
+    and errors. `examples/fava-repl/tests/commands.rs` runs the binary: the settled `print`
+    example (proving the bundling), and two `new-profile` calls against the ordinary relay fixture, read
+    back through a second `Fava` with an empty cache of its own, and a later event signed by the
+    returned signer, read back the same way.
 
 - A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
   `tools/bazelw run //examples/fava-repl:fava-repl`. The `:with-relay` target takes the existing
@@ -1336,14 +1429,14 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! takes a binding, A110
+  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A113
   comment    = "#" { any character up to the end of the line }
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / struct / literal
-  reference  = "$" name
+  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A113
   call       = path "(" [ args ] ")"
   struct     = path "{" [ init { "," init } [ "," ] ] "}"
   init       = name ":" expr
@@ -1356,7 +1449,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   object     = "{" [ member { "," member } [ "," ] ] "}"
   member     = string ":" expr
   string     = '"' { escape / interp / !"${" ( any character but '"' and "\" ) } '"'
-  interp     = "${" name { "." field } "}"
+  interp     = "${" ( name / { digit }- ) { "." field } "}"
   escape     = "\" ( '"' / "\" / "/" / "$" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
   number     = RFC 8259 number
   ```
@@ -1379,7 +1472,8 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   compared with another (`assert!($a == $b)`, `wait!($sub.event_count == 2)`), or as a bare
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
-  a statement: it is not chained, passed or a method, and only `cmd!` is bound (A110), so
+  a statement: it is not chained, passed or a method, and only `cmd!` and `run!` are bound (A110,
+  A113), so
   `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
   whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
@@ -1522,8 +1616,8 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and only `cmd!` is bound (`$x = assert_eq!(..)` does not parse, A110); a `cmd!` that fails ends
-  the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
+  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A113); a
+  `cmd!` or `run!` that fails ends the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
 - A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
 - A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
@@ -1538,7 +1632,7 @@ The illustrative Cargo invocation in the earlier showcase request is replaced by
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
   `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!`, `help!`
-    (A71) and `cmd!`, the one macro that is bound (A110). A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (A71), `cmd!` (A110) and `run!` (A113), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up

@@ -8,10 +8,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use crate::complete::LanguageCompleter;
-use crate::console::{Console, Input, Script, is_statement, serve_input};
+use crate::console::{Console, Script, serve_input};
 use crate::engine::Bindings;
 use crate::module::{Module, Registry};
-use crate::run::{Init, drive, execute};
+use crate::run::{Init, drive, execute, statements};
 use crate::value::Value;
 use crate::{screen, syntax};
 
@@ -36,16 +36,24 @@ starts with) in the same language: $XDG_CONFIG_HOME/fava-repl/init.fava, else
 ~/.config/fava-repl/init.fava. With no such file the REPL runs the init.fava it ships, which keeps
 the event cache in memory and installs an app router and an outbox router.
 
+run!(\"name\", args..) runs a command: the file <name>.fava in $XDG_CONFIG_HOME/fava-repl/commands
+(else ~/.config/fava-repl/commands), or the bundled command of that name.
+
   -c <init>              run this init file instead (it has to exist); -c /dev/null runs none
   --var <name>=<text>    bind $<name> to the text before the init file runs (repeatable)";
 
-/// `$XDG_CONFIG_HOME/fava-repl/init.fava`, with `~/.config` for an unset `XDG_CONFIG_HOME`.
-fn default_init_path() -> Option<PathBuf> {
+/// `$XDG_CONFIG_HOME/fava-repl`, with `~/.config` for an unset `XDG_CONFIG_HOME`.
+fn config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))?;
-    Some(base.join("fava-repl").join("init.fava"))
+    Some(base.join("fava-repl"))
+}
+
+/// `<config>/init.fava`.
+fn default_init_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("init.fava"))
 }
 
 /// What the command line says: the init file, and the variables bound before it runs.
@@ -55,6 +63,8 @@ struct Launch {
     /// The file named on the command line: the session's input in place of standard input.
     file: Option<Init>,
     vars: Vec<(String, String)>,
+    /// `<config>/commands`, where a file overrides the bundled command of its name.
+    commands: Option<PathBuf>,
 }
 
 /// Reads the init file at `path`.
@@ -113,16 +123,12 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
             },
         },
     };
-    Ok(Launch { init, file, vars })
-}
-
-/// The statements of a file, as a script splits them: a statement may span lines, and blank lines
-/// and comments are left out.
-fn statements(text: &str) -> Vec<String> {
-    let mut script = Script::new(io::Cursor::new(text.to_owned()), syntax::unfinished);
-    std::iter::from_fn(|| Input::line(&mut script))
-        .filter(|text| is_statement(text))
-        .collect()
+    Ok(Launch {
+        init,
+        file,
+        vars,
+        commands: config_dir().map(|dir| dir.join("commands")),
+    })
 }
 
 /// Runs the REPL on standard input and returns the exit status.
@@ -132,7 +138,12 @@ fn statements(text: &str) -> Vec<String> {
 /// A file named on the command line is the input in place of standard input (A106): at a terminal
 /// its statements run as typed lines and the session stays at the prompt; otherwise it is a script.
 pub fn run<A: App>() -> ExitCode {
-    let Launch { init, file, vars } = match launch(std::env::args().skip(1)) {
+    let Launch {
+        init,
+        file,
+        vars,
+        commands,
+    } = match launch(std::env::args().skip(1)) {
         Ok(launch) => launch,
         Err(message) if message.is_empty() => {
             println!("{USAGE}");
@@ -153,7 +164,14 @@ pub fn run<A: App>() -> ExitCode {
         let screen = if interactive {
             let registry = Arc::new(Registry::new(A::modules()));
             let completer = LanguageCompleter::new(registry, bindings.clone());
-            let queued = file.map(|file| statements(&file.text)).unwrap_or_default();
+            let queued: Vec<String> = file
+                .map(|file| {
+                    statements(&file.text)
+                        .into_iter()
+                        .map(|(_, text)| text)
+                        .collect()
+                })
+                .unwrap_or_default();
             Some(tokio::spawn(screen::serve(asks, completer, queued)))
         } else if let Some(file) = file {
             let script = Script::new(io::Cursor::new(file.text), syntax::unfinished);
@@ -165,7 +183,7 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so the init file runs on the runtime.
-        let mut passed = drive::<A>(Some(init), bindings, console).await;
+        let mut passed = drive::<A>(Some(init), bindings, commands, console).await;
         if let Some(screen) = screen {
             match screen.await {
                 Ok(Ok(())) => {}
@@ -316,6 +334,35 @@ pub(crate) mod tests {
         answers: &[&str],
         passwords: &[&str],
     ) -> Outcome {
+        play_full::<A>(init, None, bindings, interactive, lines, answers, passwords).await
+    }
+
+    /// Plays a session of app `A` whose user commands are the files of `commands`, with `$fava`.
+    async fn play_commands<A: App>(commands: &Path, interactive: bool, lines: &[&str]) -> Outcome {
+        let bindings = Bindings::default();
+        bindings.bind("fava", fresh_fava());
+        play_full::<A>(
+            None,
+            Some(commands.to_path_buf()),
+            bindings,
+            interactive,
+            lines,
+            &[],
+            &[],
+        )
+        .await
+    }
+
+    /// Plays a session of app `A` with every setting a session has.
+    async fn play_full<A: App>(
+        init: Option<Init>,
+        commands: Option<PathBuf>,
+        bindings: Bindings,
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+    ) -> Outcome {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let (console, asks) = Console::new(interactive);
         let input = Lines {
@@ -326,7 +373,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let passed = drive::<A>(init, bindings, console).await;
+        let passed = drive::<A>(init, bindings, commands, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
             passed,
@@ -1468,7 +1515,7 @@ pub(crate) mod tests {
         assert!(error.contains("only one file"), "{error}");
         assert_eq!(
             statements("# c\n\n$a = f({\n  1})\n$b = 2\n"),
-            ["$a = f({\n  1})", "$b = 2"]
+            [(3, "$a = f({\n  1})".to_owned()), (5, "$b = 2".to_owned())]
         );
         // Nothing but `-c`, `--var` and a file configures the session.
         let error = command_line(&["--bogus", "x"]).unwrap_err();
@@ -1725,5 +1772,420 @@ pub(crate) mod tests {
             );
         }
         assert!(!outcome.err.contains("assert"), "{}", outcome.err);
+    }
+
+    /// A user commands directory of its own holding `files`, `(name, text)`; a name may have `/`.
+    fn commands_dir(files: &[(&str, &str)]) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "fava-repl-app-commands-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        for (name, text) in files {
+            let path = directory.join(format!("{name}.fava"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        directory
+    }
+
+    /// Where the file of command `name` in `directory` is, as errors name it.
+    fn file_of(directory: &Path, name: &str) -> String {
+        directory.join(format!("{name}.fava")).display().to_string()
+    }
+
+    #[tokio::test]
+    async fn the_bundled_print_reads_the_callers_variables_as_they_are_at_each_call() {
+        let outcome = script(&[
+            "$hello = \"world\"",
+            "run!(\"print\", \"bob\")",
+            "$hello = \"nicer bob\"",
+            "$full = run!(\"print\", \"sam\")",
+            "assert_eq!($full, \"hello nicer bob, sam\")",
+            "assert_eq!($1, null)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        // The unbound call shows its result once, through the caller's ordinary printing.
+        assert!(
+            outcome
+                .out
+                .contains("> run!(\"print\", \"bob\")\n\"hello world, bob\"\n"),
+            "{}",
+            outcome.out
+        );
+        assert_eq!(outcome.out.matches("hello world, bob").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn arguments_are_real_values_and_the_callers_are_restored_after_nested_calls() {
+        let directory = commands_dir(&[
+            ("fields", "\"${1.name}/${2}/${3}\"\n"),
+            ("inner", "\"${1}/${2}\"\n"),
+            (
+                "outer",
+                "$__inner = run!(\"inner\", \"from-outer\")\n$counter = 5\n\"${1}/${2}\"\n",
+            ),
+        ]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$a = run!(\"fields\", { name: \"alice\" }, \"b\")",
+                "assert_eq!($a, \"alice/b/null\")",
+                "$r = run!(\"outer\", \"x\", \"y\")",
+                // `outer` still has its own `$1` and `$2` after the nested call took `$1` alone.
+                "assert_eq!($r, \"x/y\")",
+                "assert_eq!($__inner, \"from-outer/null\")",
+                // Ordinary assignments of a command persist; its arguments do not.
+                "assert_eq!($counter, 5)",
+                "assert_eq!($1, null)",
+                "assert_eq!($2, null)",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_failing_nested_command_names_the_call_chain_and_leaves_no_arguments_behind() {
+        let directory = commands_dir(&[
+            ("a", "# calls b\nrun!(\"b\", \"from-a\")\n\"unreached\"\n"),
+            ("b", "$__b = \"set\"\n\n$nobody\n"),
+        ]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            true,
+            &[
+                "run!(\"a\", \"arg\")",
+                "assert_eq!($1, null)",
+                "assert_eq!($__b, \"set\")",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.err,
+            format!(
+                "error: {} line 2: {} line 3: `$nobody` is not bound\n",
+                file_of(&directory, "a"),
+                file_of(&directory, "b")
+            )
+        );
+        // A script says where the call is too.
+        let outcome = play_commands::<Mounts>(&directory, false, &["run!(\"a\", \"arg\")"]).await;
+        assert!(
+            outcome.err.starts_with(&format!(
+                "line 1: {} line 2: {} line 3: ",
+                file_of(&directory, "a"),
+                file_of(&directory, "b")
+            )),
+            "{}",
+            outcome.err
+        );
+        // A bundled command is named as bundled.
+        let outcome = play_init::<Mounts>(
+            None,
+            Bindings::default(),
+            false,
+            &["run!(\"new-profile\", { name: \"x\" })"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 1: new-profile.fava (bundled) line 3: `$fava` is not bound"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn a_native_value_a_command_returns_or_is_given_follows_rust_ownership() {
+        let directory = commands_dir(&[
+            (
+                "sub",
+                "$__sub = $fava.subscribe({\"kinds\": [1]}).start()\n$__sub\n",
+            ),
+            ("take", "$1\n"),
+        ]);
+        // The command returns its subscription: the caller owns it, and the command's variable
+        // that held it is moved, on the caller's line that bound it, as inlining would move it.
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$sub = run!(\"sub\")",
+                "assert_eq!($sub.event_count, 0)",
+                "$__sub",
+            ],
+        )
+        .await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 3: $__sub was moved on line 1"),
+            "{}",
+            outcome.err
+        );
+        // An unbound `run!` only shows the value, as the bare `$__sub` typed inline would: the
+        // command's variable keeps what it holds.
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &["run!(\"sub\")", "assert_eq!($__sub.event_count, 0)"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        // A subscription passed in is moved into the call on the caller's line, and the command
+        // gives it back as the returned value.
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$sub = run!(\"sub\")",
+                "$kept = run!(\"take\", $sub)",
+                "assert_eq!($kept.event_count, 0)",
+                "assert_eq!($1, null)",
+                "$sub",
+            ],
+        )
+        .await;
+        assert!(
+            outcome.err.starts_with("line 5: $sub was moved on line 2"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.err.contains("assert"), "{}", outcome.err);
+        // A `Clone` value is copied into the call.
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$k = LocalSigner::generate()",
+                "$same = run!(\"take\", $k)",
+                "assert_eq!($same.public_key, $k.public_key)",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        // The same variable twice is refused before anything moves, and a command that does not
+        // exist moves nothing.
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            true,
+            &[
+                "$sub = run!(\"sub\")",
+                "run!(\"take\", [$sub], $sub)",
+                "run!(\"nobody\", $sub)",
+                "assert_eq!($sub.event_count, 0)",
+            ],
+        )
+        .await;
+        assert!(
+            outcome.err.contains("$sub is moved more than once"),
+            "{}",
+            outcome.err
+        );
+        assert!(
+            outcome.err.contains("no command `nobody`"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.err.contains("was moved"), "{}", outcome.err);
+        assert!(!outcome.err.contains("assert"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_command_shows_only_its_last_value_and_explicit_operations_keep_their_meaning() {
+        let directory = commands_dir(&[
+            ("multi", "\"first\"\n$x = \"second\"\n$x\n"),
+            (
+                "ops",
+                "assert_eq!(1, 1)\nhelp!(fava::SubscribeBuilder)\n\"ok\"\n",
+            ),
+            ("bad", "assert_eq!(1, 2)\n\"unreached\"\n"),
+            ("ends_bound", "$y = \"bound\"\n"),
+        ]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &["run!(\"multi\")", "assert_eq!($x, \"second\")"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> run!(\"multi\")\n\"second\"\n> assert_eq!($x, \"second\")\n\"second\"\n"
+        );
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$r = run!(\"ops\")",
+                "$e = run!(\"ends_bound\")",
+                "assert_eq!($e, null)",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains(
+                "pub fn with_session(self, session: impl Into<Session>) -> SubscribeBuilder"
+            ),
+            "{}",
+            outcome.out
+        );
+        assert!(!outcome.out.contains("\n1\n"), "{}", outcome.out);
+        let outcome = play_commands::<Mounts>(&directory, false, &["run!(\"bad\")"]).await;
+        assert!(
+            outcome.err.starts_with(&format!(
+                "line 1: {} line 1: expected 2, got 1",
+                file_of(&directory, "bad")
+            )),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.out.contains("unreached"), "{}", outcome.out);
+    }
+
+    #[tokio::test]
+    async fn a_user_file_overrides_the_bundled_command_and_a_slash_names_a_subdirectory() {
+        let directory = commands_dir(&[
+            ("print", "\"custom ${1}\"\n"),
+            ("profiles/alice", "\"alice says ${1}\"\n"),
+        ]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$hello = \"unused\"",
+                "$a = run!(\"print\", \"bob\")",
+                "assert_eq!($a, \"custom bob\")",
+                "$b = run!(\"profiles/alice\", \"hi\")",
+                "assert_eq!($b, \"alice says hi\")",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        // A directory with no file of the name leaves the bundled command.
+        let other = commands_dir(&[("unrelated", "1\n")]);
+        let outcome = play_commands::<Mounts>(
+            &other,
+            false,
+            &[
+                "$hello = \"w\"",
+                "$a = run!(\"print\", \"x\")",
+                "assert_eq!($a, \"hello w, x\")",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = play_commands::<Mounts>(&other, false, &["run!(\"nope\")"]).await;
+        assert!(
+            outcome.err.contains(&format!(
+                "no command `nope`: there is no {}",
+                file_of(&other, "nope")
+            )),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn dollar_signs_in_a_shell_command_stay_the_shell_s_and_braces_interpolate() {
+        let directory = commands_dir(&[(
+            "shell",
+            "$__shell = cmd!(\"echo \\\"<$1>\\\"\")\ncmd!(\"echo ${1}\")\n",
+        )]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$r = run!(\"shell\", \"bob\")",
+                "assert_eq!($r, \"bob\")",
+                "assert_eq!($__shell, \"<>\")",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    /// An app with a function that takes 20 s and the one that never finishes.
+    struct Naps;
+
+    impl App for Naps {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::{Failure, Function};
+            vec![
+                Module::new("naps").function(Function::asynchronous(
+                    "twenty",
+                    None,
+                    params![],
+                    "pub async fn twenty()",
+                    "Takes 20 s.",
+                    |_| async {
+                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                        Ok::<_, Failure>(Value::Null)
+                    },
+                )),
+                hang(),
+            ]
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_statement_of_a_command_has_its_own_deadline() {
+        let directory = commands_dir(&[
+            ("naps", "naps::twenty()\nnaps::twenty()\n\"rested\"\n"),
+            ("stuck", "naps::twenty()\nhang::forever()\n\"unreached\"\n"),
+        ]);
+        // Two statements of 20 s run past 30 s in all, and each is within its own.
+        let outcome = play_commands::<Naps>(
+            &directory,
+            false,
+            &["$r = run!(\"naps\")", "assert_eq!($r, \"rested\")"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = play_commands::<Naps>(&directory, false, &["run!(\"stuck\")", "$fava"]).await;
+        assert!(
+            outcome.err.starts_with(&format!(
+                "line 1: {} line 2: did not finish within the 30 s command deadline",
+                file_of(&directory, "stuck")
+            )),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.out.contains("unreached"), "{}", outcome.out);
+    }
+
+    #[tokio::test]
+    async fn the_bundled_new_profile_returns_the_signer_it_published_as() {
+        let outcome = script(&[
+            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([\"ws://127.0.0.1:9\"])])",
+            "$alice = run!(\"new-profile\", { name: \"alice\" })",
+            "$bob = run!(\"new-profile\", { name: \"bob\" })",
+            "assert_ne!($alice.public_key, $bob.public_key)",
+            // The caller's session is untouched; the command's variables are the caller's.
+            "assert_eq!($fava.current_pubkey(), null)",
+            "assert_eq!($__profile_signer.public_key, $bob.public_key)",
+            // The kind 0 was signed by the signer the command returned, with the given profile.
+            "$p = $fava.publication($__profile_publication)",
+            "wait!($p.record.event.sig != null)",
+            "assert_eq!($p.record.event.kind, 0)",
+            "assert_eq!($p.record.event.content, \"{\\\"name\\\":\\\"bob\\\"}\")",
+            "assert_eq!($p.record.event.pubkey, $bob.public_key())",
+            // The returned signer signs later events.
+            "$note = $alice.sign(EventBuilder::new().kind(1).set_content(\"hi\"))",
+            "assert_eq!($note.pubkey, $alice.public_key())",
+        ])
+        .await;
+        assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);
     }
 }

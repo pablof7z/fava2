@@ -17,6 +17,10 @@ name = "terminal"
 path = "tests/terminal.rs"
 
 [[test]]
+name = "command_files"
+path = "tests/commands.rs"
+
+[[test]]
 name = "account"
 path = "modules/account/tests/scripts.rs"
 

@@ -4008,6 +4008,33 @@ The user also said (2026-11-05, same session; exact UTC message time unavailable
 removing those faked outputs, check with digdig to make sure I didn't specifically ask for
 them". The design is A111 in [e2e-apps](specs/e2e-apps.md).
 
+On calling packaged commands from the REPL (2026-11-06; session id and exact UTC message time
+unavailable), the user wrote:
+
+> I do want to be able to call upon packaged fava commands, even when I'm interactign with the repl I might want to do something like
+
+> commands would basically just be like inlining, like if I do
+
+and gave this example:
+
+```text
+"hello $hello, $1"
+$hello = "world"
+run!("print", "bob")
+$hello = "nicer bob"
+$full = run!("print", "sam")
+```
+
+The user replied about the variable names a command leaves behind:
+
+> yeah, fair enough, the example should have been something more like $__profile_signer or something like that -- that's fine
+
+On building it, the user wrote:
+
+> implement a version in a worktree so we can choose whether its worth it
+
+The design is A113 in [e2e-apps](specs/e2e-apps.md).
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

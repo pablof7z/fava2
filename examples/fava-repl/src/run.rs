@@ -1,6 +1,7 @@
 //! Driving a session: the runtime, the init file and the loop that reads statements.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -24,12 +25,28 @@ pub(crate) enum Reply {
     },
 }
 
-/// The init file a session runs before its first input (A98): its name, as errors give it, and
-/// its text.
+/// A file of statements: the init file a session runs before its first input (A98), or a command
+/// `run!` runs (A113). Its name, as errors give it, and its text.
 #[derive(Clone, Debug)]
 pub(crate) struct Init {
     pub(crate) file: String,
     pub(crate) text: String,
+}
+
+/// The statements of a file, as a script splits them (a statement may span lines), each with the
+/// line it starts on. Blank lines and comments are left out.
+pub(crate) fn statements(text: &str) -> Vec<(usize, String)> {
+    let mut lines = Script::new(std::io::Cursor::new(text.to_owned()), syntax::unfinished);
+    let mut number = 0;
+    let mut found = Vec::new();
+    while let Some(text) = Input::line(&mut lines) {
+        let start = number + 1;
+        number += text.split('\n').count();
+        if is_statement(&text) {
+            found.push((start, text));
+        }
+    }
+    found
 }
 
 /// Runs `work` on a new Tokio runtime and returns the exit status its result gives.
@@ -88,15 +105,8 @@ fn print_reply(
 /// script's, the same evaluation. Neither a statement nor its result is shown (A100). The first
 /// failure ends the file, prints `<file> line N: ..` and returns `false`.
 async fn run_init(engine: &mut Engine, init: &Init, console: &Console) -> bool {
-    let mut lines = Script::new(std::io::Cursor::new(init.text.clone()), syntax::unfinished);
-    let mut number = 0;
-    while let Some(text) = Input::line(&mut lines) {
-        // A statement may span lines; an error points at the line it starts on.
-        let start = number + 1;
-        number += text.split('\n').count();
-        if !is_statement(&text) {
-            continue;
-        }
+    for (start, text) in statements(&init.text) {
+        // An error points at the line the statement starts on.
         if let Err(failure) = statement(engine, &text, start, console).await {
             let message = format!("{} line {start}: {failure}", init.file);
             console.print(Printed::InitError(message));
@@ -111,10 +121,12 @@ async fn run_init(engine: &mut Engine, init: &Init, console: &Console) -> bool {
 pub(crate) async fn drive<A: App>(
     init: Option<Init>,
     bindings: Bindings,
+    commands: Option<PathBuf>,
     console: Console,
 ) -> bool {
     let interactive = console.interactive();
-    let mut engine = Engine::new(Arc::new(Registry::new(A::modules())), bindings);
+    let mut engine =
+        Engine::new(Arc::new(Registry::new(A::modules())), bindings).with_commands(commands);
     engine.attach(console.clone());
     let mut passed = true;
     if let Some(init) = &init

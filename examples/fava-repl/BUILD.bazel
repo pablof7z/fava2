@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
@@ -40,6 +41,24 @@ SRCS = glob(
     exclude = ["modules/*/tests/**"],
 )
 
+# The commands `run!("<name>")` finds without a user file: every `commands/**/*.fava`, by its path
+# without the `.fava`. A new file is bundled by being there. The generated table is a Rust
+# expression, `src/commands.rs` includes it through `FAVA_REPL_COMMANDS`.
+COMMANDS = glob(["commands/**/*.fava"])
+
+write_file(
+    name = "bundled_commands",
+    out = "bundled_commands.rs",
+    content = ["&["] + [
+        '("%s", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/%s"))),' % (path[len("commands/"):-len(".fava")], path)
+        for path in COMMANDS
+    ] + ["]"],
+)
+
+BUNDLED_COMMANDS = COMMANDS + [":bundled_commands"]
+
+BUNDLED_COMMANDS_ENV = {"FAVA_REPL_COMMANDS": "$(execpath :bundled_commands)"}
+
 rust_binary(
     name = "fava-repl",
     crate_name = "fava_repl",
@@ -52,7 +71,8 @@ rust_binary(
     compile_data = [
         "Cargo.toml",
         "init.fava",
-    ],
+    ] + BUNDLED_COMMANDS,
+    rustc_env = BUNDLED_COMMANDS_ENV,
     visibility = ["//visibility:public"],
 )
 
@@ -62,6 +82,8 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True) + DEV_DEPS,
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    compile_data = BUNDLED_COMMANDS,
+    rustc_env = BUNDLED_COMMANDS_ENV,
 )
 
 # What a script run under the shared fixture launcher needs.
@@ -103,6 +125,21 @@ rust_test(
         "//examples/crates/e2e-terminal:lib",
     ],
     data = [":fava-repl"],
+)
+
+rust_test(
+    name = "command_files",
+    crate_name = "fava_repl_command_files",
+    crate_root = "tests/commands.rs",
+    srcs = [
+        "tests/commands.rs",
+        "tests/support.rs",
+    ],
+    edition = crate_edition(),
+    data = [":fava-repl"] + FIXTURE,
+    env_inherit = ["PATH"],
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+    timeout = "long",
 )
 
 rust_test(

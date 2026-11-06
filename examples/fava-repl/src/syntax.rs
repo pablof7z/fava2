@@ -125,14 +125,21 @@ pub(crate) struct Statement {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
-    /// `[ $name = ] name!(args)`; only `cmd!` takes a binding.
+    /// `name!(args)`; only `cmd!` (and `run!`, below) takes a binding.
     Macro(Macro),
+    /// `[ $name = ] run!(name, args..)`: runs the packaged command `name` with `args` as `$1`,
+    /// `$2`, ... The command's name is an expression that evaluates to text.
+    Run {
+        binding: Option<String>,
+        name: Expr,
+        args: Vec<Expr>,
+    },
     /// `[ $name = ] expr`.
     Expr { binding: Option<String>, expr: Expr },
 }
 
 /// A macro with its arguments, unevaluated. A macro is a statement of its own: it is not chained
-/// or passed, and only `cmd!` is bound.
+/// or passed, and only `cmd!` and `run!` are bound.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Macro {
     /// `[ $name = ] cmd!(text)`: runs `text` with `sh -c` and gives its output (A110).
@@ -356,18 +363,18 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     Ok(bound.to_owned())
 }
 
-/// `macro_statement = [ binding ] macro`. Only `cmd!` takes the binding.
+/// `macro_statement = [ binding ] macro`. Only `cmd!` and `run!` take the binding.
 fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let binding = opt(binding).parse_next(input)?;
     let macro_name = terminated(name, '!').parse_next(input)?;
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd"
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
-    if binding.is_some() && macro_name != "cmd" {
-        return label("only `cmd!` can be bound: `$x = cmd!(\"..\")`");
+    if binding.is_some() && !matches!(macro_name, "cmd" | "run") {
+        return label("only `cmd!` and `run!` can be bound: `$x = cmd!(\"..\")`");
     }
     gap(input)?;
     alt(('('.void(), |_: &mut Input<'_>| {
@@ -375,7 +382,34 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     }))
     .parse_next(input)?;
     let args = list(input, ')', "`,` or `)`", macro_argument)?;
+    if macro_name == "run" {
+        return run_call(args, binding);
+    }
     shape(macro_name, args, binding).map(Kind::Macro)
+}
+
+/// `run!(name, args..)`: the command's name as text first, then its arguments, which are values
+/// (a function named without a call is one, as in `flat_map(identifier)`).
+fn run_call(args: Vec<MacroArg>, binding: Option<String>) -> ModalResult<Kind> {
+    let mut exprs = Vec::new();
+    for arg in args {
+        exprs.push(match arg {
+            MacroArg::Expr(expr) => expr,
+            MacroArg::Path(path) => Expr::Path(path),
+            MacroArg::Comparison(_) => {
+                return label("`run!` takes values, not comparisons: `run!(\"print\", \"bob\")`");
+            }
+        });
+    }
+    if exprs.is_empty() || matches!(exprs[0], Expr::Path(_)) {
+        return label("`run!` takes the command's name as text first: `run!(\"print\", \"bob\")`");
+    }
+    let name = exprs.remove(0);
+    Ok(Kind::Run {
+        binding,
+        name,
+        args: exprs,
+    })
 }
 
 /// Checks the arguments against the macro's shape.
@@ -555,10 +589,13 @@ fn primary(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
 }
 
 fn variable_name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
-    require(name(input), "a variable name after `$`")
+    require(
+        alt((digit1, name)).parse_next(input),
+        "a variable name after `$`",
+    )
 }
 
-/// `reference = "$" name`
+/// `reference = "$" ( name / digits )`: `$1` is a command's first argument.
 fn reference(input: &mut Input<'_>) -> ModalResult<Expr> {
     preceded('$', variable_name)
         .map(|name: &str| Expr::Var(name.to_owned()))
@@ -701,12 +738,15 @@ fn piece(input: &mut Input<'_>) -> ModalResult<Part> {
     .parse_next(input)
 }
 
-/// `interp = "${" name { "." field } "}"`
+/// `interp = "${" ( name / digits ) { "." field } "}"`
 fn interpolation(input: &mut Input<'_>) -> ModalResult<Path> {
     preceded(
         "${",
         cut_err(terminated(
-            (name, repeat(0.., preceded('.', alt((digit1, name))))),
+            (
+                alt((digit1, name)),
+                repeat(0.., preceded('.', alt((digit1, name)))),
+            ),
             '}'.context(describe("`}` closing `${`")),
         )),
     )
@@ -982,6 +1022,90 @@ mod tests {
         assert!(parse("wait!($a == 1, $b == 2)").is_err());
         assert!(parse("wait!()").is_err());
         assert!(matches!(kind("assert_eq! (1, 1)"), Kind::Macro(_)));
+    }
+
+    #[test]
+    fn run_is_a_statement_that_takes_the_command_name_first_and_may_be_bound() {
+        let Kind::Run {
+            binding,
+            name,
+            args,
+        } = kind("$x = run!(\"print\", \"bob\", $1,)")
+        else {
+            panic!()
+        };
+        assert_eq!(binding.as_deref(), Some("x"));
+        assert_eq!(name, Expr::String(text("print")));
+        assert_eq!(args, [Expr::String(text("bob")), Expr::Var("1".into())]);
+        assert!(matches!(
+            kind("run!(\"profiles/alice\")"),
+            Kind::Run {
+                binding: None,
+                args,
+                ..
+            } if args.is_empty()
+        ));
+        // The name is any expression; a function named without a call is an argument.
+        assert!(matches!(
+            kind("run!($name, {\"a\": 1})"),
+            Kind::Run {
+                name: Expr::Var(_),
+                ..
+            }
+        ));
+        let Kind::Run { args, .. } = kind("run!(\"f\", identifier)") else {
+            panic!()
+        };
+        assert_eq!(args, [Expr::Path(vec!["identifier".into()])]);
+        assert!(matches!(
+            kind("run!(\n  \"print\",\n  \"bob\"\n)"),
+            Kind::Run { .. }
+        ));
+        assert!(unfinished("run!(\"print\","));
+        for input in [
+            "run!()",
+            "run!(print)",
+            "run!(\"a\" == \"b\")",
+            "run!(\"a\", \"b\" == 1)",
+            "run!(\"a\").x()",
+            "$a.run!(\"b\")",
+            "$x = $y = run!(\"a\")",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_positional_is_read_and_interpolated_but_never_assigned() {
+        assert_eq!(expression("$1"), Expr::Var("1".into()));
+        assert_eq!(
+            expression("$1.name"),
+            Expr::Field {
+                receiver: Box::new(Expr::Var("1".into())),
+                name: "name".into()
+            }
+        );
+        let Expr::String(template) = expression("\"${1} ${2.name} $3\"") else {
+            panic!()
+        };
+        assert_eq!(
+            template.0,
+            [
+                Part::Reference(Path {
+                    name: "1".into(),
+                    fields: vec![]
+                }),
+                Part::Text(" ".into()),
+                Part::Reference(Path {
+                    name: "2".into(),
+                    fields: vec!["name".into()]
+                }),
+                // A bare `$3` is text, as every bare `$` in a string is.
+                Part::Text(" $3".into()),
+            ]
+        );
+        assert!(parse("$1 = 2").is_err());
+        assert!(parse("$x = $1").is_ok());
     }
 
     #[test]
