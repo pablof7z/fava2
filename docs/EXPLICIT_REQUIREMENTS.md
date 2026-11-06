@@ -4177,6 +4177,11 @@ because the 2026-11-06 request asks for them to be read and followed.
 - Where an app lives: "apps/app-name/{ios,android,desktop,tui,web} and the core and other assisting
   crates should be in apps/app-name/crates" (2026-05-29); on 2026-06-28 he moved the app out of the
   library repository.
+- On 2026-11-06 an agent asked three design questions, each with options; the user answered:
+  - FlatBuffers payloads or UniFFI handles read field by field: "Handles".
+  - Where each crate's Swift projection lives (always compiled in the crate, a Cargo feature per
+    crate, or one crate projecting all): "Cargo feature per crate".
+  - Feed lists to Swift as snapshots or deltas: "Deltas now".
 
 ## Miscellaneous
 

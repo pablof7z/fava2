@@ -402,6 +402,16 @@ boilerplate (the feed adds behavior: merging, order, paging).
     `fava-observations`' `filter.rs` (the type, its `From` impls, the rustdoc example), `lib.rs`
     and tests, and its README; `fava`'s `lib.rs`; the REPL (A99 of
     [End-to-end apps](e2e-apps.md)); `docs/internals/outlines/reading.md`.
+- A22. **Planned, not on master: positional changes.** For Swift, the user chose "Deltas now"
+  (2026-11-06, [Swift bindings](swift-bindings.md) A5). The feed reports each step of its ordered
+  list, from `State::apply` and `State::release`, as a `FeedChange`: positions removed (in the list
+  before the step, highest first), positions inserted with their events (in the list after it,
+  lowest first), and positions whose event was replaced by its same-id upgrade. Applied in that
+  order to the earlier list they give what `events()` reads. A listener's first change is the
+  whole current list as insertions. It is not a diff of two lists: the positions come from the
+  transitions the feed already makes. Open: whether `events()` stays beside it, as the readable
+  current list ([Product](product.md) A3 keeps readable state and incremental event delivery
+  apart), or the change delivery replaces it.
 
 ## Design
 

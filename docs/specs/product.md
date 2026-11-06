@@ -1135,7 +1135,7 @@ quotations and third-party API identifiers retain their original spelling.
   callbacks. The configurable memory LRU is one adapter, not a retention-mode framework.
 
 - A1. fava2 is a Rust library with a Swift side designed and not yet built: each app-facing crate
-  projects its own API through UniFFI, a Rust command packages an app's chosen crates as one Swift
+  projects its own API through UniFFI behind its `uniffi` Cargo feature, a Rust command packages an app's chosen crates as one Swift
   package, and an iOS app in `examples/` proves it ([Swift bindings](swift-bindings.md)). Master has
   no FFI, Swift or Kotlin code yet. Kotlin uses the same projections when it is built; it is not
   requested yet beyond "cross platform".
