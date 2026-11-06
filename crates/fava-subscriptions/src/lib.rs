@@ -2136,6 +2136,43 @@ mod tests {
 
     #[tokio::test]
     async fn reconnect_retries_an_unfinished_request_and_not_a_finished_one() {
+        use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+
+        // Stays a local stand-in: `MockTransport` cannot end a connection yet, and this test ends
+        // each one to see which REQs the relay writes on the next.
+        type Connection = (RelayUrl, tokio::sync::oneshot::Sender<TransportSession>);
+        struct Answered(tokio::sync::mpsc::UnboundedSender<Connection>);
+        impl Transport for Answered {
+            fn connect(
+                &self,
+                relay: RelayUrl,
+            ) -> BoxFuture<Result<TransportSession, TransportError>> {
+                let (session, answer) = tokio::sync::oneshot::channel();
+                let sent = self.0.send((relay, session));
+                Box::pin(async move {
+                    sent.map_err(|_| TransportError::new("test stopped"))?;
+                    answer.await.map_err(|_| TransportError::new("refused"))
+                })
+            }
+            fn document(
+                &self,
+                _: RelayUrl,
+            ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+                Box::pin(async { Ok(None) })
+            }
+        }
+        struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::ClientMessage>);
+        impl fava_relay::TransportConnection for Writer {
+            fn close(&self) {}
+            fn write(
+                &self,
+                message: fava_relay::ClientMessage,
+            ) -> BoxFuture<Result<(), TransportError>> {
+                let sent = self.0.send(message);
+                Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
+            }
+        }
+
         let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
         let relay = url("r1");
         // One connection both subscriptions share.
