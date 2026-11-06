@@ -4,6 +4,7 @@
 # $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
 # its public key as `$alice`.
 
+run!("relay")
 run!("plain")
 run!("alice")
 $project_signer = LocalSigner::generate()

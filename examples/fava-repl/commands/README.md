@@ -26,6 +26,19 @@ run!("alice")
 $fava.log_in($alice_signer)
 ```
 
+## `relay`
+
+`run!("relay")` makes sure `$relay` is defined and returns it. A `$relay` already bound (by
+`--var relay=..`, which is how the test harness passes its relay, or by an earlier statement) is
+kept and nothing is asked. Otherwise it asks "Relay to be used" with the Damus and Primal relays as
+options, or any URL typed. In a script with nobody to ask it fails. A showcase script that reads
+`$relay` opens with it.
+
+```text
+run!("relay")
+$fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
+```
+
 ## `new-profile`
 
 Needs `$fava`, a `Fava` with routers that choose relays for the publication. Takes `$1`, a

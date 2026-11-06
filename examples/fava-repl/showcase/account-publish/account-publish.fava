@@ -4,6 +4,7 @@
 # $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
 # its public key as `$alice`.
 
+run!("relay")
 run!("plain")
 run!("alice")
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))

@@ -3,7 +3,7 @@
 # REPL asks: pick a listed relay or type another URL.
 # $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
 # new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
-$relay = $relay ?? input!("Relay to be used", [ ["Damus relay", "wss://relay.damus.io"], ["Primal relay", "wss://relay.primal.net"] ])
+run!("relay")
 
 # 1. Store one note by Alice, Bob and Carol outside this client's cache.
 # Two seconds makes the pending REQ window visible; the default is 0.005 seconds.

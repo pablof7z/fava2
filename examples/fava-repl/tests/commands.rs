@@ -49,3 +49,17 @@ assert_eq!($post_back.events.0.content, "posted by alice")
     let run = support::fixture_run("ordinary", &script, &["relay={relay}"], Some(&config));
     support::assert_script(&run, "new-profile", &script);
 }
+
+#[test]
+fn relay_keeps_a_bound_relay_and_fails_in_a_script_with_none() {
+    let config = support::config_dir("relay");
+    let bound = "run!(\"relay\")
+assert_eq!($relay, \"ws://127.0.0.1:7777\")
+";
+    let run = support::fixture_run("ordinary", bound, &["relay=ws://127.0.0.1:7777"], Some(&config));
+    support::assert_script(&run, "relay-bound", bound);
+    let unbound = support::run_with_config(&config, "run!(\"relay\")\n");
+    assert_ne!(unbound.status, Some(0));
+    let output = format!("{}\n{}", unbound.stdout, unbound.stderr);
+    assert!(output.contains("needs a person to answer"), "{output}");
+}

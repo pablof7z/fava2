@@ -16,7 +16,8 @@ the connection calls with each raw message, before decoding, so it shows exactly
 
 ## Run
 
-The script reads `$relay`, an existing relay URL. Start any relay (for example
+The script opens with `run!("relay")`: it reads `$relay`, an existing relay URL, and asks for it
+(Damus, Primal or a URL you type) when `--var relay` is not given. Start any relay (for example
 `ws://127.0.0.1:7777`) and run it at a terminal, as the init file or as the session's input. The
 script stores its notes with `nak event`, so `nak` must be on `PATH`:
 

@@ -2,6 +2,7 @@
 # Run through the ordinary fixture profile with `--var relay={relay}` and `--var cache=<file>`:
 # $relay is the ordinary relay and $cache the SQLite file of the event cache.
 
+run!("relay")
 run!("plain-sqlite", $cache)
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()

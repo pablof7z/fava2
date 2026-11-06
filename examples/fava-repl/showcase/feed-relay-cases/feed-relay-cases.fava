@@ -6,6 +6,7 @@
 # $reversed sends the events oldest first, $capped returns at most two events per filter. $cache
 # is the SQLite file of the event cache.
 
+run!("relay")
 run!("plain-sqlite", $cache)
 $signer = LocalSigner::generate()
 $author = $signer.public_key()

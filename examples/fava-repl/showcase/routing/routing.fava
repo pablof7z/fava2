@@ -3,6 +3,7 @@
 # profile with `--var relay={relay} --var indexer={indexer} --var fallback={fallback}`: $relay is
 # the ordinary relay, $indexer holds relay lists and $fallback is the fallback.
 
+run!("relay")
 run!("routed")
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.

@@ -19,9 +19,11 @@ tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.fava
 
 At a terminal the statements run as if typed and leave you at the prompt; piped, they run as a script.
 
-Scripts that read a relay take its address from `--var` (`$relay` and the like). The test harness
-starts the relays and passes them (`run-supervised.py ... --var relay={relay}`); each README names
-the command that runs its script.
+Scripts that read a relay open with `run!("relay")`, the bundled command that keeps `$relay` when
+it is bound and otherwise asks for it. The test harness starts the relays and passes them
+(`run-supervised.py ... --var relay={relay}`), so it is never asked; each README names the command
+that runs its script. The other addresses (`$fallback`, `$indexer`, `$cache`) come from `--var`
+only.
 
 To run such a script by hand, `with-relay` starts the fixture relays of a profile and fills in their
 addresses (`{relay}`, `{fallback}`, `{indexer}`, ...):

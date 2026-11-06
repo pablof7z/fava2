@@ -4,6 +4,8 @@
 # $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
 # its public key as `$alice`.
 
+run!("relay")
+
 # A Network wraps the transport; the pool connects through it.
 $net = Network::new(WebSocketTransport::new())
 $fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder($net), [])

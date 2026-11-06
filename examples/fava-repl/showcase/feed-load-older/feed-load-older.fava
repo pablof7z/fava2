@@ -2,6 +2,7 @@
 # `--var relay={relay} --var fallback={fallback} --var cache=<file>`: $relay is the ordinary relay
 # (A), $fallback another relay (B) and $cache the SQLite file of the event cache.
 
+run!("relay")
 run!("plain-sqlite", $cache)
 $signer = LocalSigner::generate()
 $author = $signer.public_key()

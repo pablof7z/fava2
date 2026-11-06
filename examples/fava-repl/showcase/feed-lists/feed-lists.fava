@@ -4,6 +4,7 @@
 # $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
 # new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
+run!("relay")
 run!("plain")
 
 run!("alice")

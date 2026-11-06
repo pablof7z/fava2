@@ -3,6 +3,8 @@
 # `FavaRelayPools::builder(..)` uses 5 ms; `.req_debounce(seconds)` on it sets another, once, at
 # setup. Seconds may be fractional: 0.005 is 5 ms. Try a larger number at a prompt to see the wait.
 
+run!("relay")
+
 $event_cache = EventStore::new(MemoryStoreBackend::new(100))
 $on_relay = [$relay]
 
