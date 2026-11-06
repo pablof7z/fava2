@@ -7,9 +7,9 @@ use std::path::Path;
 
 use crate::run::StatementFile;
 
-/// The commands the REPL ships, by name: every `commands/**/*.fava` of the crate. Bazel writes the
-/// table (`bundled_commands` in `BUILD.bazel`) and points `FAVA_REPL_COMMANDS` at it.
-const BUNDLED: &[(&str, &str)] = include!(env!("FAVA_REPL_COMMANDS"));
+/// The commands the REPL ships, by name: every `commands/**/*.fava` of the crate. `build.rs` writes
+/// the table, for Cargo and Bazel alike.
+const BUNDLED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/bundled_commands.rs"));
 
 /// The command `name`: the user's file when `directory` holds one, else the bundled command.
 /// The file is read on each call, so an edit takes effect on the next `run!`.

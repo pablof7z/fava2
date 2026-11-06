@@ -1,5 +1,5 @@
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
@@ -38,22 +38,17 @@ SRCS = glob(
 )
 
 # The commands `run!("<name>")` finds without a user file: every `commands/**/*.fava`, by its path
-# without the `.fava`. A new file is bundled by being there. The generated table is a Rust
-# expression, `src/commands.rs` includes it through `FAVA_REPL_COMMANDS`.
+# without the `.fava`. `build.rs` writes the table into `OUT_DIR` (Cargo runs the same file) and
+# `src/commands.rs` includes it. A new file is bundled by being there.
 COMMANDS = glob(["commands/**/*.fava"])
 
-write_file(
-    name = "bundled_commands",
-    out = "bundled_commands.rs",
-    content = ["&["] + [
-        '("%s", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/%s"))),' % (path[len("commands/"):-len(".fava")], path)
-        for path in COMMANDS
-    ] + ["]"],
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    crate_name = "build_script_build",
+    data = COMMANDS,
+    edition = crate_edition(),
 )
-
-BUNDLED_COMMANDS = COMMANDS + [":bundled_commands"]
-
-BUNDLED_COMMANDS_ENV = {"FAVA_REPL_COMMANDS": "$(execpath :bundled_commands)"}
 
 rust_binary(
     name = "fava-repl",
@@ -62,13 +57,12 @@ rust_binary(
     crate_root = "src/main.rs",
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + LOCAL_DEPS,
+    deps = all_crate_deps(normal = True) + LOCAL_DEPS + [":build_script"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = [
         "Cargo.toml",
         "init.fava",
-    ] + BUNDLED_COMMANDS,
-    rustc_env = BUNDLED_COMMANDS_ENV,
+    ] + COMMANDS,
     visibility = ["//visibility:public"],
 )
 
@@ -78,8 +72,7 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    compile_data = BUNDLED_COMMANDS,
-    rustc_env = BUNDLED_COMMANDS_ENV,
+    compile_data = COMMANDS,
 )
 
 # What a script run under the shared fixture launcher needs.
