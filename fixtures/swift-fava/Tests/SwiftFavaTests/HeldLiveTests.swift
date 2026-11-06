@@ -1,6 +1,7 @@
 import AppKit
 import Fava
 import SwiftUI
+import Vision
 import XCTest
 
 /// What the views below did: how often each closure ran, which live values still exist, and how
@@ -44,18 +45,23 @@ private struct KeyRow: View {
 }
 
 private struct Screen: View {
+    let account: PublicKey
     let keys: [PublicKey]
     let tick: Int
     let record: Record
-    @Held var feed: Feed
+    @Held var rows: FeedRows
 
-    init(keys: [PublicKey], tick: Int, record: Record) {
+    /// The feed is of `account`'s notes: `account` is its input, and nothing else is.
+    init(account: PublicKey, keys: [PublicKey], tick: Int, record: Record) {
+        self.account = account
         self.keys = keys
         self.tick = tick
         self.record = record
-        _feed = Held { fava in
+        _rows = Held(account) { fava in
             record.feeds += 1
-            return Feed(subscriptions: [fava.subscribe(filters: [Filter().kinds(kinds: [1])])])
+            return FeedRows(Feed(subscriptions: [
+                fava.subscribe([Filter().kinds([1]).authors(.keys([account]))])
+            ]))
         }
     }
 
@@ -94,7 +100,7 @@ final class HeldLiveTests: XCTestCase {
         let (one, two, three) = (try key(1), try key(2), try key(3))
         let environment = { (screen: Screen) in AnyView(screen.environment(\.fava, fava)) }
 
-        let host = NSHostingController(rootView: environment(Screen(keys: [one, two], tick: 0, record: record)))
+        let host = NSHostingController(rootView: environment(Screen(account: one, keys: [one, two], tick: 0, record: record)))
         let window = NSWindow(contentViewController: host)
         window.setContentSize(NSSize(width: 300, height: 300))
         host.view.layoutSubtreeIfNeeded()
@@ -104,7 +110,7 @@ final class HeldLiveTests: XCTestCase {
 
         // The parent evaluates its body again and again: nothing resubscribes.
         for tick in 1...5 {
-            host.rootView = environment(Screen(keys: [one, two], tick: tick, record: record))
+            host.rootView = environment(Screen(account: one, keys: [one, two], tick: tick, record: record))
             host.view.layoutSubtreeIfNeeded()
         }
         XCTAssertEqual(record.made, [one: 1, two: 1], "a re-rendered parent resubscribed")
@@ -112,18 +118,24 @@ final class HeldLiveTests: XCTestCase {
 
         // The row at index 1 now shows another key: its closure runs for the new key, once, and
         // the old key's live value is released. The row at index 0 is left alone.
-        host.rootView = environment(Screen(keys: [one, three], tick: 6, record: record))
+        host.rootView = environment(Screen(account: one, keys: [one, three], tick: 6, record: record))
         host.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(record.made, [one: 1, two: 1, three: 1], "a reused row kept its stale key or the other row resubscribed")
         XCTAssertNil(record.sources[two]?.first?.source, "the previous key's live value is still held")
         XCTAssertNotNil(record.sources[one]?.first?.source)
         XCTAssertNotNil(record.sources[three]?.first?.source)
+        XCTAssertEqual(record.feeds, 1, "a change the feed does not depend on made another feed")
 
         // Back to the first key at index 1: a new subscription, as the inputs differ.
-        host.rootView = environment(Screen(keys: [one, two], tick: 7, record: record))
+        host.rootView = environment(Screen(account: one, keys: [one, two], tick: 7, record: record))
         host.view.layoutSubtreeIfNeeded()
         XCTAssertEqual(record.made, [one: 1, two: 2, three: 1])
         XCTAssertNil(record.sources[three]?.first?.source)
+
+        // The feed's input changes: the feed is made again for it, not kept stale.
+        host.rootView = environment(Screen(account: two, keys: [one, two], tick: 8, record: record))
+        host.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(record.feeds, 2, "a screen kept its feed of the previous account")
         withExtendedLifetime(window) {}
     }
 
@@ -132,7 +144,7 @@ final class HeldLiveTests: XCTestCase {
         let record = Record()
         let (one, two) = (try key(1), try key(2))
         let host = NSHostingController(
-            rootView: AnyView(Screen(keys: [one, two], tick: 0, record: record).environment(\.fava, fava))
+            rootView: AnyView(Screen(account: one, keys: [one, two], tick: 0, record: record).environment(\.fava, fava))
         )
         let window = NSWindow(contentViewController: host)
         window.setContentSize(NSSize(width: 300, height: 300))
@@ -148,7 +160,7 @@ final class HeldLiveTests: XCTestCase {
                 drawn.fulfill()
             }
         }
-        fava.logIn(session: .signer(signer: LocalSigner.generate().signer()))
+        fava.logIn(.signer(signer: LocalSigner.generate().signer()))
         await fulfillment(of: [drawn], timeout: 10)
 
         XCTAssertEqual(record.made, [one: 1, two: 1])
@@ -156,28 +168,66 @@ final class HeldLiveTests: XCTestCase {
     }
 
     /// The screen in `FeedScreen.swift`, the Swift an app writes for a feed with its authors' names,
-    /// builds in a window over notes and a profile that are already known, without a failed
-    /// precondition of `@Held` or `@Live`.
-    func testAFeedScreenWithAuthorNamesBuildsAndLaysOut() async throws {
+    /// draws every note and each author's name over notes and a profile that are already known:
+    /// the name Rust gives (`display_name` is empty, so `name`), and for an author with no profile
+    /// the app's shortened npub.
+    func testAFeedScreenWithAuthorNamesDrawsItsRowsAndNames() async throws {
         let fava = try appFava(in: directory, routers: [])
-        let alice = LocalSigner.generate()
-        fava.logIn(session: .signer(signer: alice.signer()))
-        let profile = EventBuilder().kind(kind: 0).setContent(content: "{\"name\":\"alice\"}")
-        _ = try fava.publish(event: .builder(profile)).start()
-        for index in 0..<3 {
-            _ = try fava.publish(event: .builder(EventBuilder().kind(kind: 1).setContent(content: "note \(index)")))
+        let (alice, bob) = (LocalSigner.generate(), LocalSigner.generate())
+        fava.logIn(.signer(signer: alice.signer()))
+        let profile = EventBuilder().kind(kind: 0).setContent(content: "{\"name\":\"alice\",\"display_name\":\"\"}")
+        _ = try fava.publish(.builder(profile)).start()
+        for index in 0..<2 {
+            _ = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: "alice note \(index)")))
                 .start()
         }
-        let authors = PublicKeyValues.live(fava.currentPubkey())
-        let witness = FeedRows(Feed(subscriptions: [
-            fava.subscribe(filters: [Filter().kinds(kinds: [1]).authors(authors: authors)])
-        ]))
-        await until("the notes are known") { witness.count == 3 }
+        fava.logIn(.signer(signer: bob.signer()))
+        _ = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: "bob note"))).start()
+        let authors = [alice.publicKey(), bob.publicKey()]
+        let witness = FeedRows(Feed(subscriptions: [fava.subscribe([Filter().kinds([1]).authors(.keys(authors))])]))
+        await until("the notes are known") { witness.items.count == 3 }
 
         let host = NSHostingController(rootView: AnyView(FeedScreen(authors: authors).environment(\.fava, fava)))
         let window = NSWindow(contentViewController: host)
         window.setContentSize(NSSize(width: 300, height: 400))
+        window.orderFrontRegardless()
         host.view.layoutSubtreeIfNeeded()
+
+        // AppKit builds the list's rows on its own schedule and tells nobody, so this is the one
+        // place a test waits by looking: until the list has a row for each note.
+        let list = try XCTUnwrap(find(NSOutlineView.self, in: host.view))
+        let deadline = ContinuousClock.now + .seconds(10)
+        while list.numberOfRows < 3 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(list.numberOfRows, 3, "the list has a row for each note")
+        host.view.layoutSubtreeIfNeeded()
+
+        // What the screen drew, read back from its pixels.
+        let drawn = try recognizedLines(in: list)
+        let bobShortened = String(try encode(value: .npub(bob.publicKey())).prefix(12))
+        XCTAssertEqual(drawn.filter { $0 == "alice" }.count, 2, "alice's name is drawn on each of her rows: \(drawn)")
+        XCTAssertTrue(drawn.contains("alice note 0") && drawn.contains("alice note 1") && drawn.contains("bob note"), "\(drawn)")
+        XCTAssertTrue(drawn.contains { $0.hasPrefix("npub1") }, "bob has no profile, so his row shows the shortened npub \(bobShortened): \(drawn)")
+        XCTAssertFalse(drawn.contains { $0.isEmpty }, "an empty name was drawn")
         withExtendedLifetime(window) {}
+    }
+
+    private func find<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+        if let found = view as? V { return found }
+        return view.subviews.lazy.compactMap { self.find(type, in: $0) }.first
+    }
+
+    /// The lines of text in the view's pixels.
+    private func recognizedLines(in view: NSView) throws -> [String] {
+        let bounds = view.bounds
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: bounds))
+        view.cacheDisplay(in: bounds, to: rep)
+        let image = try XCTUnwrap(rep.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 }

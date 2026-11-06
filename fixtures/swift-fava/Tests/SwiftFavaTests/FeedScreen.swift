@@ -5,35 +5,21 @@ import SwiftUI
 // `body` is a line of Rust API; nothing here sorts, filters, dedupes or branches on event data.
 
 struct FeedScreen: View {
-    let authors: PublicKeyValues
+    @Held var rows: FeedRows
 
-    @Held var feed: Feed
-
-    init(authors: PublicKeyValues) {
-        self.authors = authors
-        _feed = Held { fava in
-            Feed(subscriptions: [
-                fava.subscribe(filters: [Filter().kinds(kinds: [1]).limit(limit: 50).authors(authors: authors)])
-            ])
+    /// The authors are the screen's input: another list makes another feed.
+    init(authors: [PublicKey]) {
+        _rows = Held(authors) { fava in
+            FeedRows(Feed(subscriptions: [
+                fava.subscribe([Filter().kinds([1]).limit(50).authors(.keys(authors))])
+            ]))
         }
     }
 
-    var body: some View { NoteList(feed: feed) }
-}
-
-struct NoteList: View {
-    let feed: Feed
-    @Held var rows: FeedRows
-
-    init(feed: Feed) {
-        self.feed = feed
-        _rows = Held(ObjectIdentifier(feed)) { _ in FeedRows(feed) }
-    }
-
     var body: some View {
-        List(rows) { row in
+        List(rows.items) { row in
             NoteRow(event: row.event)
-                .onAppear { if row.id == rows.last?.id { feed.loadOlder(count: 100) } }
+                .onAppear { if row.id == rows.items.last?.id { rows.feed.loadOlder(count: 100) } }
         }
     }
 }
@@ -55,10 +41,11 @@ struct AuthorName: View {
 
     init(key: PublicKey) {
         self.key = key
-        _author = Live(key) { fava in profile(fava: fava, key: key) }
+        _author = Live(key) { fava in fava.profile(key) }
     }
 
     var body: some View {
-        Text(author?.displayName() ?? author?.name() ?? String(((try? encode(value: .npub(key))) ?? "").prefix(12)))
+        // The name is Rust's (`nameToShow`); the placeholder is the app's choice of shortening.
+        Text(author?.nameToShow() ?? String(((try? encode(value: .npub(key))) ?? "").prefix(12)))
     }
 }

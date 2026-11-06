@@ -228,7 +228,7 @@ func firstBatch(loaded: Int, rounds: Int) async -> [Double] {
         let feed = rig.feed(limit: UInt32(loaded))
         let start = now()
         let rows = FeedRows(feed)
-        await waitUntil { rows.count == loaded }
+        await waitUntil { rows.items.count == loaded }
         times.append(Double(now() - start))
         withExtendedLifetime(rows) {}
     }
@@ -242,17 +242,53 @@ func rowsUpdate(loaded: Int, changed: Int, rounds: Int) async -> [Double] {
     let rig = FeedRig()
     await rig.load(count: UInt32(loaded))
     let rows = FeedRows(rig.feed(limit: UInt32(loaded)))
-    await waitUntil { rows.count == loaded }
+    await waitUntil { rows.items.count == loaded }
     var times: [Double] = []
     for _ in 0..<rounds + 1 {
         await rig.prepare(count: UInt32(changed))
-        let target = rows.count + changed
+        let target = rows.items.count + changed
         let start = now()
         rig.arrive()
-        await waitUntil { rows.count == target }
+        await waitUntil { rows.items.count == target }
         times.append(Double(now() - start))
     }
     return Array(times.dropFirst())
+}
+
+/// What a SwiftUI list does with the rows' ids when a note arrives at the head of `loaded` rows:
+/// it hashes every old id into a table and looks every new id up in it (`lookups`), or diffs the
+/// two id lists (`difference`). The ids are `EventId` objects, whose `Hashable` and `Equatable`
+/// are Rust calls, so each hash and each comparison crosses.
+@MainActor
+func idDiff(loaded: Int, rounds: Int) async -> (lookups: [Double], difference: [Double]) {
+    let rig = FeedRig()
+    await rig.load(count: UInt32(loaded))
+    let rows = FeedRows(rig.feed(limit: UInt32(loaded)))
+    await waitUntil { rows.items.count == loaded }
+    var lookups: [Double] = []
+    var difference: [Double] = []
+    for _ in 0..<rounds + 1 {
+        await rig.prepare(count: 1)
+        let before = rows.items.map(\.id)
+        let target = before.count + 1
+        rig.arrive()
+        await waitUntil { rows.items.count == target }
+        let after = rows.items.map(\.id)
+
+        var start = now()
+        var known: [EventId: Int] = [:]
+        known.reserveCapacity(before.count)
+        for (index, id) in before.enumerated() { known[id] = index }
+        var added = 0
+        for id in after where known[id] == nil { added += 1 }
+        lookups.append(Double(now() - start))
+        sink &+= added
+
+        start = now()
+        sink &+= after.difference(from: before).count
+        difference.append(Double(now() - start))
+    }
+    return (Array(lookups.dropFirst()), Array(difference.dropFirst()))
 }
 
 /// The same arrival, until a listener that applies nothing has been handed the steps, and how long
@@ -285,5 +321,9 @@ for (count, changed, rounds) in [(loaded, 1, 100), (loaded, 10, 30), (loaded, 10
     printRow("feed delivery, \(changed) of ~\(count)", summary(handed.delivered, rows: changed))
     printRow("  of it, the Rust arrive call", summary(handed.arriving, rows: changed))
 }
+
+let diffs = await idDiff(loaded: loaded, rounds: 30)
+printRow("id diff, 1 new of \(loaded): hash + lookup", summary(diffs.lookups, rows: loaded))
+printRow("id diff, 1 new of \(loaded): difference", summary(diffs.difference, rows: loaded))
 
 print("sink \(sink)")

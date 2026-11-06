@@ -12,9 +12,14 @@ change).
   `OK` into the publication's state; a second `Fava` with a cache of its own is then sent the note
   by the relay.
 - `FeedRowsTests` (no relay): `FeedRows` applies a scripted run of insertions at every position,
-  same-id upgrades, a deletion and two refilters, and ends equal to `feed.events()`.
+  same-id upgrades, a deletion and two refilters, and ends equal to the feed's list, which the
+  test reads with `listOfFeed(feed:)`, a function of this crate (`src/lib.rs`) and not product API.
 - `HeldLiveTests` (no relay): `@Held` and `@Live` in hosted SwiftUI views run their closure once
-  per view and inputs, across parent re-renders and key changes, and release the previous value.
+  per view and inputs, across parent re-renders and key changes, release the previous value, and
+  make a feed again when its input changes. `FeedScreen.swift` is the screen an app writes; its
+  test renders the list to pixels and recognizes the text with Vision, to assert the rows and the
+  author names that were drawn. That test waits for AppKit's rows by looking (AppKit tells nobody
+  when it has built them), the one place a test here does.
 
 The relay is the repository's pinned `nostr-rs-relay`, started by the E2E launcher on a free port;
 the launcher puts its address in `{relay}`, which the test reads as `FAVA_RELAY_URL`.

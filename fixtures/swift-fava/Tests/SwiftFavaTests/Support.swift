@@ -64,10 +64,11 @@ func makeDirectory() throws -> URL {
 /// An app's construction of `Fava`: a SQLite cache on disk, a JSON publication store, the
 /// WebSocket transport and the given routers.
 func appFava(in directory: URL, routers: [PreparedRouter]) throws -> Fava {
+    // The four arguments are told apart by their types: publication store, event cache, pool, routers.
     try Fava(
-        publicationStore: jsonPublicationStore(directory: directory.appendingPathComponent("publications").path),
-        eventCache: sqliteEventStore(path: directory.appendingPathComponent("events.sqlite").path),
-        pool: FavaRelayPoolsBuilder(transport: webSocketTransport()),
-        routers: routers
+        jsonPublicationStore(directory: directory.appendingPathComponent("publications").path),
+        sqliteEventStore(path: directory.appendingPathComponent("events.sqlite").path),
+        FavaRelayPoolsBuilder(transport: webSocketTransport()),
+        routers
     )
 }

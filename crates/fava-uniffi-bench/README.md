@@ -38,3 +38,9 @@ until a listener that applies nothing has been handed them, and the row under it
 that is the `arrive` call itself, which is Rust storing and merging `k` notes. The difference
 between `FeedRows update` and `feed delivery` is the main-actor hop and the array operations.
 The `~500` and `~50000` rows keep `k` at 10 and change how many rows are loaded.
+
+The two `id diff` rows are what a SwiftUI list does with the rows' ids when one note arrives at the
+head of 5,000 rows: `hash + lookup` hashes the 5,000 old `EventId` objects into a dictionary and
+looks up the 5,001 new ones, `difference` is `Array.difference(from:)` over the two id lists. An
+`EventId`'s `Hashable` and `Equatable` are Rust calls, so each hash and each comparison crosses.
+The spec's mark for a feed update is 2 ms ([Swift bindings](../../docs/specs/swift-bindings.md) A5).
