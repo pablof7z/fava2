@@ -21,6 +21,7 @@ fava-publications.workspace = true
 fava-relay.workspace = true
 fava-relay-pools.workspace = true
 fava-test-support.workspace = true
+fava-transport-mock.workspace = true
 fava-uniffi.workspace = true
 serde_json.workspace = true
 uniffi.workspace = true

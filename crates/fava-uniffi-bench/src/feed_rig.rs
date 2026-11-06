@@ -8,10 +8,10 @@ use fava::{Fava, Filter, Publishable};
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_feed::Feed;
-use fava_primitives::{Event, RelayUrl};
+use fava_primitives::Event;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 use fava_test_support::TestAccount;
+use fava_transport_mock::MockTransport;
 
 struct NoStore;
 
@@ -22,22 +22,6 @@ impl PublicationStore for NoStore {
 
     fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
         Ok(())
-    }
-}
-
-/// A transport that never connects: the notes come from the cache and from `arrive`.
-struct NoTransport;
-
-impl Transport for NoTransport {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("the rig has no relays")) })
-    }
-
-    fn document(
-        &self,
-        _: RelayUrl,
-    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("the rig has no relays")) })
     }
 }
 
@@ -85,7 +69,7 @@ impl FeedRig {
             Arc::new(EventStore::new(MemoryStoreBackend::new(
                 NonZeroUsize::new(100_000).expect("not zero"),
             ))),
-            fava_relay_pools::FavaRelayPools::builder(Arc::new(NoTransport)),
+            fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
             [],
         )
         .expect("the rig's stores open");

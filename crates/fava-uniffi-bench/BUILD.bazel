@@ -19,6 +19,7 @@ rust_library(
         "//crates/fava-relay:lib",
         "//crates/fava-relay-pools:lib",
         "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
         "//crates/fava-uniffi:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
