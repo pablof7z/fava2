@@ -128,3 +128,11 @@ fava-uniffi = { path = "crates/fava-uniffi" }
 fava-uniffi-macros = { path = "crates/fava-uniffi-macros" }
 e2e-support = { path = "examples/crates/e2e-support" }
 e2e-terminal = { path = "examples/crates/e2e-terminal" }
+
+# Signature verification runs on every relay event; unoptimized it costs ~25x release.
+# Only the secp256k1 crates are optimized in dev builds (MODULE.bazel does the same for Bazel).
+[profile.dev.package.secp256k1]
+opt-level = 3
+
+[profile.dev.package.secp256k1-sys]
+opt-level = 3

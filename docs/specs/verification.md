@@ -902,6 +902,20 @@ describe using the libraries, not another repository development workflow.
 `fava-cli` itself is built and invoked through Bazel; its Swift packaging command compiles the
 consumer's supplied Cargo package with Cargo ([Swift bindings](swift-bindings.md) A14).
 
+Dev builds optimize only `secp256k1` and `secp256k1-sys` (agent decision, user: "do it"), because
+`fava-events` verifies every relay arrival and unoptimized secp256k1 made `Event::verify()` about
+25x slower than release. Cargo: `[profile.dev.package.<name>] opt-level = 3` in `Cargo.toml`.
+Bazel: crate annotations in `MODULE.bazel` set `-Copt-level=3` on both crates and
+`OPT_LEVEL=3` for the `secp256k1-sys` build script, because Bazel's default (fastbuild) mode
+passes `OPT_LEVEL=0` to cc-rs, which then compiles the C sources with `-O0`. The rest of the debug
+build stays unoptimized. `Event::verify()` per event, 2026-11-06, this machine:
+
+| Build | Before | After |
+| --- | --- | --- |
+| Cargo dev | 516 µs | 39.5 µs |
+| Bazel default | 512 µs | 25.4 µs |
+| Cargo release | 21.8 µs | n/a |
+
 ### Gates
 
 Three Bazel commands must pass on one tree: the tests under `//crates/...` and `//examples/...`

@@ -30,6 +30,19 @@ crate.annotation(
     repositories = ["nostr_rs_relay_crates"],
     version = "0.8.12",
 )
+# Signature verification runs on every relay event; unoptimized it costs ~25x release.
+# Optimize only the secp256k1 crates in every compilation mode (Cargo.toml does the same for
+# Cargo dev builds). The C sources are compiled by cc-rs in the build script, which takes its
+# -O level from OPT_LEVEL (0 in fastbuild).
+crate.annotation(
+    build_script_env = {"OPT_LEVEL": "3"},
+    crate = "secp256k1-sys",
+    rustc_flags = ["-Copt-level=3"],
+)
+crate.annotation(
+    crate = "secp256k1",
+    rustc_flags = ["-Copt-level=3"],
+)
 crate.from_cargo(
     name = "crates",
     cargo_lockfile = "//:Cargo.lock",
