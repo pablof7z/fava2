@@ -89,6 +89,10 @@ first new subscription for others to join before it writes the REQ.
 `FavaRelayPools::builder(..).req_debounce(..)` sets that wait once, when the `Fava` is assembled.
 `groupable(false)` on a subscription gives it a REQ of its own.
 
+`.close_on_eose()` on a subscription ends each relay's REQ at that relay's EOSE: `requests()` loses
+that relay while slower ones stay, and the subscription stays open until `.stop()`. A REQ another
+subscription shares stays on the wire for it.
+
 ```text
 $fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(60), [])
 $sub = $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()

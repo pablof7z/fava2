@@ -488,6 +488,16 @@ requests left, EOSE reading closed.
 ([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks), where the whole exchange is
 quoted). Answered by A25.
 
+### Closing at a relay's EOSE
+
+> we need to be able to set fava.subscrbe(...).close_on_eose() which should close the subscription when a relay responds with EOSE (instad of keeping the subscription open). Ideally at the relay level so if the subscription is sent to 3 different relays, if relay1 EOSEs immediately and relay 3 takes more time, relay1 closes it without relay3 making relay1 wait.
+>
+> nested subscriptions could also hva their own .close_on_eose() if the app chooses that right?
+
+2026-11-07; session id and exact message time unavailable. The first message is quoted whole in
+[fava-subscriptions](subscriptions.md#closing-at-a-relays-eose), where the agent's explanation
+and the user's "ok, fine" are too. Answered by A54.
+
 ### Who acts, and how relays are used
 
 > I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
@@ -628,6 +638,16 @@ ahead". A50, A51.
 
 ## Assumptions
 
+- A54. **`SubscribeBuilder::close_on_eose()` (2026-11-07, agent design; the user's words are in
+  Requested above).** A per-subscription option, default off, that `start()` forwards as
+  `SubscribeInput::close_on_eose` ([fava-subscriptions](subscriptions.md) A49 owns what it does).
+  It takes no argument, since the user wrote `.close_on_eose()`, and no way to turn it off again:
+  the default is off. `Fava::subscribe` and `Fava::builder()` are unchanged; Swift exposes it as
+  `closeOnEose()` and the REPL as `.close_on_eose()` on the same builder, with no REPL-specific
+  behavior. A nested query (A31) is started from a clone of its own builder, so an option chained
+  before `flat_map` is that query's own; the outer subscription's option does not reach it, and
+  a nested query that does not set it keeps its requests open. `skip_cache()` leaves the option
+  alone. `fava-feed` keeps its page semantics and does not use it.
 - A53. **A nested set that shrinks moves the REQ with it; the shrinking `#t` seen on damus was a
   replaced list, not a stale read (2026-11-06, agent finding; the user's words are in
   [verification](verification.md#a-controllable-mock-transport)).** The feed of
@@ -1313,6 +1333,7 @@ ahead". A50, A51.
       .on_skipped(|sub, relay| { })          // not asked: a recent check covers it; may repeat
       .accepted_staleness(hour)
       .groupable(true)                       // false: requests of their own, joined by none
+      .close_on_eose()                       // each relay's request ends at its EOSE (A54)
       .start();                              // Subscription: requests(), close(), stop()
   ```
 

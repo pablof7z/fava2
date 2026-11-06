@@ -123,3 +123,11 @@ assert_eq!($by_session.events.0.id, $session_note.id)
 $offline = $fava.subscribe({ authors: $writer, kinds: 1 }).use_relays(false).start()
 wait!($offline.event_count == 4)
 assert_eq!($offline.requests(), [])
+
+# `close_on_eose()` ends each relay's request at its EOSE: the backfill arrives, `requests()` is
+# empty once relay A answered, and the subscription stays open, so it still reads what reaches the
+# cache another way.
+$one_shot = $fava.subscribe({ authors: $writer, kinds: 1 }).only_on_relays($on_a).close_on_eose().start()
+wait!($one_shot.heard.eose == [$relay])
+wait!($one_shot.requests().count == 0)
+wait!($one_shot.event_count == 4)

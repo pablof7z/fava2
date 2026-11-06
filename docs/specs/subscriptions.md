@@ -1052,7 +1052,52 @@ rule: no splitting, a mixed filter is sent whole.
 subscription whose filter field is another subscription's mapped, live result; the second puts the
 mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacent*: A16 and A25 now point to `fava`'s `LiveQuery` ([fava](fava.md) A31).
 
+### Closing at a relay's EOSE
+
+> we need to be able to set fava.subscrbe(...).close_on_eose() which should close the subscription when a relay responds with EOSE (instad of keeping the subscription open). Ideally at the relay level so if the subscription is sent to 3 different relays, if relay1 EOSEs immediately and relay 3 takes more time, relay1 closes it without relay3 making relay1 wait.
+>
+> give me a through and clean proposal on how this would be implemented and where
+
+2026-11-07; session id and exact message time unavailable. Asked next:
+
+> nested subscriptions could also hva their own .close_on_eose() if the app chooses that right?
+
+An agent proposed that this crate own the release and the memory that a relay finished, because it
+already owns the per-relay requests and their reconciliation, with `fava` passing the policy down
+(A49). The user answered "ok, fine". Answered by A49. *Adjacent*: [fava](fava.md) A54.
+
 ## Assumptions
+
+- A49. **`close_on_eose` releases a relay's request at its `EOSE` and remembers it finished
+  (2026-11-07, agent design; the user's words are above and in
+  [the ledger](../EXPLICIT_REQUIREMENTS.md)).** `SubscribeInput::close_on_eose` (default `false`)
+  makes each relay's request end at that relay's `EOSE`, on its own, with no wait for any other
+  relay. `fava-relay` already reports each `Req`'s `EOSE` and sends the wire `CLOSE` when the last
+  holder drops, so nothing changes there: a `REQ` another subscription holds stays open, and
+  independent subscriptions stay independent.
+
+  - **Release.** The `EOSE` hook runs the app's `on_eose` first, then ends the relay's request if
+    it is still the one that hook belongs to and its progress reads `eose`. Each `Req` carries its
+    own token, set after the app's hook ran, and a `Req`'s filters never change: with this option a
+    held relay whose sent filters change gets a new `Req`, opened before the old one is dropped (a
+    shared wire `REQ` stays open), and the old one's late hook finds no matching entry. A late
+    joiner past `EOSE` can hear its hook before its `Req` is stored: after storing, the opens whose
+    hook already ran and whose progress reads `eose` are released at once; one whose hook is still
+    queued stays held and its hook releases it. A `CLOSED` reply does not release (the request
+    keeps its reconnect recovery), and a reconnect before `EOSE` retries the unfinished request while a finished one is
+    not recreated. The observation stays open: only the relay demand ends, and `stop` stays
+    explicit.
+  - **Finished work.** The subscription remembers, per relay, the filters it wanted from that relay
+    (routed, before `accepted_staleness` narrows them) when the relay finished. A refresh does not
+    ask a finished relay again, and does not tell `on_skipped`, when it is still wanted with equal
+    filters. A relay wanted for different filters is asked again, and a relay that stopped being
+    wanted is forgotten, so A, then B, then A asks for A both times, and a relay the route drops and
+    brings back is asked. A refresh that leaves a relay's wanted filters as they were (another relay
+    joins, the filters change in a way the route sends elsewhere) keeps it finished.
+  - **`requests()`** lists the relays still being asked; it has no completed state and the crate
+    adds no global "everything finished" signal.
+  - Known limit: the memory is in the subscription, not shared; a second subscription with the
+    same filters asks again unless `accepted_staleness` covers it (A38–A41).
 
 - A48. **A filter that matches nothing is not sent (proposed 2026-11-02, awaiting the user).** A
   filter for which `FilterSnapshot::matches_nothing()` holds ([fava-primitives](primitives.md) A19: a
@@ -1485,7 +1530,9 @@ cache supplies the skipped events as it supplies every backfill (A42).
 ### Release
 
 The observation retains its network demand handle for as long as that operation needs relay
-work. A relay connects or closes according to the work its own retained handles require.
+work. A relay connects or closes according to the work its own retained handles require. A
+subscription that closes on `EOSE` releases a relay's request when that relay answers, and keeps
+the rest (A49).
 
 ### Requested, not met by master
 

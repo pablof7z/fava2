@@ -2226,6 +2226,26 @@ The user on gaps in this work (2026-11-02):
 
 > no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
 
+The user asked for a subscription that closes at a relay's `EOSE` (2026-11-07; session id and
+exact message time unavailable), and for a proposal of how and where:
+
+> we need to be able to set fava.subscrbe(...).close_on_eose() which should close the subscription when a relay responds with EOSE (instad of keeping the subscription open). Ideally at the relay level so if the subscription is sent to 3 different relays, if relay1 EOSEs immediately and relay 3 takes more time, relay1 closes it without relay3 making relay1 wait.
+>
+> give me a through and clean proposal on how this would be implemented and where
+
+He asked whether nested subscriptions can choose it too:
+
+> nested subscriptions could also hva their own .close_on_eose() if the app chooses that right?
+
+An agent explained that the policy goes to `fava-subscriptions`, because it owns the per-relay
+requests and remembers that a relay finished while filters or routing change, so finished work
+stays closed and new work runs, and that `fava` passes the policy down. The user accepted:
+
+> ok, fine
+
+What holds now: `fava.subscribe(filter).close_on_eose().start()` ends each relay's request at that
+relay's `EOSE`, independently per relay; a nested subscription opts in on its own builder.
+
 ## fava-publications
 
 - On 2026-10-24 the user answered **"go ahead"** to the proposal to add live publication
