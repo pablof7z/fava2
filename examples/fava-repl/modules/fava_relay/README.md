@@ -66,19 +66,20 @@ let document = fava.pool().relay(url).nip11().snapshot();   // Option<Result<Rel
 
 ## Watch raw traffic
 
-On a connected relay, `transport()` is the connection (`null` when disconnected) and `on_traffic()`
-installs the collector where Rust installs a callback. One callback is installed per connection;
-another replaces it; a reconnect is a different connection. The traffic card shows each message
-as the relay saw it, which makes REQ merging visible
+`TrafficLog::new($relay)` captures the raw messages a relay sends and receives. Rust installs a
+callback on a connection (`on_traffic`, below); the REPL has no callback to give, so `TrafficLog`
+installs its own collector on the relay's current connection and again on each reconnect (a
+reconnect is a different connection). One history spans them. A relay with no open connection
+is captured from its next one, minus the frames written before the callback attaches. The
+traffic card shows each message as the relay saw it, which makes REQ merging visible
 ([`relays-traffic-folding`](../../showcase/relays-traffic-folding/) walks through it).
 
 ```text
 $r = $fava.pool().relay($relay)
-$connection = $r.transport()
-$traffic = $connection.on_traffic()
+$traffic = TrafficLog::new($r)
 /show $traffic
 $traffic.entries          # the complete ordered history, exact raw message strings
-$traffic.stop()           # removes the callback; the card and history stay
+$traffic.stop()           # removes the callback, stops following; the card and history stay
 ```
 
 ```rust,ignore
@@ -113,4 +114,4 @@ $damus = $fava.pool().relay("wss://relay.damus.io")
 ```
 
 [`relay_cards.rs`](relay_cards.rs) draws both, [`requests.rs`](requests.rs) the relay's retained request,
-[`traffic.rs`](traffic.rs) the collector. [`fava-repl`'s README](../../README.md#live-widgets) shows them.
+[`traffic.rs`](traffic.rs) the `TrafficLog` collector. [`fava-repl`'s README](../../README.md#live-widgets) shows them.

@@ -16,13 +16,14 @@ $alice_note = cmd!("nak event --sec ${alice_signer.private_key} -k 1 -c 'Alice: 
 $bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'Bob: an independent subscription' --ts 1700000011 ${relay}")
 $carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'Carol: backfill me when added' --ts 1700000012 ${relay}")
 
-# 2. Connect first, then attach raw traffic capture to that same socket.
+# 2. Connect first, then start the traffic log on that relay. It follows the relay across
+# reconnects, but a connection's first frames are written before a log can attach, so the log
+# starts after one is open.
 # The warm-up kind:0 REQ is outside the captured scenario.
 $bootstrap = $fava.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
 wait!($bootstrap.heard.eose == [$relay])
 $r = $fava.pool().relay($relay)
-$connection = $r.transport()
-$traffic = $connection.on_traffic()
+$traffic = TrafficLog::new($r)
 /show $traffic
 
 # 3. Two independent subscriptions start inside the same debounce window.

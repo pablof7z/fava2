@@ -1,5 +1,6 @@
-//! The REPL's raw traffic collector. The connection only invokes its callback; this module
-//! owns the ordered history and its ordinary live widget.
+//! The REPL's `TrafficLog`: `TrafficLog::new($relay)` installs a raw traffic callback on the
+//! relay's connection and on each later connection of the same relay. The connection only
+//! invokes its callback; this module owns the ordered history and its ordinary live widget.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use crossterm::event::KeyCode;
 use fava_live::{Changes, Value as LiveValue};
 use fava_primitives::RelayUrl;
-use fava_relay::{Traffic, TransportConnection};
+use fava_relay::{Relay, Traffic, TransportConnection};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -20,25 +21,6 @@ use crate::value::{AppObject, Native, Value};
 use crate::widget::{Pulse, Widget};
 
 use super::params;
-
-pub(super) struct ConnectionObject {
-    pub(super) connection: Arc<dyn TransportConnection>,
-    pub(super) relay: RelayUrl,
-}
-
-impl AppObject for ConnectionObject {
-    fn type_name(&self) -> &'static str {
-        "TransportConnection"
-    }
-
-    fn render(&self) -> Json {
-        json!({ "relay": self.relay.to_string() })
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
 
 struct Transcript {
     entries: Mutex<Vec<Json>>,
@@ -83,8 +65,7 @@ impl Transcript {
 }
 
 struct Monitor {
-    connection: Arc<dyn TransportConnection>,
-    transcript: Arc<Transcript>,
+    capture: Capture,
     viewport: Mutex<Viewport>,
 }
 
@@ -111,6 +92,7 @@ struct TrafficWidget;
 impl TrafficWidget {
     fn lines(monitor: &Monitor, width: u16) -> Vec<Line<'static>> {
         let entries = monitor
+            .capture
             .transcript
             .entries
             .lock()
@@ -167,6 +149,7 @@ impl Widget for TrafficWidget {
         vec![Span::raw(format!(
             "⇅{}",
             monitor
+                .capture
                 .transcript
                 .entries
                 .lock()
@@ -190,6 +173,7 @@ impl Widget for TrafficWidget {
     ) {
         let lines = Self::lines(monitor, area.width);
         let count = monitor
+            .capture
             .transcript
             .entries
             .lock()
@@ -271,6 +255,7 @@ impl Widget for TrafficWidget {
         vec![Span::raw(format!(
             "{} traffic observations",
             monitor
+                .capture
                 .transcript
                 .entries
                 .lock()
@@ -286,11 +271,12 @@ impl Widget for TrafficWidget {
 
 impl AppObject for Monitor {
     fn type_name(&self) -> &'static str {
-        "TrafficMonitor"
+        "TrafficLog"
     }
 
     fn render(&self) -> Json {
         let entries = self
+            .capture
             .transcript
             .entries
             .lock()
@@ -302,6 +288,7 @@ impl AppObject for Monitor {
         (name == "entries").then(|| {
             Value::from_json(json!(
                 *self
+                    .capture
                     .transcript
                     .entries
                     .lock()
@@ -311,7 +298,7 @@ impl AppObject for Monitor {
     }
 
     fn watch(&self) -> Vec<Changes> {
-        vec![self.transcript.revision.live().changes()]
+        vec![self.capture.transcript.revision.live().changes()]
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -319,56 +306,131 @@ impl AppObject for Monitor {
     }
 }
 
-pub(super) fn connection_binding() -> TypeBinding {
-    TypeBinding::new(
-        "TransportConnection",
-        vec![Function::asynchronous(
-            "on_traffic",
-            Some(Receiver::Ref),
-            params![],
-            "pub async fn on_traffic(&self, callback: Option<TrafficCallback>) -> Result<(), TransportError>",
-            "Installs the REPL's ordered raw-traffic collector on this existing connection; returns its history handle. The REPL supplies the Rust callback.",
-            |call| async move {
-                let connection = call.app::<ConnectionObject>()?;
-                let target = Arc::clone(&connection.connection);
-                let transcript = Arc::new(Transcript::default());
-                let recorded = Arc::clone(&transcript);
-                target
-                    .on_traffic(Some(Arc::new(move |relay, activity| {
-                        recorded.record(relay, activity);
-                    })))
-                    .await
-                    .map_err(|error| Failure::call(&error))?;
-                Ok(Value::Native(Native::App(Arc::new(Monitor {
-                    connection: target,
-                    transcript,
-                    viewport: Mutex::new(Viewport::default()),
-                }))))
-            },
-        )],
-    )
+/// Follows one relay: the callback is installed on its current connection and on each later one.
+struct Capture {
+    transcript: Arc<Transcript>,
+    /// The connection the callback is installed on.
+    installed: Arc<Mutex<Option<Arc<dyn TransportConnection>>>>,
+    follower: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Capture {
+    /// Installs on the relay's current connection, then on every connection that follows.
+    async fn start(relay: Relay, transcript: Arc<Transcript>) -> Self {
+        let installed: Arc<Mutex<Option<Arc<dyn TransportConnection>>>> = Arc::default();
+        let mut changes = relay.connection().changes();
+        install(&relay, &transcript, &installed).await;
+        let follower = tokio::spawn({
+            let (transcript, installed) = (Arc::clone(&transcript), Arc::clone(&installed));
+            async move {
+                while changes.changed().await.is_ok() {
+                    install(&relay, &transcript, &installed).await;
+                }
+            }
+        });
+        Self {
+            transcript,
+            installed,
+            follower: Mutex::new(Some(follower)),
+        }
+    }
+
+    fn unfollow(&self) {
+        if let Some(follower) = self
+            .follower
+            .lock()
+            .expect("traffic follower poisoned")
+            .take()
+        {
+            follower.abort();
+        }
+    }
+
+    async fn stop(&self) {
+        self.unfollow();
+        let connection = self
+            .installed
+            .lock()
+            .expect("traffic capture poisoned")
+            .take();
+        if let Some(connection) = connection {
+            let _ = connection.on_traffic(None).await;
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.unfollow();
+    }
+}
+
+async fn install(
+    relay: &Relay,
+    transcript: &Arc<Transcript>,
+    installed: &Mutex<Option<Arc<dyn TransportConnection>>>,
+) {
+    let Some(connection) = relay.transport() else {
+        return;
+    };
+    {
+        let mut installed = installed.lock().expect("traffic capture poisoned");
+        if installed
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &connection))
+        {
+            return;
+        }
+        *installed = Some(Arc::clone(&connection));
+    }
+    let recorded = Arc::clone(transcript);
+    let _ = connection
+        .on_traffic(Some(Arc::new(move |relay, activity| {
+            recorded.record(relay, activity);
+        })))
+        .await;
 }
 
 pub(super) fn monitor_binding() -> TypeBinding {
     TypeBinding::new(
-        "TrafficMonitor",
-        vec![Function::asynchronous(
-            "stop",
-            Some(Receiver::Ref),
-            params![],
-            "pub async fn stop(&self) -> Result<(), TransportError>",
-            "Removes this connection's current traffic callback and waits until it stops. The retained entries remain readable.",
-            |call| async move {
-                let monitor = call.app::<Monitor>()?;
-                monitor
-                    .connection
-                    .on_traffic(None)
-                    .await
-                    .map_err(|error| Failure::call(&error))?;
-                Ok(Value::Null)
-            },
-        )],
-    ).with_widget(TrafficWidget)
+        "TrafficLog",
+        vec![
+            Function::asynchronous(
+                "new",
+                None,
+                params![("relay", "&Relay")],
+                "pub async fn new(relay: &Relay) -> TrafficLog",
+                "Starts capturing the raw messages this relay sends and receives, on its current connection and on every reconnect, and draws them as a live card. A relay that connects after this call loses the frames written before the callback is installed.",
+                |call| async move {
+                    let relay = match call.arg(0) {
+                        Value::Native(Native::Relay(relay)) => relay.clone(),
+                        _ => {
+                            return Err(Failure::repl(
+                                "argument `relay: &Relay`: expected a Relay",
+                            ));
+                        }
+                    };
+                    let capture = Capture::start(relay, Arc::new(Transcript::default())).await;
+                    Ok(Value::Native(Native::App(Arc::new(Monitor {
+                        capture,
+                        viewport: Mutex::new(Viewport::default()),
+                    }))))
+                },
+            ),
+            Function::asynchronous(
+                "stop",
+                Some(Receiver::Ref),
+                params![],
+                "pub async fn stop(&self)",
+                "Removes the callback from the relay's connection and stops following reconnects. The retained entries remain readable.",
+                |call| async move {
+                    call.app::<Monitor>()?.capture.stop().await;
+                    Ok(Value::Null)
+                },
+            ),
+        ],
+    )
+    .with_widget(TrafficWidget)
 }
 
 #[cfg(test)]
@@ -376,7 +438,22 @@ mod tests {
     use super::*;
     use fava_relay::{BoxFuture, ClientMessage, TransportError};
 
-    struct Connection;
+    use fava_relay::{Transport, TransportSession};
+
+    /// One connection; it holds the callback so a test can play the relay's frames through it.
+    #[derive(Default)]
+    struct Connection {
+        callback: Mutex<Option<fava_relay::TrafficCallback>>,
+    }
+    impl Connection {
+        fn receive(&self, raw: &str) {
+            let callback = self.callback.lock().unwrap().clone().expect("installed");
+            callback(&url(), Traffic::Received(raw));
+        }
+        fn installed(&self) -> bool {
+            self.callback.lock().unwrap().is_some()
+        }
+    }
     impl TransportConnection for Connection {
         fn write(&self, _: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             Box::pin(async { Ok(()) })
@@ -386,22 +463,77 @@ mod tests {
             &self,
             callback: Option<fava_relay::TrafficCallback>,
         ) -> BoxFuture<Result<(), TransportError>> {
+            *self.callback.lock().unwrap() = callback;
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn url() -> RelayUrl {
+        RelayUrl::parse("ws://127.0.0.1:7777").unwrap()
+    }
+
+    /// Every connect succeeds with a new `Connection`; the test ends a session by dropping its
+    /// sender.
+    #[derive(Default)]
+    struct Connects {
+        sessions: Mutex<
+            Vec<(
+                Arc<Connection>,
+                tokio::sync::mpsc::Sender<Result<fava_relay::RelayMessage, TransportError>>,
+            )>,
+        >,
+    }
+    impl Transport for Connects {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let connection = Arc::new(Connection::default());
+            let (sender, incoming) = tokio::sync::mpsc::channel(8);
+            self.sessions
+                .lock()
+                .unwrap()
+                .push((Arc::clone(&connection), sender));
             Box::pin(async move {
-                if let Some(callback) = callback {
-                    callback(
-                        &RelayUrl::parse("ws://127.0.0.1:7777").unwrap(),
-                        Traffic::Received("widget-only-observation"),
-                    );
-                }
-                Ok(())
+                Ok(TransportSession {
+                    connection,
+                    incoming,
+                })
             })
         }
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    fn relay(transport: Arc<Connects>) -> Relay {
+        Relay::new(
+            url(),
+            transport,
+            fava_event_model::EventInput {
+                record: Arc::new(|_, _| {}),
+                settled: Arc::new(|task| task()),
+            },
+        )
+    }
+
+    async fn until(mut done: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("condition not reached");
     }
 
     fn monitor() -> Monitor {
         Monitor {
-            connection: Arc::new(Connection),
-            transcript: Arc::new(Transcript::default()),
+            capture: Capture {
+                transcript: Arc::new(Transcript::default()),
+                installed: Arc::default(),
+                follower: Mutex::new(None),
+            },
             viewport: Mutex::new(Viewport::default()),
         }
     }
@@ -450,33 +582,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn binding_registers_a_widget_without_printing_callback_traffic() {
+    async fn traffic_log_new_takes_a_relay_and_prints_no_callback_traffic() {
+        let transport = Arc::new(Connects::default());
+        let relay = relay(Arc::clone(&transport));
+        // Demand keeps the relay connecting again after each session.
+        let _req = relay.request(Vec::new(), fava_relay::ReqOptions::default());
+        until(|| relay.transport().is_some()).await;
+
         let bindings = crate::engine::Bindings::default();
-        bindings.bind(
-            "connection",
-            Value::Native(Native::App(Arc::new(ConnectionObject {
-                connection: Arc::new(Connection),
-                relay: RelayUrl::parse("ws://127.0.0.1:7777").unwrap(),
-            }))),
-        );
+        bindings.bind("relay", Value::Native(Native::Relay(relay.clone())));
         let outcome = crate::app::tests::play_init::<crate::bindings::Repl>(
             None,
             bindings,
             true,
             &[
-                "$traffic = $connection.on_traffic()",
-                "assert_eq!($traffic.count, 1)",
-                "assert_eq!($traffic.entries.count, 1)",
+                "$traffic = TrafficLog::new($relay)",
+                "assert_eq!($traffic.count, 0)",
             ],
             &[],
             &[],
         )
         .await;
         assert!(outcome.passed, "{}", outcome.err);
-        assert_eq!(
-            outcome.out, "1\n1\n",
-            "the binding displays its widget; callbacks never print to the console"
-        );
+        assert_eq!(outcome.out, "0\n", "callbacks never print to the console");
+    }
+
+    #[tokio::test]
+    async fn capture_installs_on_each_new_connection_and_stop_removes_it() {
+        let transport = Arc::new(Connects::default());
+        let relay = relay(Arc::clone(&transport));
+        let _req = relay.request(Vec::new(), fava_relay::ReqOptions::default());
+        until(|| relay.transport().is_some()).await;
+        let capture = Capture::start(relay.clone(), Arc::new(Transcript::default())).await;
+        let first = Arc::clone(&transport.sessions.lock().unwrap()[0].0);
+        assert!(first.installed());
+        first.receive("one");
+
+        // End the session: the relay reconnects, which is a new connection.
+        // Dropping the only sender closes the session's receiver.
+        transport.sessions.lock().unwrap()[0].1 = tokio::sync::mpsc::channel(1).0;
+        until(|| transport.sessions.lock().unwrap().len() == 2).await;
+        let second = Arc::clone(&transport.sessions.lock().unwrap()[1].0);
+        until(|| second.installed()).await;
+        second.receive("two");
+        {
+            let entries = capture.transcript.entries.lock().unwrap();
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0]["raw"], "one");
+            assert_eq!(entries[1]["raw"], "two");
+            assert_eq!(entries[1]["sequence"], 2, "one history across connections");
+        }
+
+        capture.stop().await;
+        assert!(!second.installed());
     }
 
     #[tokio::test]
@@ -486,11 +644,12 @@ mod tests {
         let mut changes = monitor.watch().remove(0);
         for number in 0..100 {
             monitor
+                .capture
                 .transcript
                 .record(&relay, Traffic::Received(&format!("message {number}")));
         }
         changes.changed().await.unwrap();
-        let entries = monitor.transcript.entries.lock().unwrap();
+        let entries = monitor.capture.transcript.entries.lock().unwrap();
         assert_eq!(entries.len(), 100);
         for (index, entry) in entries.iter().enumerate() {
             assert_eq!(entry["sequence"], index + 1);
@@ -503,7 +662,10 @@ mod tests {
         let monitor = monitor();
         let relay = RelayUrl::parse("ws://127.0.0.1:7777").unwrap();
         let raw = format!("LONG-BEGIN {} LONG-END", "0123456789".repeat(100));
-        monitor.transcript.record(&relay, Traffic::Received(&raw));
+        monitor
+            .capture
+            .transcript
+            .record(&relay, Traffic::Received(&raw));
         let all: Vec<_> = TrafficWidget::lines(&monitor, 24)
             .iter()
             .map(Line::to_string)
@@ -534,6 +696,7 @@ mod tests {
         TrafficWidget.key(&monitor, KeyCode::Home);
         let first = draw(&monitor, 24, 6);
         monitor
+            .capture
             .transcript
             .record(&relay, Traffic::Received("new arrival"));
         assert_eq!(

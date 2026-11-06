@@ -320,8 +320,9 @@ and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected ca
 expanding the card fetches the document). Neither ends, so each
 stays on the bar until you remove it; `x hide` on a card collapses it to its chip.
 
-Raw traffic uses the same widget controls. On an existing connection,
-`$traffic = $connection.on_traffic()` creates a chip with its captured count. `/show $traffic`
+Raw traffic uses the same widget controls. `$traffic = TrafficLog::new($relay)` starts capturing
+that relay's raw messages, on its current connection and on every reconnect, and creates a chip
+with its captured count. `/show $traffic`
 expands the live traffic card; `/hide $traffic` collapses it. The card keeps access to complete
 wrapped messages and earlier observations while capture continues. Select the expanded widget
 to browse with PageUp/PageDown, reach the beginning with Home, or follow arrivals with End.
@@ -391,7 +392,7 @@ A widget with local navigation handles keys through `Widget::key`; the screen fo
 to the selected expanded widget. Its view state belongs to the widget.
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
-`PublicationState`, `RelayMap`, `Relay`, `Subscription` and `TrafficMonitor` each bind their own
+`PublicationState`, `RelayMap`, `Relay`, `Subscription` and `TrafficLog` each bind their own
 card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
 whose last holder closes its REQs, names the value the screen holds instead (`Widget::kept`).
 

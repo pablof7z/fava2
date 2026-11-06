@@ -1422,10 +1422,18 @@ The user then corrected the operator, which changes the first request's `||`:
   The file also documents the growth, peer-drop and stop statements to enter while watching the
   card. A terminal run against the ordinary local fixture exercises the same file. There is
   one scenario file and no separate launcher or split setup script.
-  The relay showcase binds the active connection accessor and its `on_traffic` operation.
-  As with `SubscribeBuilder::start`, the REPL supplies its own collector where Rust takes a
-  callback. The collector appends complete raw observations in callback order, assigns their
-  capture numbers and notifies its change signal. `TrafficMonitor` supplies its own `Widget`
+  The REPL binds `TrafficLog::new(&Relay)` (2026-11-06; the user: "I think this should be
+  explicit like $traffic = TrafficWidget::new($relay) or something like that", after "what irks me
+  is that there's some hack that calling on_traffic() makes up some bullshit"; the name `TrafficLog` is the agent's:
+  values are named for what they are). It replaces a REPL
+  `TransportConnection::on_traffic()` that took no callback and returned a collector, and the
+  REPL's `Relay::transport()`. Agent decision: the log follows the relay, installing its
+  callback on the current connection and on every later one, one history across them, because
+  a reader of `TrafficLog::new($relay)` expects the relay captured, not one socket. The frames
+  a connection writes before the callback attaches are missed, so the showcase still connects
+  first. `stop()` removes the callback and ends following. As with `SubscribeBuilder::start`,
+  the REPL supplies its own collector where Rust takes a callback. The collector appends complete raw observations in callback order, assigns their
+  capture numbers and notifies its change signal. `TrafficLog` supplies its own `Widget`
   and change notifications through the existing type binding. Binding it creates a status-bar
   chip; normal chip selection or `/show $traffic` expands its card, and `/hide $traffic`
   collapses it. The card wraps complete message text; PageUp/PageDown browse its history, Home
@@ -1435,11 +1443,11 @@ The user then corrected the operator, which changes the first request's `||`:
   own view state. Every observation remains in the REPL's retained history when redraws
   coalesce, and `$traffic.entries` exposes that history to assertions. Rendering uses the
   existing widget lifecycle; the callback only appends and notifies.
-  Capture starts after installation on the existing connection;
+  Capture starts when `TrafficLog::new` returns on an open connection;
   detachment is awaited before claiming capture has stopped. Only the REPL owns this history.
   The local demonstration uses high-level `Fava::subscribe` throughout (2026-11-05). Its setup
   chooses a two-second `req_debounce`, warms the connection with a kind-0 subscription, then
-  attaches capture. Adjacent starts subscribe to kind-1 notes by Alice and by Bob; the first
+  starts the `TrafficLog`. Adjacent starts subscribe to kind-1 notes by Alice and by Bob; the first
   takes a shared mutable `Filter`. They merge within the debounce into one REQ for Alice and
   Bob. While both subscriptions remain live, `$filter.authors([$alice, $carol])` changes the
   first subscription automatically and backfills Carol with a separate REQ. The shared base

@@ -1179,6 +1179,13 @@ authorized implementation:
 
 > go ahead meaning implement
 
+On 2026-11-06, about the REPL's `$connection.on_traffic()` (exact UTC message time unavailable),
+the user said:
+
+> what irks me is that there's some hack that calling on_traffic() makes up some bullshit
+
+> I think this should be explicit like $traffic = TrafficWidget::new($relay) or something like that
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an

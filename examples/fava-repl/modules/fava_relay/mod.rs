@@ -1,8 +1,6 @@
 //! `fava_relay`: `Relay`, drawn as a card when live (A85, A86). `relay_cards` also draws the
 //! `RelayMap` of `fava_relay_pools`: the two cards share their state words and their links.
 
-use std::sync::Arc;
-
 use serde_json::json;
 
 mod relay_cards;
@@ -11,7 +9,7 @@ mod traffic;
 
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{LiveView, Native, Value, connection_name, relay_subscription_json};
+use crate::value::{LiveView, Value, connection_name, relay_subscription_json};
 pub(crate) use relay_cards::PoolCard;
 use relay_cards::RelayCard;
 pub(crate) use relay_cards::open_line;
@@ -20,7 +18,6 @@ pub fn fava_relay() -> Module {
     Module::new("fava_relay")
         .with_type(requests::options_binding())
         .with_type(requests::request_binding())
-    .with_type(traffic::connection_binding())
     .with_type(traffic::monitor_binding())
     .with_type(TypeBinding::new(
         "Relay",
@@ -39,22 +36,6 @@ pub fn fava_relay() -> Module {
                         )))
                     },
                 ),
-            Function::sync(
-                "transport",
-                Some(Receiver::Ref),
-                params![],
-                "pub fn transport(&self) -> Option<Arc<dyn TransportConnection>>",
-                "This relay's active connection, or null when disconnected. Opens no connection.",
-                |call| {
-                    let relay = this!(call, Relay);
-                    Ok(relay.transport().map_or(Value::Null, |connection| {
-                        Value::Native(Native::App(Arc::new(traffic::ConnectionObject {
-                            connection,
-                            relay: relay.url().clone(),
-                        })))
-                    }))
-                },
-            ),
             Function::sync(
                 "connection",
                 Some(Receiver::Ref),
