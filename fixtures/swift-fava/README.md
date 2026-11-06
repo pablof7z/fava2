@@ -1,11 +1,20 @@
 # swift-fava
 
-The app-flow test of the Swift bindings: `fava-cli swift` builds `swift-fava-native`, a native
+The app-flow tests of the Swift bindings: `fava-cli swift` builds `swift-fava-native`, a native
 crate that lists the crates an app uses, into a Swift package, and a macOS `swift test` does what an
-app does against a local relay. It constructs a `Fava` with a SQLite cache on disk, the WebSocket
-transport and the outbox router, logs in with a generated local key, subscribes with a filter,
-publishes a note, and waits to be pushed that note, the relay's `OK` and the relay's echo of it
-on the open REQ. No test line polls or sleeps.
+app does. Every test reads through the one door Swift has, live values and feeds observed on the
+main actor, and no test line polls or sleeps (`until` in `Support.swift` waits for what it read to
+change).
+
+- `AppFlowTests` (against a local relay): constructs a `Fava` with a SQLite cache on disk, the
+  WebSocket transport and the outbox router, logs in with a generated local key, shows a feed of
+  its own notes, publishes a note, and waits to be pushed that note into the feed and the relay's
+  `OK` into the publication's state; a second `Fava` with a cache of its own is then sent the note
+  by the relay.
+- `FeedRowsTests` (no relay): `FeedRows` applies a scripted run of insertions at every position,
+  same-id upgrades, a deletion and two refilters, and ends equal to `feed.events()`.
+- `HeldLiveTests` (no relay): `@Held` and `@Live` in hosted SwiftUI views run their closure once
+  per view and inputs, across parent re-renders and key changes, and release the previous value.
 
 The relay is the repository's pinned `nostr-rs-relay`, started by the E2E launcher on a free port;
 the launcher puts its address in `{relay}`, which the test reads as `FAVA_RELAY_URL`.
@@ -16,4 +25,4 @@ tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-fava" 
 python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin "$(tools/bazelw cquery --output=files //:nostr-rs-relay 2>/dev/null)" -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
 ```
 
-Run without a relay, `swift test` fails the relay test, naming `FAVA_RELAY_URL`.
+Run without a relay, `swift test` fails `AppFlowTests`, naming `FAVA_RELAY_URL`.

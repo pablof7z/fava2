@@ -1106,6 +1106,7 @@ dependencies = [
 name = "fava-feed"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1116,8 +1117,10 @@ dependencies = [
  "fava-relay",
  "fava-relay-pools",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1134,8 +1137,10 @@ dependencies = [
  "fava-relay",
  "fava-relay-pools",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1188,10 +1193,8 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-test-support",
- "fava-uniffi",
  "lru 0.19.0",
  "tokio",
- "uniffi",
 ]
 
 [[package]]
@@ -1222,8 +1225,10 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-test-support",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -1505,9 +1510,18 @@ dependencies = [
 name = "fava-uniffi-bench"
 version = "0.1.0"
 dependencies = [
+ "fava",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-feed",
  "fava-live",
  "fava-primitives",
+ "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-test-support",
  "fava-uniffi",
+ "serde_json",
  "uniffi",
 ]
 
@@ -3631,8 +3645,11 @@ dependencies = [
  "fava",
  "fava-event-builder",
  "fava-event-store-sqlite",
+ "fava-feed",
+ "fava-follows",
  "fava-nip19",
  "fava-primitives",
+ "fava-profile",
  "fava-publications-store-json",
  "fava-relay-pools",
  "fava-router-app",
