@@ -147,5 +147,6 @@ including the worked example of it running alongside `OutboxRouter`.
 
 ## Swift
 
-With the `uniffi` feature `fallbackRouter()` returns the router for `Fava`'s router list. See
+With the `uniffi` feature `fallbackRouter(relays:)` returns the router for `Fava`'s router list
+with those relays as its list (Swift cannot ask `Fava` for the installed router to `add` to). See
 [Swift bindings](../../../docs/specs/swift-bindings.md).

@@ -22,7 +22,7 @@ fava-primitives = { workspace = true, features = ["uniffi"] }
 fava-profile = { workspace = true, features = ["uniffi"] }
 fava-publications-store-json = { workspace = true, features = ["uniffi"] }
 fava-relay-pools = { workspace = true, features = ["uniffi"] }
-fava-router-app = { workspace = true, features = ["uniffi"] }
+fava-router-fallback = { workspace = true, features = ["uniffi"] }
 fava-router-outbox = { workspace = true, features = ["uniffi"] }
 fava-signer-local = { workspace = true, features = ["uniffi"] }
 fava-transport-websocket = { workspace = true, features = ["uniffi"] }

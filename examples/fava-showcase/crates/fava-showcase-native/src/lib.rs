@@ -12,7 +12,7 @@ pub use fava_primitives;
 pub use fava_profile;
 pub use fava_publications_store_json;
 pub use fava_relay_pools;
-pub use fava_router_app;
+pub use fava_router_fallback;
 pub use fava_router_outbox;
 pub use fava_signer_local;
 pub use fava_transport_websocket;

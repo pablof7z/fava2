@@ -1,0 +1,5 @@
+# Options for the Swift that UniFFI generates for this crate; `fava-cli swift` applies them.
+# Every setter takes one value that its name already describes (`kind(1)`, `setContent(text)`),
+# so Swift's API Design Guidelines leave the label off, as in `fava`.
+[bindings.swift]
+omit_argument_labels = true
