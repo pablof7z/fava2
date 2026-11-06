@@ -17,6 +17,7 @@ LOCAL_DEPS = [
 
 DEV_DEPS = [
     "//crates/fava-test-support:lib",
+    "//crates/fava-transport-mock:lib",
 ]
 
 rust_library(

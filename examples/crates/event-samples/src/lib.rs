@@ -634,12 +634,8 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use fava_relay::{
-        BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
-        TransportSession,
-    };
     use fava_test_support::TestAccount;
-    use tokio::sync::{mpsc, oneshot};
+    use fava_transport_mock::MockTransport;
 
     use super::*;
 
@@ -659,43 +655,6 @@ mod tests {
         assert_eq!(counts, BTreeMap::from([(a, 1), (b, 1)]));
         assert_eq!(read_events(&path), [event]);
         fs::remove_file(path).unwrap();
-    }
-
-    #[derive(Clone)]
-    struct TestTransport {
-        connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
-    }
-
-    impl Transport for TestTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            let connects = self.connects.clone();
-            Box::pin(async move {
-                let (session, received) = oneshot::channel();
-                connects
-                    .send(session)
-                    .map_err(|_| TransportError::new("test transport stopped"))?;
-                received
-                    .await
-                    .map_err(|_| TransportError::new("test connection refused"))
-            })
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(async { Ok(None) })
-        }
-    }
-
-    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
-
-    impl TransportConnection for TestWriter {
-        fn close(&self) {}
-        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(message);
-            Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
-        }
     }
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
@@ -799,8 +758,10 @@ mod tests {
     async fn fetch_with_test_transport_writes_only_verified_events() {
         let path = temp_path("fetched");
         let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
-        let transport = Arc::new(TestTransport { connects });
+        // The relay keeps the REQ open and answers no EOSE; the events arrive on it.
+        let mock = MockTransport::new();
+        mock.silent(true);
+        let transport = Arc::new(mock.clone());
         let fetch_path = path.clone();
         let fetch_relay = relay.clone();
         let fetch = tokio::spawn(async move {
@@ -814,43 +775,19 @@ mod tests {
             .await
         });
 
-        let session = tokio::time::timeout(Duration::from_secs(2), awaiting_connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (written, mut outbound) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(8);
-        assert!(
-            session
-                .send(TransportSession {
-                    connection: Arc::new(TestWriter(written)),
-                    incoming: received,
-                })
-                .is_ok(),
-            "test relay dropped the connection"
-        );
-        let subscription_id = match tokio::time::timeout(Duration::from_secs(2), outbound.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            ClientMessage::Req {
-                subscription_id, ..
-            } => subscription_id,
-            message => panic!("expected REQ, got {message:?}"),
-        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while mock.reqs().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("the fetch asks the relay");
 
         let valid = TestAccount::new("author").note("verified", 1).await;
         let mut invalid = valid.clone();
         invalid.content.push_str(" tampered");
         for event in [invalid, valid.clone()] {
-            incoming
-                .send(Ok(RelayMessage::Event {
-                    subscription_id: subscription_id.clone(),
-                    event,
-                }))
-                .await
-                .unwrap();
+            mock.relay(&relay).push(event).await;
         }
 
         let report = tokio::time::timeout(Duration::from_secs(5), fetch)
@@ -877,8 +814,9 @@ mod tests {
     async fn fetch_reports_a_relay_that_closes_without_ever_sending_an_event() {
         let path = temp_path("fetched-closed");
         let relay: RelayUrl = "wss://relay.example".parse().unwrap();
-        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
-        let transport = Arc::new(TestTransport { connects });
+        let mock = MockTransport::new();
+        mock.refuse(true);
+        let transport = Arc::new(mock);
         let fetch_path = path.clone();
         let fetch_relay = relay.clone();
         let fetch = tokio::spawn(async move {
@@ -892,39 +830,6 @@ mod tests {
             .await
         });
 
-        let session = tokio::time::timeout(Duration::from_secs(2), awaiting_connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (written, mut outbound) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(8);
-        assert!(
-            session
-                .send(TransportSession {
-                    connection: Arc::new(TestWriter(written)),
-                    incoming: received,
-                })
-                .is_ok(),
-            "test relay dropped the connection"
-        );
-        let subscription_id = match tokio::time::timeout(Duration::from_secs(2), outbound.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            ClientMessage::Req {
-                subscription_id, ..
-            } => subscription_id,
-            message => panic!("expected REQ, got {message:?}"),
-        };
-        incoming
-            .send(Ok(RelayMessage::Closed {
-                subscription_id,
-                message: "rejected".into(),
-            }))
-            .await
-            .unwrap();
-
         let report = tokio::time::timeout(Duration::from_secs(5), fetch)
             .await
             .unwrap()
@@ -936,7 +841,10 @@ mod tests {
             "CLOSED, not the deadline, must end this fetch"
         );
         assert_eq!(report.relays[0].events, 0);
-        assert_eq!(report.relays[0].outcome, "closed: rejected");
+        assert_eq!(
+            report.relays[0].outcome,
+            "closed: rate-limited: slow down"
+        );
         fs::remove_file(path).unwrap();
     }
 }

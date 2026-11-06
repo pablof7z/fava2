@@ -873,6 +873,7 @@ dependencies = [
  "fava-signer",
  "fava-signer-local",
  "fava-test-support",
+ "fava-transport-mock",
  "fava-transport-websocket",
  "futures-util",
  "serde_json",
