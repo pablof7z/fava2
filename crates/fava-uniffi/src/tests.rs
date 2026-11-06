@@ -206,3 +206,47 @@ fn an_object_crosses_by_value_as_a_field_and_as_an_argument() {
     let handle = <Counter as Lower<UniFfiTag>>::lower(Counter(9));
     assert_eq!(<Counter as Lift<UniFfiTag>>::try_lift(handle).unwrap().0, 9);
 }
+
+live!(LiveCounters, Vec<Counter>);
+
+#[tokio::test]
+async fn a_list_live_value_snapshots_as_the_handles_it_holds() {
+    let first = Arc::new(Counter(1));
+    let value = Value::new(vec![Arc::clone(&first)]);
+    let live = LiveCounters::new(value.live());
+    let snapshot = live.snapshot();
+    assert_eq!(snapshot.len(), 1);
+    assert!(Arc::ptr_eq(&snapshot[0], &first));
+
+    value.set(vec![Arc::new(Counter(2)), first]).unwrap();
+    assert_eq!(
+        live.snapshot().iter().map(|c| c.0).collect::<Vec<_>>(),
+        [2, 1]
+    );
+}
+
+#[tokio::test]
+async fn a_listening_runs_its_task_until_it_drops() {
+    struct Flag(Arc<AtomicUsize>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let released = Arc::new(AtomicUsize::new(0));
+    let held = Flag(Arc::clone(&released));
+    let listening = crate::listening(async move {
+        let _held = held;
+        std::future::pending::<()>().await;
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(released.load(Ordering::SeqCst), 0);
+    drop(listening);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        released.load(Ordering::SeqCst),
+        1,
+        "aborting releases what the task held"
+    );
+}

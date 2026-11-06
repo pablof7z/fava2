@@ -135,26 +135,36 @@ impl Drop for Listening {
     }
 }
 
+/// Runs `task` on the projection runtime until the returned `Listening` drops, which aborts it
+/// and releases everything it holds.
+///
+/// A projection whose foreign listener is not a [`LiveListener`] (a feed's, which receives the
+/// changes themselves) starts its delivery task with this. Take the cursor or queue the task
+/// reads before calling it, so the foreign side's first read cannot miss a change.
+pub fn listening(task: impl Future<Output = ()> + Send + 'static) -> Arc<Listening> {
+    Arc::new(Listening {
+        task: runtime().spawn(task).abort_handle(),
+    })
+}
+
 /// Starts the task that wakes `listener` after each change `changes` reports.
 ///
 /// [`live!`] calls this from `listen`; `changes` is taken before `listen` returns, so a change
 /// between `listen` and the foreign side's first read gives a redundant wake instead of a lost
 /// one.
 pub fn listen(mut changes: Changes, listener: Arc<dyn LiveListener>) -> Arc<Listening> {
-    let task = runtime().spawn(async move {
+    listening(async move {
         while changes.changed().await.is_ok() {
             listener.changed().await;
         }
-    });
-    Arc::new(Listening {
-        task: task.abort_handle(),
     })
 }
 
-/// Declares the UniFFI object that projects one live value, `Live<$value>` or
-/// `Live<Option<$value>>`.
+/// Declares the UniFFI object that projects one live value, `Live<$value>`,
+/// `Live<Option<$value>>` or `Live<Vec<Arc<$value>>>` (written `Vec<$value>`).
 ///
-/// `snapshot()` is the current value, a handle (`nil` in Swift when the value is `None`);
+/// `snapshot()` is the current value, a handle (`nil` in Swift when the value is `None`, an array
+/// of handles for the `Vec` form, which crosses every element and is for a list read whole);
 /// `listen(listener)` pushes a wake after each change (`LiveListener`). `$value` is a UniFFI
 /// object; in the `Option` form it is also `Clone`, because the snapshot hands Swift an object
 /// where Rust holds an `Option`. The object has no constructor: the projected function that
@@ -198,6 +208,14 @@ macro_rules! live {
             ::std::option::Option<$value>,
             ::std::option::Option<::std::sync::Arc<$value>>,
             live => live.snapshot().as_ref().as_ref().map(|value| ::std::sync::Arc::new(value.clone()))
+        );
+    };
+    ($(#[$meta:meta])* $vis:vis $name:ident, Vec<$value:ty>) => {
+        $crate::live!(
+            @declare [$(#[$meta])*] $vis $name,
+            ::std::vec::Vec<::std::sync::Arc<$value>>,
+            ::std::vec::Vec<::std::sync::Arc<$value>>,
+            live => live.snapshot().as_ref().clone()
         );
     };
     ($(#[$meta:meta])* $vis:vis $name:ident, $value:ty) => {
