@@ -116,7 +116,7 @@ $draft = EventBuilder::new().kind(1).set_content("hello").tag_pubkey($alice)
 $note = $alice_signer.sign($draft)
 $note.verify()
 # null
-assert_eq!($note.pubkey, $alice.pubkey)
+assert_eq!($note.pubkey, $alice)
 ```
 
 The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A87).
@@ -163,10 +163,11 @@ prints the key it made; the variable still holds the `LocalSigner`), a `Publicat
 holding `{"Accepted": {"message"}}` or `{"Refused": {"message"}}`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`).
-A key and a signer also read text fields that are not what they print: `$alice.npub`,
-`$alice.pubkey`, and `$signer.private_key`, `$signer.public_key`, `$signer.nsec`, `$signer.npub`;
-`help!($signer)` lists them and Tab completes them. `assert_eq!` and interpolation show a key as hex, so
-`assert_eq!($event.pubkey, $alice.pubkey)` holds. Keys print sorted.
+A value exposes only the members its Rust type has: a `PublicKey` or a `LocalSigner` has no fields,
+only methods (`$alice.to_hex()`, `$signer.public_key()`, `$signer.private_key_bytes()`). An NIP-19 text
+comes from `fava_nip19`: `encode(Nip19::Npub($alice))`, `encode(Nip19::Nsec($signer.private_key_bytes()))`.
+`assert_eq!` and interpolation show a key as hex (and a signer as its private key in hex), so
+`assert_eq!($event.pubkey, $alice)` holds. Keys print sorted.
 
 Arguments and receivers follow the Rust signature:
 
@@ -224,7 +225,7 @@ No fava operation is a macro, and no statement starts with `/`.
 
 | Macro | Effect |
 | --- | --- |
-| `cmd!("..")`, `$x = cmd!("..")` | Runs the string with `sh -c` (stdin closed; the REPL's environment and directory) and gives its standard output, trimmed at the end: JSON when the whole output parses as JSON, text otherwise. The string interpolates `${..}` as every string does, without shell quoting. A non-zero exit ends the script, even under `$e = cmd!(..)`, with `` `cmd!` exited with status N: <stderr> ``; the stderr of a run that succeeds is dropped. A statement that runs past the 30 s deadline kills the process. A script that needs an event on a relay writes `$note = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'hi' ${relay}")`; nak prints the signed event as JSON, so `$note.id` is its id. nak is the host's, found on `PATH`; it exits 0 when a relay rejects the event, so assert what the relay should now show. |
+| `cmd!("..")`, `$x = cmd!("..")` | Runs the string with `sh -c` (stdin closed; the REPL's environment and directory) and gives its standard output, trimmed at the end: JSON when the whole output parses as JSON, text otherwise. The string interpolates `${..}` as every string does, without shell quoting. A non-zero exit ends the script, even under `$e = cmd!(..)`, with `` `cmd!` exited with status N: <stderr> ``; the stderr of a run that succeeds is dropped. A statement that runs past the 30 s deadline kills the process. A script that needs an event on a relay writes `$note = cmd!("nak event --sec ${signer} -k 1 -c 'hi' ${relay}")`; nak prints the signed event as JSON, so `$note.id` is its id. nak is the host's, found on `PATH`; it exits 0 when a relay rejects the event, so assert what the relay should now show. |
 | `run!("name", args..)`, `$x = run!("name", args..)` | Runs the command `name.fava` on the current variables: the file in `$XDG_CONFIG_HOME/fava-repl/commands` (`~/.config/fava-repl/commands` without it), else the command of that name that ships in [`commands/`](commands/README.md); `profiles/alice` is `profiles/alice.fava`. Its statements run as typed, ordinary assignments stay, and `$1`, `$2`, ... (`${1}`, `${1.name}` in a string) are its arguments, `null` when left out and put back as the caller had them when it ends. A value that is not `Clone` moves into the call as it would into a function. The command's result is its last statement's value, when that is an expression, `cmd!` or `run!` (else `null`); the caller shows it once. Each statement has the 30 s deadline. A failure reads `<file> line N: ..`, nested calls included. |
 | `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
 | `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |

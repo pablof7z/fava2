@@ -3519,7 +3519,8 @@ fava-scope).
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).
-  Changed by the 2026-11-05 entry under "End-to-end apps" for what a method result prints.
+  Changed by the 2026-11-05 entry under "End-to-end apps" for what a method result prints, and by
+  the 2026-11-06 entry there: the REPL does not invent `npub` or `nsec` members either.
 - The user asked for password-protected keys in the e2e REPL's `/account add-signer`:
 
   > we should add support for this to the e2e repl like
@@ -4080,6 +4081,19 @@ pubkey: <hex-pubkey>". It is not withdrawn for the historical `/account add-sign
 The user also said (2026-11-05, same session; exact UTC message time unavailable): "before
 removing those faked outputs, check with digdig to make sure I didn't specifically ask for
 them". The design is A111 in [e2e-apps](specs/e2e-apps.md).
+
+On `$alice_signer.` completing with `.npub`, `.nsec`, `.private_key` and `.public_key` next to the
+real `LocalSigner` methods (`public_key(`, `sign(`, `private_key_bytes(`) (2026-11-06; session id
+and exact UTC message time unavailable), the user wrote:
+
+> it shouldn't fucking invent a bunch of shit that's not in the fucking signer!
+
+A REPL value exposes only the members its Rust type has. This changes the 2026-11-05 agent
+decision (A111) that kept `npub`, `pubkey`, `private_key`, `public_key` and `nsec` as readable
+text fields, and with it the 2026-10-27 request that "the result should show me npub: <npub1....>
+as well as pubkey: <hex-pubkey>": no `PublicKey` or `LocalSigner` member produces an npub, nsec
+or a field the Rust type lacks. A NIP-19 text comes from the real `fava_nip19` module. The design
+is A123 in [e2e-apps](specs/e2e-apps.md).
 
 On calling packaged commands from the REPL (2026-11-06; session id and exact UTC message time
 unavailable), the user wrote:

@@ -1,8 +1,7 @@
 # fava_signer_local
 
 REPL binding of [`fava-signer-local`](../../../../crates/fava-signer-local/README.md): `LocalSigner`,
-the signer that keeps a private key in memory. The REPL adds text reads of the key (`$signer.nsec`,
-`.npub`, `.private_key`, `.public_key`) and a password prompt for `ncryptsec1…` backups at a
+the signer that keeps a private key in memory. The REPL adds a password prompt for `ncryptsec1…` backups at a
 terminal. Scripts that use it: [`account-accounts`](../../showcase/account-accounts/),
 [`account-events`](../../showcase/account-events/) and
 [`account-publish`](../../showcase/account-publish/).
@@ -19,7 +18,7 @@ assert_eq!($e.message, "NoSigner")
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$backup = $alice_signer.nsec
+$backup = encode(Nip19::Nsec($alice_signer.private_key_bytes()))
 $restored = LocalSigner::try_from($backup)
 assert_eq!($restored.public_key(), $alice)
 ```
@@ -47,7 +46,7 @@ event that is already signed sends it as it is.
 ```text
 $fava.log_in($alice_signer)
 $first = $fava.sign($post)
-assert_eq!($first.pubkey, $alice.pubkey)
+assert_eq!($first.pubkey, $alice)
 
 $walk = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $id = $fava.publish($walk).only_on_relays([$relay]).start()

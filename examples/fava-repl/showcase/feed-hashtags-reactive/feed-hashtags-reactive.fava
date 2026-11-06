@@ -16,12 +16,12 @@ $dave_signer = LocalSigner::generate()
 
 # Bob lists bitcoin and art, Carol lists art and nostr. Dave, whom nobody follows, writes one note
 # under each hashtag and one under a hashtag nobody lists.
-$bob_list = cmd!("nak event --sec ${bob_signer.private_key} -k 10015 -c '' -t t=bitcoin -t t=art --ts 1700000001 ${relay}")
-$carol_list = cmd!("nak event --sec ${carol_signer.private_key} -k 10015 -c '' -t t=art -t t=nostr --ts 1700000002 ${relay}")
-$bitcoin_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'a bitcoin note' -t t=bitcoin --ts 1700000010 ${relay}")
-$art_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'an art note' -t t=art --ts 1700000011 ${relay}")
-$nostr_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'a nostr note' -t t=nostr --ts 1700000012 ${relay}")
-$cats_note = cmd!("nak event --sec ${dave_signer.private_key} -k 1 -c 'a cats note' -t t=cats --ts 1700000013 ${relay}")
+$bob_list = cmd!("nak event --sec ${bob_signer} -k 10015 -c '' -t t=bitcoin -t t=art --ts 1700000001 ${relay}")
+$carol_list = cmd!("nak event --sec ${carol_signer} -k 10015 -c '' -t t=art -t t=nostr --ts 1700000002 ${relay}")
+$bitcoin_note = cmd!("nak event --sec ${dave_signer} -k 1 -c 'a bitcoin note' -t t=bitcoin --ts 1700000010 ${relay}")
+$art_note = cmd!("nak event --sec ${dave_signer} -k 1 -c 'an art note' -t t=art --ts 1700000011 ${relay}")
+$nostr_note = cmd!("nak event --sec ${dave_signer} -k 1 -c 'a nostr note' -t t=nostr --ts 1700000012 ${relay}")
+$cats_note = cmd!("nak event --sec ${dave_signer} -k 1 -c 'a cats note' -t t=cats --ts 1700000013 ${relay}")
 
 # Alice follows Bob.
 $first_list = FollowList::new().follow($bob).created_at(1700000001)
@@ -53,7 +53,7 @@ assert_eq!($feed.events.0.id, $nostr_note.id)
 
 # Bob drops bitcoin from his interests: a newer list replaces his old one. Bitcoin leaves the
 # ranking and its note leaves the feed.
-$bob_newer = cmd!("nak event --sec ${bob_signer.private_key} -k 10015 -c '' -t t=art --ts 1700000003 ${relay}")
+$bob_newer = cmd!("nak event --sec ${bob_signer} -k 10015 -c '' -t t=art --ts 1700000003 ${relay}")
 wait!($tags.live.count == 2)
 wait!($feed.event_count == 2)
 assert_eq!($tags.live.0.value, "art")

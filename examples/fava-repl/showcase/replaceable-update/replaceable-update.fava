@@ -11,7 +11,7 @@ run!("plain")
 run!("alice")
 $bob = LocalSigner::generate().public_key()
 $dave = LocalSigner::generate().public_key()
-$base = $alice_signer.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).add_tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
+$base = $alice_signer.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).add_tags([["p", "${bob}", "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
 $base_id = $fava.publish($base).with_session($alice_signer).only_on_relays([$relay]).start()
 
 # The screen shows her current list.
@@ -21,31 +21,31 @@ wait!($following.events == [$base])
 # She taps Follow on Dave (and on Bob, whom she follows already): only Dave's row is added.
 $edit = FollowList::from($following.events.0).follow($bob).follow($dave)
 assert_eq!($edit.content, "{\"wss://nos.lol\":{\"read\":true,\"write\":true}}")
-assert_eq!($edit.tags.0.1, $bob.pubkey)
+assert_eq!($edit.tags.0.1, $bob)
 assert_eq!($edit.tags.0.3, "bob")
 assert_eq!($edit.tags.1.1, "not-a-public-key")
 assert_eq!($edit.tags.2.0, "x-app")
 assert_eq!($edit.tags.3.0, "x-app")
-assert_eq!($edit.tags.4.1, $dave.pubkey)
+assert_eq!($edit.tags.4.1, $dave)
 assert_eq!($edit.tags.count, 5)
 
 # Publishing as Alice's session finalizes the list as her event and has her signer sign it. No
 # time was chosen, so the event is stamped now, after the list it edits, and it replaces it.
 $update_id = $fava.publish($edit).with_session($alice_signer).only_on_relays([$relay]).start()
 $update = $fava.publication($update_id).snapshot().record.event
-assert_eq!($update.pubkey, $alice.pubkey)
+assert_eq!($update.pubkey, $alice)
 assert_ne!($update.created_at, 1700000000)
 wait!($following.events.0.id == $update.id)
 assert_eq!($following.events.0.content, "{\"wss://nos.lol\":{\"read\":true,\"write\":true}}")
 assert_eq!($following.events.0.tags.0.3, "bob")
 assert_eq!($following.events.0.tags.3.2, "keep")
-assert_eq!($following.events.0.tags.4.1, $dave.pubkey)
+assert_eq!($following.events.0.tags.4.1, $dave)
 
 # Carol unfollows Mallory on her laptop; the edit is stamped when she tapped.
 run!("carol")
 $mallory = LocalSigner::generate().public_key()
 $erin = LocalSigner::generate().public_key()
-$carols_list = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
+$carols_list = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", "${mallory}", "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
 $carols_list_id = $fava.publish($carols_list).with_session($carol_signer).only_on_relays([$relay]).start()
 $carols_following = $fava.subscribe({ kinds: 3, authors: $carol }).on_relays([$relay]).start()
 wait!($carols_following.events == [$carols_list])
@@ -55,7 +55,7 @@ assert_eq!($unfollow.tags.1.0, "client")
 assert_eq!($unfollow.tags.count, 2)
 
 # Before the laptop publishes, her phone replaces the list with a newer one that follows Erin.
-$from_phone = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
+$from_phone = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", "${erin}"], ["client", "phone-state"]]))
 $from_phone_id = $fava.publish($from_phone).with_session($carol_signer).only_on_relays([$relay]).start()
 wait!($carols_following.events == [$from_phone])
 

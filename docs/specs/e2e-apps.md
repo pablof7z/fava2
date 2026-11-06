@@ -1080,6 +1080,16 @@ me npub: <npub1....> as well as pubkey: <hex-pubkey>") for what a method result 
 the fake outputs were removed, the user added: "before removing those faked outputs, check with
 digdig to make sure I didn't specifically ask for them". Recorded as A111.
 
+### A value has only its Rust type's members
+
+Of `$alice_signer.` completing with `.npub`, `.nsec`, `.private_key` and `.public_key` next to the
+real `LocalSigner` methods (`public_key(`, `sign(`, `private_key_bytes(`):
+
+> it shouldn't fucking invent a bunch of shit that's not in the fucking signer!
+
+2026-11-06; session id and exact UTC message time unavailable. This changes the "Fields stay"
+decision of A111 and, with it, the 2026-10-27 request quoted in A68 and A41. Recorded as A123.
+
 > give me the proposal to clean this up properly
 >
 > go for it
@@ -1382,6 +1392,27 @@ The user then corrected the operator, which changes the first request's `||`:
   lifecycle and substitutes the profile's addresses as before. File arguments are absolute;
   stdin redirection resolves in the invoking shell. Tests resolve only declared Bazel runfiles.
 
+- A123. **A value has only the members its Rust type has (2026-11-06; built; the user's words are
+  under "A value has only its Rust type's members" above).** Supersedes the "Fields stay" part of
+  A111 and the `npub`, `nsec`, `private_key`, `public_key` and `pubkey` text reads of A41, A68 and
+  A14.
+  - **Removed.** `Native::text_fields` (`examples/fava-repl/src/value.rs`) and what existed only
+    for it: `Value::field_names` (`help!`'s `Fields:` and Tab completion read the rendering's
+    members through `to_json`, as before), the `npub` helper, the text-field tests and the README
+    paragraph. `PublicKey` and `LocalSigner` have no fields; they have methods
+    (`PublicKey::to_hex`, `LocalSigner::public_key`, `private_key_bytes`). `$signer.nsec` is a
+    REPL error, `LocalSigner has no field `nsec``.
+  - **Kept.** A key prints as hex and a `LocalSigner` as its private key hex (A111, Printing and
+    Comparison). A string interpolates a `PublicKey` as bare hex and a `LocalSigner` as its
+    private key in hex, the text each prints, so `cmd!("nak event --sec ${signer} ..")` works. This
+    adds no member: it is the printed value.
+  - **How a user gets an npub or nsec.** Through the real `fava_nip19` module the REPL mounts:
+    `encode(Nip19::Npub($alice))` and `encode(Nip19::Nsec($signer.private_key_bytes()))`
+    (`Nip19::encode_pubkey($alice, [])` for an npub too). `LocalSigner::try_from(<nsec>)` converts
+    the text back (A70).
+  - **Scripts.** `$alice.pubkey` on a key is `$alice`; `${signer.private_key}` is `${signer}`; in a
+    list of text, `"${alice}"`.
+
 - A111. **A key prints as its hex and a `LocalSigner` as its private key (2026-11-05; built; the
   user's words are under "What a method result prints" above).**
   - **Printing.** A `PublicKey` prints as its 64 hex digits, on a line alone and inside any other
@@ -1391,7 +1422,7 @@ The user then corrected the operator, which changes the first request's `||`:
     should be called "private key", not "secret")" (ledger, End-to-end apps, key vocabulary;
     found again by the DigDig check). The variable still holds the `PublicKey` or `LocalSigner`,
     and the library returns are unchanged.
-  - **Fields stay.** The user used `$alice.npub` in an interpolation and `$alice.nsec` as an
+  - **Fields stay. Superseded by A123 (2026-11-06): the text fields are removed.** The user used `$alice.npub` in an interpolation and `$alice.nsec` as an
     input (DigDig check, 2026-11-05), so the text fields remain, read with `.name` and
     independent of what the value prints: `PublicKey` has `npub` and `pubkey`; `LocalSigner` has
     `private_key`, `public_key`, `nsec` and `npub`. Agent decisions: their one source is
@@ -1415,7 +1446,7 @@ The user then corrected the operator, which changes the first request's `||`:
   (2026-11-04; the user's words are under "Requested" above).** The REPL has one macro whose
   result is bound: `[ $name = ] cmd!(text)`. Agent decisions, each an assumption:
   - **Argument.** One expression that evaluates to text; any other value is a REPL error. The
-    string interpolates `${..}` as every string does (`${signer.private_key}` is hex,
+    string interpolates `${..}` as every string does (`${signer}` is its private key in hex,
     `${note.id}` is an id). Interpolated values are not shell-escaped; a script quotes with `'..'`.
   - **Process.** `sh -c <text>` with stdin closed, stdout and stderr captured, the REPL's
     environment and working directory, and the process killed when the statement's 30 s deadline
@@ -1439,7 +1470,7 @@ The user then corrected the operator, which changes the first request's `||`:
     fava call (A67).
   - **Deleted.** `examples/fava-repl/modules/fixture/` (`seed`) and its mount. A script that
     needs an event on a relay writes
-    `$note = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'hi' --ts 1700000010 ${relay}")`;
+    `$note = cmd!("nak event --sec ${signer} -k 1 -c 'hi' --ts 1700000010 ${relay}")`;
     `tag_event($a)` becomes `-e ${a.id}`. No JSON-to-`Event` conversion exists or is needed.
   - **Consequence.** `fixture::seed` built its own `Fava` with a client sharing nothing with the
     session; nak is that client. The tokio `process` feature is enabled for `fava-repl`.
@@ -1557,9 +1588,9 @@ The user then corrected the operator, which changes the first request's `||`:
 - A41. **Key input and output (2026-10-27).** Shared `e2e-repl` renders public keys as
   lowercase hex. A `LocalSigner` (`/key generate` on master) read `private_key` and
   `public_key` as 64-character hex, plus `nsec` and `npub` as their Bech32 encodings. Private-key
-  text converts from hex or nsec (A70). **Changed by A111 (2026-11-05):** a `PublicKey` prints as
+  text converts from hex or nsec (A70). **Changed by A111 (2026-11-05) and A123 (2026-11-06):** a `PublicKey` prints as
   hex and a `LocalSigner` as its private key hex; the `npub`, `nsec`, `private_key` and
-  `public_key` reads stay as `.name` fields. (Before, an account's `PublicKey` printed as
+  `public_key` reads are gone, so a user encodes with `fava_nip19`. (Before, an account's `PublicKey` printed as
   `{ npub, pubkey }` and a `LocalSigner` as an object of the four, A68.) User-facing
   key parsers accept the matching Bech32 encoding as well as hex; `fava-nip19` owns the NIP-19
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
@@ -1697,7 +1728,7 @@ The user then corrected the operator, which changes the first request's `||`:
   other backslash sequence is an error.
 
   A string interpolates `${name.field}`, a variable and its field reads (no calls), as a
-  JavaScript template literal does: `"hi from ${alice.npub}"`, `"${alice.pubkey}/keys"`. A `$` not
+  JavaScript template literal does: `"hi from ${alice}"`, `"${event.pubkey}/keys"`. A `$` not
   followed by `{` is text, so `"${ x}"` is an error. When the statement runs, each interpolation is
   resolved as `$name.field` would be and replaced by the value's text if it is text, otherwise by the
   value as one line of JSON, as a script prints it (A14). The result is text, never a reference.
@@ -1732,7 +1763,7 @@ The user then corrected the operator, which changes the first request's `||`:
   the 2026-08-27 and 2026-08-28 rule that an omitted argument is asked for interactively and fails
   in a replay.
 - A14. In a script each result prints to standard output as one JSON value on one line (keys
-  and event ids as hex; the Bech32 encodings are the fields `npub` and `nsec`, A111); errors print to standard error naming the fava2 error. At a
+  and event ids as hex; the Bech32 encodings come from `fava_nip19`, A123); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
   Tab completes the macro names at the start of a statement, `$` names from the bound variables, after `$x.` the methods and fields of `$x`'s
   value, the mounted modules and their items, bare or after `Path::` (A72), and the prompt shows
@@ -1878,12 +1909,12 @@ The user then corrected the operator, which changes the first request's `||`:
     `{ "Closed": "<message>" }`.
   - `.name` reads a field: the Rust value of a public field where the type has one (so
     `$p.snapshot().record.is_terminal()` calls a method on it), else the field of the rendering
-    (`$k.nsec`, `$sub.events`). `.N` indexes a list and `.count` is a list's length (A50). A
+    (`$sub.events`). `.N` indexes a list and `.count` is a list's length (A50). A
     read gives the value when it runs, so a subscription's events or a `Live` show their
     current state; there is no operation that copies a value, since a read is the Rust value and
     a variable keeps what it was bound to (A71).
     Whether a public Rust field may be assigned is open (A78). Keys read as hex wherever they
-    show or compare (`assert_eq!`, interpolation), so `$event.pubkey == $alice.pubkey` holds
+    show or compare (`assert_eq!`, interpolation), so `$event.pubkey == $alice` holds
     whether each side is a `PublicKey` or its hexadecimal text (the user: "public key is
     ALWAYS hex").
   - A call whose result type has no binding fails naming the type; the fix is the binding.
@@ -2224,10 +2255,9 @@ The user then corrected the operator, which changes the first request's `||`:
     calls `fava_primitives::PublicKey::to_hex`, bound for this) and the other fields (`id`,
     `created_at`, `kind`, `tags`, `content`, `sig`) read as they print. A type with no public
     field (`EventBuilder`, `Scope`) reads the field of its rendering. A `PublicKey` and a
-    `LocalSigner` read text fields that are not Rust fields and not what they print (A111):
-    `npub`, `pubkey` and `private_key`, `public_key`, `nsec`, `npub`. A `PublicKey` prints as hex
-    alone and inside another value, and `assert_eq!` compares and a string interpolates it as
-    hex, so `assert_eq!($event1.pubkey, $alice.pubkey)` holds.
+    `LocalSigner` have no fields (A123). A `PublicKey` prints as hex alone and inside another
+    value, and `assert_eq!` compares and a string interpolates it as hex, so
+    `assert_eq!($event1.pubkey, $alice)` holds.
   - A by-value argument or receiver is moved when the call returns `Ok` or `Err`, as in Rust. It
     is not moved when the REPL itself rejects the call (an argument that does not convert, A70).
   - `Scope::new()` works with no `use` (2026-10-29, A72). ``no module or item is named `X`;

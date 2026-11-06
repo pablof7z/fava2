@@ -186,11 +186,11 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
         serde_json::Value::Array(with_bob)
     );
     assert_eq!(
-        tags("$written = EventBuilder::new().tag([\"p\", \"${alice.pubkey}\"]).tag_pubkey($alice)"),
+        tags("$written = EventBuilder::new().tag([\"p\", \"${alice}\"]).tag_pubkey($alice)"),
         serde_json::json!([["p", alice]])
     );
     assert_eq!(
-        tags("$written = $written.tag([\"p\", \"${alice.pubkey}\"])"),
+        tags("$written = $written.tag([\"p\", \"${alice}\"])"),
         serde_json::json!([["p", alice], ["p", alice]])
     );
     let signed = event(result_after(

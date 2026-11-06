@@ -5,10 +5,10 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava::{Fava, Filter, RelayRequest, Signer, Subscription};
+use fava::{Fava, Filter, RelayRequest, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
-use fava_nip19::{Nip19, encode};
+use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
 use fava_publications::{PublicationId, PublicationRecord, PublicationState};
 use fava_relay::{Connection, Relay, RelaySubscription, ReqProgress, ReqState};
@@ -326,41 +326,9 @@ impl Native {
             }
             _ => {}
         }
-        if let Some(fields) = self.text_fields() {
-            return fields
-                .get(name)
-                .map(|text| Value::Text(text.clone()))
-                .ok_or_else(|| format!("{} has no field `{name}`", self.type_name()));
-        }
         Value::from_json(self.render())
             .field(name)
             .map_err(|_| format!("{} has no field `{name}`", self.type_name()))
-    }
-
-    /// The text fields of a key or a signer, none of them Rust fields: the one source of
-    /// `.name` reads, of help's `Fields:` and of completion. They are encodings of the key,
-    /// separate from what the value prints.
-    fn text_fields(&self) -> Option<BTreeMap<&'static str, String>> {
-        match self {
-            Self::PublicKey(key) => Some(BTreeMap::from([
-                ("npub", npub(*key)),
-                ("pubkey", key.to_hex()),
-            ])),
-            Self::Signer(signer) => {
-                let public_key = signer.public_key();
-                let private_key = signer.private_key_bytes();
-                Some(BTreeMap::from([
-                    ("private_key", hex(&private_key)),
-                    ("public_key", public_key.to_hex()),
-                    (
-                        "nsec",
-                        encode(&Nip19::Nsec(private_key)).expect("a 32-byte private key encodes"),
-                    ),
-                    ("npub", npub(public_key)),
-                ]))
-            }
-            _ => None,
-        }
     }
 
     /// The value as one JSON value. A `PublicKey` is its hex and a `LocalSigner` its private key
@@ -523,10 +491,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn npub(key: PublicKey) -> String {
-    encode(&Nip19::Npub(key)).expect("a 32-byte public key encodes")
-}
-
 impl std::fmt::Debug for Value {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}", self.to_json())
@@ -581,32 +545,13 @@ impl Value {
         }
     }
 
-    /// What `.name` can read, for help's `Fields:` and completion: the text fields of a key or
-    /// a signer, else the members of what the value prints. A `Live` shows its current value's.
-    pub(crate) fn field_names(&self) -> serde_json::Value {
-        match self {
-            Self::Native(Native::Live(view)) => view.read().field_names(),
-            Self::Native(native) => native.text_fields().map_or_else(
-                || self.to_json(),
-                |fields| {
-                    serde_json::Value::Object(
-                        fields
-                            .into_iter()
-                            .map(|(name, text)| (name.to_owned(), text.into()))
-                            .collect(),
-                    )
-                },
-            ),
-            other => other.to_json(),
-        }
-    }
-
-    /// The text an interpolation inserts: text as it is, a public key as hex, anything else as
-    /// one line of JSON.
+    /// The text an interpolation inserts: text as it is, a public key as hex, a signer as its
+    /// private key in hex (what each prints), anything else as one line of JSON.
     pub(crate) fn interpolated(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
             Self::Native(Native::PublicKey(key)) => key.to_hex(),
+            Self::Native(Native::Signer(signer)) => hex(&signer.private_key_bytes()),
             other => other.to_json().to_string(),
         }
     }
@@ -653,67 +598,31 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava::Signer;
     use fava_event_builder::Draft;
 
     #[test]
-    fn a_public_key_prints_hex_alone_and_inside_and_keeps_its_text_fields() {
+    fn a_public_key_prints_hex_and_has_no_fields() {
         let key = LocalSigner::generate().public_key();
         let alone = Value::Native(Native::PublicKey(key));
         assert_eq!(alone.to_json(), json!(key.to_hex()));
         let inside = Value::List(vec![alone.clone()]);
         assert_eq!(inside.to_json(), json!([key.to_hex()]));
         assert_eq!(alone.interpolated(), key.to_hex());
-        assert_eq!(alone.field("pubkey").unwrap().interpolated(), key.to_hex());
-        assert!(
-            alone
-                .field("npub")
-                .unwrap()
-                .interpolated()
-                .starts_with("npub1")
-        );
-        assert_eq!(
-            alone.field_names(),
-            json!({ "npub": npub(key), "pubkey": key.to_hex() })
-        );
+        assert!(alone.field("pubkey").is_err());
+        assert!(alone.field("npub").is_err());
     }
 
     #[test]
-    fn a_signer_prints_its_private_key_and_keeps_its_text_fields() {
+    fn a_signer_prints_its_private_key_and_has_no_fields() {
         let signer = LocalSigner::generate();
         let hex_key = hex(&signer.private_key_bytes());
-        let value = Value::Native(Native::Signer(signer.clone()));
+        let value = Value::Native(Native::Signer(signer));
         assert_eq!(value.to_json(), json!(hex_key));
-        assert_eq!(
-            value.field("private_key").unwrap().to_json(),
-            json!(hex_key)
-        );
-        assert_eq!(
-            value.field("public_key").unwrap().to_json(),
-            json!(signer.public_key().to_hex())
-        );
-        assert!(
-            value
-                .field("nsec")
-                .unwrap()
-                .interpolated()
-                .starts_with("nsec1")
-        );
-        assert!(
-            value
-                .field("npub")
-                .unwrap()
-                .interpolated()
-                .starts_with("npub1")
-        );
-        assert!(value.field("other").is_err());
-        let names = value.field_names();
-        let names: Vec<&str> = names
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(names, ["npub", "nsec", "private_key", "public_key"]);
+        assert_eq!(value.interpolated(), hex_key);
+        for name in ["private_key", "public_key", "nsec", "npub"] {
+            assert!(value.field(name).is_err(), "{name}");
+        }
     }
 
     #[test]

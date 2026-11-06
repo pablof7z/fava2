@@ -6,17 +6,15 @@ $bob = $bob_signer.public_key()
 
 # His profile: an npub alone, or an nprofile with the relays his notes are on.
 $npub = encode(Nip19::Npub($bob))
-assert_eq!($npub, $bob.npub)
 $nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"])
-assert_eq!(decode($nprofile).Nprofile.public_key, $bob.pubkey)
+assert_eq!(decode($nprofile).Nprofile.public_key, $bob)
 assert_eq!(decode($nprofile).Nprofile.relays, ["wss://nos.lol", "wss://relay.damus.io"])
 assert_eq!(Nip19::encode_pubkey($bob, []), $npub)
 $key = decode($npub)
-assert_eq!($key.Npub, $bob.pubkey)
+assert_eq!($key.Npub, $bob)
 
 # His key backup is the nsec.
 $nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
-assert_eq!($nsec, $bob_signer.nsec)
 assert_eq!(decode($nsec).Nsec, $bob_signer.private_key_bytes())
 
 # A note: nevent1 carries the id, the author, the kind and where to find it; note1 is the bare id.
@@ -24,7 +22,7 @@ $note = $bob_signer.sign(EventBuilder::new().kind(1).set_content("Slides from to
 $nevent = Nip19::encode_event($note, ["wss://nos.lol", "wss://relay.damus.io"])
 $link = decode($nevent)
 assert_eq!($link.Nevent.id, $note.id)
-assert_eq!($link.Nevent.author, $bob.pubkey)
+assert_eq!($link.Nevent.author, $bob)
 assert_eq!($link.Nevent.kind, 1)
 assert_eq!($link.Nevent.relays, ["wss://nos.lol", "wss://relay.damus.io"])
 $note1 = encode(Nip19::Note($note.id))
@@ -36,7 +34,7 @@ $article = $bob_signer.sign(EventBuilder::new().kind(30023).set_content("How the
 $naddr = Nip19::encode_event($article, ["wss://nos.lol"])
 $address = decode($naddr)
 assert_eq!($address.Naddr.identifier, "talk-recap")
-assert_eq!($address.Naddr.public_key, $bob.pubkey)
+assert_eq!($address.Naddr.public_key, $bob)
 assert_eq!($address.Naddr.kind, 30023)
 assert_eq!($address.Naddr.relays, ["wss://nos.lol"])
 
@@ -55,7 +53,7 @@ assert_eq!(decode(Nip19::encode_event($metadata, [])).Nevent.kind, 0)
 $reply = $bob_signer.sign(EventBuilder::reply($note).set_content("The video is up too"))
 $parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null })
 assert_eq!(decode($parent).Nevent.id, $note.id)
-assert_eq!(decode($parent).Nevent.author, $bob.pubkey)
+assert_eq!(decode($parent).Nevent.author, $bob)
 $loose_nevent = encode(Nip19::Nevent {
   id: $note.id,
   relays: ["wss://nos.lol"],

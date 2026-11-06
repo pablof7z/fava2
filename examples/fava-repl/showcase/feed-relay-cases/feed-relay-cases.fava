@@ -13,12 +13,12 @@ $filter = {"authors": [$author], "kinds": [1], "limit": 2}
 
 # One relay offline while the feed fills from the others. A holds the notes at 10, 12 and 14; B
 # those at 11, 13 and 15.
-$a10 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'a10' --ts 1700000010 ${relay}")
-$b11 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b11' --ts 1700000011 ${fallback}")
-$a12 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'a12' --ts 1700000012 ${relay}")
-$b13 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b13' --ts 1700000013 ${fallback}")
-$a14 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'a14' --ts 1700000014 ${relay}")
-$b15 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b15' --ts 1700000015 ${fallback}")
+$a10 = cmd!("nak event --sec ${signer} -k 1 -c 'a10' --ts 1700000010 ${relay}")
+$b11 = cmd!("nak event --sec ${signer} -k 1 -c 'b11' --ts 1700000011 ${fallback}")
+$a12 = cmd!("nak event --sec ${signer} -k 1 -c 'a12' --ts 1700000012 ${relay}")
+$b13 = cmd!("nak event --sec ${signer} -k 1 -c 'b13' --ts 1700000013 ${fallback}")
+$a14 = cmd!("nak event --sec ${signer} -k 1 -c 'a14' --ts 1700000014 ${relay}")
+$b15 = cmd!("nak event --sec ${signer} -k 1 -c 'b15' --ts 1700000015 ${fallback}")
 $on_a = [$relay]
 $on_b = [$fallback]
 $on_offline = [$offline]
@@ -48,7 +48,7 @@ assert_eq!($feed.relays.2.status, "not_connected")
 
 # A live arrival is in the list at once. The card counts it as new until it is revealed.
 assert_eq!($feed.pending, 0)
-$b16 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'b16' --ts 1700000016 ${fallback}")
+$b16 = cmd!("nak event --sec ${signer} -k 1 -c 'b16' --ts 1700000016 ${fallback}")
 wait!($feed.event_count == 7)
 assert_eq!($feed.events.0.id, $b16.id)
 wait!($feed.pending == 1)
@@ -68,12 +68,12 @@ wait!($closing_feed.relays.0.status == "ready")
 # A relay that sends the events oldest first. Its last frame is its newest event, so the cursor is
 # too new: a page repeats events instead of skipping any, and the feed still reaches the oldest
 # note. The relay holds the notes at 20 to 25.
-$r20 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'r20' --ts 1700000020 ${reversed}")
-$r21 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'r21' --ts 1700000021 ${reversed}")
-$r22 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'r22' --ts 1700000022 ${reversed}")
-$r23 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'r23' --ts 1700000023 ${reversed}")
-$r24 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'r24' --ts 1700000024 ${reversed}")
-$r25 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'r25' --ts 1700000025 ${reversed}")
+$r20 = cmd!("nak event --sec ${signer} -k 1 -c 'r20' --ts 1700000020 ${reversed}")
+$r21 = cmd!("nak event --sec ${signer} -k 1 -c 'r21' --ts 1700000021 ${reversed}")
+$r22 = cmd!("nak event --sec ${signer} -k 1 -c 'r22' --ts 1700000022 ${reversed}")
+$r23 = cmd!("nak event --sec ${signer} -k 1 -c 'r23' --ts 1700000023 ${reversed}")
+$r24 = cmd!("nak event --sec ${signer} -k 1 -c 'r24' --ts 1700000024 ${reversed}")
+$r25 = cmd!("nak event --sec ${signer} -k 1 -c 'r25' --ts 1700000025 ${reversed}")
 $on_reversed = [$reversed]
 $reversed_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_reversed)])
 wait!($reversed_feed.event_count == 2)
@@ -108,11 +108,11 @@ assert_eq!($reversed_feed.events.5.id, $r20.id)
 # returns two at most. The feed asks the second 38 again, then one second below it. The relay
 # cannot give the third note at 38, which the feed cannot tell from a relay without it; the feed
 # moves on to 36 and then reads the relay as ended.
-$c40 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'c40' --ts 1700000040 ${capped}")
-$c38a = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'c38a' --ts 1700000038 ${capped}")
-$c38b = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'c38b' --ts 1700000038 ${capped}")
-$c38c = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'c38c' --ts 1700000038 ${capped}")
-$c36 = cmd!("nak event --sec ${signer.private_key} -k 1 -c 'c36' --ts 1700000036 ${capped}")
+$c40 = cmd!("nak event --sec ${signer} -k 1 -c 'c40' --ts 1700000040 ${capped}")
+$c38a = cmd!("nak event --sec ${signer} -k 1 -c 'c38a' --ts 1700000038 ${capped}")
+$c38b = cmd!("nak event --sec ${signer} -k 1 -c 'c38b' --ts 1700000038 ${capped}")
+$c38c = cmd!("nak event --sec ${signer} -k 1 -c 'c38c' --ts 1700000038 ${capped}")
+$c36 = cmd!("nak event --sec ${signer} -k 1 -c 'c36' --ts 1700000036 ${capped}")
 $on_capped = [$capped]
 $capped_feed = Feed::new([$fava.subscribe($filter).only_on_relays($on_capped)])
 wait!($capped_feed.event_count == 2)
@@ -138,9 +138,9 @@ assert_eq!($capped_feed.event_count, 4)
 # oldest is in, one more page comes back empty and the row reads `ended`, with no cursor.
 $second = LocalSigner::generate()
 $second_author = $second.public_key()
-$e1 = cmd!("nak event --sec ${second.private_key} -k 1 -c 'e1' --ts 1700000001 ${relay}")
-$e2 = cmd!("nak event --sec ${second.private_key} -k 1 -c 'e2' --ts 1700000002 ${relay}")
-$e3 = cmd!("nak event --sec ${second.private_key} -k 1 -c 'e3' --ts 1700000003 ${relay}")
+$e1 = cmd!("nak event --sec ${second} -k 1 -c 'e1' --ts 1700000001 ${relay}")
+$e2 = cmd!("nak event --sec ${second} -k 1 -c 'e2' --ts 1700000002 ${relay}")
+$e3 = cmd!("nak event --sec ${second} -k 1 -c 'e3' --ts 1700000003 ${relay}")
 $ending_feed = Feed::new([$fava.subscribe({ authors: $second_author, kinds: 1, limit: 2 }).only_on_relays($on_a)])
 wait!($ending_feed.event_count == 2)
 wait!($ending_feed.relays.0.status == "ready")

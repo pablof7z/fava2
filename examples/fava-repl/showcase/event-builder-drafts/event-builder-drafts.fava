@@ -58,7 +58,7 @@ $unsigned = $draft.finalize($alice)
 $v = $unsigned.verify()
 assert_eq!($v.message, "Unsigned")
 $signed = $alice_signer.sign($draft)
-assert_eq!($signed.pubkey, $alice.pubkey)
+assert_eq!($signed.pubkey, $alice)
 assert_eq!($signed.created_at, 10000)
 $signed.verify()
 

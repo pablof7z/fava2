@@ -12,10 +12,9 @@ assert_eq!($fava.current_pubkey(), null)
 # Onboarding: a fresh key, its nsec shown to Alice to keep, and the backup restoring her account.
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$backup = $alice_signer.nsec
+$backup = encode(Nip19::Nsec($alice_signer.private_key_bytes()))
 $restored = LocalSigner::try_from($backup)
 assert_eq!($restored.public_key(), $alice)
-assert_eq!($restored.npub, $alice_signer.npub)
 $from_hex = LocalSigner::try_from($alice_signer.private_key_bytes())
 assert_eq!($from_hex.public_key(), $alice)
 
@@ -23,14 +22,14 @@ assert_eq!($from_hex.public_key(), $alice)
 $fava.log_in($alice_signer)
 assert_eq!($fava.current_pubkey(), $alice)
 $first = $fava.sign($post)
-assert_eq!($first.pubkey, $alice.pubkey)
+assert_eq!($first.pubkey, $alice)
 assert_eq!($first.verify(), null)
 
 # A second account, for Alice's project, signs one announcement without switching.
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
 $announcement = $project_signer.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
-assert_eq!($announcement.pubkey, $project.pubkey)
+assert_eq!($announcement.pubkey, $project)
 assert_eq!($fava.current_pubkey(), $alice)
 
 # Switching sessions: logging in again makes the project the session.
@@ -39,7 +38,7 @@ assert_eq!($fava.current_pubkey(), $project)
 
 # Signing an event by another author derives a fresh event for the signing account.
 $resigned = $fava.sign($first)
-assert_eq!($resigned.pubkey, $project.pubkey)
+assert_eq!($resigned.pubkey, $project)
 assert_eq!($resigned.content, "Hello Nostr, I'm new here")
 assert_eq!($resigned.verify(), null)
 

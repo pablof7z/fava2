@@ -10,11 +10,11 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $carol_signer = LocalSigner::generate()
 $carol = $carol_signer.public_key()
-$bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'bob: good morning' --ts 1700000010 ${relay}")
-$carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'carol: hello' --ts 1700000011 ${relay}")
+$bob_note = cmd!("nak event --sec ${bob_signer} -k 1 -c 'bob: good morning' --ts 1700000010 ${relay}")
+$carol_note = cmd!("nak event --sec ${carol_signer} -k 1 -c 'carol: hello' --ts 1700000011 ${relay}")
 
 # Alice signs in with her nsec. She follows Bob.
-$nsec = LocalSigner::generate().nsec
+$nsec = encode(Nip19::Nsec(LocalSigner::generate().private_key_bytes()))
 $alice_signer = LocalSigner::try_from($nsec)
 $alice = $alice_signer.public_key()
 $fava.log_in($alice_signer)

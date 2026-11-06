@@ -45,7 +45,7 @@ assert_eq!($v.message, "Signature")
 
 # A preset author is kept over the one finalize is given.
 $authored = $copy.pubkey($bob).finalize($alice)
-assert_eq!($authored.pubkey, $bob.pubkey)
+assert_eq!($authored.pubkey, $bob)
 
 # Setting every field back makes the original event valid again.
 $restored = $copy.id($note.id).sig($note.sig).finalize($alice)

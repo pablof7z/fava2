@@ -25,7 +25,7 @@ fn new_profile_publishes_two_kind_0_events_a_second_client_reads_and_returns_the
 $reader = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
 $alice = run!("new-profile", {{ name: "alice" }})
 $bob = run!("new-profile", {{ name: "bob" }})
-assert_ne!($alice.public_key, $bob.public_key)
+assert_ne!($alice.public_key(), $bob.public_key())
 $alice_pk = $alice.public_key()
 $bob_pk = $bob.public_key()
 assert_eq!($fava.current_pubkey(), null)

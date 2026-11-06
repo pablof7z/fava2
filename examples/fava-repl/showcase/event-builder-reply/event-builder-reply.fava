@@ -16,9 +16,9 @@ assert_eq!($reply.kind, 1)
 assert_eq!($reply.tags.count, 3)
 assert_eq!($reply.tags.0.1, $note.id)
 assert_eq!($reply.tags.0.3, "root")
-assert_eq!($reply.tags.0.4, $alice.pubkey)
-assert_eq!($reply.tags.1.1, $alice.pubkey)
-assert_eq!($reply.tags.2.1, $carol.pubkey)
+assert_eq!($reply.tags.0.4, $alice)
+assert_eq!($reply.tags.1.1, $alice)
+assert_eq!($reply.tags.2.1, $carol)
 
 # Carol answers Bob: the root row again, then Bob's reply as the reply row.
 $answer = $carol_signer.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
@@ -28,8 +28,8 @@ assert_eq!($answer.tags.0.1, $note.id)
 assert_eq!($answer.tags.0.3, "root")
 assert_eq!($answer.tags.1.1, $reply.id)
 assert_eq!($answer.tags.1.3, "reply")
-assert_eq!($answer.tags.1.4, $bob.pubkey)
-assert_eq!($answer.tags.2.1, $bob.pubkey)
+assert_eq!($answer.tags.1.4, $bob)
+assert_eq!($answer.tags.2.1, $bob)
 $answer.verify()
 
 # A reply is a draft with no text until the client writes it.

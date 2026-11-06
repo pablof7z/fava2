@@ -12,10 +12,10 @@ run!("bob")
 $on_relay = [$relay]
 
 # Four events on the relay, written by a client that shares no cache with `$fava`.
-$alice_note = cmd!("nak event --sec ${alice_signer.private_key} -k 1 -c 'alice note' --ts 1700000001 ${relay}")
-$bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'bob note' --ts 1700000002 ${relay}")
-$alice_reaction = cmd!("nak event --sec ${alice_signer.private_key} -k 7 -c '+' --ts 1700000003 ${relay}")
-$bob_reaction = cmd!("nak event --sec ${bob_signer.private_key} -k 7 -c '+' --ts 1700000004 ${relay}")
+$alice_note = cmd!("nak event --sec ${alice_signer} -k 1 -c 'alice note' --ts 1700000001 ${relay}")
+$bob_note = cmd!("nak event --sec ${bob_signer} -k 1 -c 'bob note' --ts 1700000002 ${relay}")
+$alice_reaction = cmd!("nak event --sec ${alice_signer} -k 7 -c '+' --ts 1700000003 ${relay}")
+$bob_reaction = cmd!("nak event --sec ${bob_signer} -k 7 -c '+' --ts 1700000004 ${relay}")
 
 # Four filters that overlap: Alice's notes are in the first and the second, Bob's note in the
 # second and the third, Bob's reaction in the third and the fourth.
@@ -52,14 +52,14 @@ assert_eq!($wire.0.subscriptions.0.holders, 3)
 
 # Live events reach every subscription whose filter matches and no other. Alice's note goes to
 # the first two; then Bob's reaction goes to the last two.
-$alice_live = cmd!("nak event --sec ${alice_signer.private_key} -k 1 -c 'alice again' --ts 1700000005 ${relay}")
+$alice_live = cmd!("nak event --sec ${alice_signer} -k 1 -c 'alice again' --ts 1700000005 ${relay}")
 wait!($alice_notes.event_count == 2)
 wait!($both_notes.event_count == 3)
 assert_eq!($alice_notes.events.0.id, $alice_live.id)
 assert_eq!($both_notes.events.0.id, $alice_live.id)
 assert_eq!($bob_everything.event_count, 2)
 assert_eq!($all_reactions.event_count, 2)
-$bob_live = cmd!("nak event --sec ${bob_signer.private_key} -k 7 -c '-' --ts 1700000006 ${relay}")
+$bob_live = cmd!("nak event --sec ${bob_signer} -k 7 -c '-' --ts 1700000006 ${relay}")
 wait!($bob_everything.event_count == 3)
 wait!($all_reactions.event_count == 3)
 assert_eq!($bob_everything.events.0.id, $bob_live.id)

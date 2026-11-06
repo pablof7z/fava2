@@ -1409,7 +1409,7 @@ Modules:",
 /// The fields `.name` reads on a native value, for help and completion.
 pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
     match value {
-        Value::Native(_) => value.field_names(),
+        Value::Native(_) => value.to_json(),
         _ => serde_json::Value::Null,
     }
 }

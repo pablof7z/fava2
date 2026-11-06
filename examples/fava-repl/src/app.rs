@@ -1148,7 +1148,7 @@ pub(crate) mod tests {
             true,
             &[
                 &import_ncryptsec("pw"),
-                &format!("assert_eq!($s.public_key, \"{}\")", secret_hex()),
+                &format!("assert_eq!($s.public_key(), \"{}\")", secret_hex()),
             ],
             &[],
             &["pw"],
@@ -1216,20 +1216,19 @@ pub(crate) mod tests {
             "$signer.public_key()",
             "[$pk]",
             "$fava.current_pubkey()",
-            "\"${pk}|${pk.npub}|${signer.nsec}\"",
+            "\"${pk}|${signer}\"",
             "$pk.to_hex()",
-            "assert_eq!($pk, $signer.public_key)",
-            "assert_eq!($pk.pubkey, $signer.public_key())",
-            "assert_eq!($signer.private_key, $signer.private_key_bytes())",
+            "assert_eq!($pk, $signer.public_key())",
+            "assert_eq!($signer, $signer.private_key_bytes())",
             "help!($signer)",
+            "$pk.npub",
         ])
         .await;
+        assert!(!outcome.out.contains("Fields:"), "{}", outcome.out);
         assert!(
-            outcome
-                .out
-                .contains("Fields: npub, nsec, private_key, public_key"),
+            outcome.err.contains("PublicKey has no field `npub`"),
             "{}",
-            outcome.out
+            outcome.err
         );
         let lines: Vec<serde_json::Value> = outcome
             .out
@@ -1257,10 +1256,7 @@ pub(crate) mod tests {
         let text = lines[6].as_str().unwrap();
         let parts: Vec<&str> = text.split('|').collect();
         assert_eq!(parts[0], lines[2].as_str().unwrap());
-        assert!(
-            parts[1].starts_with("npub1") && parts[2].starts_with("nsec1"),
-            "{text}"
-        );
+        assert_eq!(parts[1], lines[0].as_str().unwrap());
         assert_eq!(lines[7], lines[2]);
     }
 
@@ -1270,13 +1266,11 @@ pub(crate) mod tests {
             // LocalSigner
             "$signer = LocalSigner::generate()",
             "$pk = $signer.public_key()",
-            "assert_eq!($signer.public_key, $pk)",
+            "assert_eq!($signer.public_key(), $pk)",
             "$bytes = $signer.private_key_bytes()",
-            "assert_eq!($bytes, $signer.private_key)",
+            "assert_eq!($bytes, $signer.private_key_bytes())",
             "$again = LocalSigner::try_from($bytes)",
-            "assert_eq!($again.public_key, $pk)",
-            "$nsec = LocalSigner::try_from($signer.nsec)",
-            "assert_eq!($nsec.public_key, $pk)",
+            "assert_eq!($again.public_key(), $pk)",
             // Fava has no session until one logs in
             "assert_eq!($fava.current_pubkey(), null)",
             // Relay settings and the session chain on the builders
@@ -1698,7 +1692,6 @@ pub(crate) mod tests {
             "$e = EventBuilder::new().kind(1).finalize($pk)",
             "assert_eq!($e.pubkey, $pk)",
             "assert_eq!($e.pubkey.to_hex(), \"${pk}\")",
-            "assert_eq!($e.pubkey.npub, $pk.npub)",
             "assert_eq!($e.kind, 1)",
             "assert_eq!($e.tags.count, 0)",
             "$d = EventBuilder::from($e)",
@@ -2005,7 +1998,7 @@ pub(crate) mod tests {
             &[
                 "$k = LocalSigner::generate()",
                 "$same = run!(\"take\", $k)",
-                "assert_eq!($same.public_key, $k.public_key)",
+                "assert_eq!($same.public_key(), $k.public_key())",
             ],
         )
         .await;
@@ -2206,10 +2199,10 @@ pub(crate) mod tests {
             "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([\"ws://127.0.0.1:9\"])])",
             "$alice = run!(\"new-profile\", { name: \"alice\" })",
             "$bob = run!(\"new-profile\", { name: \"bob\" })",
-            "assert_ne!($alice.public_key, $bob.public_key)",
+            "assert_ne!($alice.public_key(), $bob.public_key())",
             // The caller's session is untouched; the command's variables are the caller's.
             "assert_eq!($fava.current_pubkey(), null)",
-            "assert_eq!($__profile_signer.public_key, $bob.public_key)",
+            "assert_eq!($__profile_signer.public_key(), $bob.public_key())",
             // The kind 0 was signed by the signer the command returned, with the given profile.
             "$p = $fava.publication($__profile_publication)",
             "wait!($p.record.event.sig != null)",
