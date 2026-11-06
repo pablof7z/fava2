@@ -5,9 +5,9 @@ use std::any::Any;
 use std::sync::Arc;
 
 use fava_event_builder::Draft;
-use fava_follows::{FollowList, followed_keys, follows};
+use fava_follows::{FavaFollows, FollowList, followed_keys};
 
-use super::{native, params};
+use super::{native, params, this};
 use crate::convert;
 use crate::module::{Function, Module, Receiver, TypeBinding};
 use crate::query::{Mapping, Query};
@@ -15,23 +15,25 @@ use crate::value::{AppObject, Native, Value};
 
 pub fn fava_follows() -> Module {
     Module::new("fava_follows")
-        .function(Function::sync(
-            "follows",
-            None,
-            params![("fava", "&Fava"), ("authors", "impl Values<PublicKey>")],
-            "pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>",
-            "The keys named by the current kind-3 contact lists of authors, as a query: a key joins when an author follows it and leaves when the author's newest list drops it. Put it in a filter field (`{ kinds: 1, authors: follows($fava, $me) }`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set (`.live`). authors is a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`). Routing decides where the lists are asked; a list published through `$fava` is known at once.",
-            |call| {
-                let fava = call.convert(0, convert::fava)?;
-                let authors =
-                    call.convert(1, |value| convert::values(value, convert::public_key))?;
-                Ok(native!(
-                    LiveQuery,
-                    Query::Keys(
-                        authors.apply(|parts| follows(fava, parts))
-                    )
-                ))
-            },
+        // `FavaFollows` puts `follows` on `Fava`, as the extension trait does in Rust.
+        .with_extension(TypeBinding::new(
+            "Fava",
+            vec![Function::sync(
+                "follows",
+                Some(Receiver::Ref),
+                params![("authors", "impl Values<PublicKey>")],
+                "fn follows(&self, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>",
+                "The keys named by the current kind-3 contact lists of authors, as a query: a key joins when an author follows it and leaves when the author's newest list drops it. Put it in a filter field (`{ kinds: 1, authors: $fava.follows($me) }`) and the subscription that reads the filter runs it under its own session and relay settings; `.start()` it to read the set (`.live`). authors is a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`). Routing decides where the lists are asked; a list published through `$fava` is known at once.",
+                |call| {
+                    let fava = this!(call, Fava);
+                    let authors =
+                        call.convert(0, |value| convert::values(value, convert::public_key))?;
+                    Ok(native!(
+                        LiveQuery,
+                        Query::Keys(authors.apply(|parts| fava.follows(parts)))
+                    ))
+                },
+            )],
         ))
         .function(Function::mapping(
             "followed_keys",

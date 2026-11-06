@@ -207,24 +207,6 @@ fn an_object_crosses_by_value_as_a_field_and_as_an_argument() {
     assert_eq!(<Counter as Lift<UniFfiTag>>::try_lift(handle).unwrap().0, 9);
 }
 
-live!(LiveCounters, Vec<Counter>);
-
-#[tokio::test]
-async fn a_list_live_value_snapshots_as_the_handles_it_holds() {
-    let first = Arc::new(Counter(1));
-    let value = Value::new(vec![Arc::clone(&first)]);
-    let live = LiveCounters::new(value.live());
-    let snapshot = live.snapshot();
-    assert_eq!(snapshot.len(), 1);
-    assert!(Arc::ptr_eq(&snapshot[0], &first));
-
-    value.set(vec![Arc::new(Counter(2)), first]).unwrap();
-    assert_eq!(
-        live.snapshot().iter().map(|c| c.0).collect::<Vec<_>>(),
-        [2, 1]
-    );
-}
-
 #[tokio::test]
 async fn a_listening_runs_its_task_until_it_drops() {
     struct Flag(Arc<AtomicUsize>);

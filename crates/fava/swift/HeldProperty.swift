@@ -2,11 +2,18 @@ import FavaGenerated
 import SwiftUI
 
 private struct FavaKey: EnvironmentKey {
+    // SwiftUI reads the default while installing a value, so it cannot trap: there is no `Fava`
+    // to make, and the readers below fail with the fix when it is still `nil`.
     static let defaultValue: Fava? = nil
 }
 
 extension EnvironmentValues {
-    /// The app's `Fava`, set once at the root: `.environment(\.fava, fava)`.
+    /// The app's `Fava`, set once at the root with `.environment(\.fava, fava)`.
+    ///
+    /// This is the one way a view gets it. `@Held` and `@Live` read it for their closures, and an
+    /// action reads the same value in its handler: `@Environment(\.fava) private var fava`, then
+    /// `fava?.publish(...)`. An app keeps no other reference to it for its views, such as a global
+    /// or a `let` passed down.
     public var fava: Fava? {
         get { self[FavaKey.self] }
         set { self[FavaKey.self] = newValue }
@@ -22,11 +29,25 @@ final class Slot<Value> {
     var inputs: AnyHashable?
 }
 
-/// One projected object, such as a `Feed`, kept per view identity.
+/// One projected object, such as a `FeedRows`, kept per view identity.
+///
+/// The inputs are what the object depends on: the keys of a feed, the key a row shows. Pass every
+/// one, so that a view reused with other inputs makes its object again.
 ///
 /// ```swift
-/// @Held({ fava in Feed([fava.subscribe(filters: [filter])]) }) var feed
-/// @Held(ObjectIdentifier(feed)) { _ in FeedRows(feed) } var rows
+/// struct FeedScreen: View {
+///     @Held var rows: FeedRows
+///
+///     init(authors: [PublicKey]) {
+///         _rows = Held(authors) { fava in
+///             FeedRows(Feed(subscriptions: [
+///                 fava.subscribe([Filter().kinds([1]).authors(.keys(authors))])
+///             ]))
+///         }
+///     }
+///
+///     var body: some View { List(rows) { row in Text(row.event.content()) } }
+/// }
 /// ```
 ///
 /// The closure runs only when the view holds nothing yet or `inputs` differ from the ones the held
@@ -45,10 +66,6 @@ public struct Held<Value: AnyObject>: @MainActor DynamicProperty {
     public init<Inputs: Hashable>(_ inputs: Inputs, _ make: @escaping (Fava) -> Value) {
         self.inputs = AnyHashable(inputs)
         self.make = make
-    }
-
-    public init(_ make: @escaping (Fava) -> Value) {
-        self.init(0, make)
     }
 
     public var wrappedValue: Value {

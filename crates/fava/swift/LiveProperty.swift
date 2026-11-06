@@ -12,15 +12,28 @@ final class LiveSlot<Value> {
 
 /// One live value, read on the main actor and kept per view identity.
 ///
+/// The inputs are what the value depends on: the key a row shows. Pass every one, so that a view
+/// reused with other inputs reads the new value.
+///
 /// ```swift
-/// @Live(key) { fava in profile(fava: fava, key: key) } var profile: Profile?
+/// struct AuthorName: View {
+///     let key: PublicKey
+///     @Live var profile: Profile?
+///
+///     init(key: PublicKey) {
+///         self.key = key
+///         _profile = Live(key) { fava in fava.profile(key) }
+///     }
+///
+///     var body: some View { Text(profile?.nameToShow() ?? "someone") }
+/// }
 /// ```
 ///
 /// `Observed` over the projected source the closure returns: the view redraws when Rust pushes a
 /// change. The closure runs only when the view holds nothing yet or `inputs` differ from the ones
-/// the value was made for (the key a row shows, for instance), never on a parent's body
-/// evaluation, so a re-rendered parent does not resubscribe and a reused view does not keep a
-/// stale key. The value of the previous inputs is released, which ends its subscription.
+/// the value was made for, never on a parent's body evaluation, so a re-rendered parent does not
+/// resubscribe and a reused view does not keep a stale key. The value of the previous inputs is
+/// released, which ends its subscription.
 @MainActor
 @propertyWrapper
 public struct Live<Value>: @MainActor DynamicProperty {
@@ -39,10 +52,6 @@ public struct Live<Value>: @MainActor DynamicProperty {
             slot.observed = observed
             slot.read = { observed.value }
         }
-    }
-
-    public init<Source: LiveSource>(_ make: @escaping (Fava) -> Source) where Source.Value == Value {
-        self.init(0, make)
     }
 
     public var wrappedValue: Value {

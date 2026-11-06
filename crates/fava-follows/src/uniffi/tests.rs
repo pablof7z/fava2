@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use fava::Filter;
+use fava::uniffi::LiveCurrentPubkey;
 use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
@@ -37,8 +38,8 @@ impl Transport for NoTransport {
     }
 }
 
-/// The query `follows` returns goes in a filter's `authors` as `PublicKeyValues::Query`, and the
-/// logged-in key as `PublicKeyValues::Live` is what it reads the lists of.
+/// What `follows` returns goes in a filter's `authors` as it is, and the logged-in key as
+/// `PublicKeyValues::Live` is what it reads the lists of.
 #[tokio::test]
 async fn a_follows_query_filters_by_the_keys_the_logged_in_contact_list_names() {
     let fava = Arc::new(
@@ -56,16 +57,14 @@ async fn a_follows_query_filters_by_the_keys_the_logged_in_contact_list_names() 
     );
     let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
     fava.log_in(alice.signer());
-    let query = uniffi_follows(
+    let followed = uniffi_follows(
         &fava,
-        PublicKeyValues::Live(fava::LiveCurrentPubkey::new(fava.current_pubkey())),
+        PublicKeyValues::Live(LiveCurrentPubkey::new(fava.current_pubkey())),
     );
 
     let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
     let sender = std::sync::Mutex::new(sender);
-    let filter = Filter::new()
-        .kinds(KIND_TEXT_NOTE)
-        .authors(PublicKeyValues::Query(query));
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(followed);
     let _subscription = fava
         .subscribe(filter)
         .use_relays(false)

@@ -346,7 +346,7 @@ impl<T: Ord + Clone + Send + Sync + 'static> Field<T> {
 
 /// What a `Filter` field takes (`impl Values<T>`): a list of parts, each a value, a `Live` of them
 /// (a `Live<Option<T>>` such as `$fava.current_pubkey()`, or a `Live` set), or a `LiveQuery` such
-/// as `follows(..)`, mixed as the list writes them; a single part is a list of one.
+/// as `$fava.follows(..)`, mixed as the list writes them; a single part is a list of one.
 pub(crate) fn values<T>(value: &Value, item: impl Fn(&Value) -> Converted<T>) -> Converted<Field<T>>
 where
     T: Ord + Clone + Send + Sync + 'static,
@@ -376,14 +376,6 @@ pub(crate) fn order(value: &Value) -> Converted<fava::By> {
     match value {
         Value::Native(Native::Order(by)) => Ok(*by),
         other => expected("`By::Count`, `By::Newest` or `By::Oldest`", other),
-    }
-}
-
-/// The `Fava` a call is given.
-pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
-    match value {
-        Value::Native(Native::Fava(fava)) => Ok(fava),
-        other => expected("Fava", other),
     }
 }
 

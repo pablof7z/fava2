@@ -157,17 +157,18 @@ needs attention most. `load_older` asks no relay that is `Ended` or `Unpaged`.
 ## Swift
 
 With the `uniffi` feature the crate projects `Feed` for Swift: `Feed(subscriptions:)` takes the
-unstarted builders, `loadOlder(count:)`, `events()` (the whole list as a live value, for a holder
-that reads it whole) and `listen(listener:)`, which hands a `FeedListener` the feed's `FeedChange`
-steps (positions, as `Feed::changes` returns them) in batches from a task on the projection
-runtime; dropping the returned `Listening` stops it and releases the feed. `swift/` holds
-`FeedRows`, the main actor's ordered array: it applies each batch with `remove(at:)`,
+unstarted builders, `loadOlder(count:)` and `listen(listener:)`, which hands a `FeedListener` the
+feed's `FeedChange` steps (positions, as `Feed::changes` returns them) in batches from a task on
+the projection runtime; dropping the returned `Listening` stops it and releases the feed. `events()`
+is not projected: its snapshot would cross every event on every change. `swift/` holds `FeedRows`,
+the main actor's ordered array and the feed it follows: it applies each batch with `remove(at:)`,
 `insert(_:at:)` and assignment at the positions Rust gave, and never sorts, deduplicates, filters or
 searches. A Rust app sees none of it. See [Swift bindings](../../docs/specs/swift-bindings.md) A5.
 
 ```swift
-let feed = Feed(subscriptions: [fava.subscribe(filters: [filter])])
-let rows = FeedRows(feed)          // @MainActor @Observable; List(rows) { row in ... row.event ... }
+let rows = FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))   // @MainActor @Observable
+// In body: List(rows.items) { row in ... row.event ... }, and rows.feed.loadOlder(count: 100).
+// Read the array: a List over `rows` itself never redraws (A24).
 ```
 
 ## Out of scope

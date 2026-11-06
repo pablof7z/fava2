@@ -3,8 +3,8 @@
 //! A `Feed` is an object. Its list reaches Swift as the feed's own steps: `listen` starts a task
 //! that awaits [`FeedChanges::next`](crate::FeedChanges::next) and hands each batch to the app's
 //! `FeedListener`, so Swift keeps a copy of the list by applying positions and never sorts,
-//! deduplicates or searches. `events` is the whole list as a live value, for a holder that reads
-//! it whole.
+//! deduplicates or searches. The whole list is not projected: it would cross every event per
+//! change.
 
 use std::sync::Arc;
 
@@ -13,12 +13,6 @@ use fava_primitives::{Event, EventId};
 use fava_uniffi::Listening;
 
 use crate::{Feed, FeedChange};
-
-fava_uniffi::live!(
-    /// The feed's whole list, newest first. `snapshot()` crosses every event; a screen applies
-    /// `Feed.listen`'s steps instead, at a cost that follows what changed.
-    LiveFeedEvents, Vec<Event>
-);
 
 /// An event at a position of the list, with its id read once by Rust.
 #[derive(uniffi::Record)]
@@ -87,12 +81,6 @@ impl Feed {
                 .iter()
                 .map(|builder| SubscribeBuilder::clone(builder)),
         ))
-    }
-
-    /// The events, newest first, as one live value.
-    #[uniffi::method(name = "events")]
-    fn uniffi_events(&self) -> Arc<LiveFeedEvents> {
-        LiveFeedEvents::new(self.events())
     }
 
     /// Asks for up to `count` events older than what each source shows.

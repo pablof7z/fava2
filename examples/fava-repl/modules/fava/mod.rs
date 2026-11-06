@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use fava::{Fava, Filter};
+use fava_primitives::RelayUrl;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
 use fava_router_outbox::OutboxRouter;
-use fava_primitives::RelayUrl;
 
 mod subscription_card;
 
@@ -15,16 +15,17 @@ use super::fava_event_store::EventCacheObject;
 use super::fava_relay_pools::PoolBuilderObject;
 use super::objects::{PreparedRouterObject, take};
 use super::{native, params, this};
-pub(crate) use subscription_card::{Ending, SubscriptionCard};
 use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::{Mapping, Query};
 use crate::value::{Collected, LiveView, Native, Value, request_json};
+pub(crate) use subscription_card::{Ending, SubscriptionCard};
 
 pub fn fava() -> Module {
     Module {
         name: "fava",
+        extensions: Vec::new(),
         types: vec![
             fava_type(),
             TypeBinding::new("PreparedRouter", Vec::new()),
@@ -248,7 +249,7 @@ fn filter_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("authors", "impl Values<PublicKey>")],
                 "pub fn authors(&self, authors: impl Values<PublicKey>) -> Self",
-                "Accepted authors: a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`) that the filter follows, or a query such as `follows(..)` that the subscription reading the filter runs under its own session and relay settings: when it changes, every subscription that reads this filter changes its authors, events of an author that left go, and an empty set matches nothing. Replaces the earlier authors.",
+                "Accepted authors: a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`) that the filter follows, or a query such as `$fava.follows(..)` that the subscription reading the filter runs under its own session and relay settings: when it changes, every subscription that reads this filter changes its authors, events of an author that left go, and an empty set matches nothing. Replaces the earlier authors.",
                 |call| {
                     let authors =
                         call.convert(0, |value| convert::values(value, convert::public_key))?;
@@ -292,7 +293,7 @@ fn live_query_type() -> TypeBinding {
                 Some(Receiver::Value),
                 params![("other", "impl Values<V>")],
                 "pub fn without(self, other: impl Values<V>) -> LiveQuery<V>",
-                "This query's set minus what `other` gives: a query, a Live, a value, or a list mixing them (`follows($fava, $me).without(mutes($me))`). Both run under the same session and relay settings. When the logged-in account changes, the result keeps its last whole set until both parts have read the new account.",
+                "This query's set minus what `other` gives: a query, a Live, a value, or a list mixing them (`$fava.follows($me).without(mutes($me))`). Both run under the same session and relay settings. When the logged-in account changes, the result keeps its last whole set until both parts have read the new account.",
                 |call| set_operation(&call, this!(call, LiveQuery), true),
             ),
             Function::sync(

@@ -11,6 +11,7 @@ use crate::value::Value;
 pub fn fava_signer_local() -> Module {
     Module {
         name: "fava_signer_local",
+        extensions: Vec::new(),
         types: vec![TypeBinding {
             name: "LocalSigner",
             widget: None,

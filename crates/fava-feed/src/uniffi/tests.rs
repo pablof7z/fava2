@@ -56,7 +56,8 @@ async fn a_listener_applying_the_steps_keeps_a_copy_equal_to_the_list() {
     let feed = Feed::uniffi_new(vec![Arc::new(
         harness.on("a").subscribe(harness.alice_notes().limit(3)),
     )]);
-    let events = feed.uniffi_events();
+    // Rust composes on the whole list; the projection delivers steps only.
+    let events = feed.events();
     let copy = Arc::new(Copy::default());
     let _listening = feed.uniffi_listen(copy.clone());
 

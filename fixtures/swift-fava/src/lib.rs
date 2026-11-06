@@ -20,3 +20,12 @@ pub use fava_transport_websocket;
 pub use fava_uniffi;
 
 uniffi::setup_scaffolding!();
+
+/// The feed's whole list, newest first, read once. The tests compare `FeedRows` against it; it is
+/// not product API: an app applies the feed's steps (`FeedRows`) and never reads the list whole.
+#[fava_uniffi::export(name = "listOfFeed")]
+fn list_of_feed(
+    feed: &std::sync::Arc<fava_feed::Feed>,
+) -> Vec<std::sync::Arc<fava_primitives::Event>> {
+    feed.events().snapshot().as_ref().clone()
+}

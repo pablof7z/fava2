@@ -25,9 +25,9 @@ $first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
 
 # The people she follows, live, and a feed of their notes whose authors are the same query: the
 # feed's subscription starts it under its own relay settings.
-$following = follows($fava, $fava.current_pubkey()).start()
+$following = $fava.follows($fava.current_pubkey()).start()
 wait!($following.live == [$bob])
-$notes = { kinds: 1, authors: follows($fava, $fava.current_pubkey()) }
+$notes = { kinds: 1, authors: $fava.follows($fava.current_pubkey()) }
 $feed = Feed::new([$fava.subscribe($notes).only_on_relays([$relay])])
 wait!($feed.events == [$bob_note])
 

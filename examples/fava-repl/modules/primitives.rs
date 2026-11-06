@@ -10,6 +10,7 @@ use crate::value::Value;
 pub fn fava_primitives() -> Module {
     Module {
         name: "fava_primitives",
+        extensions: Vec::new(),
         types: vec![public_key_type(), event_type()],
         functions: mappings(),
     }

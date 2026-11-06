@@ -9,6 +9,7 @@ use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 pub fn fava_event_builder() -> Module {
     Module {
         name: "fava_event_builder",
+        extensions: Vec::new(),
         types: vec![TypeBinding {
             name: "EventBuilder",
             widget: None,

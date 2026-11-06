@@ -13,6 +13,7 @@ use crate::value::Value;
 pub fn fava_nip19() -> Module {
     Module {
         name: "fava_nip19",
+        extensions: Vec::new(),
         types: vec![TypeBinding {
             name: "Nip19",
             widget: None,

@@ -1,8 +1,13 @@
 //! The Swift projection of this crate, compiled with the `uniffi` feature.
 //!
-//! `Fava`, a `Filter`, the subscribe and publish builders and a `Subscription` are objects. A
-//! builder step returns a changed copy (`Arc<Self> -> Arc<Self>`). A subscription's events reach
-//! Swift through `fava-feed`'s `Feed`, not through a callback of the builder.
+//! `Fava`, a `Filter` and the subscribe and publish builders are objects. A builder step returns a
+//! changed copy (`Arc<Self> -> Arc<Self>`). A subscribe builder is never started from Swift: its
+//! events reach Swift through `fava-feed`'s `Feed`, which takes it unstarted, and there is no
+//! callback on it.
+//!
+//! The module is public for the three types another crate's projection must name
+//! ([`PublicKeyValues`], [`PublicKeyQuery`], [`LiveCurrentPubkey`]); the exported items stay
+//! private to it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,9 +23,7 @@ use fava_relay_pools::FavaRelayPoolsBuilder;
 use fava_scope::Session;
 
 use crate::filter::FieldValue;
-use crate::{
-    Fava, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Subscription, Values,
-};
+use crate::{Fava, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Values};
 
 fava_uniffi::live!(
     /// The logged-in key, live: `nil` when nobody is logged in.
@@ -251,12 +254,6 @@ impl SubscribeBuilder {
     fn uniffi_skip_cache(&self) -> Arc<Self> {
         Arc::new(self.clone().skip_cache())
     }
-
-    /// Opens the observation and the relay demand.
-    #[uniffi::method(name = "start")]
-    fn uniffi_start(&self) -> Arc<Subscription> {
-        Arc::new(self.clone().start())
-    }
 }
 
 #[fava_uniffi::export]
@@ -290,18 +287,3 @@ impl PublishBuilder {
 
 #[cfg(test)]
 mod tests;
-
-#[fava_uniffi::export]
-impl Subscription {
-    /// Releases this subscription's relay demand now.
-    #[uniffi::method(name = "close")]
-    fn uniffi_close(&self) {
-        self.close();
-    }
-
-    /// Ends the subscription entirely.
-    #[uniffi::method(name = "stop")]
-    fn uniffi_stop(&self) {
-        self.stop();
-    }
-}

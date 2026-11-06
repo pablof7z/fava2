@@ -12,7 +12,7 @@ $carol_signer = LocalSigner::generate()
 $carol = $carol_signer.public_key()
 
 # Notes from the people Alice follows: the kind-3 lists' `p` rows are the authors. This is what
-# `follows($fava, $fava.current_pubkey())` is, written out.
+# `$fava.follows($fava.current_pubkey())` is, written out.
 $bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'bob: good morning' --ts 1700000010 ${relay}")
 $carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'carol: hello' --ts 1700000011 ${relay}")
 $list = FollowList::new().follow($bob).created_at(1700000001)
@@ -33,7 +33,7 @@ $g2 = cmd!("nak event --sec ${carol_signer.private_key} -k 39001 -d g2 -p ${caro
 $meta1 = cmd!("nak event --sec ${bob_signer.private_key} -k 39000 -d g1 -c 'group one' --ts 1700000022 ${relay}")
 $meta2 = cmd!("nak event --sec ${carol_signer.private_key} -k 39000 -d g2 -c 'group two' --ts 1700000023 ${relay}")
 $meta3 = cmd!("nak event --sec ${carol_signer.private_key} -k 39000 -d g3 -c 'group three' --ts 1700000024 ${relay}")
-$admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
+$admins = $fava.subscribe({ kinds: 39001, "#p": $fava.follows($fava.current_pubkey()) }).only_on_relays([$relay])
 $group_ids = $admins.flat_map(identifier)
 $groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
 wait!($groups.events == [$meta1])

@@ -369,16 +369,17 @@ least one selected event gives it, and `f` skips whatever it cannot read.
   Tokio runtime.
 
 Protocol crates spell common cases as functions that return a `LiveQuery`, such as
-`fava_follows::follows(&fava, authors)`.
+`fava.follows(authors)` (`fava_follows::FavaFollows`), which hang off `Fava` as extension traits
+in the owning crate.
 
 ## Swift
 
 With the `uniffi` feature the crate projects `Fava` (construction, `logIn`, `logOut`,
 `currentPubkey`, `subscribe`, `publish`, `publication`, `stopPublication`), `Filter`, the subscribe
-and publish builders and `Subscription` for Swift through `fava-uniffi`, and `swift/` holds the
-`@Held` and `@Live` property wrappers. With the feature on, a Rust app sees none of it
-but the hidden `PublicKeyValues`, `PublicKeyQuery` and `LiveCurrentPubkey`, the Swift-only types
-`fava-follows`' projection takes. A builder step returns a changed copy. A
-subscription has no callbacks in Swift: its events reach Swift through `fava-feed`'s `Feed`, and
-its per-relay progress through `Subscription::requests()` once an app needs it. See
-[Swift bindings](../../docs/specs/swift-bindings.md).
+and publish builders for Swift through `fava-uniffi`, and `swift/` holds the `@Held` and `@Live`
+property wrappers. Swift calls are unlabeled (`Filter().kinds([1]).limit(50)`, `uniffi.toml`).
+With the feature on, a Rust app sees none of it but the public module `fava::uniffi`, which
+holds the three Swift-only types `fava-follows`' projection takes (`PublicKeyValues`,
+`PublicKeyQuery`, `LiveCurrentPubkey`). A builder step returns a changed copy. A subscribe builder
+is never started from Swift: its events reach Swift through `fava-feed`'s `Feed`, which takes it
+unstarted. See [Swift bindings](../../docs/specs/swift-bindings.md).

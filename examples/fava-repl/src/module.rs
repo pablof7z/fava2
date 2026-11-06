@@ -233,6 +233,10 @@ impl TypeBinding {
 pub struct Module {
     pub(crate) name: &'static str,
     pub(crate) types: Vec<TypeBinding>,
+    /// Methods this crate adds to a type another crate owns, as an extension trait does
+    /// (`FavaFollows::follows` on `Fava`). They are callable like the owner's methods and do not
+    /// make the type's name this module's.
+    pub(crate) extensions: Vec<TypeBinding>,
     /// Free functions.
     pub(crate) functions: Vec<Function>,
 }
@@ -243,6 +247,7 @@ impl Module {
         Self {
             name,
             types: Vec::new(),
+            extensions: Vec::new(),
             functions: Vec::new(),
         }
     }
@@ -258,6 +263,13 @@ impl Module {
     #[must_use]
     pub fn with_type(mut self, binding: TypeBinding) -> Self {
         self.types.push(binding);
+        self
+    }
+
+    /// Adds methods to a type another module binds. The binding's name is that type's.
+    #[must_use]
+    pub fn with_extension(mut self, binding: TypeBinding) -> Self {
+        self.extensions.push(binding);
         self
     }
 }
@@ -279,7 +291,7 @@ impl Registry {
             .into_iter()
             .chain(mounted.iter().cloned())
         {
-            for binding in module.types {
+            for binding in module.types.into_iter().chain(module.extensions) {
                 if let Some(widget) = binding.widget {
                     widgets.entry(binding.name).or_insert(widget);
                 }

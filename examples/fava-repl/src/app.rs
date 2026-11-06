@@ -220,6 +220,7 @@ pub(crate) mod tests {
         use crate::module::Function;
         Module {
             name: "hang",
+            extensions: Vec::new(),
             types: Vec::new(),
             functions: vec![Function::asynchronous(
                 "forever",
@@ -720,6 +721,7 @@ pub(crate) mod tests {
             use crate::module::{Failure, Function};
             vec![Module {
                 name: "takes",
+                extensions: Vec::new(),
                 types: Vec::new(),
                 functions: vec![
                     Function::sync(

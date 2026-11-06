@@ -160,12 +160,13 @@ pub fn listen(mut changes: Changes, listener: Arc<dyn LiveListener>) -> Arc<List
     })
 }
 
-/// Declares the UniFFI object that projects one live value, `Live<$value>`,
-/// `Live<Option<$value>>` or `Live<Vec<Arc<$value>>>` (written `Vec<$value>`).
+/// Declares the UniFFI object that projects one live value, `Live<$value>` or
+/// `Live<Option<$value>>`.
 ///
-/// `snapshot()` is the current value, a handle (`nil` in Swift when the value is `None`, an array
-/// of handles for the `Vec` form, which crosses every element and is for a list read whole);
-/// `listen(listener)` pushes a wake after each change (`LiveListener`). `$value` is a UniFFI
+/// `snapshot()` is the current value, a handle (`nil` in Swift when the value is `None`);
+/// `listen(listener)` pushes a wake after each change (`LiveListener`). A list has no form: its
+/// snapshot would cross every element per change, so a list reaches Swift as its own steps
+/// (`fava-feed`'s `FeedChange`) through [`listening`]. `$value` is a UniFFI
 /// object; in the `Option` form it is also `Clone`, because the snapshot hands Swift an object
 /// where Rust holds an `Option`. The object has no constructor: the projected function that
 /// returns a `Live` wraps it with `$name::new`. The crate documentation has an example.
@@ -208,14 +209,6 @@ macro_rules! live {
             ::std::option::Option<$value>,
             ::std::option::Option<::std::sync::Arc<$value>>,
             live => live.snapshot().as_ref().as_ref().map(|value| ::std::sync::Arc::new(value.clone()))
-        );
-    };
-    ($(#[$meta:meta])* $vis:vis $name:ident, Vec<$value:ty>) => {
-        $crate::live!(
-            @declare [$(#[$meta])*] $vis $name,
-            ::std::vec::Vec<::std::sync::Arc<$value>>,
-            ::std::vec::Vec<::std::sync::Arc<$value>>,
-            live => live.snapshot().as_ref().clone()
         );
     };
     ($(#[$meta:meta])* $vis:vis $name:ident, $value:ty) => {

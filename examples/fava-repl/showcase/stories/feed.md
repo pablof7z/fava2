@@ -95,9 +95,9 @@ Bob; `$fava.current_pubkey()` is live, so logging in as someone else changes who
 ```text
 $first_list = FollowList::new().follow($bob).created_at(1700000001)
 $first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
-$following = follows($fava, $fava.current_pubkey()).start()
+$following = $fava.follows($fava.current_pubkey()).start()
 wait!($following.live == [$bob])
-$notes = { kinds: 1, authors: follows($fava, $fava.current_pubkey()) }
+$notes = { kinds: 1, authors: $fava.follows($fava.current_pubkey()) }
 $feed = Feed::new([$fava.subscribe($notes).only_on_relays([$relay])])
 wait!($feed.events == [$bob_note])
 ```
@@ -149,7 +149,7 @@ A query nests in another: the groups whose administrators (kind 39001 `p` rows) 
 follows, read through their `d` rows as kind 39000 metadata:
 
 ```text
-$admins = $fava.subscribe({ kinds: 39001, "#p": follows($fava, $fava.current_pubkey()) }).only_on_relays([$relay])
+$admins = $fava.subscribe({ kinds: 39001, "#p": $fava.follows($fava.current_pubkey()) }).only_on_relays([$relay])
 $group_ids = $admins.flat_map(identifier)
 $groups = $fava.subscribe({ kinds: 39000, "#d": $group_ids }).only_on_relays([$relay]).start()
 ```

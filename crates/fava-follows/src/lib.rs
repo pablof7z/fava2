@@ -9,20 +9,27 @@ use fava_primitives::{Event, KIND_CONTACT_LIST, PublicKey, Tag};
 #[cfg(feature = "uniffi")]
 mod uniffi;
 
-/// The keys named by the current kind-3 contact lists of `authors`: the contact lists'
-/// subscription [`flat_map`](fava::SubscribeBuilder::flat_map)ped by [`followed_keys`].
-///
-/// Put it in a filter field and that filter's subscription runs it with its own session and
-/// relay settings; [`start`](LiveQuery::start) it to read the set. `follows` chains no relay
-/// settings, so routing decides where it asks: with the outbox router installed it reaches the
-/// authors' write relays.
-///
-/// `authors` is anything a [`Filter`]'s `authors` takes: a key, an array, a `Vec` or a set of
-/// keys, or a `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`). An empty
-/// set matches nothing, so no request goes out for it.
-pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
-    fava.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors))
-        .flat_map(followed_keys)
+/// Follow sets on [`Fava`]: `use fava_follows::FavaFollows;` and call `fava.follows(authors)`.
+pub trait FavaFollows {
+    /// The keys named by the current kind-3 contact lists of `authors`: the contact lists'
+    /// subscription [`flat_map`](fava::SubscribeBuilder::flat_map)ped by [`followed_keys`].
+    ///
+    /// Put it in a filter field and that filter's subscription runs it with its own session and
+    /// relay settings; [`start`](LiveQuery::start) it to read the set. `follows` chains no relay
+    /// settings, so routing decides where it asks: with the outbox router installed it reaches the
+    /// authors' write relays.
+    ///
+    /// `authors` is anything a [`Filter`]'s `authors` takes: a key, an array, a `Vec` or a set of
+    /// keys, or a `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`). An
+    /// empty set matches nothing, so no request goes out for it.
+    fn follows(&self, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>;
+}
+
+impl FavaFollows for Fava {
+    fn follows(&self, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey> {
+        self.subscribe(Filter::new().kinds(KIND_CONTACT_LIST).authors(authors))
+            .flat_map(followed_keys)
+    }
 }
 
 /// The keys named by `event`'s readable kind-3 `p` rows, in the rows' order, keeping duplicates.
@@ -237,7 +244,7 @@ mod tests {
         fava.publish(contacts).start().unwrap();
         fava.publish(mutes).start().unwrap();
 
-        let following = follows(&fava, alice.public_key()).start();
+        let following = fava.follows(alice.public_key()).start();
         let live = following.live();
         tokio::time::timeout(Duration::from_secs(3), async {
             while *live.snapshot() != BTreeSet::from([bob]) {

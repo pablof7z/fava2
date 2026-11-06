@@ -140,6 +140,7 @@ mod tests {
             let functions = module
                 .types
                 .iter()
+                .chain(&module.extensions)
                 .flat_map(|binding| &binding.functions)
                 .chain(&module.functions);
             for function in functions {

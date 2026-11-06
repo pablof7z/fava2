@@ -164,12 +164,12 @@ Text converts to a `RelayUrl`; to a `PublicKey` from hex, `npub` or `nprofile`; 
 `ncryptsec1…`, which asks for one `Password:`. A number converts to a `u16` kind, `Timestamp` or
 integer. Where a `Filter` is expected (`subscribe`, `query`), an object literal converts to the
 live `Filter` field by field (`ids`, `authors`, `kinds`, `since`, `until`, `limit`, `#<letter>`):
-`$fava.subscribe({ kinds: 1, authors: follows($fava, $fava.current_pubkey()) })` (a field takes a `LiveQuery` such as `follows(..)` too, and the subscription runs it). A field that takes a list also takes one value
+`$fava.subscribe({ kinds: 1, authors: $fava.follows($fava.current_pubkey()) })` (a field takes a `LiveQuery` such as `$fava.follows(..)` too, and the subscription runs it). A field that takes a list also takes one value
 (`kinds: 1` is `[1]`), and any `$variable` there keeps its value, a `Live` staying live. A list
 mixes values, `Live`s and queries, and the field is their union:
-`authors: [$fava.current_pubkey(), $pablo, follows($fava, $me)]`. A query also has
+`authors: [$fava.current_pubkey(), $pablo, $fava.follows($me)]`. A query also has
 `.without(..)` and `.intersect(..)`, which take the same lists:
-`follows($fava, $me).without($mutes)`. A bad
+`$fava.follows($me).without($mutes)`. A bad
 field is an error naming it. `Filter::new().kinds(1)` builds the same `Filter`. An array of strings is a `Tag`; an array converts item by item to a `Vec<T>`.
 `LocalSigner` passes where an `Arc<dyn Signer>` is expected. No other conversion exists: a draft
 where an `Event` is expected fails naming `EventBuilder`. A failed conversion is the REPL's own
@@ -412,7 +412,7 @@ is from.
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
-| `fava_follows` | `follows` (a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`; `$fava.publish` takes it) |
+| `fava_follows` | `Fava::follows` (`$fava.follows(authors)`, a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`; `$fava.publish` takes it) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |

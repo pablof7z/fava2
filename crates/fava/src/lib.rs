@@ -11,7 +11,7 @@ mod meet;
 #[cfg(test)]
 mod sorted_query_tests;
 #[cfg(feature = "uniffi")]
-mod uniffi;
+pub mod uniffi;
 mod values;
 
 use std::collections::BTreeSet;
@@ -42,11 +42,6 @@ pub use filter::{Filter, snapshot};
 use live_query::{Config, NestedQueries};
 pub use live_query::{LiveQuery, SortedQuery, ValueSubscription};
 pub use values::Values;
-
-/// The Swift-only types another crate's projection takes or returns (`fava-follows`' `follows`).
-#[cfg(feature = "uniffi")]
-#[doc(hidden)]
-pub use uniffi::{LiveCurrentPubkey, PublicKeyQuery, PublicKeyValues};
 
 struct Inner {
     observations: FavaObservations,
@@ -952,7 +947,6 @@ struct SubscriptionOwner {
 
 /// A live event observation and the relay demand that supplies it, from
 /// [`SubscribeBuilder::start`]. The handle the callbacks receive controls the same subscription.
-#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Subscription {
     owner: Arc<SubscriptionOwner>,
 }

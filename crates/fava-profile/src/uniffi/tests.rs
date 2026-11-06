@@ -77,6 +77,7 @@ async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_
 
     assert_eq!(profile.uniffi_name().as_deref(), Some("Alice"));
     assert_eq!(profile.uniffi_display_name().as_deref(), Some("Alice A."));
+    assert_eq!(profile.uniffi_name_to_show().as_deref(), Some("Alice A."));
     assert_eq!(profile.uniffi_nip05().as_deref(), Some("_@f7z.io"));
     assert_eq!(profile.uniffi_about(), None);
     assert!(other.snapshot().is_none());
