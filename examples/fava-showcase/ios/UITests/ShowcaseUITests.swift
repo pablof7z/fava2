@@ -149,4 +149,18 @@ final class ShowcaseUITests: ShowcaseTestCase {
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 20), "the note is not shown after relaunch")
         screenshot("relaunch")
     }
+
+    /// A key file that is not a key leaves the app read-only, and Account says why.
+    func testACorruptKeyFileLeavesTheAppReadOnlyAndAccountSaysSo() throws {
+        let directory = freshDirectory()
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: URL(filePath: directory + "/private-key"))
+        let app = launch(directory)
+        XCTAssertTrue(notes(app).firstMatch.waitForExistence(timeout: patient), "no home rows arrived")
+
+        app.tabBars.buttons["Account"].tap()
+        let problem = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The saved key'")).firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 10), "Account does not say the key file is bad")
+        XCTAssertTrue(app.buttons["Create a key"].exists)
+    }
 }

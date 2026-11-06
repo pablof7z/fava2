@@ -21,6 +21,27 @@ private let directory: URL = {
 /// The created key lives in this file; the library leaves where a key is kept to the app.
 let keyFile = directory.appending(path: "private-key")
 
+/// The signer in the key file, or why there is none. No file is a first launch; a file that cannot
+/// be read or is not a key leaves the app read-only as the seed, and Account says why.
+private let savedKey: (signer: LocalSigner?, problem: String?) = {
+    let bytes: Data
+    do {
+        bytes = try Data(contentsOf: keyFile)
+    } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        return (nil, nil)
+    } catch {
+        return (nil, "The saved key could not be read: \(error.localizedDescription)")
+    }
+    do {
+        return (try LocalSigner.fromPrivateKeyBytes(bytes: bytes), nil)
+    } catch {
+        return (nil, "The saved key is not a private key: \(error.localizedDescription)")
+    }
+}()
+
+/// What the app shows on Account when the key file exists and gave no signer.
+let savedKeyProblem = savedKey.problem
+
 @main
 struct ShowcaseApp: App {
     let fava: Fava = {
@@ -31,8 +52,8 @@ struct ShowcaseApp: App {
             try! sqliteEventStore(path: directory.appending(path: "events.sqlite").path),
             FavaRelayPoolsBuilder(transport: webSocketTransport()),
             [outboxRouter(indexers: indexers), fallbackRouter(relays: contentRelays)])
-        if let key = try? Data(contentsOf: keyFile) {
-            fava.logIn(.signer(signer: try! LocalSigner.fromPrivateKeyBytes(bytes: key).signer()))
+        if let signer = savedKey.signer {
+            fava.logIn(.signer(signer: signer.signer()))
         } else {
             fava.logIn(.readOnly(key: seed))
         }
