@@ -278,6 +278,14 @@ impl Fava {
         }
     }
 
+    /// How many subscriptions the app has open: each [`subscribe`](Self::subscribe) started and
+    /// not yet [`stop`](Subscription::stop)ped or dropped, the ones a live query or a filter field
+    /// starts included. [`close`](Subscription::close) keeps one open, since it still watches the
+    /// cache. A plain read taken when called; REQs on the relays are counted through
+    /// [`relays`](Self::relays) instead.
+    pub fn subscriptions_open(&self) -> usize {
+        self.inner.observations.open()
+    }
     /// Begins a one-shot read of the known events matching any of `filters`. A live filter is
     /// read once. It requests no relay work and ends in [`QueryBuilder::get`].
     pub fn query(&self, filters: impl Into<Vec<Filter>>) -> QueryBuilder {
@@ -1178,6 +1186,21 @@ mod tests {
                 .map(|event| event.id)
                 .eq([id])
         );
+    }
+
+    #[tokio::test]
+    async fn subscriptions_open_counts_started_subscriptions_until_stopped_or_dropped() {
+        let fava = quiet_fava();
+        assert_eq!(fava.subscriptions_open(), 0);
+        let (first, _first_changes) = local_subscription(&fava).await;
+        let (second, _second_changes) = local_subscription(&fava).await;
+        assert_eq!(fava.subscriptions_open(), 2);
+        first.close();
+        assert_eq!(fava.subscriptions_open(), 2);
+        first.stop();
+        assert_eq!(fava.subscriptions_open(), 1);
+        drop(second);
+        assert_eq!(fava.subscriptions_open(), 0);
     }
 
     #[tokio::test]

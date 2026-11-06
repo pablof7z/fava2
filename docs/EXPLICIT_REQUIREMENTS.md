@@ -3144,6 +3144,32 @@ fava-scope).
 
   > yes, keeing the tag count would be useful for the tagged x times thing
 
+### Peeking at totals
+
+- On 2026-11-02 the user asked for three totals an app can peek at, and said live values are not
+  needed if they are hard or costly:
+
+  > things I thing we should be able to peek
+  >
+  > * total events in event store
+  > * total connections and subscriptions
+  > * total known relays
+  >
+  > we don't need live values if it's hard or has perfromance implications
+
+  In the same message, of an agent's proposal for the event store: "fava-event-store getting an
+  "unflushed" assumes all event stores would have such a "flushing" concept; that's specific to
+  the sqlite one".
+
+- On 2026-11-06 an agent asked "subscriptions: REQs on the wire, app-opened, or both?" and "known
+  relays: only relays fava created a connection for, or also those in cached relay lists?". The
+  user answered:
+
+  > 1. both, depends on the context
+  > 2. 1
+
+  The second answer picks the first option: relays fava created a connection for.
+
 ## fava-feed
 
 - The user asked for a feed crate on 2026-10-29: "I want to introduce a fava-feed that is a wrapper

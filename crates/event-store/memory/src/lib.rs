@@ -186,6 +186,18 @@ impl StoreBackend for MemoryStoreBackend {
             .get(&Key::Deleted(*id, *author))
             .is_some())
     }
+
+    /// Counts the record entries: coordinate records and deletion markers share the LRU but are
+    /// not events. Counting does not refresh any entry.
+    fn count(&self) -> Result<u64, Infallible> {
+        Ok(self
+            .entries
+            .lock()
+            .expect("memory cache lock poisoned")
+            .iter()
+            .filter(|(_, entry)| matches!(entry, Entry::Record(_)))
+            .count() as u64)
+    }
 }
 
 #[cfg(test)]
@@ -234,6 +246,29 @@ mod tests {
             event: Some(event.clone()),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn count_is_the_stored_events_without_coordinates_or_markers() {
+        let backend = MemoryStoreBackend::new(NonZeroUsize::new(16).unwrap());
+        let author = TestAccount::new("author");
+        assert_eq!(backend.count().unwrap(), 0);
+        let old = event(&author, 1).await;
+        let new = event(&author, 2).await;
+        backend.write(&change(&old)).unwrap();
+        backend.write(&change(&new)).unwrap();
+        // Both versions of the replaceable event count; the coordinate record does not.
+        assert_eq!(backend.count().unwrap(), 2);
+        let marker = deletion(&author, 3, vec![Tag::event(old.id())]).await;
+        backend
+            .write(&EventChange {
+                event: Some(marker),
+                deletes: vec![old.id()],
+                ..Default::default()
+            })
+            .unwrap();
+        // The deletion event is an event; its marker and the removed event are not counted.
+        assert_eq!(backend.count().unwrap(), 2);
     }
 
     #[tokio::test]

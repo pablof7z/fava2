@@ -134,6 +134,9 @@ impl StoreBackend for MemoryCache {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
         Ok(self.1.lock().unwrap().contains(&(*id, *author)))
     }
+    fn count(&self) -> Result<u64, Self::Error> {
+        Ok(self.0.lock().unwrap().len() as u64)
+    }
 }
 
 #[derive(Clone)]

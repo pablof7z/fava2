@@ -315,6 +315,27 @@ been removed (2026-10-28, below). *Adjacent* (e2e-apps, signer).
 Adjacent (product, boundaries): discuss the public-facing requirements before selecting changes
 to assembly. The existing constructor is not a settled answer for every kind of consumer (A14).
 
+### Peeking at totals
+
+> things I thing we should be able to peek
+>
+> * total events in event store
+> * total connections and subscriptions
+> * total known relays
+>
+> we don't need live values if it's hard or has perfromance implications
+
+2026-11-02. Of an agent's proposal for the event store, in the same message: "fava-event-store
+getting an "unflushed" assumes all event stores would have such a "flushing" concept; that's
+specific to the sqlite one". On 2026-11-06 an agent asked "subscriptions: REQs on the wire,
+app-opened, or both?" and "known relays: only relays fava created a connection for, or also those
+in cached relay lists?". He answered:
+
+> 1. both, depends on the context
+> 2. 1
+
+The second answer picks the first option. A50 shows how an app reads each total.
+
 ### Requested, not met by master
 
 The user decided these; master does not do them.
@@ -616,6 +637,45 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   closure over the tags. They are the only readers of those tags: `Tags` has no `event_ids`,
   `coordinates` or `identifier`. A value set holds each value once, so no mapping de-duplicates.
   That a sorted entry carries the numbers is his decision (A47).
+
+- A50. **Totals an app can peek at (2026-11-06, agent decision; the user's words are in
+  [Peeking at totals](#peeking-at-totals)).** Every total is a plain read taken when the app asks
+  (the user allowed that); none is live. Only one adds a method here.
+  ```rust,ignore
+  let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(SqliteStoreBackend::open(path)?));
+  let fava = Fava::new(publication_store, Arc::clone(&cache), pool, routers)?;
+
+  // Total events in the event store: the cache the app passed to Fava::new.
+  let events = cache.count();                       // Some(48_213); None if the backend failed
+
+  // Total subscriptions the app opened.
+  let opened = fava.subscriptions_open();           // 12
+
+  // The relay totals come from the pool's Relays.
+  let relays = fava.relays().relays().snapshot();
+  let known = relays.len();                         // total known relays
+  let connections = relays
+      .values()
+      .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
+      .count();                                     // total connections
+  let reqs: usize = relays
+      .values()
+      .map(|relay| relay.subscriptions().snapshot().len())
+      .sum();                                       // subscriptions as REQs on the wire
+  ```
+  - **Total events:** `EventCache::count` ([fava-event-store](event-store.md) A52), read on the
+    handle the app holds. `Fava` forwards nothing: a second door to the same fact.
+  - **Total subscriptions:** the user wants both counts, "depends on the context". The app reads
+    the one its context needs. `Fava::subscriptions_open()` forwards
+    `FavaObservations::open` ([fava-observations](observations.md) A23): each `subscribe(..)`
+    started and not yet stopped or dropped, nested queries' subscriptions included. A subscription
+    whose relay demand was closed (`close()`) still watches the cache, so it counts here and has no
+    REQ. REQs on the wire are read from the relays ([fava-relay](relays.md) A64): ten subscriptions
+    with one filter can share one REQ, and one subscription to three relays makes three.
+  - **Total connections and known relays:** read from `fava.relays()` ([fava-relay](relays.md)
+    A64); known relays are the relays the pool created a `Relay` for, not relays named in cached
+    relay lists (the user's "2").
+  - The REPL's bindings for these are left for later.
 
 - A49. **`Fava::new` does all the setup; routers and the pool arrive prepared (2026-11-04; the
   user's words are in [the ledger](../EXPLICIT_REQUIREMENTS.md), fava, "Construction does all the

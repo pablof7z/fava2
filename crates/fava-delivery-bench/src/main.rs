@@ -83,6 +83,9 @@ impl EventCache for Timed {
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         r
     }
+    fn count(&self) -> Option<u64> {
+        self.inner.count()
+    }
     fn write(&self, c: &EventChange) {
         let t = Instant::now();
         self.inner.write(c);

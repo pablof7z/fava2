@@ -128,6 +128,15 @@ impl FavaObservations {
         }
         Observation { inner: view }
     }
+    /// How many observations are open: those `observe` returned that are neither closed nor
+    /// dropped. A plain read taken when called.
+    pub fn open(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("observations lock poisoned")
+            .views
+            .len()
+    }
     /// Reads stored events once for what `filters` hold now, newest first, as the cache answers:
     /// it applies each filter's limit (500 when a filter has none), relay admission and version
     /// selection, so the answer can hold fewer events than a limit.

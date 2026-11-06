@@ -339,6 +339,17 @@ impl StoreBackend for SqliteStoreBackend {
             .expect("SQLite deletion index lock poisoned")
             .contains(&(*id, *author)))
     }
+
+    /// `COUNT(*)` over `events` on the reader connection: SQLite keeps no row count, so it walks
+    /// the smallest index, linear in stored events.
+    fn count(&self) -> Result<u64, Self::Error> {
+        let count: i64 = self
+            .reader
+            .lock()
+            .expect("SQLite event store lock poisoned")
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))?;
+        Ok(count as u64)
+    }
 }
 
 #[cfg(test)]
@@ -389,6 +400,28 @@ mod tests {
             event: Some(event.clone()),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn count_is_the_stored_events_without_coordinates_or_markers() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let author = TestAccount::new("author");
+        assert_eq!(backend.count().unwrap(), 0);
+        let old = record(&author, 1).await;
+        let new = record(&author, 2).await;
+        backend.write(&change(&old)).unwrap();
+        backend.write(&change(&new)).unwrap();
+        // Both versions of the replaceable event count; the coordinate row does not.
+        assert_eq!(backend.count().unwrap(), 2);
+        backend
+            .write(&EventChange {
+                event: Some(deletion(&author, 3, vec![Tag::event(old.id())]).await),
+                deletes: vec![old.id()],
+                ..Default::default()
+            })
+            .unwrap();
+        // The deletion event is an event; its marker and the removed event are not counted.
+        assert_eq!(backend.count().unwrap(), 2);
     }
 
     #[tokio::test]

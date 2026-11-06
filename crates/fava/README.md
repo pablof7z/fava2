@@ -70,6 +70,21 @@ fava.log_out();
 `relays()` returns the shared `FavaRelayPools` owner for direct relay lookup. Which sessions an app
 knows and offers is app state: the app holds its signers.
 
+Totals are plain reads taken when called, not live values:
+
+```rust,ignore
+cache.count();                        // events stored: the cache passed to Fava::new
+fava.subscriptions_open();            // subscriptions the app opened and has not stopped or dropped
+let relays = fava.relays().relays().snapshot();
+relays.len();                         // known relays: every relay the pool created
+relays.values()
+    .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
+    .count();                         // connections
+relays.values()
+    .map(|relay| relay.subscriptions().snapshot().len())
+    .sum::<usize>();                  // subscriptions as REQs on the wire
+```
+
 `router::<R>()` returns `Some` clone of the first installed router of type `R` (`R: Router +
 Clone`), so the app keeps no handle of its own. The built-in routers' clones share one relay list,
 so a change through the returned handle reaches the installed router. It returns `None` when no
