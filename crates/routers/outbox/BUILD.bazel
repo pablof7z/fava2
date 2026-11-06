@@ -15,6 +15,7 @@ rust_doc_test(
         "//crates/fava-relay-pools:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
         "//crates/fava-routing:lib",
     ],
 )
@@ -33,6 +34,7 @@ rust_test(
         "//crates/fava-relay-pools:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )

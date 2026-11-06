@@ -753,6 +753,7 @@ mod tests {
     use fava_relay_pools::FavaRelayPools;
     use fava_routing::{FavaRouting, Routers};
     use fava_test_support::TestAccount;
+    use fava_transport_mock::MockTransport;
     use tokio::sync::{mpsc, oneshot};
 
     #[derive(Default)]
@@ -875,7 +876,11 @@ mod tests {
         set_limit: Option<Option<usize>>,
         kind: RouteKind,
     ) -> BTreeSet<RelayUrl> {
-        let (connections, mut pending) = mpsc::unbounded_channel();
+        let transport = MockTransport::new();
+        let author = TestAccount::new("author");
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&author, &["one", "two", "three"]).await]);
         let fava = Fava::new(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
@@ -883,7 +888,7 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
             [],
         )
         .unwrap();
@@ -896,7 +901,6 @@ mod tests {
         }
         routing.install(Routers::new().with(outbox));
 
-        let author = TestAccount::new("author");
         let route = routing.route(match kind {
             RouteKind::Publication => {
                 let publication = EventBuilder::new()
@@ -911,43 +915,16 @@ mod tests {
                 .kind(KIND_TEXT_NOTE)
                 .author(author.public_key())]),
         });
-        let (connected, session) = pending.recv().await.expect("indexer connection");
-        assert_eq!(connected, relay("indexer"));
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (incoming, receiver) = mpsc::channel(2);
-        assert!(
-            session
-                .send(TransportSession {
-                    connection: Arc::new(Writer(writes)),
-                    incoming: receiver,
-                })
-                .is_ok()
+        wait_for_reqs(&transport, 1).await;
+        assert_eq!(
+            transport.reqs()[0].2,
+            vec![
+                FilterSnapshot::new()
+                    .kind(KIND_RELAY_LIST)
+                    .author(author.public_key())
+            ]
         );
-        let request = written.recv().await.expect("relay-list REQ");
-        let subscription_id = match request {
-            ClientMessage::Req {
-                subscription_id,
-                filters,
-            } => {
-                assert_eq!(
-                    filters,
-                    vec![
-                        FilterSnapshot::new()
-                            .kind(KIND_RELAY_LIST)
-                            .author(author.public_key())
-                    ]
-                );
-                subscription_id
-            }
-            other => panic!("expected REQ, got {other:?}"),
-        };
-        incoming
-            .send(Ok(RelayMessage::Event {
-                subscription_id,
-                event: relay_list(&author, &["one", "two", "three"]).await,
-            }))
-            .await
-            .unwrap();
+        assert_eq!(transport.reqs()[0].0, relay("indexer"));
 
         let mut state = route.live();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -970,18 +947,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_added_indexer_is_asked_for_authors_still_unresolved() {
-        let (connections, mut pending) = mpsc::unbounded_channel();
-        let fava = Fava::new(
-            MemoryPublications,
-            Arc::new(fava_event_store::EventStore::new(
-                fava_event_store_memory::MemoryStoreBackend::new(
-                    std::num::NonZeroUsize::new(1000).unwrap(),
-                ),
-            )),
-            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
-            [],
-        )
-        .unwrap();
+        let (fava, transport) = offline_fava();
         let outbox = OutboxRouter::new(&fava);
         let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox.clone()));
@@ -990,7 +956,7 @@ mod tests {
             .kind(KIND_TEXT_NOTE)
             .author(author.public_key())]));
         assert!(outbox.relays().snapshot().is_empty());
-        assert!(pending.try_recv().is_err());
+        assert!(transport.sent().is_empty());
         assert!(!route.snapshot().finished());
 
         outbox.add(relay("indexer"));
@@ -998,28 +964,25 @@ mod tests {
             outbox.relays().snapshot().as_ref(),
             &BTreeSet::from([relay("indexer")])
         );
-        let (connected, _session) =
-            tokio::time::timeout(std::time::Duration::from_secs(2), pending.recv())
-                .await
-                .expect("added indexer is asked")
-                .expect("indexer connection");
-        assert_eq!(connected, relay("indexer"));
+        wait_for_reqs(&transport, 1).await;
+        assert_eq!(transport.reqs()[0].0, relay("indexer"));
+    }
+
+    async fn wait_for_reqs(transport: &MockTransport, count: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while transport.reqs().len() < count {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the indexer is asked");
     }
 
     #[tokio::test]
     async fn an_indexer_closing_the_request_finishes_the_lookup_without_a_list() {
-        let (connections, mut pending) = mpsc::unbounded_channel();
-        let fava = Fava::new(
-            MemoryPublications,
-            Arc::new(fava_event_store::EventStore::new(
-                fava_event_store_memory::MemoryStoreBackend::new(
-                    std::num::NonZeroUsize::new(1000).unwrap(),
-                ),
-            )),
-            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
-            [],
-        )
-        .unwrap();
+        let (fava, transport) = offline_fava();
+        // Every relay answers a REQ with CLOSED.
+        transport.refuse(true);
         let outbox = OutboxRouter::new(&fava);
         outbox.add(relay("indexer"));
         let routing = FavaRouting::new();
@@ -1028,32 +991,6 @@ mod tests {
         let route = routing.route(RouteRequest::read([FilterSnapshot::new()
             .kind(KIND_TEXT_NOTE)
             .author(author.public_key())]));
-
-        let (_, session) = pending.recv().await.expect("indexer connection");
-        let (writes, mut written) = mpsc::unbounded_channel();
-        let (incoming, receiver) = mpsc::channel(2);
-        assert!(
-            session
-                .send(TransportSession {
-                    connection: Arc::new(Writer(writes)),
-                    incoming: receiver,
-                })
-                .is_ok()
-        );
-        let ClientMessage::Req {
-            subscription_id, ..
-        } = written.recv().await.expect("relay-list REQ")
-        else {
-            panic!("expected REQ");
-        };
-        assert!(!route.snapshot().finished());
-        incoming
-            .send(Ok(RelayMessage::Closed {
-                subscription_id,
-                message: "restricted".to_owned(),
-            }))
-            .await
-            .unwrap();
 
         let mut state = route.live();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -1138,11 +1075,8 @@ mod tests {
         );
     }
 
-    fn offline_fava() -> (
-        Fava,
-        mpsc::UnboundedReceiver<(RelayUrl, oneshot::Sender<TransportSession>)>,
-    ) {
-        let (connections, pending) = mpsc::unbounded_channel();
+    fn offline_fava() -> (Fava, MockTransport) {
+        let transport = MockTransport::new();
         let fava = Fava::new(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
@@ -1150,11 +1084,11 @@ mod tests {
                     std::num::NonZeroUsize::new(1000).unwrap(),
                 ),
             )),
-            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
             [],
         )
         .unwrap();
-        (fava, pending)
+        (fava, transport)
     }
 
     /// The authors a read work's destinations cover.
@@ -1229,7 +1163,18 @@ mod tests {
 
     #[tokio::test]
     async fn removing_the_indexer_still_unanswered_concludes_the_lookup() {
-        let (fava, mut pending) = offline_fava();
+        let (connections, mut pending) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublications,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            FavaRelayPools::builder(Arc::new(TestTransport(connections))),
+            [],
+        )
+        .unwrap();
         let outbox = OutboxRouter::new(&fava);
         outbox.set([relay("a"), relay("b")]);
         let routing = FavaRouting::new();

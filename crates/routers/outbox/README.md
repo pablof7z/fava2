@@ -41,25 +41,16 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 ```rust
 # use fava::Fava;
 # use fava_publications_store_json::JsonPublicationStore;
-# use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 # use fava_relay_pools::FavaRelayPools;
 # use fava_primitives::RelayUrl;
+# use fava_transport_mock::MockTransport;
 # use std::sync::Arc;
-# struct OfflineTransport;
-# impl Transport for OfflineTransport {
-#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("offline doctest")) })
-#     }
-#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("offline doctest")) })
-#     }
-# }
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
 # let later_indexer: RelayUrl = "wss://later-indexer.example".parse()?;
 let fava = Fava::new(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-    FavaRelayPools::builder(Arc::new(OfflineTransport)),
+    FavaRelayPools::builder(Arc::new(MockTransport::new())),
     [fava_router_outbox::OutboxRouter::build([indexer])],
 )?;
 let outbox = fava.router::<fava_router_outbox::OutboxRouter>().unwrap();
@@ -140,71 +131,36 @@ route reading `OutboxRouter`'s destinations re-runs its pass then, not on a time
 ```rust
 # use fava::Fava;
 # use fava_publications_store_json::JsonPublicationStore;
-# use fava_relay::{
-#     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
-#     TransportConnection,
-# };
 # use fava::Filter;
 # use fava_relay_pools::FavaRelayPools;
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
+# use fava_transport_mock::MockTransport;
 # use fava_primitives::{KIND_RELAY_LIST, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
-# use tokio::sync::{mpsc, oneshot};
-# #[derive(Clone)]
-# struct TestTransport(mpsc::UnboundedSender<(RelayUrl, oneshot::Sender<TransportSession>)>);
-# impl Transport for TestTransport {
-#     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         let (sender, receiver) = oneshot::channel();
-#         self.0.send((relay, sender)).unwrap();
-#         Box::pin(async move { receiver.await.map_err(|_| TransportError::new("dropped")) })
-#     }
-#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("no document")) })
-#     }
-# }
-# struct Writer(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportConnection for Writer {
-#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(message).is_ok();
-#         Box::pin(async move { sent.then_some(()).ok_or_else(|| TransportError::new("dropped")) })
-#     }
-#     fn close(&self) {}
-# }
 # #[tokio::main]
 # async fn main() {
-let (connections, mut pending) = mpsc::unbounded_channel();
+let transport = MockTransport::new();
 let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
-let fava = Fava::new(
-    JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest-learn")),
-    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
-    FavaRelayPools::builder(Arc::new(TestTransport(connections))),
-    [fava_router_outbox::OutboxRouter::build([indexer.clone()])],
-)
-.unwrap();
-
 let author = TestAccount::new("author");
-let subscription = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(author.public_key())).start();
 
-// Stand in for the indexer connection OutboxRouter opened to resolve the unknown author.
-let (connected, session) = pending.recv().await.unwrap();
-assert_eq!(connected, indexer);
-let (writes, mut written) = mpsc::unbounded_channel();
-let (incoming, receiver) = mpsc::channel(2);
-assert!(
-    session
-        .send(TransportSession { connection: Arc::new(Writer(writes)), incoming: receiver })
-        .is_ok()
-);
-let ClientMessage::Req { subscription_id, .. } = written.recv().await.unwrap() else {
-    panic!("expected a REQ for the author's relay list")
-};
+// The indexer holds the author's relay list.
 let list = EventBuilder::new().kind(KIND_RELAY_LIST)
     .tag(Tag::parse(["r", "wss://alice-writes.example", "write"]).unwrap())
     .created_at(Timestamp::from_secs(1))
     .finalize(author.public_key()).unwrap();
-let list = author.sign(list).await;
-incoming.send(Ok(RelayMessage::Event { subscription_id, event: list })).await.unwrap();
+transport.relay(&indexer).store([author.sign(list).await]);
+
+let fava = Fava::new(
+    JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest-learn")),
+    Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
+    FavaRelayPools::builder(Arc::new(transport.clone())),
+    [fava_router_outbox::OutboxRouter::build([indexer.clone()])],
+)
+.unwrap();
+
+// Subscribing to an unknown author makes OutboxRouter ask the indexer for the author's relay list.
+let subscription = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(author.public_key())).start();
 
 // The router's `changes()` wakes the subscription's route once the list lands, and the
 // subscription asks the author's write relay.
