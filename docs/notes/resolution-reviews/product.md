@@ -321,7 +321,7 @@ Today:
 - Code comments cite archived change documents by slug and number: 25 lines across 6 files match
   `design\.md|design decision [0-9]|Decision [0-9]` and 8 lines across 4 files match
   `[Tt]ask [0-9]+\.[0-9]` (for example `crates/fava-subscriptions/src/lib.rs:2273,2594,2648,2727`,
-  `crates/fava-event-store-sqlite/src/lib.rs:30`, `crates/fava-events/tests/support/workload.rs`).
+  `crates/event-store/sqlite/src/lib.rs:30`, `crates/fava-events/tests/support/workload.rs`).
 - `.symbol-gate/policy.toml`: A11. The decode-time check: A9b.
 
 His words:
@@ -372,7 +372,7 @@ Work: none; delete from the pad.
 4. Test hooks in production code (pad-19a). Rule: no API kept for tests (2026-09-02 20:59,
    2026-09-11 15:42). M.
 5. Invented limits. `crates/fava-transport-websocket/src/lib.rs:15,233` refuses a NIP-11 document
-   over `DOCUMENT_LIMIT` (1 MiB); `crates/fava-event-store-sqlite/src/lib.rs:21-23` (`MAX_PAGE`,
+   over `DOCUMENT_LIMIT` (1 MiB); `crates/event-store/sqlite/src/lib.rs:21-23` (`MAX_PAGE`,
    `MAX_RANGES`, `RECENT_IDS_CAPACITY`), `crates/fava-events/src/lib.rs:20-21` (4,096 each) and
    `crates/fava-router-outbox/src/lib.rs:21` (`CAPACITY` 10,000) are sizing constants. His words:
    "a ton of invented "checks" … 4096 blah blah … if we can get rid of them that would be a lot

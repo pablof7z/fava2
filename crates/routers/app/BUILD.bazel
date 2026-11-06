@@ -7,7 +7,7 @@ rust_doc_test(
     deps = all_crate_deps(normal_dev = True) + [
         "//crates/fava:lib",
         "//crates/fava-event-store:lib",
-        "//crates/fava-event-store-memory:lib",
+        "//crates/event-store/memory:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-publications-store-json:lib",
         "//crates/fava-relay:lib",

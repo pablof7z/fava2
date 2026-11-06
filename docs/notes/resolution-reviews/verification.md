@@ -175,7 +175,7 @@ Work: spec. Rewrite A18: the scenarios are the OpenSpec change scenarios. If mis
 
 ### verification A22: a gate against `_compat` / `_legacy` / deprecated code
 
-Today: no gate. Searching `_compat|_legacy|deprecated|compatibility|legacy` in `crates` and `examples` code finds real leftovers, listed under Simplify: `fava-subscriptions/src/lib.rs:367` "Compatibility projection", two dead "Compatibility entrypoint" scripts, and `#[allow(deprecated)]` at `fava-event-store-sqlite/src/lib.rs:1252`.
+Today: no gate. Searching `_compat|_legacy|deprecated|compatibility|legacy` in `crates` and `examples` code finds real leftovers, listed under Simplify: `fava-subscriptions/src/lib.rs:367` "Compatibility projection", two dead "Compatibility entrypoint" scripts, and `#[allow(deprecated)]` at `crates/event-store/sqlite/src/lib.rs:1252`.
 
 His words:
 

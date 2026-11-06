@@ -7,7 +7,7 @@ LOCAL_DEPS = [
     "//crates/fava-signer:lib",
     "//crates/fava-primitives:lib",
     "//crates/fava-event-store:lib",
-    "//crates/fava-event-store-memory:lib",
+    "//crates/event-store/memory:lib",
     "//crates/fava-publications:lib",
     "//crates/fava-relay:lib",
     "//crates/fava-relay-pools:lib",

@@ -15,8 +15,8 @@ members = [
     "crates/fava-nip49",
     "crates/fava-event-store",
     "crates/fava-test-support",
-    "crates/fava-event-store-sqlite",
-    "crates/fava-event-store-memory",
+    "crates/event-store/sqlite",
+    "crates/event-store/memory",
     "crates/fava-events",
     "crates/fava-observations",
     "crates/fava-feed",
@@ -104,8 +104,8 @@ fava-nip49 = { path = "crates/fava-nip49" }
 fava-event-store = { path = "crates/fava-event-store" }
 fava-test-support = { path = "crates/fava-test-support" }
 cucumber = "0.23.0"
-fava-event-store-sqlite = { path = "crates/fava-event-store-sqlite" }
-fava-event-store-memory = { path = "crates/fava-event-store-memory" }
+fava-event-store-sqlite = { path = "crates/event-store/sqlite" }
+fava-event-store-memory = { path = "crates/event-store/memory" }
 fava-events = { path = "crates/fava-events" }
 fava-observations = { path = "crates/fava-observations" }
 fava-feed = { path = "crates/fava-feed" }

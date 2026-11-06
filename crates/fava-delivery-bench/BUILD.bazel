@@ -8,8 +8,8 @@ LOCAL_DEPS = [
     "//crates/fava-live:lib",
     "//crates/fava-observations:lib",
     "//crates/fava-event-store:lib",
-    "//crates/fava-event-store-sqlite:lib",
-    "//crates/fava-event-store-memory:lib",
+    "//crates/event-store/sqlite:lib",
+    "//crates/event-store/memory:lib",
     "//crates/fava-event-builder:lib",
     "//crates/fava-test-support:lib",
 ]

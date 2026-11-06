@@ -125,9 +125,9 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [SigningControl, Cancellation](../../crates/fava-accounts/src/lib.rs#L229) | Shared signing job; cancellation on last guard drop | `SigningJob`, `CancelOnDrop`; internal |
 | [Stream, emit](../../crates/fava-events/src/lib.rs#L439) | Delivery classification/action for accepted events | `Delivery`, `deliver`; internal |
 | [Watch::live](../../crates/fava-events/src/lib.rs#L364) | A revision change signal, not event results | `change_signal()`; public |
-| [SqliteEventStore::create](../../crates/fava-event-store-sqlite/src/lib.rs#L131) | Open or create the database | `open`; public, eleven caller sites |
-| [source_id, source_ids](../../crates/fava-event-store-sqlite/src/lib.rs#L266) | Intern a source, look up existing source IDs | `intern_source`, `lookup_source_ids`; internal |
-| [low, high](../../crates/fava-event-store-sqlite/src/lib.rs#L1021) | Newest and oldest stored ranks; `low` comes from `until` | `newest_rank`, `oldest_rank`; internal |
+| [SqliteEventStore::create](../../crates/event-store/sqlite/src/lib.rs#L131) | Open or create the database | `open`; public, eleven caller sites |
+| [source_id, source_ids](../../crates/event-store/sqlite/src/lib.rs#L266) | Intern a source, look up existing source IDs | `intern_source`, `lookup_source_ids`; internal |
+| [low, high](../../crates/event-store/sqlite/src/lib.rs#L1021) | Newest and oldest stored ranks; `low` comes from `until` | `newest_rank`, `oldest_rank`; internal |
 | [Wire* store types](../../crates/fava-publications/src/store.rs#L179) | Encoded publication storage records, not relay frames | `Stored*`; internal codec types |
 | [Subscription](../../crates/fava-relay/src/relay.rs#L170), [Reader](../../crates/fava-relay/src/relay.rs#L180) | Logical relay subscription; open wire REQ | `RelaySubscription`, `OpenReq`; `readers → reqs`, `holds → subscriptions`; internal |
 | [republish_all, flush](../../crates/fava-relay/src/relay/sharing.rs#L285), [ready](../../crates/fava-relay/src/relay/connection.rs#L46) | Refresh REQ states, write queued REQs, handle connection success | `refresh_req_states`, `write_pending_reqs`, `on_connected` |

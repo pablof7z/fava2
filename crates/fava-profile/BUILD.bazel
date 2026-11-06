@@ -40,7 +40,7 @@ rust_test(
         "//crates/fava:lib",
         "//crates/fava-event-builder:lib",
         "//crates/fava-event-store:lib",
-        "//crates/fava-event-store-memory:lib",
+        "//crates/event-store/memory:lib",
         "//crates/fava-live:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-publications:lib",

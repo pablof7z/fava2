@@ -1426,7 +1426,7 @@ ruling is open.
 
 1. **Historical finding, replaced by A14's event-flow owner split.** The previous audit found
    two implementations of the replaceable-winner rule and deletion rule:
-   `crates/fava-event-store-sqlite/src/lib.rs:49` (the `winners` table), `:316-346` (replacement)
+   `crates/event-store/sqlite/src/lib.rs:49` (the `winners` table), `:316-346` (replacement)
    and `:355-395` (deletion) rank a replaceable event by `created_at` and id;
    `crates/fava-subscriptions/src/level.rs` (`EventRank`, `LevelIndex`, `coordinate_members`,
    `coordinate_winners`, the deletion index and `is_deleted`) do the same over accepted events and publications. `fava-event-model` owns
@@ -1467,7 +1467,7 @@ deadlines at `:415` and `:418`; the other
 `sleep` hits are inside test modules); NIP-19 Bech32 codecs belong to `fava-nip19`; no crate names another protocol's kind except items 1
 and 2, the AUTH kind 22242 in `fava-relay` (`context.rs:47`, its own protocol) and NIP-09 deletions,
 which the event model (`fava-event-model/src/lib.rs:108`), accept in
-`fava-events` (`fava-events/src/lib.rs:550`), the SQLite store (`fava-event-store-sqlite/src/lib.rs:355`)
+`fava-events` (`fava-events/src/lib.rs:550`), the SQLite store (`crates/event-store/sqlite/src/lib.rs:355`)
 and subscriptions (item 1) each name.
 
 Not counted: `Fava` keeps the shared defaults (`crates/fava/src/lib.rs:41`, `:97-119`) although its README

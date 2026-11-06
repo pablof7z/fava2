@@ -4708,3 +4708,12 @@ as directions on how agents work with the user.
   > relays sending in hundreds of events within less than a second
 
   Recorded as A50 in [event-store](specs/event-store.md).
+
+- The user ruled on the directory layout of event cache adapters (2026-11-06, relayed in an
+  orchestrator brief; the Claude Code session ID was not available), after
+  `crates/encryption-store/fs` was laid out as one directory per backend family:
+
+  > event cache adapters should follow the same layout
+
+  Applied as `crates/event-store/memory` and `crates/event-store/sqlite`, with the trait crate
+  staying top-level at `crates/fava-event-store`. Recorded in [fava](specs/fava.md) A13.

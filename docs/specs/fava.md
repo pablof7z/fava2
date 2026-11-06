@@ -322,7 +322,8 @@ The user decided these; master does not do them.
 - Crate directories grouped by purpose, like `crates/routers/outbox/` and
   `crates/stores/event-cache-sqlite` (2026-09-07 08:34, item 3), settled in the same "2/3.
   Perfect" (08:58) after the agent said "nested directories are fine". Firm; the user asked it as "I
-  don't know if it's idiomatic". Master keeps them flat under `crates/` (A13).
+  don't know if it's idiomatic". Master meets it for routers and event cache adapters (A13);
+  the `stores/` grouping name was replaced by `event-store/`.
 
 > this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
 
@@ -1286,10 +1287,11 @@ Same session and day, his answer to an agent's proposal of named mapping functio
   them from `fava`.
 - A12. `Fava` and `FavaHandle` are not generic. fava-publications holds its store as a trait object,
   as fava-events does.
-- A13. Router crates sit under `crates/routers/<router>` (`crates/routers/outbox`); store crates
-  stay flat under `crates/` (`crates/fava-event-store-sqlite`), not grouped by purpose
-  (`crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
-  ([Requested, not met by master](#requested-not-met-by-master)). Routers: [routing](routing.md) A32.
+- A13. Router crates sit under `crates/routers/<router>` (`crates/routers/outbox`); event cache
+  adapters sit under `crates/event-store/<backend>` (`crates/event-store/sqlite`, package
+  `fava-event-store-sqlite`), with the trait crate `crates/fava-event-store` top-level, on "event
+  cache adapters should follow the same layout" (2026-11-06,
+  [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). Routers: [routing](routing.md) A32.
 - A14. Open: which public operations and assembly a relay builder needs from the composable
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
   assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,

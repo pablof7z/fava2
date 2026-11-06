@@ -2,7 +2,7 @@
 
 Reviewer read `docs/specs/event-store.md`, `product.md`, `misc.md` and `AGENTS.md` at master
 40187b4, the `/Users/pablofernandez/Work/fava2/pads/loose-ends` pad (`default.md`, `questions-from-specs.md`), and the code
-(`crates/fava-event-store`, `crates/fava-event-store-sqlite`, `crates/fava-event-model`, the store
+(`crates/fava-event-store`, `crates/event-store/sqlite`, `crates/fava-event-model`, the store
 calls in `crates/fava-events/src/lib.rs`). Line numbers are master's (`git show master:<path>`).
 Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` with the concept and
 the user's own words (terms listed per item).
@@ -50,7 +50,7 @@ the fava-events reviewer (fava-events A3).
 
 Today: `save` returns `Vec<Retention>` (`Held`/`Dropped`) per input
 (`crates/fava-event-store/src/lib.rs:48-52`; built at
-`crates/fava-event-store-sqlite/src/lib.rs:641-662`). `fava-events` streams an event only when it
+`crates/event-store/sqlite/src/lib.rs:641-662`). `fava-events` streams an event only when it
 is `Held` (`crates/fava-events/src/lib.rs:674-689`) and guards against a store returning the wrong
 number of results with `RetentionCountMismatch` (`:651-663`, `:966-982`). `Retention` was added in
 commit 4f30de9 (2026-09-16), after the conversation below.
@@ -92,7 +92,7 @@ change. Do before A5.
 
 Today: `fava-events` clears `search` before every store call (`crates/fava-events/src/lib.rs:292,
 712, 780, 796`). The store itself matches with nostr's `Filter::match_event`
-(`crates/fava-event-store-sqlite/src/lib.rs:1199`), which applies `search`; the conformance suite
+(`crates/event-store/sqlite/src/lib.rs:1199`), which applies `search`; the conformance suite
 asserts search works (`crates/fava-event-store/tests/conformance.rs:641, 650, 833`, case
 `filters_time_limits_distinct_ties_and_search`), and the benchmark times "search limit 20"
 (`crates/fava-event-store/tests/bench.rs:154-221, 317-318`).
@@ -220,7 +220,7 @@ it acts on. Work either way: spec S (record the choice); code M only if he wants
 
 ### fava-event-store A15 (events stored as JSON, parsed on every read)
 
-Today: `events.json TEXT` (`crates/fava-event-store-sqlite/src/lib.rs:32-33`), written with
+Today: `events.json TEXT` (`crates/event-store/sqlite/src/lib.rs:32-33`), written with
 `serde_json::to_string` (`:529`), read and parsed per candidate (`:1182-1198`); ids and authors are
 32-byte blobs (`:32`).
 
@@ -259,7 +259,7 @@ format. Plain change; the representation is private to fava-event-store-sqlite.
 ### fava-event-store pad 17 (query materialization: per-candidate `SELECT json`)
 
 Today: for each index candidate the store runs a second `SELECT json` by rowid (with a `kind IN`
-re-check) (`crates/fava-event-store-sqlite/src/lib.rs:1182-1196`), parses JSON (`:1198`), runs
+re-check) (`crates/event-store/sqlite/src/lib.rs:1182-1196`), parses JSON (`:1198`), runs
 `match_event` (`:1199`), then reads that event's sources with a statement prepared anew per
 candidate (`read_metadata`, `:1222-1231`), even when the read is not restricted to sources and the
 caller discards them.
@@ -282,7 +282,7 @@ measures it. Plain change. Before A15.
 ### fava-event-store A18 (`SqliteEventStore::open` and its schema check)
 
 Today: two constructors. `create` makes or opens any file with `CREATE TABLE IF NOT EXISTS`
-(`crates/fava-event-store-sqlite/src/lib.rs:188-195`, `:31-54`). `open` refuses a file that is not
+(`crates/event-store/sqlite/src/lib.rs:188-195`, `:31-54`). `open` refuses a file that is not
 WAL or lacks a table, through a read-only check connection (`:198-233`, list `:56-72`). Every app,
 example, README and non-store test uses `create`; `open` is called only by the store's own tests
 (`:1312-1342`, inside `#[cfg(test)]` from `:1251`) and the conformance fixture's reopen
@@ -348,7 +348,7 @@ Work: code, L, owned by the fava reviewer. For this area: the app hands fava a s
 ## Simplify / cohesion
 
 - Two hand-written LRUs with linear upkeep on the hot path: `RecentIds` in fava-event-store-sqlite
-  (`crates/fava-event-store-sqlite/src/lib.rs:136-179`; `touch` does `VecDeque::retain` over up to
+  (`crates/event-store/sqlite/src/lib.rs:136-179`; `touch` does `VecDeque::retain` over up to
   4,096 ids, `remove_bytes` scans every key) and `LruMap` in `fava-events` (`:425-460`, same
   `retain`). `has_event_id` also takes the writer connection's mutex before looking at the LRU
   (`:578-582`), so every duplicate check from every relay waits behind a running save; multiplexing
@@ -364,12 +364,12 @@ Work: code, L, owned by the fava reviewer. For this area: the app hands fava a s
   (`crates/fava-publications/src/lib.rs:213-221`), typically one read out of the cache; he said
   "sig verification MUST ONLY HAPPNE ONCE! ONLY AT EVENT INGEST" (2026-08-17 15:15, Claude Code
   session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`). Owner: fava-publications reviewer.
-- `MAX_RANGES = 4_096` (`crates/fava-event-store-sqlite/src/lib.rs:22`, used `:1006-1079`) is an
+- `MAX_RANGES = 4_096` (`crates/event-store/sqlite/src/lib.rs:22`, used `:1006-1079`) is an
   invented planner threshold (a fall-through, not a refusal). His 2026-08-26 13:30 "if we can get
   rid of them that would be a lot better" (Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`)
   applies; choose the driver by estimated range count instead. Low priority; fold into pad 17.
 - Stale pointers: `// Prescribed by event-cache-stores design decision 7`
-  (`crates/fava-event-store-sqlite/src/lib.rs:30`) names an archived OpenSpec change;
+  (`crates/event-store/sqlite/src/lib.rs:30`) names an archived OpenSpec change;
   `crates/fava-event-store/README.md:10-12` says a new engine invokes `conformance!` in its own
   `tests/conformance.rs`, but the only invocation is in `fava-event-store`
   (`tests/conformance.rs:1270`); `crates/fava-event-model/README.md` lists `Retention` and
