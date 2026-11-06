@@ -3,44 +3,115 @@ import XCTest
 /// Drives the app against real relays. Each test names its own data directory, so it starts with no
 /// key and an empty cache; a relaunch inside a test reuses it.
 @MainActor
-final class ShowcaseUITests: XCTestCase {
-    private let patient: TimeInterval = 90
+class ShowcaseTestCase: XCTestCase {
+    let patient: TimeInterval = 90
 
     override func setUp() { continueAfterFailure = false }
 
-    private func launch(_ directory: String) -> XCUIApplication {
+    func launch(_ directory: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["SHOWCASE_DATA_DIRECTORY"] = directory
         app.launch()
         return app
     }
 
-    private func freshDirectory() -> String {
+    func freshDirectory() -> String {
         NSTemporaryDirectory() + "showcase-" + UUID().uuidString
     }
 
-    private func notes(_ app: XCUIApplication) -> XCUIElementQuery {
+    func notes(_ app: XCUIApplication) -> XCUIElementQuery {
         app.descendants(matching: .any).matching(identifier: "note")
     }
 
-    private func screenshot(_ name: String) {
+    func screenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
 
+    /// Runs the main run loop until `condition` holds or `timeout` passes, then says which.
+    func waitUntil(_ timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition() {
+            if Date() > deadline { return false }
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+        }
+        return true
+    }
+
+    /// The number of REQs Rust says are open, read from the Relays tab.
+    func openRequests(_ app: XCUIApplication) -> Int {
+        app.tabBars.buttons["Relays"].tap()
+        let label = app.staticTexts["open-requests"]
+        XCTAssertTrue(label.waitForExistence(timeout: 10))
+        return Int(label.label.filter(\.isNumber)) ?? -1
+    }
+
+    /// The open REQs once the count has stayed the same for three reads two seconds apart.
+    func settledOpenRequests(_ app: XCUIApplication, timeout: TimeInterval = 90) -> Int {
+        var last = openRequests(app)
+        var same = 0
+        _ = waitUntil(timeout) {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 2))
+            let now = openRequests(app)
+            same = now == last ? same + 1 : 0
+            last = now
+            return same >= 3
+        }
+        return last
+    }
+}
+
+final class ShowcaseUITests: ShowcaseTestCase {
     /// Read half: real notes with real names from the seeded account's follows, then a profile.
-    func testHomeShowsFollowsNotesAndTappingAnAuthorOpensTheirProfile() {
+    func testHomeShowsFollowsNotesWithResolvedNamesAndTappingAnAuthorOpensTheirProfile() {
         let app = launch(freshDirectory())
         let first = notes(app).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: patient), "no home rows arrived from relays")
+
+        // A name Rust resolved from a kind 0 is not the shortened npub the row starts with.
+        let resolved = app.staticTexts.matching(identifier: "author")
+            .matching(NSPredicate(format: "label != '' AND NOT (label BEGINSWITH 'npub1')")).firstMatch
+        XCTAssertTrue(resolved.waitForExistence(timeout: patient), "no author name was resolved")
         screenshot("home")
 
         first.tap()
         XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 10))
         XCTAssertTrue(notes(app).firstMatch.waitForExistence(timeout: patient), "no profile notes arrived")
         screenshot("profile")
+    }
+
+    /// Navigating back from a profile releases its feed: the REQs it opened close.
+    func testLeavingAProfileClosesItsRequests() {
+        let app = launch(freshDirectory())
+        XCTAssertTrue(notes(app).firstMatch.waitForExistence(timeout: patient), "no home rows arrived")
+        XCTAssertTrue(
+            app.staticTexts.matching(identifier: "author")
+                .matching(NSPredicate(format: "NOT (label BEGINSWITH 'npub1')")).firstMatch
+                .waitForExistence(timeout: patient))
+
+        // Home's own REQs are settled when the count stops moving.
+        var before = openRequests(app)
+        _ = waitUntil(20) {
+            let now = openRequests(app)
+            defer { before = now }
+            return now == before
+        }
+
+        app.tabBars.buttons["Home"].tap()
+        notes(app).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Profile"].waitForExistence(timeout: 10))
+        XCTAssertTrue(notes(app).firstMatch.waitForExistence(timeout: patient), "no profile notes arrived")
+        let during = openRequests(app)
+        XCTAssertGreaterThan(during, before, "the profile opened no REQ")
+
+        app.tabBars.buttons["Home"].tap()
+        app.navigationBars["Profile"].buttons.firstMatch.tap()
+        _ = openRequests(app)
+        XCTAssertTrue(
+            waitUntil(30) { openRequests(app) <= before },
+            "the profile's REQs stayed open: \(before) before, \(during) during, \(openRequests(app)) after")
     }
 
     /// Full: create a key, publish a real signed note, see a relay accept it, relaunch and be
@@ -59,11 +130,13 @@ final class ShowcaseUITests: XCTestCase {
         field.typeText(text)
         app.buttons["Post"].tap()
 
-        let signature = app.staticTexts["signature"]
-        XCTAssertTrue(signature.waitForExistence(timeout: 10))
-        let accepted = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'accepted'")).firstMatch
+        // Rust's text: a signature is 128 hex digits; a relay's row ends in its answer.
+        let signed = app.staticTexts.matching(identifier: "signature")
+            .matching(NSPredicate(format: "label MATCHES '[0-9a-f]{128}'")).firstMatch
+        XCTAssertTrue(signed.waitForExistence(timeout: 10), "the note was not signed")
+        let accepted = app.staticTexts.matching(identifier: "delivery")
+            .matching(NSPredicate(format: "label CONTAINS ': accepted'")).firstMatch
         XCTAssertTrue(accepted.waitForExistence(timeout: patient), "no relay accepted the note")
-        XCTAssertNotEqual(signature.label, "unsigned")
         screenshot("compose-result")
 
         app.buttons["Done"].tap()

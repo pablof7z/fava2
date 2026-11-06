@@ -175,14 +175,14 @@ final class HeldLiveTests: XCTestCase {
         let fava = try appFava(in: directory, routers: [])
         let (alice, bob) = (LocalSigner.generate(), LocalSigner.generate())
         fava.logIn(.signer(signer: alice.signer()))
-        let profile = EventBuilder().kind(kind: 0).setContent(content: "{\"name\":\"alice\",\"display_name\":\"\"}")
+        let profile = EventBuilder().kind(0).setContent("{\"name\":\"alice\",\"display_name\":\"\"}")
         _ = try fava.publish(.builder(profile)).start()
         for index in 0..<2 {
-            _ = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: "alice note \(index)")))
+            _ = try fava.publish(.builder(EventBuilder().kind(1).setContent("alice note \(index)")))
                 .start()
         }
         fava.logIn(.signer(signer: bob.signer()))
-        _ = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: "bob note"))).start()
+        _ = try fava.publish(.builder(EventBuilder().kind(1).setContent("bob note"))).start()
         let authors = [alice.publicKey(), bob.publicKey()]
         let witness = FeedRows(Feed(subscriptions: [fava.subscribe([Filter().kinds([1]).authors(.keys(authors))])]))
         await until("the notes are known") { witness.items.count == 3 }

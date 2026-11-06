@@ -869,53 +869,77 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   notes, bob's shortened npub (he has no profile) and no empty name. With `List(rows)` the same
   test finds an empty list.
 
-- A25. **The showcase is built** (steps 5 and 6). `examples/fava-showcase/ios` is a SwiftUI app of
-  two files (`ShowcaseApp.swift`, `Tabs.swift`, 244 lines with comments and blanks) and an XCUITest
-  (`UITests/ShowcaseUITests.swift`), declared by `project.yml` (XcodeGen, A10); the native crate
-  is `crates/fava-showcase-native` and has no code of its own beyond `pub use` lines. Home is a
-  `NotesList` of `fava.follows(.live(fava.currentPubkey()))` with `.limit(50)`; the same
-  `NotesList` is Profile's notes (`.keys([key])`) and the account's own notes
-  (`.live(fava.currentPubkey())`), so one view and one `@Held` serve three screens. A row
-  navigates to the author's profile (the whole row, not only the name). `ProfileScreen` shows
-  `nameToShow` and `about` of the author's live profile. Account offers "Create a key" while no
-  key file exists (a read-only session as the seed npub, A15, is what Home shows until then);
-  with a key it shows the own notes and a Compose sheet. Compose publishes
-  `EventBuilder().kind(1).setContent(...)` and then shows the publication's live state: the
-  signature (`sig()?.toHex()`, the signing error, or "unsigned"), the targets, and each relay's
-  answer as `accepted` or `refused` plus the relay's own text. Relaunch logs in from the key
-  file and shows the notes from the SQLite cache. Because Home follows the logged-in key, the
-  created key's Home is empty (it follows nobody); it is the product's behavior, not a bug.
-  Run on the iPhone 17 Pro simulator, 2026-11-06, against `purplepag.es`, `relay.primal.net`,
-  `relay.damus.io` and `nos.lol`: both XCUITests pass (about 50 s); `nos.lol` and
-  `relay.damus.io` each accepted the signed note.
-- A26. **Deviation from A15: `appRouter` replaces `fallbackRouter`.** A `FallbackRouter` starts
-  with no relays and only `fava.router::<FallbackRouter>()` gives it some, which is not
-  projected (A19), so with it a created key's note had no relay to go to (a new key has no
-  NIP-65 list for `OutboxRouter`). The router list is `[outboxRouter(indexers:),
-  appRouter(relays:)]`, with the app's content relays `wss://relay.damus.io` and
-  `wss://nos.lol` (publications go to them and reads include them). The indexers stay
-  `wss://purplepag.es` and `wss://relay.primal.net`. If the user wants the fallback as the
-  place for these relays, `Fava.router` and `FallbackRouter.set` are the Rust API to project.
-- A27. **The non-UI Swift of the showcase**, in full (the rest is SwiftUI): in
-  `ShowcaseApp.swift`, the seed npub constant, the data directory (an environment variable names
-  another one: the UI tests start each test with an empty directory and a relaunch reuses it),
-  `keyFile`, and the one `Fava` construction with its log-in (the `if let key` and `case .npub`
-  are the two conditionals A9 names); in `Tabs.swift`, `hasKey` (whether the key file exists, so
-  Account shows "Create a key" or the notes), the create-key handler (`generate`,
-  `privateKeyBytes().write(to:)`, `logIn`), the Compose handler (`publish(.builder(...)).start()`),
-  `RelayAnswer.message` (a `switch` that takes the relay's text out of the two cases), the short
-  npub placeholder, and one-line `Held` and `Live` closures. About 35 lines. Nothing sorts,
-  filters, dedupes or formats event data, and nothing polls or sleeps. Two small branches on
-  data that the Rust API could own: `RelayAnswer.message` (a `text()` on `RelayAnswer`) and the
-  `sig() ?? "unsigned"` fallback; neither was moved, because each is one line of drawing, but
-  either would go to the owning crate if a second app needed it.
-- A28. **The behavior test.** `ShowcaseUITests` has two tests. The read half launches with an
-  empty data directory, waits for a home row from the relays, opens a profile and waits for its
-  notes. The full test creates a key, composes and posts a note with a unique text, waits for a
-  signature and a relay's `accepted` answer, closes the sheet, finds the note in the own notes,
-  terminates, relaunches with the same directory, finds Compose (logged in) and the note. Waits
-  are `waitForExistence` on what the push draws; there is no sleep. Screenshots are XCTest
-  attachments. The tests publish real notes with throwaway keys to real relays.
+- A25. **The showcase is built** (steps 5 and 6; corrected after review, step 7). `examples/fava-showcase/ios`
+  is a SwiftUI app of two files (`ShowcaseApp.swift`, `Tabs.swift`) and XCUITests (`UITests/`),
+  declared by `project.yml` (XcodeGen, A10); the native crate is `crates/fava-showcase-native`
+  and has no code of its own beyond `pub use` lines. Four tabs of one `NavigationStack` each.
+  **Home is always the seed npub's follows' feed**: `fava.follows(.keys([seed]))` with
+  `.limit(50)`, a constant input that no log-in changes (the orchestrating session's decision,
+  2026-11-06; it replaces "Home follows the logged-in key", under which a created key's Home went
+  blank because the new key follows nobody). The same `NotesList` is Profile's notes
+  (`.keys([key])`) and Account's own notes (`.live(fava.currentPubkey())`), so one view and one
+  `@Held` serve three screens. A row navigates to the author's profile. `ProfileScreen` shows
+  `nameToShow` and `about` of the author's live profile. **Account** draws from
+  `fava.canSign()`, a live value of `fava` (A29): "Create a key" while the session cannot sign,
+  and when it can, the own notes and a Compose sheet. The app keeps no log-in state of its own;
+  at launch it logs in as the key file's key when the file exists, as the seed (read-only)
+  otherwise. **Compose** publishes `EventBuilder().kind(1).setContent(text)` inside `do`/`catch`
+  and shows a thrown `PublishError` (a failed first save of the record can happen at runtime), then
+  the publication's live state: Rust's `signature()` text and one row per relay from
+  `record().deliveries()` (A29). **Relays** shows `fava.openRequests()`, the REQs open across the
+  pool (A29). Relaunch logs in from the key file and shows the notes from the SQLite cache.
+  `fava.publication(id)` returns `Option`, because Rust accepts any id; for the id `start()` has
+  just returned it cannot be `None` (`FavaPublications` never removes a record), so Compose assigns
+  `published = fava.publication(id)` and draws the status when it is there.
+- A26. **Routers: `[outboxRouter(indexers:), fallbackRouter(relays:)]`, as A15** (supersedes the
+  earlier deviation that listed `appRouter`, which put `relay.damus.io` and `nos.lol` in every
+  read and publication and so hid outbox routing; the user's rule in [Routing](routing.md),
+  2026-09-10: the fallback is last and covers only what the outbox router left uncovered). Swift cannot reach the
+  installed router to `add` to it (`Fava::router` is generic, A19), so the projection
+  `fallbackRouter(relays:)` lists a `FallbackRouter` that starts with those relays (it is
+  `FallbackRouter::build()` and `set(relays)`; Rust's `FallbackRouter` API is unchanged, as A29
+  and A34 of [Routing](routing.md) rule: relays reach it through `add`, `remove` and `set`). The app's fallback relays are `wss://relay.damus.io` and
+  `wss://nos.lol`; the indexers are `wss://purplepag.es` and `wss://relay.primal.net`. A created
+  key has no kind 10002, so its note goes to the fallback relays only after the outbox router
+  finds none.
+- A27. **The non-UI Swift of the showcase**, in full: `ShowcaseApp.swift` (the seed npub and the
+  `guard case .npub` that takes its key, the data directory with the `SHOWCASE_DATA_DIRECTORY`
+  override the tests use, `keyFile`, the one `Fava` construction and its log-in) and, in
+  `Tabs.swift`, the create-key handler (`generate`, `privateKeyBytes().write(to:)`, `logIn`, an
+  error shown on failure), the Compose handler (`publish(...).start()`, an error shown on failure,
+  `fava.publication(id)`), the short npub placeholder, one-line `Held` and `Live` closures, and
+  `appearances.emitEvent` marking a row appearance for the scroll measurement. Nothing sorts,
+  filters, dedupes, branches on a relay's or the signer's result, or formats event data, and
+  nothing polls or sleeps. The branches A25 earlier listed (`RelayAnswer.message`, `sig() ??
+  signingError ?? "unsigned"`) are gone: Rust gives the text (A29).
+- A28. **The behavior tests.** `ShowcaseUITests` has three. The read half launches with an empty
+  data directory, waits for a home row and for an author name that is not a shortened npub (a
+  name Rust resolved from a kind 0), opens a profile and waits for its notes. The cancellation
+  test reads the Relays tab's open REQs, opens a profile, sees the count rise, goes back and waits
+  for it to return to what it was: leaving a profile closes its REQs. The full test creates a key,
+  composes a note with a unique text, waits for a `signature` of 128 hex digits and a `delivery`
+  row whose text contains `: accepted` (both are Rust's text, A29), closes the sheet, finds the
+  note in the own notes, relaunches with the same directory and finds Compose and the note. Waits
+  are `waitForExistence` and a polling `waitUntil` on what is drawn. The tests publish real notes
+  with throwaway keys to real relays.
+- A29. **Rust owns what the screens show of a publication, the session and the pool** (review of
+  steps 5 and 6, 2026-11-06). `fava-publications`: `RelayAnswer` and `SignatureState` have
+  `Display`; `PublicationRecord::deliveries()` lists each relay once with its answer or none;
+  `RelayDelivery::status()` is `accepted`, `refused: <text>` or `waiting`;
+  `PublicationState::signature_state()` is `Signed`, `Failed` or `Waiting`. The projection
+  exposes `deliveries()` (relay and status) and `signature()`, and no longer `targets()`,
+  `answers()` or `signingError()`. `fava`: `can_sign() -> Live<bool>` and, from `fava-relay-pools`,
+  `open_requests() -> Live<usize>` (`Fava.openRequests()` in Swift), the sum of every relay's
+  `subscriptions()`; the Relays tab is the one reader, and it is how a test outside the app's
+  process reads the REQs. `live!` has a `copy` form for plain values. `fava-event-builder` omits
+  argument labels (`EventBuilder().kind(1).setContent(text)`).
+- A30. **Signposts.** The package times, on the main actor, `Observed.init`, `Observed.reread`
+  and `FeedRows.apply` (with the batch's changed rows, k) as `os_signpost` intervals of subsystem
+  `fava2.swift`; `FeedRows.apply` calls nothing in Rust, so its crossings are the one delivery
+  that brought the batch. The app marks each row appearance (`fava2.showcase`), and the scroll
+  test marks its phases and results (`fava2.uitest`). The p95 needs the whole sample, which
+  XCTest's signpost metrics do not give, so `examples/fava-showcase/measure/signposts.py` reads
+  them from `log stream`.
 
 ## Design
 
@@ -1059,16 +1083,16 @@ drew (A24), so what is written here is checked, not illustrative.
 `FeedRows` holds the `Feed` and applies its `FeedChange`s; the first argument of `@Held` and
 `@Live` is their inputs (A7). `NoteRow` shows `AuthorName(key: event.pubkey())`, a relative
 time the app formats from `event.createdAt()`, and `event.content()`. Composing and publishing is one call, `try fava.publish(.builder(
-EventBuilder().kind(kind: 1).setContent(content: text))).start()`, from a handler that reads
+EventBuilder().kind(1).setContent(text))).start()`, from a handler that reads
 `@Environment(\.fava)` (A23), and the note appears at once in every matching
 feed through the same live query (local-first). Creating a key is `LocalSigner.generate()`,
 writing its `privateKeyBytes()` to the file and `fava.logIn`. A note's per-relay answers come from
-`@Live(id) { $0.publication(id) }` and show each relay's text verbatim.
+`fava.publication(id)` and show Rust's text for each relay (A29).
 
-The non-UI Swift is the app construction and key file (about 15 lines) and one call per action
-or live value. It has two conditionals: whether the key file exists, and the `case .npub` that
-takes the key out of the decoded seed at the input edge. Nothing branches over event data. The
-rest is SwiftUI.
+The non-UI Swift is the app construction and key file and one call per action or live value. It
+has two conditionals: whether the key file exists at launch (the app's storage), and the `guard
+case .npub` that takes the key out of the decoded seed at the input edge. Nothing branches over
+event data. The rest is SwiftUI.
 
 What happens when `AuthorName` appears: `@Live` asks `fava-profile` for the key's live profile,
 which subscribes to its kind 0; routing sends the request to the indexers and, once known, the
@@ -1253,7 +1277,7 @@ on the Mac's CPU and says little about a phone.
 Results go in `docs/measurements/` with the device, build and date. Instruments' Time Profiler on
 the device is the diagnostic when a mark fails.
 
-### Build order (steps 1 to 6 are built)
+### Build order (steps 1 to 7 are built; step 7's device run is owed)
 
 Each step lands on master on its own.
 
@@ -1302,7 +1326,15 @@ Each step lands on master on its own.
 6. Done: keys, compose, publication answers, relaunch; the full behavior test. Signing without
    publishing (A6) is still pending: the showcase has no screen that needs it, so no UI was
    invented for it.
-7. The scroll test and its measurements on the iPhone; fixes land in the owning crate.
+7. Built, simulator numbers only (2026-11-06): `ScrollUITests` and the signpost reader
+   (A30); numbers in
+   [`docs/measurements/swift-showcase-scroll-simulator.md`](../measurements/swift-showcase-scroll-simulator.md).
+   `FeedRows.apply` p95 0.44 ms and `Observed.init` p95 0.10 ms against the marks of 2 ms and 1 ms.
+   Not met or not measured: the 3,000 rows (paging stopped at 1,926 from an empty cache and at 613
+   from a full one: a `fava-feed` question, not found), the hitch ratio (the simulator records
+   none), the open REQs returning to what they were (10 and 4 stayed open), and the end-of-run
+   check that the rows equal the feed's list (the test runs outside the app's process, and no
+   product API exists for it; `FeedRowsTests` checks it in the fixture). The iPhone run is owed.
 8. `fava-follows` follow and unfollow on the delta-publishing primitives (2026-08-19 20:50,
    [Product](product.md); its own design first), then a follow button in the showcase.
 

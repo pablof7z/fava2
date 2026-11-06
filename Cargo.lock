@@ -1410,7 +1410,7 @@ dependencies = [
  "fava-profile",
  "fava-publications-store-json",
  "fava-relay-pools",
- "fava-router-app",
+ "fava-router-fallback",
  "fava-router-outbox",
  "fava-signer-local",
  "fava-transport-websocket",

@@ -35,7 +35,7 @@ final class FeedRowsTests: XCTestCase {
         }
 
         func publish(_ content: String, at time: UInt64) throws -> PublicationId {
-            try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: content).createdAt(createdAt: time)))
+            try fava.publish(.builder(EventBuilder().kind(1).setContent(content).createdAt(time)))
                 .start()
         }
 
@@ -53,7 +53,7 @@ final class FeedRowsTests: XCTestCase {
 
         // A deletion removes a row from the middle.
         let doomed = try XCTUnwrap(fava.publication(ids[0])).snapshot().record().event()
-        _ = try fava.publish(.builder(EventBuilder().kind(kind: 5).tagEvent(event: doomed).createdAt(createdAt: 600)))
+        _ = try fava.publish(.builder(EventBuilder().kind(5).tagEvent(doomed).createdAt(600)))
             .start()
         await until("the deleted note leaves the rows") { rows.items.count == 4 && agree() }
         XCTAssertEqual(rows.items.map { $0.event.content() }, ["a", "b", "d", "e"])
@@ -80,7 +80,7 @@ final class FeedRowsTests: XCTestCase {
         let filter = Filter().kinds([1]).authors(.keys([alice.publicKey()]))
         let first = FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))
         for index in 0..<3 {
-            _ = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: "n\(index)").createdAt(createdAt: UInt64(100 + index))))
+            _ = try fava.publish(.builder(EventBuilder().kind(1).setContent("n\(index)").createdAt(UInt64(100 + index))))
                 .start()
         }
         await until("three rows") { first.items.count == 3 }
@@ -88,7 +88,7 @@ final class FeedRowsTests: XCTestCase {
         // A second copy made later is told the whole list as insertions, then follows.
         let second = FeedRows(first.feed)
         await until("the second copy has the whole list") { second.items.map(\.id) == first.items.map(\.id) }
-        _ = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: "later").createdAt(createdAt: 900)))
+        _ = try fava.publish(.builder(EventBuilder().kind(1).setContent("later").createdAt(900)))
             .start()
         await until("both copies follow") { first.items.count == 4 && second.items.map(\.id) == first.items.map(\.id) }
     }

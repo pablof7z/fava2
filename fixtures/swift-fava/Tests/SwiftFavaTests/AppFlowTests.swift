@@ -14,7 +14,7 @@ final class AppFlowTests: XCTestCase {
     private func makeFava(indexer: RelayUrl) throws -> Fava {
         let directory = try makeDirectory()
         directories.append(directory)
-        return try appFava(in: directory, routers: [outboxRouter(indexers: [indexer]), fallbackRouter()])
+        return try appFava(in: directory, routers: [outboxRouter(indexers: [indexer]), fallbackRouter(relays: [])])
     }
 
     private func relayUrl() throws -> RelayUrl {
@@ -39,7 +39,7 @@ final class AppFlowTests: XCTestCase {
         let readOnly = try PublicKey.fromHex(text: String(repeating: "07", count: 32))
         fava.logIn(Session.readOnly(key: readOnly))
         await until("the current key is the read-only key") { current.value == readOnly }
-        let note = EventBuilder().kind(kind: 1).setContent(content: "unsigned")
+        let note = EventBuilder().kind(1).setContent("unsigned")
         XCTAssertThrowsError(try fava.publish(.builder(note)).onlyOnRelays([relay]).start()) { error in
             guard case PublishError.NoSigner = error else { return XCTFail("\(error)") }
         }
@@ -65,7 +65,7 @@ final class AppFlowTests: XCTestCase {
         let rows = FeedRows(Feed(subscriptions: [fava.subscribe([filter]).onRelays([relay])]))
 
         // Publish: the builder is finalized and signed by the logged-in signer.
-        let id = try fava.publish(.builder(EventBuilder().kind(kind: 1).setContent(content: text)))
+        let id = try fava.publish(.builder(EventBuilder().kind(1).setContent(text)))
             .onRelays([relay])
             .start()
 
@@ -78,11 +78,12 @@ final class AppFlowTests: XCTestCase {
 
         let state = publication.value
         let event = state.record().event()
-        XCTAssertNil(state.signingError())
+        XCTAssertEqual(state.signature(), event.sig()?.toHex())
         XCTAssertEqual(event.content(), text)
         XCTAssertEqual(event.pubkey(), signer.publicKey())
         XCTAssertNoThrow(try event.verify())
-        guard case .accepted = state.record().answers().first?.answer else { return XCTFail("\(state.record().answers())") }
+        XCTAssertEqual(state.record().deliveries().map(\.relay), [relay])
+        XCTAssertEqual(state.record().deliveries().map(\.status), ["accepted"], "the relay answers with no text")
 
         // The relay holds the note: another app, with a cache of its own, is sent it.
         let other = try makeFava(indexer: relay)
