@@ -4895,6 +4895,19 @@ as directions on how agents work with the user.
   `_@fiatjaf.com` resolved to `3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d`.
   The script asks unless `--var pubkey` is given.
 
+  Then, on the script's `wait!` statements (2026-11-06, Claude Code session
+  `9417d933-227f-4a70-a9e7-fac540112da7`):
+
+  > why is there a wait at all?! this is supposed to be reactive! why is ANY waiting required? things should render as they happen, not by some wait statement! if soemthing needs to wait then that means we need to fix things either on fava or on fava-repl
+
+  > ValueSubscription would be a good fallback, but, like I said, for, for example, the hashtags shit we should have a fava-repl renderer like relay traffic shit has … `$tags_widget = TagMapWidget($tags)` … also, why does $fava.follows(...) and the $tags subscription need the .start()? if it's nested under the $feed subscription; shouldn't they get auto-started?
+
+  and on building it:
+
+  > yes, and check if the REQ effectively runs only once or if it (incorrectly) duplicates
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A115.
+
 - The user complained about the command to run a showcase,
   `tools/bazelw run //examples/fava-repl:fava-repl -- -c /dev/null --var pubkey=… "$PWD/examples/fava-repl/showcase/feed-hashtags/feed-hashtags.fava"`
   (2026-11-06, Claude Code session `9417d933-227f-4a70-a9e7-fac540112da7`):

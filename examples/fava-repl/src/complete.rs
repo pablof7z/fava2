@@ -286,7 +286,8 @@ mod tests {
                 "fava::LiveQuery::",
                 "fava::ValueSubscription::",
                 "fava::SortedQuery::",
-                "fava::By::"
+                "fava::By::",
+                "fava::TagMapWidget::"
             ]
         );
         assert_eq!(

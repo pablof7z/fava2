@@ -9,6 +9,8 @@ use fava_router_fallback::FallbackRouter;
 use fava_router_outbox::OutboxRouter;
 
 mod subscription_card;
+mod tag_map;
+mod value_subscription_card;
 
 use super::fava_event_store::EventCacheObject;
 use super::fava_publications_store_memory::PublicationStoreObject;
@@ -38,6 +40,7 @@ pub fn fava() -> Module {
             value_subscription_type(),
             sorted_query_type(),
             by_type(),
+            tag_map::binding(),
         ],
         functions: Vec::new(),
     }
@@ -390,7 +393,7 @@ fn set_operation(call: &Call, query: &Query, without: bool) -> Result<Value, Fai
 fn value_subscription_type() -> TypeBinding {
     TypeBinding {
         name: "ValueSubscription",
-        widget: None,
+        widget: Some(Arc::new(value_subscription_card::ValueSubscriptionCard)),
         functions: vec![
             Function::sync(
                 "requests",

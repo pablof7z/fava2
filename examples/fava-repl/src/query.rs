@@ -5,7 +5,7 @@
 
 use std::any::Any;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use fava::{By, LiveQuery, RelayRequest, Seen, ValueSubscription};
 use fava_live::{Changes, Live};
@@ -143,6 +143,30 @@ impl Started {
         self.view().changes()
     }
 
+    /// The values as a card lists them, in the order `view` gives: each as text, with how many
+    /// events name it when the query is sorted.
+    pub(crate) fn entries(&self) -> Vec<(String, Option<usize>)> {
+        fn set<T>(set: &BTreeSet<T>, text: impl Fn(&T) -> String) -> Vec<(String, Option<usize>)> {
+            set.iter().map(|value| (text(value), None)).collect()
+        }
+        fn sorted<T>(
+            list: &[(T, Seen)],
+            text: impl Fn(&T) -> String,
+        ) -> Vec<(String, Option<usize>)> {
+            list.iter()
+                .map(|(value, seen)| (text(value), Some(seen.events)))
+                .collect()
+        }
+        match self {
+            Self::Keys(started) => set(&started.live().snapshot(), PublicKey::to_hex),
+            Self::Ids(started) => set(&started.live().snapshot(), EventId::to_hex),
+            Self::Texts(started) => set(&started.live().snapshot(), String::clone),
+            Self::SortedKeys(started) => sorted(&started.live().snapshot(), PublicKey::to_hex),
+            Self::SortedIds(started) => sorted(&started.live().snapshot(), EventId::to_hex),
+            Self::SortedTexts(started) => sorted(&started.live().snapshot(), String::clone),
+        }
+    }
+
     pub(crate) fn requests(&self) -> Live<Arc<[RelayRequest]>> {
         match self {
             Self::Keys(started) => started.requests(),
@@ -174,6 +198,42 @@ impl Started {
             Self::SortedIds(started) => started.stop(),
             Self::SortedTexts(started) => started.stop(),
         }
+    }
+
+    /// A handle that does not keep the query open, for a card that must not.
+    pub(crate) fn downgrade(&self) -> WeakStarted {
+        match self {
+            Self::Keys(started) => WeakStarted::Keys(Arc::downgrade(started)),
+            Self::Ids(started) => WeakStarted::Ids(Arc::downgrade(started)),
+            Self::Texts(started) => WeakStarted::Texts(Arc::downgrade(started)),
+            Self::SortedKeys(started) => WeakStarted::SortedKeys(Arc::downgrade(started)),
+            Self::SortedIds(started) => WeakStarted::SortedIds(Arc::downgrade(started)),
+            Self::SortedTexts(started) => WeakStarted::SortedTexts(Arc::downgrade(started)),
+        }
+    }
+}
+
+/// A [`Started`] that does not keep the query open: [`Started::downgrade`].
+pub(crate) enum WeakStarted {
+    Keys(Weak<ValueSubscription<PublicKey>>),
+    Ids(Weak<ValueSubscription<EventId>>),
+    Texts(Weak<ValueSubscription<String>>),
+    SortedKeys(Weak<ValueSubscription<PublicKey, Vec<(PublicKey, Seen)>>>),
+    SortedIds(Weak<ValueSubscription<EventId, Vec<(EventId, Seen)>>>),
+    SortedTexts(Weak<ValueSubscription<String, Vec<(String, Seen)>>>),
+}
+
+impl WeakStarted {
+    /// The started query, while its holders keep it.
+    pub(crate) fn upgrade(&self) -> Option<Started> {
+        Some(match self {
+            Self::Keys(started) => Started::Keys(started.upgrade()?),
+            Self::Ids(started) => Started::Ids(started.upgrade()?),
+            Self::Texts(started) => Started::Texts(started.upgrade()?),
+            Self::SortedKeys(started) => Started::SortedKeys(started.upgrade()?),
+            Self::SortedIds(started) => Started::SortedIds(started.upgrade()?),
+            Self::SortedTexts(started) => Started::SortedTexts(started.upgrade()?),
+        })
     }
 }
 

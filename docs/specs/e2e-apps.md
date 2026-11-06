@@ -1343,15 +1343,47 @@ The user then corrected the operator, which changes the first request's `||`:
   follow list and/or the lists of my follows would make the thing change" and then "no, it's ok
   to read the 1xxxx for now from the normal relays; I want to see a fava repl showcase showing
   this; can we have that? use fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52
-  as the pubkey to show follows from". `showcase/feed-hashtags` runs the chain against real
-  relays for that key (`--var pubkey`): `follows`, a kind 10015 subscription whose authors are the
-  follows query, `flat_map(hashtags).sorted(By::Count)`, and a `Feed` over kind 1 with
-  `"#t": $tags.set`. `showcase/feed-hashtags-reactive` runs it on the ordinary fixture and shows a
-  follow-list change and a follow's interests-list change each updating the ranking and the feed.
-  The one binding added is `hashtags` (text, for `#t`) in `fava_primitives`, the Rust
-  `fava_primitives::hashtags`; A103's deferral of it is lifted. The live script waits at each
-  step until its first values arrive (`wait!(… != 0)`), since the counts on real relays are
-  unknown; it does not sleep (the user asked "why is there a sleep 10???", 2026-11-06).
+  as the pubkey to show follows from". He then rejected waiting in it: "why is there a wait at
+  all?! this is supposed to be reactive! why is ANY waiting required? things should render as
+  they happen, not by some wait statement! if soemthing needs to wait then that means we need to
+  fix things either on fava or on fava-repl", and asked for a renderer: "ValueSubscription would
+  be a good fallback, but, like I said, for, for example, the hashtags shit we should have a
+  fava-repl renderer like relay traffic shit has … `$tags_widget = TagMapWidget($tags)` … also,
+  why does $fava.follows(...) and the $tags subscription need the .start()? if it's nested under
+  the $feed subscription; shouldn't they get auto-started?", then "yes, and check if the REQ
+  effectively runs only once or if it (incorrectly) duplicates" (2026-11-06).
+  `showcase/feed-hashtags` runs against real relays at a terminal, with no `wait!`, sleep,
+  snapshot print or `.start()`:
+
+  ```text
+  $follows = $fava.follows($pubkey)
+  $tags = $fava.subscribe({ kinds: 10015, authors: $follows }).flat_map(hashtags)
+  $tags_widget = TagMapWidget::new($tags)
+  $feed = Feed::new([$fava.subscribe({ kinds: 1, "#t": $tags, limit: 50 })])
+  /expand $tags_widget
+  /expand $feed
+  ```
+
+  The queries need no `.start()`: an unstarted query in a field is started by the operation that
+  reads the field, as `fava` already did. `TagMapWidget::new($tags)` is a REPL type, like
+  `TrafficLog`: it takes an unstarted `LiveQuery` of text, starts it `.sorted(By::Count)` as its
+  own operation, and its card draws the ranking live, each hashtag with a bar and how many follows
+  list it; its chip is `#N`. A started `ValueSubscription` bound at a terminal gets the fallback
+  card: chip `● {N}` (its relay requests' EOSE, then how many values) and a card with the relay
+  requests and the values, sorted ones with their event counts; like a `Subscription`'s, the card
+  holds the query weakly, so dropping the variable closes it. Agent decision: `/expand` replaces
+  the requested `/show`, which A121 deleted, so the script does not run piped.
+
+  The REQ is not duplicated. `$tags` is read by two operations (the widget and the feed), so each
+  starts its own kind 3 and kind 10015 subscriptions, and the relay shares them (relays A8, A46):
+  measured with `TrafficLog` on the ordinary fixture, one `REQ` each for kind 3 and kind 10015,
+  each with two holders, whether the feed starts in the same instant as the widget or after the
+  widget's values arrived; on `wss://relay.damus.io` the same, with a second kind 10015 `REQ`
+  only for the 168 authors the outbox router added later, also with two holders.
+  `showcase/feed-hashtags-reactive` runs the chain on the ordinary fixture and shows a follow-list
+  change and a follow's interests-list change each updating the ranking and the feed. The one
+  binding added for this is `hashtags` (text, for `#t`) in `fava_primitives`, the Rust
+  `fava_primitives::hashtags`; A103's deferral of it is lifted.
 - A116. **`tools/fava-repl` runs the REPL in the caller's directory (2026-11-06; built).** The
   user asked "why such a crazy command line to simply run fava-repl? "tools/bazelw run
   //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?". `tools/fava-repl` is a

@@ -288,6 +288,8 @@ fava>
 | relay | `● damus.io ⇄2` | `●` connected, `◌` connecting, `✕` retrying after a failed attempt, `○` disconnected; host; REQs on the wire |
 | relay pool | `● 3 ◌ 1 ✕ 1 ○ 2` | relays by connection state: connected (green), connecting (amber), retrying (red), disconnected (dim); a state with no relay is left out; `no relays` when the pool is empty. The shipped `init.fava` binds `$pool`, so it is always on the bar |
 | traffic | `⇅14` | captured observations; open the card to inspect their ordered raw text |
+| started query | `● {12}` | a `ValueSubscription`: `◐◓◑◒` waiting for EOSE, `●` EOSE received, `○` no relay requests; how many values |
+| hashtag ranking | `#170` | a `TagMapWidget`: how many hashtags it ranks |
 
 Option+Down moves into the bar (iTerm2 works with defaults; Terminal.app needs Settings > Profiles
 > Keyboard > "Use Option as Meta key"). There ←/→ move between chips (the focused one shows its
@@ -399,8 +401,8 @@ A widget with local navigation handles keys through `Widget::key`; the screen fo
 to the selected expanded widget. Its view state belongs to the widget.
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
-`PublicationState`, `RelayMap`, `Relay`, `Subscription` and `TrafficLog` each bind their own
-card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
+`PublicationState`, `RelayMap`, `Relay`, `Subscription`, `ValueSubscription`, `Feed`,
+`TrafficLog` and `TagMapWidget` each bind their own card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
 whose last holder closes its REQs, names the value the screen holds instead (`Widget::kept`).
 
 ## A module of the REPL's own
@@ -429,7 +431,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`new`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `PreparedRouter` (what a router's `build` returns; `Fava::new` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`new`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `PreparedRouter` (what a router's `build` returns; `Fava::new` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`, its card; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card), and the REPL's own `TagMapWidget` (`new($tags)`: a query of hashtags started sorted by `By::Count`, drawn as a ranking card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), and the functions `ids`, `authors`, `event_ids`, `public_keys`, `identifier` (to name, not call, for `flat_map`) |

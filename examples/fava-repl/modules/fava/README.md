@@ -168,6 +168,16 @@ let reposted = fava
 let feed = fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE).ids(reposted.set())).start();
 ```
 
+A started query bound to a variable at a terminal gets a chip (`● {12}`: its relay requests'
+EOSE, then how many values) and a card listing the values, sorted ones with how many events name
+each ([`value_subscription_card.rs`](value_subscription_card.rs)); dropping the variable closes
+the query and ends the card. `TagMapWidget::new($tags)`, a REPL type
+([`tag_map.rs`](tag_map.rs)), takes an unstarted query of hashtags, starts it sorted by
+`By::Count`, and draws the ranking as bars, each hashtag with how many follows list it
+([`feed-hashtags`](../../showcase/feed-hashtags/)). A query left unstarted runs in every operation
+that reads it: `TagMapWidget::new($tags)` and a feed with `"#t": $tags` each start it, and the relay
+shares the REQs, so each goes on the wire once with two holders.
+
 Queries nest. The groups whose administrators (kind 39001 `p` rows) the user follows, read through
 their `d` rows as kind 39000 metadata:
 
