@@ -47,6 +47,33 @@ included. Events already known reach the list before `new` returns. It requires 
   selecting. A removal does not pull in an older event to fill its place.
 - Dropping the feed and every `events()` value ends the feed's subscriptions.
 
+### Keeping a copy of the list
+
+`feed.events()` is the list to read and compose. A holder of a copy that cannot read the whole
+list again on each change (a list in another language, say) takes the steps instead:
+
+```rust
+use fava_feed::Feed;
+
+# async fn example(feed: &Feed) {
+let mut changes = feed.changes();
+let mut copy = Vec::new();
+loop {
+    // Waits, then returns every change since the last call. The first call returns the whole
+    // list as insertions.
+    for change in changes.next().await {
+        change.apply(&mut copy);
+    }
+}
+# }
+```
+
+A `FeedChange` lists positions removed (in the list before the step, highest first), inserted
+with their events (in the list after it, lowest first) and upgraded in place (in the list after
+it). The positions come from the feed's own transitions, so a step costs what changed, not the
+length of the list. A `FeedChanges` nobody awaits keeps what it was not given, and keeps the feed
+open like `events()`.
+
 ### Other orders
 
 The feed orders by time only. To rank otherwise, derive a list from `events()` with the app's own

@@ -410,8 +410,12 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
 
   Applying `removed` in order, then `inserted` in order, then `updated` to the earlier list gives
   the list `Feed::events()` reads now. A listener's first change is the whole current list as
-  insertions. This is new Rust API in `fava-feed`, specified and tested there (A13). Whether
-  `events()` stays beside it is `fava-feed`'s decision, open in [fava-feed](feed.md).
+  insertions. This is Rust API in `fava-feed`, built and tested there (step 4, Rust half; A13):
+  `Feed::changes() -> FeedChanges`, whose `next().await` returns every `FeedChange` waiting, in
+  order, as one vector, and `FeedChange::apply`. `Feed::events()` stays beside it, a different job
+  ([fava-feed](feed.md) A22): readable state for Rust composition, where `changes()` is delivery
+  to a copy in another language. The projection's listener task is therefore a loop on
+  `FeedChanges::next` (aborted with `Listening`, A4), not a wake plus a drain.
 
   In Swift, `fava-feed`'s `swift/` holds the ordered array: an `@MainActor @Observable` `FeedRows`,
   a `RandomAccessCollection` of rows, each with the event's id (crossed once, in the change) and
@@ -543,7 +547,9 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
     `impl PublicationStore for Arc<S>` in `fava-publications`, so `Fava::new` takes the shared
     store a projection holds; `FavaRelayPoolsBuilder` and `Subscription` are `Clone`. No
     behavior changed.
-  - `fava-feed`: the `FeedChange` delivery of A5, from `State::apply` and `State::release`.
+  - `fava-feed`: the `FeedChange` delivery of A5, from `State::apply` and `State::drop_key`
+    (through `State::release`): built, with a property test that applying every delivered change
+    to an empty list reproduces the feed's list (step 4, Rust half).
   - Pending, not on master: `Event` derives `Hash` (today `PartialEq, Eq` only,
     `fava-primitives/src/lib.rs`). With deltas Swift rows compare by id and handle, so no step
     needs it yet; it is built when one does.
@@ -1024,8 +1030,9 @@ Each step lands on master on its own.
    `fixtures/swift-fava` runs an app's flow against a local relay (Verification). Rust API
    changes made for it (A13): `PreparedRouter` is a `Clone` recipe, `PublicationStore for Arc<S>`,
    `FavaRelayPoolsBuilder` and `Subscription` are `Clone`.
-4. `fava-feed`'s `FeedChange` delivery in Rust, with its tests and spec (A5); then projections of
-   `fava-feed` (with `FeedRows`), `fava-profile`, `fava-follows`; `@Held` and `@Live`.
+4. `fava-feed`'s `FeedChange` delivery in Rust, with its tests and spec (A5): built. Then
+   projections of `fava-feed` (with `FeedRows`), `fava-profile`, `fava-follows`; `@Held` and
+   `@Live`.
 5. `examples/fava-showcase`: read-only home and profile screens against real relays; the behavior
    test's read half.
 6. Keys, compose, publication answers, relaunch; the full behavior test.
