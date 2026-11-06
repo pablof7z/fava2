@@ -53,7 +53,7 @@ enum Sent {
 /// One in-process relay: it stores events and answers a REQ with the newest matching ones up to
 /// the filter's limit, then EOSE, like a relay does.
 #[derive(Default)]
-struct FakeRelay {
+pub(crate) struct FakeRelay {
     stored: Mutex<Vec<Event>>,
     open: Mutex<BTreeMap<String, Vec<FilterSnapshot>>>,
     incoming: Mutex<Option<mpsc::Sender<Result<RelayMessage, TransportError>>>>,
@@ -116,12 +116,12 @@ impl FakeRelay {
     }
 
     /// History: stored, never pushed.
-    fn store(&self, events: impl IntoIterator<Item = Event>) {
+    pub(crate) fn store(&self, events: impl IntoIterator<Item = Event>) {
         self.stored.lock().unwrap().extend(events);
     }
 
     /// A new event: stored and pushed to the REQs it matches.
-    async fn push(&self, event: Event) {
+    pub(crate) async fn push(&self, event: Event) {
         self.stored.lock().unwrap().push(event.clone());
         let matching: Vec<String> = self
             .open
@@ -275,13 +275,13 @@ impl TransportConnection for WorldWriter {
 }
 
 /// Subscriptions and queries pinned to one relay.
-struct OnRelay {
+pub(crate) struct OnRelay {
     fava: Fava,
     relay: RelayUrl,
 }
 
 impl OnRelay {
-    fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder {
+    pub(crate) fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder {
         self.fava
             .subscribe(filters)
             .only_on_relays([self.relay.clone()])
@@ -295,14 +295,14 @@ impl OnRelay {
     }
 }
 
-struct Harness {
+pub(crate) struct Harness {
     fava: Fava,
     world: Arc<World>,
-    alice: TestAccount,
+    pub(crate) alice: TestAccount,
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let world = Arc::new(World::default());
         let fava = Fava::new(
             MemoryStore::default(),
@@ -326,19 +326,19 @@ impl Harness {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
     }
 
-    fn relay(&self, name: &str) -> Arc<FakeRelay> {
+    pub(crate) fn relay(&self, name: &str) -> Arc<FakeRelay> {
         self.world.relay(&Self::url(name))
     }
 
     /// Reads from one relay only.
-    fn on(&self, name: &str) -> OnRelay {
+    pub(crate) fn on(&self, name: &str) -> OnRelay {
         OnRelay {
             fava: self.fava.clone(),
             relay: Self::url(name),
         }
     }
 
-    fn alice_notes(&self) -> Filter {
+    pub(crate) fn alice_notes(&self) -> Filter {
         Filter::new().authors(self.alice.public_key())
     }
 
@@ -346,7 +346,7 @@ impl Harness {
         FilterSnapshot::new().author(self.alice.public_key())
     }
 
-    async fn notes(&self, times: &[u64]) -> Vec<Event> {
+    pub(crate) async fn notes(&self, times: &[u64]) -> Vec<Event> {
         let mut notes = Vec::new();
         for time in times {
             notes.push(
@@ -385,7 +385,7 @@ fn times(events: &Live<Vec<Arc<Event>>>) -> Vec<u64> {
 }
 
 /// Waits for `condition`, which the feed reaches asynchronously, for up to two seconds.
-async fn eventually(what: &str, condition: impl Fn() -> bool) {
+pub(crate) async fn eventually(what: &str, condition: impl Fn() -> bool) {
     for _ in 0..400 {
         if condition() {
             return;

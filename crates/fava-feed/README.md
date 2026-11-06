@@ -154,6 +154,22 @@ ends.
 first request or the latest page; a refused page is asked again by the next `load_older`). A subscription with several filters has one row per relay: the oldest cursor, and the status that
 needs attention most. `load_older` asks no relay that is `Ended` or `Unpaged`.
 
+## Swift
+
+With the `uniffi` feature the crate projects `Feed` for Swift: `Feed(subscriptions:)` takes the
+unstarted builders, `loadOlder(count:)`, `events()` (the whole list as a live value, for a holder
+that reads it whole) and `listen(listener:)`, which hands a `FeedListener` the feed's `FeedChange`
+steps (positions, as `Feed::changes` returns them) in batches from a task on the projection
+runtime; dropping the returned `Listening` stops it and releases the feed. `swift/` holds
+`FeedRows`, the main actor's ordered array: it applies each batch with `remove(at:)`,
+`insert(_:at:)` and assignment at the positions Rust gave, and never sorts, deduplicates, filters or
+searches. A Rust app sees none of it. See [Swift bindings](../../docs/specs/swift-bindings.md) A5.
+
+```swift
+let feed = Feed(subscriptions: [fava.subscribe(filters: [filter])])
+let rows = FeedRows(feed)          // @MainActor @Observable; List(rows) { row in ... row.event ... }
+```
+
 ## Out of scope
 
 Reposts shown as their target events and list virtualization belong to the app.

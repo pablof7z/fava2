@@ -14,6 +14,9 @@ use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp, matches_filter};
 use tokio::sync::{Notify, watch};
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
 /// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayPaging {
@@ -132,6 +135,7 @@ impl FeedChanges {
 /// Cloning shares the feed. The feed's subscriptions end when the last clone and the last
 /// [`events`](Self::events) value are dropped. Requires a Tokio runtime.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Feed {
     inner: Arc<Inner>,
 }
@@ -1584,6 +1588,9 @@ impl State {
             .collect()
     }
 }
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
 
 #[cfg(test)]
 mod tests;
