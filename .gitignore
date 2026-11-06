@@ -14,3 +14,5 @@
 /fixtures/swift-fava/build/
 /examples/fava-showcase/ios/build/
 /examples/fava-showcase/ios/Showcase.xcodeproj/
+# crate_universe writes this into the source tree when it reads the `[patch.crates-io]` path crate.
+/third_party/uniffi_bindgen/BUILD.bazel
