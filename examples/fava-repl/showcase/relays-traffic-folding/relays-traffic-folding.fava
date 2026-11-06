@@ -1,17 +1,16 @@
 # Interactive traffic widget: use this file as the terminal's -c init, or enter its statements.
 # $relay is the relay URL. Pass it with --var relay=ws://127.0.0.1:7777, or leave it out and the
 # REPL asks: pick a listed relay or type another URL.
+# $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
+# new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 $relay = $relay ?? input!("Relay to be used", [ ["Damus relay", "wss://relay.damus.io"], ["Primal relay", "wss://relay.primal.net"] ])
 
 # 1. Store one note by Alice, Bob and Carol outside this client's cache.
 # Two seconds makes the pending REQ window visible; the default is 0.005 seconds.
-run!("showcase/debounced")
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
-$carol_signer = LocalSigner::generate()
-$carol = $carol_signer.public_key()
+run!("debounced")
+run!("alice")
+run!("bob")
+run!("carol")
 $alice_note = cmd!("nak event --sec ${alice_signer.private_key} -k 1 -c 'Alice: already on the relay' --ts 1700000010 ${relay}")
 $bob_note = cmd!("nak event --sec ${bob_signer.private_key} -k 1 -c 'Bob: an independent subscription' --ts 1700000011 ${relay}")
 $carol_note = cmd!("nak event --sec ${carol_signer.private_key} -k 1 -c 'Carol: backfill me when added' --ts 1700000012 ${relay}")

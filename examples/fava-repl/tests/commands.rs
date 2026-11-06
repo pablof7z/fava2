@@ -8,7 +8,7 @@ const ASSEMBLE_ROUTED: &str = "$fava = Fava::new(MemoryPublicationStore::new(), 
 
 #[test]
 fn a_bundled_command_runs_with_no_user_configuration() {
-    let script = "run!(\"showcase/plain\")
+    let script = "run!(\"plain\")
 assert_eq!($fava.current_pubkey(), null)
 ";
     // No user configuration: only the bundled command can answer.

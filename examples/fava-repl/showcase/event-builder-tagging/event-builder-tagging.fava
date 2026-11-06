@@ -1,10 +1,10 @@
 # Bob shares Alice's article and her note in one post. tag_event and tag_pubkey choose the rows
 # and skip the ones the draft already has; a row written by hand is kept as written.
+# $alice and $bob come from the bundled commands `alice` and `bob`: each binds a new LocalSigner as
+# `$<name>_signer` and its public key as `$<name>`.
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
+run!("alice")
+run!("bob")
 
 $note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?"))
 $article = $alice_signer.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]))

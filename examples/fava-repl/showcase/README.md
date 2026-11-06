@@ -5,12 +5,13 @@ detail, such as a subscription whose filter changes with the session, how REQs f
 how an event is built and checked, and its README says what the script shows and, at a high level,
 how that part of fava works inside. How an app uses a fava feature, with Rust samples, is in the
 README of the module that gives the REPL that crate, in [`../modules/`](../modules/). A
-script that needs a `Fava` opens with `run!("showcase/<setup>")`, a bundled
-[command](../commands/README.md) that binds `$fava` and names what it gets: `showcase/plain` (in-memory
-cache, no router), `showcase/plain-sqlite` (the cache in the SQLite file `$cache`), `showcase/debounced`
-(plain, 2 s REQ debounce), `showcase/routed` (empty app, outbox and fallback routers) and
-`showcase/real-relays` (public relays). A setup replaces `$fava` and nothing else a script reads, so
-your init file cannot skew a run. Run one from anywhere:
+script that needs a `Fava` opens with `run!("<setup>")`, a bundled
+[command](../commands/README.md) that binds `$fava` and names what it gets: `plain` (in-memory
+cache, no router), `plain-sqlite` (the cache in the SQLite file `$cache`), `debounced`
+(plain, 2 s REQ debounce), `routed` (empty app, outbox and fallback routers) and
+`real-relays` (public relays). A setup replaces `$fava` and nothing else a script reads, so
+your init file cannot skew a run. The people in the scripts, `$alice`, `$bob` and `$carol`, come
+from the bundled commands `alice`, `bob` and `carol`. Run one from anywhere:
 
 ```sh
 tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.fava

@@ -1,12 +1,11 @@
 # Comments under an article: EventBuilder::reply on anything but a kind 1 note makes a kind 1111
 # NIP-22 comment, the root scope in uppercase tags and the parent in lowercase tags.
+# $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
+# new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
-$carol_signer = LocalSigner::generate()
-$carol = $carol_signer.public_key()
+run!("alice")
+run!("bob")
+run!("carol")
 
 $article = $alice_signer.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
 

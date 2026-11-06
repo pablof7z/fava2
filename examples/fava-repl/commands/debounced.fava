@@ -1,3 +1,3 @@
-# Binds $fava like `showcase/plain`, with the relay pool holding a new subscription for 2 seconds
+# Binds $fava like `plain`, with the relay pool holding a new subscription for 2 seconds
 # before it writes the REQ, so subscriptions made together fold into one.
 $fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(2), [])

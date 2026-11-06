@@ -2,12 +2,13 @@
 # built before her phone replaced her list, does not overwrite the newer list. Run through the
 # ordinary fixture profile with `--var relay={relay}`: $relay is the relay. Each list is one
 # author's kind-3 event.
+# $alice and $carol come from the bundled commands `alice` and `carol`: each binds a new
+# LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
 # Alice's list as another client left it: relays in the content, a petname, a row no client can
 # read, and rows another app wrote.
-run!("showcase/plain")
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
+run!("plain")
+run!("alice")
 $bob = LocalSigner::generate().public_key()
 $dave = LocalSigner::generate().public_key()
 $base = $alice_signer.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).add_tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
@@ -41,8 +42,7 @@ assert_eq!($following.events.0.tags.3.2, "keep")
 assert_eq!($following.events.0.tags.4.1, $dave.pubkey)
 
 # Carol unfollows Mallory on her laptop; the edit is stamped when she tapped.
-$carol_signer = LocalSigner::generate()
-$carol = $carol_signer.public_key()
+run!("carol")
 $mallory = LocalSigner::generate().public_key()
 $erin = LocalSigner::generate().public_key()
 $carols_list = $carol_signer.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))

@@ -1,11 +1,11 @@
 # Alice and Bob share one client. Alice posts a note that mentions Bob and carries a hashtag; Bob
 # posts his own. Each event is signed by the account its scope names.
+# $alice and $bob come from the bundled commands `alice` and `bob`: each binds a new LocalSigner as
+# `$<name>_signer` and its public key as `$<name>`.
 
-run!("showcase/plain")
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
+run!("plain")
+run!("alice")
+run!("bob")
 
 $draft = EventBuilder::new().kind(1).set_content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
 $note = $alice_signer.sign($draft)

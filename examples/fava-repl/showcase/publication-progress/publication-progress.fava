@@ -4,13 +4,14 @@
 # `--var accept={accept} --var refuse={refuse} --var indexer={indexer}`: $accept accepts events,
 # $refuse refuses them and $indexer holds relay lists. The session's routers start with no relay;
 # the script gives the fallback both.
+# $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
+# its public key as `$alice`.
 
-run!("showcase/routed")
+run!("routed")
 $fava.router("FallbackRouter").add($accept)
 $fava.router("FallbackRouter").add($refuse)
 assert_eq!($fava.router("FallbackRouter").relays().count, 2)
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
+run!("alice")
 $fava.log_in($alice_signer)
 
 # Alice taps Post. Publishing returns at once with the unsigned event; signing and delivery go on.

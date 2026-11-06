@@ -1,17 +1,16 @@
 # A filter field takes a list of parts: a live value (`$fava.current_pubkey()`), a fixed one and
 # a query mix in one list, and the field is their union. `.without(..)` and `.intersect(..)` take
 # the same lists. Run through the ordinary fixture profile with `--var relay={relay}`.
+# $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
+# new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
-run!("showcase/plain")
+run!("plain")
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
+run!("alice")
+run!("bob")
 $pablo_signer = LocalSigner::generate()
 $pablo = $pablo_signer.public_key()
-$carol_signer = LocalSigner::generate()
-$carol = $carol_signer.public_key()
+run!("carol")
 $dave_signer = LocalSigner::generate()
 $dave = $dave_signer.public_key()
 $erin = LocalSigner::generate().public_key()

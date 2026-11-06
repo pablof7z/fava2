@@ -2,7 +2,7 @@
 
 The relay pool walks through every connection state, and the status bar chip counts them:
 `● connected`, `◌ connecting`, `✕ retrying`, `○ disconnected`. The script opens with
-`run!("showcase/plain")`, which binds `$fava`, then binds `$pool` (the chip), and drives two public relays and one unreachable address through the
+`run!("plain")`, which binds `$fava`, then binds `$pool` (the chip), and drives two public relays and one unreachable address through the
 states.
 
 It needs the public internet for `wss://relay.primal.net` and `wss://relay.damus.io`. The

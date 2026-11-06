@@ -1,10 +1,11 @@
 # Alice's "my posts" column: one read whose author is the selected account, which follows her
 # switch to her project account. Run through the ordinary fixture profile with `--var relay={relay}`:
 # $relay is the ordinary relay.
+# $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
+# its public key as `$alice`.
 
-run!("showcase/plain")
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
+run!("plain")
+run!("alice")
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
 $fava.log_in($alice_signer)

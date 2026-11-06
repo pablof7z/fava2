@@ -1226,25 +1226,45 @@ The user then corrected the operator, which changes the first request's `||`:
     example.
   - `showcase/<slug>/README.md` says what the script shows, how to run it, and, in "How it works",
     how that fava behavior works inside, then links to the module README for the app's side.
-- A118. **A showcase opens with `run!` of a shared setup command, so it needs no `-c /dev/null`
+- A120. **A showcase opens with `run!` of a shared setup command, so it needs no `-c /dev/null`
   (2026-11-06; built).** After asking why each showcase builds its own `$fava` and runs with
   `-c /dev/null`, the user asked: "can't we do a composition using the `run!()` thing so that
   each showcase can know what it's going to get insetad of repeating the same thing over and over?"
   ([EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). Five bundled commands in
-  `examples/fava-repl/commands/showcase/` bind `$fava`, one for each way the showcases differ:
-  `showcase/plain` (in-memory cache, no router), `showcase/plain-sqlite` (`$1` is the SQLite
-  cache file), `showcase/debounced` (plain, 2 s REQ debounce), `showcase/routed` (empty app,
-  outbox and fallback routers) and `showcase/real-relays` (public relays). Each showcase that
-  needs a `Fava` opens with `run!("showcase/<setup>")`; `subscriptions-req-debounce` keeps its
+  `examples/fava-repl/commands/` bind `$fava`, one for each way the showcases differ:
+  `plain` (in-memory cache, no router), `plain-sqlite` (`$1` is the SQLite
+  cache file), `debounced` (plain, 2 s REQ debounce), `routed` (empty app,
+  outbox and fallback routers) and `real-relays` (public relays). Each showcase that
+  needs a `Fava` opens with `run!("<setup>")`; `subscriptions-req-debounce` keeps its
   three `Fava::new` calls because the debounce is what it shows, and the `nip19-*` and
   `event-builder-{comment,reply,tagging,tampering}` scripts use no `Fava`. Agent decisions:
   (1) a setup replaces `$fava` and nothing else a showcase reads, so the user's init file cannot
   skew a showcase and the run lines drop `-c /dev/null`; the init file still runs first, and its
-  variables are ones no showcase reads. (2) The test harness keeps passing `-c /dev/null`, so a
+  variables are ones no showcase reads. The person commands of the next paragraph are the other
+  thing a showcase reads that a command binds. (2) The test harness keeps passing `-c /dev/null`, so a
   test never depends on a person's init file or their `~/.config` commands. (3) `routing` and
-  `publication-progress` share `showcase/routed`, so `routing` now keeps its cache in memory
+  `publication-progress` share `routed`, so `routing` now keeps its cache in memory
   (it takes no `$cache`) and `publication-progress` has an empty app router in addition. This
   supersedes the sentence in A116 that kept `-c /dev/null` in run lines.
+
+  The user then asked about the names of these commands and for people as commands
+  (2026-11-06; session id and exact UTC message times unavailable):
+
+  > but why are those "showcases" and not "commands"?
+  >
+  > I think it would ber better to have run!("commands/alice") and then the same for bob, carol, etc
+
+  Agent decisions: (4) the setups are commands anyone at the REPL can run, so the `showcase/`
+  prefix is dropped: `run!("plain")`, `run!("plain-sqlite")`, `run!("debounced")`,
+  `run!("routed")`, `run!("real-relays")`. (5) `run!` names are relative to the commands
+  directory, so his `commands/alice` is `run!("alice")`. `alice`, `bob` and `carol` are bundled
+  commands: each binds `$<name>_signer = LocalSigner::generate()` and `$<name> =
+  $<name>_signer.public_key()`, touches no `$fava` and logs nobody in. Showcases that wrote those
+  two lines by hand call them, and each such script's header comment says where `$alice` and the
+  others come from. Other people (`pablo`, `dave`, `erin`, a project account) stay written in the
+  script, as do the lines in `account-accounts` and `nip19-events` where making or encoding the
+  key is the point. (6) No follow or unfollow command ships and `new-profile` stays; both wait on
+  the user.
 - A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
   rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
   as expected from a human perspective it could just use zellij instead of remaking a terminal
@@ -1408,7 +1428,7 @@ The user then corrected the operator, which changes the first request's `||`:
     input is not read. A file that cannot be read is a usage error (exit 2). A second file is a
     usage error. No flag (agent decision: the user named none).
   - **Invocation.** `tools/fava-repl <path>` passes the file to the REPL (A112, A116).
-  - **Showcase scripts.** Each opens with `run!` of a setup command that binds `$fava` (A118), so
+  - **Showcase scripts.** Each opens with `run!` of a setup command that binds `$fava` (A120), so
     it runs with the default init file or `-c /dev/null`. `relay-pool-states` drives the pool through every `Relay::connection()` state
     ([Relays](relays.md) A51) with real public relays and `ws://127.0.0.1:9`, with `$pool` bound
     for its chip (A101). It is not run by a test, because it needs the public internet; the file
@@ -2777,7 +2797,7 @@ The user then corrected the operator, which changes the first request's `||`:
     `--relay-bin`.
   - **Scripts.** The module scripts bind what they use with `--var` (`relay`, `fallback`,
     `indexer`, `offline`, `closing`, `reversed`, `capped`, `accept`, `refuse`, `cache`) and build
-    their own `$fava` in their opening statements (A100; since A118 through `run!` of a setup command); their tests pass
+    their own `$fava` in their opening statements (A100; since A120 through `run!` of a setup command); their tests pass
     `-c /dev/null`, `--var name={name}` and `--var cache=<temp file>`. A hand run matches the test:
     `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
     <path> -- fava-repl -c /dev/null --var relay={relay} --var indexer={indexer} --var
@@ -3041,7 +3061,7 @@ with `tools/fava-repl` (without relay fixtures: no `--var` names a relay). To us
 the fixture relays, a person runs the binary under the launcher, for example
 `tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay}'`
 (profile `publication-progress` for that showcase), with the script on standard input to replay it;
-the scripts bind `$fava` with a setup command (A118), so they run with any init file. A file path as
+the scripts bind `$fava` with a setup command (A120), so they run with any init file. A file path as
 the last argument is the session's input in place of standard input (A106).
 Automated Bazel runners pass `-c /dev/null` and fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands

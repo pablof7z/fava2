@@ -3,16 +3,15 @@
 # hashtags ranked by how many follows list each, and a feed of notes under those hashtags. A change
 # in the follow list and a change in a follow's interests list each update the output. Run through
 # the ordinary fixture profile with `--var relay={relay}`.
+# $alice, $bob and $carol come from the bundled commands `alice`, `bob` and `carol`: each binds a
+# new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
-run!("showcase/plain")
+run!("plain")
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
+run!("alice")
 $fava.log_in($alice_signer)
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
-$carol_signer = LocalSigner::generate()
-$carol = $carol_signer.public_key()
+run!("bob")
+run!("carol")
 $dave_signer = LocalSigner::generate()
 
 # Bob lists bitcoin and art, Carol lists art and nostr. Dave, whom nobody follows, writes one note

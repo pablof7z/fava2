@@ -4,15 +4,26 @@ Each `<name>.fava` here is a command: `run!("<name>", args...)` runs it against 
 current variables. `$1`, `$2`, ... are its arguments. A file in the user commands directory with
 the same name overrides the bundled one.
 
-## `showcase/*`
+## Setups
 
-Setups the showcase scripts open with; each binds `$fava` and nothing else a script reads:
-`showcase/plain` (in-memory cache, no router), `showcase/plain-sqlite` (`$1` is the SQLite cache
-file), `showcase/debounced` (plain, 2 s REQ debounce), `showcase/routed` (empty app, outbox and
-fallback routers) and `showcase/real-relays` (public relays).
+Each binds `$fava` and nothing else a script reads; the showcase scripts open with one:
+`plain` (in-memory cache, no router), `plain-sqlite` (`$1` is the SQLite cache file), `debounced`
+(plain, 2 s REQ debounce), `routed` (empty app, outbox and fallback routers) and `real-relays`
+(public relays).
 
 ```text
-run!("showcase/plain-sqlite", "/tmp/cache.db")
+run!("plain-sqlite", "/tmp/cache.db")
+```
+
+## People: `alice`, `bob`, `carol`
+
+`run!("alice")` binds `$alice_signer`, a new `LocalSigner`, and `$alice`, its public key; `bob` and
+`carol` do the same for `$bob_signer`/`$bob` and `$carol_signer`/`$carol`. Each run makes a new
+person. They touch no `$fava`, log nobody in and return the public key.
+
+```text
+run!("alice")
+$fava.log_in($alice_signer)
 ```
 
 ## `new-profile`

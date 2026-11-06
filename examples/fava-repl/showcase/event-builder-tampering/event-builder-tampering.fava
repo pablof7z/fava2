@@ -2,11 +2,11 @@
 # the builder: `id`, `pubkey` and `sig` set the fields `finalize` would otherwise fill, and
 # `finalize` keeps them as they are. Signing does not repair a wrong id: a signer signs the id as
 # it stands.
+# $alice and $bob come from the bundled commands `alice` and `bob`: each binds a new LocalSigner as
+# `$<name>_signer` and its public key as `$<name>`.
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
+run!("alice")
+run!("bob")
 
 $note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
 $note.verify()
