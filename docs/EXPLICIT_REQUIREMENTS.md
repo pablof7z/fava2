@@ -4060,6 +4060,19 @@ The user also said (2026-11-05, same session; exact UTC message time unavailable
 removing those faked outputs, check with digdig to make sure I didn't specifically ask for
 them". The design is A111 in [e2e-apps](specs/e2e-apps.md).
 
+On what lives in `fava-repl/modules/<crate>` and `fava-repl/showcase/<slug>` (2026-11-06; session
+and exact UTC message time unavailable), after the module READMEs had been moved to
+`showcase/stories/`, the user wrote:
+
+> fava-repl/modules/<crate> -- as far as I understand, provides syntctic sugar on top of what fava rust provides to make interacting with the repl nicer, so for example it's where widgets live and stuff like that, and I think the idea was to have a readme on each module to show how the module provides the behavior, kinda as a way to document how an app would use that feature from an app point of view
+>
+> fava-repl/showcase/<slug> -- is supposed to be scripts that show a particular thing in detail, kinda like for example showing how something would do something like a subscription that changes when its filter changes automatically and stuff like that, also with an accomppannying readme that explains what the <slug> shows and some high level explanation of what's happening and how it works, so an app developer can understand a bit of how that fava feature works.
+>
+> I guess the idea, or the separation would be that modules/<name> implements rust code that the repl leverages and explains, with very high level, but real, code samples, how a part of fava works and how an app would provide that feature. showcase/<slug> demonstrates some internal behavior of fava, like composition, reactive subscriptions, event building, quoting, and things like that, and might explain high level how the feature works internally.
+
+This contradicts the part of A113 that moved the module READMEs to `showcase/stories/`. The design
+is A114 in [e2e-apps](specs/e2e-apps.md).
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

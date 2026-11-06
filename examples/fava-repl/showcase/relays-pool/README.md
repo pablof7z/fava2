@@ -1,7 +1,15 @@
 # relays-pool
 
 The relay pool's state: which relays it holds, and the REQs a relay has on the wire. The story is
-told in [`relays`](../stories/relays.md).
+described by [`fava_relay`](../../modules/fava_relay/README.md).
+
+## How it works
+
+`FavaRelayPools` is a registry with one `Relay` per URL, created by the first use of that URL and
+never removed. Reading `relays()` creates and connects nothing. A relay keeps the REQs it has on the
+wire; a subscription whose filters an open REQ covers becomes another holder of it, so the REQ has
+two holders and only one is written. A REQ is closed (its `CLOSE` written) when its last holder is
+dropped.
 
 ## Run
 

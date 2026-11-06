@@ -1,8 +1,17 @@
 # subscriptions-staleness
 
 Recent relay checks: `.accepted_staleness(..)` on a subscription decides whether a relay checked
-recently is asked again. The story is told in
-[`subscriptions`](../stories/subscriptions.md).
+recently is asked again. The module is
+[`fava`](../../modules/fava/README.md#skip-relays-checked-recently).
+
+## How it works
+
+When a REQ receives EOSE and is then released, fava records that the relay was checked at that time
+for each replaceable `relay:kind:author`. A later subscription that accepts a check that old asks
+the relay only for the authors not checked there; a relay with nothing left to ask is listed in
+`heard.skipped` and the events come from the cache. Without `.accepted_staleness(..)` the relay is
+always asked. A filter that names anything but replaceable or addressable kinds and authors is sent
+whole.
 
 ## Run
 
