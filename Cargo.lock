@@ -1482,10 +1482,8 @@ dependencies = [
 name = "fava-transport-mock"
 version = "0.1.0"
 dependencies = [
- "fava-event-model",
  "fava-primitives",
  "fava-relay",
- "fava-test-support",
  "serde_json",
  "tokio",
 ]
