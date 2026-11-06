@@ -574,7 +574,8 @@ async fn a_page_closes_after_eose_and_a_paged_event_can_still_be_deleted() {
 }
 
 #[tokio::test]
-async fn a_relay_that_has_not_answered_its_page_is_not_asked_again() {
+async fn a_relay_that_has_not_answered_its_page_is_not_asked_again_and_does_not_hold_the_boundary()
+{
     let harness = Harness::new();
     let (feed, events) = two_relays_with_history(&harness).await;
     harness.world.silent.store(true, Ordering::Release);
@@ -583,12 +584,24 @@ async fn a_relay_that_has_not_answered_its_page_is_not_asked_again() {
     feed.load_older(2);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
+    let mut asked: Vec<_> = harness
+        .world
+        .page_requests()
+        .into_iter()
+        .map(|(relay, ..)| relay)
+        .collect();
+    asked.sort();
     assert_eq!(
-        harness.world.page_requests().len(),
-        1,
-        "the relay at the boundary, once"
+        asked,
+        [Harness::url("a"), Harness::url("b")],
+        "A once; its unanswered page does not hold the boundary, so the second call asks B"
     );
     assert_eq!(events.snapshot().len(), 6);
+    assert_eq!(
+        *feed.boundary().snapshot(),
+        Some(Timestamp::from_secs(106)),
+        "with both pages in flight the boundary is the newest of them, so an app's call waits"
+    );
 }
 
 #[tokio::test]

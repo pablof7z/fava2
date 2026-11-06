@@ -452,11 +452,16 @@ boilerplate (the feed adds behavior: merging, order, paging).
   2026-11-06; the user's "isn't it way simple?" quote above).** The list stays what A2 says: every
   event received, sorted by time. A relay's *cursor* is A4's: the `created_at` of the oldest event
   it has sent. The *boundary* is the newest cursor among the relays that can page now:
-  - counts: a relay that is connected, has answered its head request, and is `Ready` or has a
-    page in flight (its cursor has not moved yet);
-  - does not count: not connected, not answered yet, `Ended`, `Unpaged`. A dead or silent relay
-    therefore never holds the boundary still. A relay whose last page was refused counts only when
-    no relay is `Ready`, so a call retries it (A8) and a refusing relay does not block the others.
+  - counts first: a relay that is connected, has answered its head request, and is `Ready`;
+    when none is, a relay whose last page was refused, then one with a page in flight (so the
+    boundary is not `None` while pages are out, and an app's `load_older` then waits for the
+    answer, A14);
+  - does not count: not connected, not answered yet, `Ended`, `Unpaged`. A dead or silent relay,
+    and a relay whose page never gets its EOSE, never hold the boundary still while another can
+    page (measured: with in-flight pages counted, a page that took 20 to 40 s held the boundary
+    and the repro idled that long). One boundary is read per `load_older` call, before any page
+    goes out, so the relays paged by this call do not make the next relay the boundary. A refusing relay does not block the others;
+    a call retries it when none is `Ready` (A8).
 
   `load_older(count)` pages only the relays whose cursor is the boundary (ties all), replacing
   A4's "per relay of the head's current requests". A relay not at the boundary is not asked; one

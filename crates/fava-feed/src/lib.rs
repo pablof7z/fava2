@@ -262,8 +262,11 @@ impl Feed {
     /// `load_older` goes on from the relay's cursor. Older events that only the new filter
     /// selects, and only a relay holds, are not fetched into the pages already loaded.
     pub fn load_older(&self, count: usize) {
+        // One boundary for the whole call: a relay paged first is in flight and no longer counts,
+        // which would make the next relay the boundary.
+        let boundary = self.inner.shared.boundary_now();
         for source in &self.inner.sources {
-            source.load_older(count);
+            source.load_older(count, boundary);
         }
     }
 }
@@ -617,7 +620,7 @@ impl OpenSource {
             .map(|head| Arc::clone(&head.subscription))
     }
 
-    fn load_older(self: &Arc<Self>, count: usize) {
+    fn load_older(self: &Arc<Self>, count: usize, boundary: Option<Timestamp>) {
         let heads: Vec<_> = self
             .heads
             .lock()
@@ -627,7 +630,7 @@ impl OpenSource {
             .collect();
         for (key, subscription) in heads {
             for request in subscription.requests().snapshot().iter() {
-                self.page_relay(key, request, count);
+                self.page_relay(key, request, count, boundary);
             }
         }
     }
@@ -708,9 +711,9 @@ impl OpenSource {
             .collect()
     }
 
-    /// Adds this source's relays to the boundary (A22): `ready` takes the newest cursor of a relay
-    /// that can page now, `refused` that of a relay whose last page was refused.
-    fn cursors(&self, ready: &mut Option<Timestamp>, refused: &mut Option<Timestamp>) {
+    /// Adds this source's relays to the boundary (A22): the newest cursor of a relay that can page
+    /// now, of one whose last page was refused, and of one with a page in flight.
+    fn cursors(&self, votes: &mut Votes) {
         let heads: Vec<_> = self
             .heads
             .lock()
@@ -729,10 +732,9 @@ impl OpenSource {
                     continue;
                 };
                 match facts.status {
-                    RelayStatus::Ready | RelayStatus::Loading => {
-                        *ready = (*ready).max(Some(cursor))
-                    }
-                    RelayStatus::Closed(_) => *refused = (*refused).max(Some(cursor)),
+                    RelayStatus::Ready => votes.ready = votes.ready.max(Some(cursor)),
+                    RelayStatus::Closed(_) => votes.refused = votes.refused.max(Some(cursor)),
+                    RelayStatus::Loading => votes.in_flight = votes.in_flight.max(Some(cursor)),
                     _ => {}
                 }
             }
@@ -775,7 +777,13 @@ impl OpenSource {
 
     /// Asks `request`'s relay for its next page, or remembers `count` to ask when the relay can
     /// be: its head request has not reached EOSE, or its previous page is in flight.
-    fn page_relay(self: &Arc<Self>, head: Key, request: &RelayRequest, count: usize) {
+    fn page_relay(
+        self: &Arc<Self>,
+        head: Key,
+        request: &RelayRequest,
+        count: usize,
+        boundary: Option<Timestamp>,
+    ) {
         let lane = Lane {
             head,
             relay: request.relay.url().clone(),
@@ -796,7 +804,7 @@ impl OpenSource {
         };
         // Only the relays at the boundary are asked (A22): the others are deeper than the list
         // needs, and wait until they are the newest.
-        if self.shared.boundary_now() != Some(cursor) {
+        if boundary != Some(cursor) {
             return;
         }
         // The page includes the cursor second: events the relay holds there that did not fit in
@@ -983,7 +991,7 @@ impl OpenSource {
         };
         for request in subscription.requests().snapshot().iter() {
             if request.relay.url() == &lane.relay {
-                self.page_relay(lane.head, request, count);
+                self.page_relay(lane.head, request, count, self.shared.boundary_now());
             }
         }
     }
@@ -1439,18 +1447,27 @@ impl Shared {
         }
     }
 
-    /// Where the next page starts (A22): the newest cursor among the relays that can page now (a
-    /// page in flight counts, its cursor has not moved yet). When none can, the newest among
-    /// relays whose last page was refused, which the next call asks again. A relay not connected,
-    /// not answered yet, with no older history or not paged does not count.
+    /// Where the next page starts (A22): the newest cursor among the relays that are `Ready`. When
+    /// none is, the newest among relays whose last page was refused (the next call asks again),
+    /// and then among relays with a page in flight (the call waits for the answer, A14). A relay
+    /// with a page in flight does not hold the boundary while another can page. A relay not
+    /// connected, not answered yet, with no older history or not paged does not count.
     fn boundary_now(&self) -> Option<Timestamp> {
         let sources = self.sources.get()?;
-        let (mut ready, mut refused) = (None, None);
+        let mut votes = Votes::default();
         for source in sources.iter().filter_map(Weak::upgrade) {
-            source.cursors(&mut ready, &mut refused);
+            source.cursors(&mut votes);
         }
-        ready.or(refused)
+        votes.ready.or(votes.refused).or(votes.in_flight)
     }
+}
+
+/// The newest cursors the boundary is read from, by what the relay holding them is doing.
+#[derive(Default)]
+struct Votes {
+    ready: Option<Timestamp>,
+    refused: Option<Timestamp>,
+    in_flight: Option<Timestamp>,
 }
 
 /// Which observation selected an event: one of a source's heads or one of its pages.

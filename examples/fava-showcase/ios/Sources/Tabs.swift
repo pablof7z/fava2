@@ -88,7 +88,10 @@ struct NotesList<Inputs: Hashable>: View {
             NavigationLink(value: row.event.pubkey()) { NoteRow(event: row.event) }
                 .onAppear {
                     appearances.emitEvent("row appeared")
-                    if rows.reachesBoundary(row) { rows.feed.loadOlder(count: 100) }
+                    if rows.reachesBoundary(row) {
+                        appearances.emitEvent("load older")
+                        rows.feed.loadOlder(count: 100)
+                    }
                 }
         }
         .accessibilityIdentifier("notes")
