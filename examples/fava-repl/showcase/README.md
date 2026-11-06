@@ -1,8 +1,11 @@
 # Showcase scripts
 
-Runnable `fava-repl` scripts, each in its own directory with a README that explains it. The stories
-the scripts belong to are in [`stories/`](stories/). Each
-builds its own `$fava`. Run one from the repository root:
+Runnable `fava-repl` scripts, each in its own directory with a README. A script shows one thing in
+detail, such as a subscription whose filter changes with the session, how REQs fold together, or
+how an event is built and checked, and its README says what the script shows and, at a high level,
+how that part of fava works inside. How an app uses a fava feature, with Rust samples, is in the
+README of the module that gives the REPL that crate, in [`../modules/`](../modules/). Each
+script builds its own `$fava`. Run one from the repository root:
 
 ```sh
 tools/bazelw run //examples/fava-repl:fava-repl -- "$PWD/examples/fava-repl/showcase/<slug>/<slug>.fava"
@@ -14,6 +17,14 @@ Scripts that read a relay take its address from `--var` (`$relay` and the like).
 starts the relays and passes them (`run-supervised.py ... --var relay={relay}`); each README names
 the Bazel target that runs its script. File arguments are absolute because Bazel runs the binary
 from its runfiles directory; shell redirections resolve in the invoking directory.
+
+To run such a script by hand, `with-relay` starts the fixture relays of a profile and fills in their
+addresses (`{relay}`, `{fallback}`, `{indexer}`, ...):
+
+```sh
+tools/bazelw run //examples/fava-repl:with-relay -- ordinary -c /dev/null --var 'relay={relay}' \
+  < examples/fava-repl/showcase/account-events/account-events.fava
+```
 
 | Script | What it shows |
 | --- | --- |

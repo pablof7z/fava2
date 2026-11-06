@@ -1,7 +1,15 @@
 # feed-load-older
 
 One feed over two relays, merged newest first, then older pages through `load_older`. The story is
-told in [`feed`](../stories/feed.md).
+described by [`fava_feed`](../../modules/fava_feed/README.md).
+
+## How it works
+
+The feed merges its subscriptions into one list, newest first, each event once. Relays send newest
+first, so the last event a relay sent before its EOSE is the oldest it has shown. `load_older(n)`
+asks each relay for up to `n` events older than that, per relay: a relay with a deeper history is
+not skipped past by a shallower one. The page's events join the list as they arrive, and the relay's
+position moves to the oldest of them.
 
 ## Run
 

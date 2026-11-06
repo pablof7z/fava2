@@ -6,7 +6,17 @@ binds `$pool` (the chip), and drives two public relays and one unreachable addre
 states.
 
 It needs the public internet for `wss://relay.primal.net` and `wss://relay.damus.io`. The
-unreachable relay is `ws://127.0.0.1:9`, which refuses connections.
+unreachable relay is `ws://127.0.0.1:9`, which refuses connections. The module that gives the REPL
+the pool and relay cards, with the Rust an app writes, is
+[`fava_relay`](../../modules/fava_relay/README.md).
+
+## How it works
+
+The pool creates a `Relay` the first time a URL is used and connects it only while it has work: a
+subscription or a publication holds it open. A failed connection attempt is retried while work
+remains (`Retrying`, with the error kept in `connect_error`). When the last holder is dropped the
+relay rests (`Disconnected`), stops retrying, and reconnects when asked again. The chip is a count
+of those states over `fava.pool().relays()`.
 
 ## Run
 

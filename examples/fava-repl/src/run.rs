@@ -26,7 +26,7 @@ pub(crate) enum Reply {
 }
 
 /// A file of statements: the init file a session runs before its first input (A98), or a command
-/// `run!` runs (A114). Its name, as errors give it, and its text.
+/// `run!` runs (A115). Its name, as errors give it, and its text.
 #[derive(Clone, Debug)]
 pub(crate) struct StatementFile {
     pub(crate) file: String,

@@ -2,7 +2,17 @@
 
 What each relay is doing for a feed, and how the feed copes when a relay misbehaves: one offline,
 one that answers `CLOSED`, one that sends events oldest first, one that caps `limit`, and one that
-reaches the end of its history. The story is told in [`feed`](../stories/feed.md).
+reaches the end of its history. The module is [`fava_feed`](../../modules/fava_feed/README.md).
+
+## How it works
+
+The feed keeps a row per subscription and relay with a status, and every misbehaviour lands in one.
+An unreachable relay is `not_connected` and the others fill the feed. A relay that answers `CLOSED`
+is `closed` with its message, and the next `load_older` asks it again. A relay that sends events
+oldest first is paged from the `created_at` of the last event before EOSE, so a page can repeat; a
+page that repeats is asked once more one second lower, and when that returns nothing the relay is
+`ended`. A relay that caps `limit` below the page is the same case. A request that asks several
+filters at once is `unpaged`, because its last frame says nothing about the others.
 
 ## Run
 

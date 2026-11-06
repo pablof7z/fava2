@@ -1092,7 +1092,7 @@ $hello = "nicer bob"
 $full = run!("print", "sam")
 ```
 
-The last result is `hello nicer bob, sam`. It is an example; A114 spells the interpolation with the
+The last result is `hello nicer bob, sam`. It is an example; A115 spells the interpolation with the
 REPL's existing `${..}`. The user also floated, as later
 capabilities and not as part of the first one, a `profiles/alice` command that publishes only if
 the profile is missing and a `publish` with `count: 10`. In reply to an agent about the variable
@@ -1104,11 +1104,11 @@ On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
 
-2026-11-06; session id and exact UTC message times unavailable. The first milestone: A114.
+2026-11-06; session id and exact UTC message times unavailable. The first milestone: A115.
 
 ## Assumptions
 
-- A114. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
+- A115. **Packaged commands: `run!` runs a named `.fava` file against the caller's variables
   (2026-11-06; the user's words are under "Packaged commands" above).** Agent decisions, each an
   assumption:
   - **Form.** `[ $name = ] run!(name, args..)`. `name` is an expression that evaluates to text;
@@ -1169,8 +1169,29 @@ On building it, the user wrote:
     back through a second `Fava` with an empty cache of its own, and a later event signed by the
     returned signer, read back the same way.
 
+- A114. **Module READMEs show how an app uses a feature; showcase READMEs explain what a script
+  shows (2026-11-06; built).** The user's words are under "End-to-end apps" in
+  [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md), after A113 had moved the module READMEs to
+  `showcase/stories/`. He said: "modules/<name> implements rust code that the repl leverages and
+  explains, with very high level, but real, code samples, how a part of fava works and how an app
+  would provide that feature. showcase/<slug> demonstrates some internal behavior of fava, like
+  composition, reactive subscriptions, event building, quoting, and things like that, and might
+  explain high level how the feature works internally." This supersedes the part of A113 that moved
+  the module READMEs to `showcase/stories/`; `showcase/stories/` is deleted.
+  - `modules/<crate>/README.md` (every directory module) says what the module adds to the REPL
+    (widgets, collectors, names for functions) and how an app uses that fava feature, with short
+    Rust samples against the crate's API. Agent decisions: the three flat router modules and
+    `fava_relay_pools.rs` are described in the README of the directory module beside them
+    (`fava_router_outbox/`, `fava_relay/`); the store and transport bindings (`fava_event_store*`,
+    `fava_transport_websocket.rs`, `objects.rs`, `e2e_support.rs`) get none, because the REPL adds
+    nothing to them; `fava_primitives` and `fava_live` stay without one for the same reason. The
+    Rust samples are marked `rust,ignore` unless they are copied from a crate README's compiled
+    example.
+  - `showcase/<slug>/README.md` says what the script shows, how to run it, and, in "How it works",
+    how that fava behavior works inside, then links to the module README for the app's side.
+
 - A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
-  (2026-11-06; built).** The user asked of `fava-repl`: "follows is defined in the repl as its own
+  (2026-11-06; built; the stories part is superseded by A114).** The user asked of `fava-repl`: "follows is defined in the repl as its own
   thing instead of using fava-follows?" It is not: `fava_follows` was bound in
   `modules/replaceable_update/`, a name taken from a showcase script. He answered "yes, and any
   other modules that had the same showcase-naming issue should also be fixed". Every file or
@@ -1337,7 +1358,7 @@ On building it, the user wrote:
   A57–A60). The app changes the filter it supplied; the library retains and updates its `Req`.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
-  [`examples/fava-repl/showcase/stories/nip19.md`](../../examples/fava-repl/showcase/stories/nip19.md) (A87). The app mounts shared
+  [`examples/fava-repl/modules/fava_nip19/README.md`](../../examples/fava-repl/modules/fava_nip19/README.md) (A87, A114). The app mounts shared
   account and event commands and owns only NIP-19 input projections and result records.
   A42 to A47 were the 2026-10-27 design in the slash-command language, which A67 deleted; A93
   records what replaced each. No second object registry or variable language was introduced.
@@ -1377,7 +1398,7 @@ On building it, the user wrote:
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
-  ([story](../../examples/fava-repl/showcase/stories/event-builder.md), A87) builds, edits, signs, validates and
+  ([module README](../../examples/fava-repl/modules/fava_event_builder/README.md), A87, A114) builds, edits, signs, validates and
   inspects events by name. It defines no command: on master it mounts the shared `/key`,
   `/account`, `/event` and `/inspect`; under A72 it mounts `fava_signer_local`,
   `fava_event_builder` and `fava`, and is the first app converted (A77). It replaces the earlier proposed `/builder` and `/set` interface. Its
@@ -1397,7 +1418,8 @@ On building it, the user wrote:
   unimplemented, not withdrawn. Add no compatibility APIs, polling or new domain feature merely to
   run an example.
 - A1. **Changed by A87.** One package, `fava-repl` in `examples/fava-repl`, a root workspace
-  member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are in
+  member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are
+  scripts in `examples/fava-repl/showcase/<slug>` (A107, A114), over the bindings in
   `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`. Example-only shared crates
   live in `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal
   with a screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
@@ -1453,14 +1475,14 @@ On building it, the user wrote:
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A114
+  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A115
   comment    = "#" { any character up to the end of the line }
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / struct / literal
-  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A114
+  reference  = "$" ( name / { digit }- )               ; $1 is a command's argument, A115
   call       = path "(" [ args ] ")"
   struct     = path "{" [ init { "," init } [ "," ] ] "}"
   init       = name ":" expr
@@ -1497,7 +1519,7 @@ On building it, the user wrote:
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
   a statement: it is not chained, passed or a method, and only `cmd!` and `run!` are bound (A110,
-  A114), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
+  A115), so `$x = assert!(..)` and `$x.assert!(..)` are errors, and no `/` starts a statement. An
   array or object whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
   `"wss://a"`. The one bare path is a function named and not called, passed to `flat_map`
@@ -1638,7 +1660,7 @@ On building it, the user wrote:
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A114); a
+  and only `cmd!` and `run!` are bound (`$x = assert_eq!(..)` does not parse, A110, A115); a
   `cmd!` or `run!` that fails ends the script even under `$e =`. A failing line without `$x =` ends the script. Successes carry no `error` field.
 - A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
@@ -1654,7 +1676,7 @@ On building it, the user wrote:
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
   `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!`, `help!`
-    (A71), `cmd!` (A110) and `run!` (A114), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (A71), `cmd!` (A110) and `run!` (A115), the two macros that are bound. A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up
@@ -2405,8 +2427,9 @@ On building it, the user wrote:
   - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava/`,
     `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one file or directory
     per bound crate, named after it (A113). A directory holds the binding (`mod.rs`), what is
-    drawn through it and its `tests/`. What an app does with a crate is told in runnable lines
-    in `showcase/stories/` (A7), and the scripts are in `showcase/` (A107).
+    drawn through it and its `tests/`. A directory module's `README.md` shows how an app uses the
+    feature (A114, which supersedes A113's `showcase/stories/`); the scripts are in `showcase/`
+    (A107), each with a README that says what it shows and how the behavior works inside.
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
@@ -2443,7 +2466,8 @@ On building it, the user wrote:
     `replaceable_update` READMEs were the old app READMEs, a method reference that repeated the
     language and the crates. They are rewritten as stories (A7), and their scripts use the
     stories' lines and content so the scripts prove them; `showcase/publication-progress`
-    gained the retry of a refused post.
+    gained the retry of a refused post. A113 moved the stories to `showcase/stories/`; A114
+    removed that directory and put their content on the module READMEs and the showcase READMEs.
   - **Script changes.** Only `use` lines (deleted 2026-10-29) (`fixture::..`, `routing::..`), and one line in
     `showcase/publication-progress`: `$outbox_router.add($indexer)` before
     the routed publication. With fava-router-outbox installed and no indexer, an author it knows
@@ -2852,9 +2876,11 @@ feature allows, or carry state (such as the current account) fava2 already has.
 
 ### The showcases
 
-Each is a story in `examples/fava-repl/showcase/stories/` with its scripts in
-`examples/fava-repl/showcase/`; the bindings and tests are in `examples/fava-repl/modules/`, named
-after their crates (A87, A113). The story is the consumer description.
+Each topic is told from two sides (A114). The README of the module that binds its crate,
+`examples/fava-repl/modules/<crate>/README.md`, shows how an app uses the feature, with Rust
+samples. The scripts are in `examples/fava-repl/showcase/<slug>/`, each with a README that says what
+it shows and how the behavior works inside; the bindings and tests are in
+`examples/fava-repl/modules/`, named after their crates (A87, A113).
 
 | Showcase | What it proves |
 | --- | --- |

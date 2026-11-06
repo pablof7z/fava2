@@ -2,6 +2,17 @@
 
 Two independent subscriptions share one pending REQ; changing a live filter adds an author
 without restarting either subscription. The traffic widget shows the actual messages throughout.
+The module that gives the REPL the traffic collector and cards, with the Rust an app writes, is
+[`fava_relay`](../../modules/fava_relay/README.md#watch-raw-traffic).
+
+## How it works
+
+A relay waits a debounce (the script sets two seconds) before it writes REQs, so subscriptions
+that start inside it share one REQ. Changing a live filter adds a new REQ for what is new (Carol),
+and the shared REQ keeps serving the other subscriptions. Only when the peer is dropped and one
+subscription holds the REQs does the relay consolidate: it writes one REQ for the current full
+filter, waits for its EOSE, then sends `CLOSE` for the old ones. The traffic card is a collector
+the connection calls with each raw message, before decoding, so it shows exactly the frames above.
 
 ## Run
 
