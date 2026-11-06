@@ -134,25 +134,10 @@ impl FavaRelayPools {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_relay::{BoxFuture, TransportError, TransportSession};
-
-    struct IdleTransport;
-
-    impl Transport for IdleTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            panic!("registry lookup must not connect")
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            panic!("registry lookup must not fetch a document")
-        }
-    }
+    use fava_transport_mock::MockTransport;
 
     fn registry() -> FavaRelayPools {
-        FavaRelayPools::builder(Arc::new(IdleTransport)).build(EventInput {
+        FavaRelayPools::builder(Arc::new(MockTransport::new())).build(EventInput {
             record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
         })
@@ -194,24 +179,11 @@ mod tests {
         assert_eq!(relays.revision(), revision);
     }
 
-    struct SilentTransport;
-
-    impl Transport for SilentTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            Box::pin(std::future::pending())
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            Box::pin(std::future::pending())
-        }
-    }
-
     #[tokio::test]
     async fn open_requests_counts_the_reqs_of_every_relay_and_falls_when_they_close() {
-        let pools = FavaRelayPools::builder(Arc::new(SilentTransport)).build(EventInput {
+        let transport = MockTransport::new();
+        transport.silent(true);
+        let pools = FavaRelayPools::builder(Arc::new(transport)).build(EventInput {
             record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
         });
