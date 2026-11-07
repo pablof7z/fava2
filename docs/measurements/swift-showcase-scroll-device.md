@@ -86,15 +86,65 @@ screen.
 - `XCTHitchMetric` is recorded for the first run of the test only (the empty-cache run), so with
   the tap problem above the full-cache run has no hitch figure.
 
-### To finish the gate
+## Run 2 2026-11-07: fling cannot tap, metrics in the test
 
-1. Connect the phone by cable, keep it unlocked, and run the command above with `log collect
-   --device-udid ... --output run.logarchive` right after, then `log show --archive run.logarchive
-   --signpost --style ndjson --predicate 'subsystem BEGINSWITH "fava2"' | python3 -I
-   examples/fava-showcase/measure/signposts.py /dev/stdin` (unverified).
-2. Make the fling not tap on a device (start the press at a point that is not on a row, or use
-   `swipeUp` with velocity) and apply the hitch metric to the Home run. This is a harness change
-   still owed; not done here.
+Changes to `ScrollUITests`: the drag stays in the left margin of the window (x = 2%), where no row
+is; every count read and the swiping check that `navigationBars["Home"]` exists (the test stops if
+the app left Home); the two runs are two test methods (`test1...EmptyCache`, then
+`test2...CacheFull` on the same data directory), because XCTest keeps one set of metrics per
+method; each swipe block is measured with `XCTHitchMetric` and `XCTOSSignpostMetric` for
+`FeedRows.apply`, `Observed.init` and `Observed.reread` (subsystem `fava2.swift`, category
+`main-actor`), so the numbers are in the `.xcresult` and need no cable:
+
+```sh
+xcodebuild test ... -resultBundlePath full.xcresult -only-testing:ShowcaseUITests/ScrollUITests   # the command above
+xcrun xcresulttool get test-results metrics --path full.xcresult
+```
+
+Result (phone on the network): `test1` (empty cache) passed in 1,486 s: it stayed on Home, reached
+3,000 rows (the test fails below that) and measured:
+
+| metric over the 50 up and 50 down flings | value |
+|---|---|
+| Hitch Time Ratio | 0 ms/s |
+| Number of Hitches | 0 |
+| Hitches Total Duration | 0 s |
+| `Observed.init` duration (mean per interval) | 0.057 ms |
+| `Observed.reread` duration (mean per interval) | 0.478 ms |
+| `FeedRows.apply` | no value reported (no such interval in the window, or the metric drops it; not told apart) |
+
+`test2` (relaunch, cache full) passed in 1,596 s (so it stayed on Home and reached 3,000 rows)
+but recorded no metrics: the runner logged "connection to service named
+com.apple.metricmeasurement.MetricMeasurementHelper" invalid at the end of the measure block. The
+rerun that would repeat it failed to start: "Timed out while enabling automation mode" on three
+launches in a row (the phone answered `devicectl` and launched the app, so it was awake). Row
+counts and open REQs of both runs were not kept (the result attachment was deleted on success;
+`keepAlways` is now set, so a rerun keeps it).
+
+What `XCTOSSignpostMetric` gives: one value per interval name per measure iteration, the mean
+duration of that name's intervals in the block (`Observed.init` 0.047 ms here matches the
+simulator's 0.046 ms median). It has no p95, no maximum and no count, and it does not count the
+`row appeared` events (an event is not an interval). So in the test:
+
+- `FeedRows.apply` p95 under 2 ms and `Observed.init` p95 under 1 ms cannot be read. The means of
+  `Observed.init` (0.057 ms) and `Observed.reread` (0.48 ms) are far below the marks, which
+  suggests but does not show the p95s pass.
+- At most one subscribe per row appeared cannot be read: that needs the count of `Observed.init`
+  intervals against the count of appearances. A counter the app shows (as it shows open REQs) or
+  `log collect` over a cable would give it; neither exists yet.
+
+### Pass marks after run 2
+
+| mark | iPhone | verdict |
+|---|---|---|
+| hitch time ratio under 5 ms/s | 0 ms/s, 0 hitches, empty-cache run on Home only | pass for that run; full-cache run not recorded |
+| `FeedRows.apply` p95 under 2 ms | not measurable in-test; no mean reported | not measured |
+| `Observed.init` p95 under 1 ms | mean 0.057 ms; p95 not measurable | not measured (mean far below) |
+| at most 1 subscribe per row | not measurable in-test | not measured |
+| 3,000 rows, both runs | both tests passed, which asserts 3,000 on Home | pass (counts not kept) |
+
+A hitch figure of exactly 0 over 100 flings of a 3,000-row list is plausible on this phone but
+unchecked against Instruments (xctrace did not run, see above).
 
 ## Simulator hitches
 
