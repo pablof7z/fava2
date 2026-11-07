@@ -153,6 +153,7 @@ impl MockTransport {
             traffic: Mutex::new(None),
             order: Mutex::new(()),
             closed: AtomicBool::new(false),
+            ended: tokio::sync::Notify::new(),
         });
         let relay = self.relay(url);
         relay.0.open.lock().unwrap().clear();
@@ -296,6 +297,8 @@ struct Session {
     /// Serializes the traffic callback.
     order: Mutex<()>,
     closed: AtomicBool,
+    /// Wakes writes in flight when the connection ends.
+    ended: tokio::sync::Notify,
 }
 
 impl Session {
@@ -414,6 +417,7 @@ impl MockRelay {
         let session = self.0.session.lock().unwrap().clone();
         if let Some(session) = session {
             session.closed.store(true, Ordering::Release);
+            session.ended.notify_waiters();
             session.incoming.lock().unwrap().take();
         }
         self.0.open.lock().unwrap().clear();
@@ -688,7 +692,17 @@ impl Writer {
     ) -> Result<(), TransportError> {
         let (done, finished) = oneshot::channel();
         relay.0.writes_waiting.push(Write { message, done });
-        let _ = finished.await;
+        let ended = self.session.ended.notified();
+        tokio::pin!(ended);
+        // Register before checking, so an end between the check and the wait is not missed.
+        ended.as_mut().enable();
+        if self.session.closed.load(Ordering::Acquire) {
+            return Err(closed());
+        }
+        tokio::select! {
+            _ = finished => {}
+            _ = ended => return Err(closed()),
+        }
         self.session.observe(|| Traffic::Sent);
         Ok(())
     }
@@ -697,6 +711,7 @@ impl Writer {
 impl TransportConnection for Writer {
     fn close(&self) {
         self.session.closed.store(true, Ordering::Release);
+        self.session.ended.notify_waiters();
     }
 
     fn on_traffic(
