@@ -297,7 +297,7 @@ closure are that crate's contract, used here as shown below.
 
 ## Using it
 
-The examples below use in-process transports to show frames, progress and lifetime through the
+The examples below use `fava-transport-mock` to show frames, progress and lifetime through the
 same `Transport` interface a network implementation supplies.
 
 ### Send an event through a real sink, then watch the relay disconnect on its own
@@ -305,53 +305,20 @@ same `Transport` interface a network implementation supplies.
 ```rust
 use std::sync::Arc;
 use fava_event_model::EventWithRelays;
-use fava_relay::{
-    BoxFuture, Connection, RelayMessage, ClientMessage, Relay, SendOutcome, Transport, TransportError,
-    TransportSession, TransportConnection,
-};
+use fava_relay::{Connection, RelayMessage, ClientMessage, Relay, SendOutcome};
 use fava_test_support::TestAccount;
 use fava_primitives::RelayUrl;
-use serde_json::Value as JsonValue;
-use tokio::sync::{mpsc, oneshot};
-
-/// Hands each new connection's writer side a channel the test drives by hand,
-/// and lets the test answer each connection attempt in turn.
-#[derive(Clone)]
-struct TestTransport {
-    connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
-}
-
-struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
-
-impl TransportConnection for RecordingWriter {
-    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-        let sent = self.0.send(message);
-        Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
-    }
-    fn close(&self) {}
-}
-
-impl Transport for TestTransport {
-    fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        let connects = self.connects.clone();
-        Box::pin(async move {
-            let (session, received) = oneshot::channel();
-            connects
-                .send(session)
-                .map_err(|_| TransportError::new("transport stopped"))?;
-            received.await.map_err(|_| TransportError::new("connection refused"))
-        })
-    }
-
-    fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
+use fava_transport_mock::MockTransport;
+use tokio::sync::mpsc;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let (connects, mut connection_requests) = mpsc::unbounded_channel();
-    let transport = Arc::new(TestTransport { connects });
+    // A stepped relay answers nothing itself: the example accepts each connection, takes each
+    // message the relay writes and plays the relay's replies.
+    let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
+    let transport = MockTransport::new();
+    let mock = transport.relay(&url);
+    mock.stepped(true);
 
     // Forward each accepted or returned event to the consumer's channel.
     let (sunk, mut arrived) = mpsc::unbounded_channel::<EventWithRelays>();
@@ -359,8 +326,8 @@ async fn main() {
         let _ = sunk.send(record);
     });
     let relay = Relay::new(
-        "wss://relay.example".parse::<RelayUrl>().unwrap(),
-        transport,
+        url,
+        Arc::new(transport),
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
     let mut connection = relay.connection();
@@ -369,20 +336,10 @@ async fn main() {
     let event = TestAccount::new("alice").note("hello", 1).await;
     let send = relay.send(event);
 
-    // Answer the connection the relay opened because `send` gave it demand.
-    let accept = connection_requests.recv().await.unwrap();
-    let (writes, mut written) = mpsc::unbounded_channel();
-    let (incoming_tx, incoming_rx) = mpsc::channel(8);
-    assert!(
-        accept
-            .send(TransportSession {
-                connection: Arc::new(RecordingWriter(writes)),
-                incoming: incoming_rx,
-            })
-            .is_ok()
-    );
+    // Accept the connection the relay opened because `send` gave it demand.
+    mock.next_connect().await.accept();
 
-    let sent_id = match written.recv().await.unwrap() {
+    let sent_id = match mock.next_write().await.finish() {
         ClientMessage::Event(written) => written.id,
         other => panic!("expected EVENT, got {other:?}"),
     };
@@ -390,16 +347,14 @@ async fn main() {
         connection.changed().await.unwrap();
     }
 
-    // The transport decodes the relay's answer and hands it to `incoming`;
-    // here the test plays the relay's part directly.
-    incoming_tx
-        .send(Ok(RelayMessage::Ok {
-            event_id: sent_id,
-            accepted: true,
-            message: Some("stored".into()),
-        }))
-        .await
-        .unwrap();
+    // The transport decodes the relay's answer and hands it to the relay;
+    // here the example plays the relay's part directly.
+    mock.reply(RelayMessage::Ok {
+        event_id: sent_id,
+        accepted: true,
+        message: Some("stored".into()),
+    })
+    .await;
 
     assert_eq!(
         send.await,
@@ -420,43 +375,20 @@ async fn main() {
 
 ```rust
 use std::sync::Arc;
-use fava_relay::{ClientMessage, Relay, ReqState};
+use fava_relay::{ClientMessage, Connection, Relay, RelayMessage, ReqState};
 use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
-use tokio::sync::{mpsc, oneshot};
-# use fava_relay::{BoxFuture, RelayMessage, Transport, TransportError, TransportSession, TransportConnection};
-# use serde_json::Value as JsonValue;
-# #[derive(Clone)]
-# struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
-# struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportConnection for RecordingWriter {
-#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(message);
-#         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
-#     }
-#     fn close(&self) {}
-# }
-# impl Transport for TestTransport {
-#     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         let connects = self.connects.clone();
-#         Box::pin(async move {
-#             let (session, received) = oneshot::channel();
-#             connects.send(session).map_err(|_| TransportError::new("transport stopped"))?;
-#             received.await.map_err(|_| TransportError::new("connection refused"))
-#         })
-#     }
-#     fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
-#         Box::pin(async { Ok(None) })
-#     }
-# }
+use fava_transport_mock::MockTransport;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let (connects, mut connection_requests) = mpsc::unbounded_channel();
-    let transport = Arc::new(TestTransport { connects });
+    let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
+    let transport = MockTransport::new();
+    let mock = transport.relay(&url);
+    mock.stepped(true);
     let records: fava_event_model::EventRecorder = Arc::new(|_record: fava_event_model::EventWithRelays, _then| {});
     let relay = Relay::new(
-        "wss://relay.example".parse::<RelayUrl>().unwrap(),
-        transport,
+        url,
+        Arc::new(transport),
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
 
@@ -464,21 +396,15 @@ async fn main() {
     let first = relay.request(notes.clone(), Default::default());
     assert_eq!(first.progress().snapshot().state, ReqState::Pending);
 
-    let accept = connection_requests.recv().await.unwrap();
-    let (writes, mut written) = mpsc::unbounded_channel();
-    let (incoming_tx, incoming_rx) = mpsc::channel(8);
-    assert!(
-        accept
-            .send(TransportSession {
-                connection: Arc::new(RecordingWriter(writes)),
-                incoming: incoming_rx,
-            })
-            .is_ok()
-    );
-    let subscription_id = match written.recv().await.unwrap() {
+    mock.next_connect().await.accept();
+    let subscription_id = match mock.next_write().await.finish() {
         ClientMessage::Req { subscription_id, .. } => subscription_id,
         other => panic!("expected REQ, got {other:?}"),
     };
+    // The REQ counts as written once the relay has run on from its write.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(first.progress().snapshot().state, ReqState::Active);
 
     // A second `Req` with the *same* filters joins the subscription already
@@ -491,12 +417,10 @@ async fn main() {
     let second = relay.request(notes.clone(), Default::default());
     assert_eq!(second.progress().snapshot().state, ReqState::Active);
 
-    incoming_tx
-        .send(Ok(RelayMessage::Eose {
-            subscription_id: subscription_id.clone(),
-        }))
-        .await
-        .unwrap();
+    mock.reply(RelayMessage::Eose {
+        subscription_id: subscription_id.clone(),
+    })
+    .await;
     // Both `Req`s observe the shared subscription's facts, each on its own value.
     let mut first_progress = first.progress();
     while !first_progress.snapshot().eose {
@@ -510,7 +434,7 @@ async fn main() {
     // Refiltering `first` moves its demand to a new subscription; `second`
     // alone still holds the old one, so it is not closed by this.
     first.set_filters(vec![FilterSnapshot::new().kind(KIND_METADATA)]);
-    let new_subscription_id = match written.recv().await.unwrap() {
+    let new_subscription_id = match mock.next_write().await.finish() {
         ClientMessage::Req { subscription_id, filters } => {
             assert_eq!(filters, vec![FilterSnapshot::new().kind(KIND_METADATA)]);
             subscription_id
@@ -529,7 +453,7 @@ async fn main() {
     // wrongly left closable, its `CLOSE` would be written first in this same
     // pass and show up here instead of the `REQ` this asserts on.
     let third = relay.request(vec![FilterSnapshot::new().kind(7)], Default::default());
-    let third_subscription_id = match written.recv().await.unwrap() {
+    let third_subscription_id = match mock.next_write().await.finish() {
         ClientMessage::Req { subscription_id, filters } => {
             assert_eq!(filters, vec![FilterSnapshot::new().kind(7)]);
             subscription_id
@@ -541,25 +465,27 @@ async fn main() {
     // closes that one.
     drop(second);
     assert!(matches!(
-        written.recv().await,
-        Some(ClientMessage::Close { subscription_id: closed }) if closed == subscription_id
+        mock.next_write().await.finish(),
+        ClientMessage::Close { subscription_id: closed } if closed == subscription_id
     ));
     // `first` was the refiltered subscription's only holder; dropping it closes that one.
     drop(first);
     assert!(matches!(
-        written.recv().await,
-        Some(ClientMessage::Close { subscription_id: closed }) if closed == new_subscription_id
+        mock.next_write().await.finish(),
+        ClientMessage::Close { subscription_id: closed } if closed == new_subscription_id
     ));
     // `third` was the reaction subscription's only holder; dropping it closes that one.
     drop(third);
     assert!(matches!(
-        written.recv().await,
-        Some(ClientMessage::Close { subscription_id: closed }) if closed == third_subscription_id
+        mock.next_write().await.finish(),
+        ClientMessage::Close { subscription_id: closed } if closed == third_subscription_id
     ));
 
-    // Nothing else is retained now; the queue holds no further frames once
-    // the relay, with no demand left, drops this connection's writer.
-    assert_eq!(written.recv().await, None);
+    // Nothing else is retained now; with no demand left the relay drops the connection.
+    let mut connection = relay.connection();
+    while *connection.snapshot() != Connection::Disconnected {
+        connection.changed().await.unwrap();
+    }
 }
 ```
 
@@ -567,45 +493,22 @@ async fn main() {
 
 ```rust
 use std::sync::Arc;
-use fava_relay::{Relay, SendOutcome};
+use fava_relay::{ClientMessage, Relay, RelayMessage, SendOutcome};
 use fava_test_support::TestAccount;
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, RelayUrl};
-use tokio::sync::{mpsc, oneshot};
-# use fava_relay::{BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession, TransportConnection};
-# use serde_json::Value as JsonValue;
-# #[derive(Clone)]
-# struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
-# struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
-# impl TransportConnection for RecordingWriter {
-#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(message);
-#         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
-#     }
-#     fn close(&self) {}
-# }
-# impl Transport for TestTransport {
-#     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         let connects = self.connects.clone();
-#         Box::pin(async move {
-#             let (session, received) = oneshot::channel();
-#             connects.send(session).map_err(|_| TransportError::new("transport stopped"))?;
-#             received.await.map_err(|_| TransportError::new("connection refused"))
-#         })
-#     }
-#     fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
-#         Box::pin(async { Ok(None) })
-#     }
-# }
+use fava_transport_mock::MockTransport;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let event = TestAccount::new("alice").note("progress across a reconnect", 1).await;
-    let (connects, mut connection_requests) = mpsc::unbounded_channel();
-    let transport = Arc::new(TestTransport { connects });
+    let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
+    let transport = MockTransport::new();
+    let mock = transport.relay(&url);
+    mock.stepped(true);
     let records: fava_event_model::EventRecorder = Arc::new(|_record: fava_event_model::EventWithRelays, _then| {});
     let relay = Relay::new(
-        "wss://relay.example".parse::<RelayUrl>().unwrap(),
-        transport,
+        url,
+        Arc::new(transport),
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
 
@@ -615,50 +518,35 @@ async fn main() {
 
     let send = relay.send(event.clone());
 
-    let first = connection_requests.recv().await.unwrap();
-    let (writes, mut written) = mpsc::unbounded_channel();
-    let (incoming_tx, incoming_rx) = mpsc::channel(8);
-    assert!(
-        first
-            .send(TransportSession {
-                connection: Arc::new(RecordingWriter(writes)),
-                incoming: incoming_rx,
-            })
-            .is_ok()
-    );
-    assert!(matches!(written.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id));
+    mock.next_connect().await.accept();
+    // The `REQ` and the `EVENT` are written in either order.
+    let written = [mock.next_write().await.finish(), mock.next_write().await.finish()];
+    assert!(written.iter().any(|message| matches!(message, ClientMessage::Event(written) if written.id == event.id)));
     assert_eq!(send.progress().snapshot().attempts, 1);
 
-    // Ending this connection (closing its `incoming`) leaves the `Req`'s
-    // demand in place, so the relay reconnects and rewrites the still
-    // unanswered event: `attempts` counts this second connection too.
-    drop(incoming_tx);
-    let second = connection_requests.recv().await.unwrap();
-    let (writes, mut written) = mpsc::unbounded_channel();
-    let (incoming_tx, incoming_rx) = mpsc::channel(8);
-    assert!(
-        second
-            .send(TransportSession {
-                connection: Arc::new(RecordingWriter(writes)),
-                incoming: incoming_rx,
-            })
-            .is_ok()
-    );
-    assert!(matches!(written.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id));
+    // Ending this connection leaves the `Req`'s demand in place, so the relay
+    // reconnects and rewrites the still unanswered event: `attempts` counts
+    // this second connection too.
+    mock.disconnect();
+    mock.next_connect().await.accept();
+    let written = [mock.next_write().await.finish(), mock.next_write().await.finish()];
+    assert!(written.iter().any(|message| matches!(message, ClientMessage::Event(written) if written.id == event.id)));
     assert_eq!(send.progress().snapshot().attempts, 2);
+    // The event counts as written once the relay has run on from its write.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
 
     // Releasing stops further rewrites of this handle's demand, but `_kept_open`
     // keeps this very connection alive, so the answer already in flight on it
     // still arrives.
     let reply = send.release();
-    incoming_tx
-        .send(Ok(RelayMessage::Ok {
-            event_id: event.id,
-            accepted: true,
-            message: Some("stored".into()),
-        }))
-        .await
-        .unwrap();
+    mock.reply(RelayMessage::Ok {
+        event_id: event.id,
+        accepted: true,
+        message: Some("stored".into()),
+    })
+    .await;
     assert_eq!(
         reply.await,
         Some(SendOutcome::Accepted { message: "stored".into() })
@@ -666,72 +554,28 @@ async fn main() {
 }
 ```
 
-### Read a relay's NIP-11 document from a local HTTP fixture
+### Read the NIP-11 document a relay serves
 
 ```rust
 use std::sync::Arc;
-use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
+use fava_relay::Relay;
 use fava_test_support::TestAccount;
 use fava_primitives::RelayUrl;
-use serde_json::Value as JsonValue;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-
-/// Never asked to open a WebSocket in this example; only `document` is used.
-#[derive(Clone)]
-struct FixtureTransport {
-    document_addr: std::net::SocketAddr,
-}
-
-impl Transport for FixtureTransport {
-    fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        Box::pin(async { Err(TransportError::new("fixture never opens a connection")) })
-    }
-
-    fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
-        let addr = self.document_addr;
-        Box::pin(async move {
-            let mut stream = TcpStream::connect(addr)
-                .await
-                .map_err(|error| TransportError::new(error.to_string()))?;
-            stream
-                .write_all(b"GET / HTTP/1.1\r\n\r\n")
-                .await
-                .map_err(|error| TransportError::new(error.to_string()))?;
-            let mut response = Vec::new();
-            stream
-                .read_to_end(&mut response)
-                .await
-                .map_err(|error| TransportError::new(error.to_string()))?;
-            let text = String::from_utf8_lossy(&response);
-            let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
-            serde_json::from_str(body).map(Some).map_err(|error| TransportError::new(error.to_string()))
-        })
-    }
-}
+use fava_transport_mock::MockTransport;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let self_key = TestAccount::new("relay").public_key();
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let body = serde_json::json!({ "name": "fixture relay", "self": self_key.to_hex() }).to_string();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = [0_u8; 1024];
-        let _ = stream.read(&mut request).await.unwrap();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream.write_all(response.as_bytes()).await.unwrap();
-    });
+    let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
+    let transport = MockTransport::new();
+    transport
+        .relay(&url)
+        .document(serde_json::json!({ "name": "fixture relay", "self": self_key.to_hex() }));
 
     let relay = Relay::new(
-        "wss://relay.example".parse::<RelayUrl>().unwrap(),
-        Arc::new(FixtureTransport { document_addr: address }),
+        url,
+        Arc::new(transport),
         fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
     );
 
@@ -746,8 +590,6 @@ async fn main() {
         }
         other => panic!("expected a fetched document, got {other:?}"),
     }
-
-    server.await.unwrap();
 }
 ```
 

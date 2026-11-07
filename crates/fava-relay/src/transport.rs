@@ -12,8 +12,7 @@ use crate::{ClientMessage, RelayMessage};
 /// method returns, so the trait stays object-safe across an `async fn`-free
 /// signature.
 ///
-/// See [`Relay::new`](crate::Relay::new)'s example, which implements
-/// `Transport` and so returns values of this type from `connect` and
+/// A `Transport` implementation returns values of this type from `connect` and
 /// `document`.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -54,8 +53,7 @@ impl std::error::Error for TransportError {}
 /// for outbound frames and a channel of decoded inbound ones.
 ///
 /// Not meaningfully constructed on its own outside a `Transport`
-/// implementation's `connect`; see
-/// [`Relay::new`](crate::Relay::new)'s example, which builds one.
+/// implementation's `connect`.
 pub struct TransportSession {
     /// Writes every `EVENT`/`REQ`/`CLOSE` message the relay sends on this
     /// session.
@@ -67,8 +65,7 @@ pub struct TransportSession {
 
 /// A handle to one open transport session, shared with its reader and writer.
 ///
-/// See [`Relay::new`](crate::Relay::new)'s example, which implements this
-/// trait and has its `write` called for every outbound message.
+/// The relay calls `write` for every outbound message.
 pub trait TransportConnection: Send + Sync + 'static {
     /// Writes `message` on this session. Resolving `Err` tells the relay this
     /// session is unusable; it moves on to reconnecting.
@@ -113,10 +110,9 @@ pub type TrafficCallback = Arc<dyn for<'a> Fn(&RelayUrl, Traffic<'a>) + Send + S
 /// socket; a crate such as `fava-transport-websocket` implements this over a
 /// real WebSocket.
 ///
-/// See [`Relay::new`](crate::Relay::new)'s example, which implements this
-/// trait with an in-process stand-in connection, and
-/// [`Relay::nip11`](crate::Relay::nip11)'s example, which implements only
-/// `document` over a real local HTTP fixture.
+/// See [`Relay::new`](crate::Relay::new)'s example, which drives a relay over
+/// `fava-transport-mock`, and [`Relay::nip11`](crate::Relay::nip11)'s example,
+/// which reads the document that transport serves.
 pub trait Transport: Send + Sync + 'static {
     /// Opens one connection to `relay`. The relay calls this again, after a
     /// short pause on failure, for as long as anything still retains demand.
