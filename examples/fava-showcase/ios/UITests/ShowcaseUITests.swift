@@ -16,7 +16,7 @@ class ShowcaseTestCase: XCTestCase {
     }
 
     func freshDirectory() -> String {
-        NSTemporaryDirectory() + "showcase-" + UUID().uuidString
+        "showcase-" + UUID().uuidString
     }
 
     func notes(_ app: XCUIApplication) -> XCUIElementQuery {

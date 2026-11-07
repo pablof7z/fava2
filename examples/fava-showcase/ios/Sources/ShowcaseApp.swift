@@ -10,9 +10,9 @@ let seed: PublicKey = {
     return key
 }()
 
-/// Where the app keeps its files. The UI tests name their own directory, so each run starts clean.
+/// Where the app keeps its files. The UI tests name their own directory (a path relative to Application Support, since the test runner cannot see the app's container on a device), so each run starts clean.
 private let directory: URL = {
-    let url = ProcessInfo.processInfo.environment["SHOWCASE_DATA_DIRECTORY"].map { URL(filePath: $0) }
+    let url = ProcessInfo.processInfo.environment["SHOWCASE_DATA_DIRECTORY"].map { URL(filePath: $0, relativeTo: URL.applicationSupportDirectory) }
         ?? URL.applicationSupportDirectory
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
