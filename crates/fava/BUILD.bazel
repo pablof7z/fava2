@@ -50,6 +50,7 @@ rust_test(
         "//crates/fava-scope:lib",
         "//crates/fava-signer-local:lib",
         "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
 )
@@ -89,6 +90,7 @@ rust_test(
         "//crates/fava-relay-pools:lib",
         "//crates/fava-test-support:lib",
         "//crates/routers/outbox:lib",
+        "//crates/fava-transport-mock:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
 )

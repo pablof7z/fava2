@@ -16,14 +16,11 @@ use fava_primitives::{
     public_keys,
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{
-    BoxFuture, ClientMessage, RelayMessage, Transport, TransportConnection, TransportError,
-    TransportSession, encode,
-};
+use fava_relay::{ClientMessage, RelayMessage, encode};
 use fava_relay_pools::FavaRelayPools;
 use fava_router_outbox::OutboxRouter;
 use fava_test_support::TestAccount;
-use tokio::sync::mpsc;
+use fava_transport_mock::{MockTransport, Sent};
 
 #[derive(Clone, Default)]
 struct NoPublications;
@@ -38,99 +35,79 @@ impl PublicationStore for NoPublications {
 }
 
 type Log = Arc<Mutex<Vec<(Instant, RelayUrl, ClientMessage)>>>;
-type Incoming = Arc<Mutex<BTreeMap<RelayUrl, mpsc::Sender<Result<RelayMessage, TransportError>>>>>;
-type RelayLists = Arc<BTreeMap<PublicKey, Event>>;
 
-/// Accepts every connection and records every message written, per relay. Every relay answers
-/// every `REQ` with `EOSE`, which lets a growing filter fold back into one REQ (relays A57); the
-/// indexer also answers every kind-10002 lookup with the relay lists it was given.
+/// Every relay accepts every connection and answers every `REQ` with `EOSE`, which lets a growing
+/// filter fold back into one REQ (relays A57); the indexer also answers every kind-10002 lookup
+/// with the relay lists it was given. The test stamps each message the mock recorded with the
+/// time it first saw it, by polling `MockTransport::sent`.
 #[derive(Clone)]
 struct Recording {
+    mock: MockTransport,
     log: Log,
-    incoming: Incoming,
-    indexer: RelayUrl,
-    lists: RelayLists,
+    indexers: Vec<RelayUrl>,
 }
 
-struct Writer {
-    url: RelayUrl,
-    log: Log,
-    reply: mpsc::Sender<Result<RelayMessage, TransportError>>,
-    /// The relay lists the indexer answers with; `None` on every other relay.
-    lists: Option<RelayLists>,
-}
-
-impl TransportConnection for Writer {
-    fn close(&self) {}
-    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
-        if let ClientMessage::Req {
-            subscription_id,
-            filters,
-        } = &message
-        {
-            let found: Vec<Event> = self
-                .lists
-                .iter()
-                .flat_map(|lists| {
-                    filters
-                        .iter()
-                        .filter(|filter| {
-                            filter
-                                .kinds
-                                .as_ref()
-                                .is_some_and(|kinds| kinds.contains(&KIND_RELAY_LIST))
-                        })
-                        .flat_map(|filter| filter.authors.iter().flatten())
-                        .filter_map(|author| lists.get(author).cloned())
-                })
-                .collect();
-            let (reply, subscription_id) = (self.reply.clone(), subscription_id.clone());
-            tokio::spawn(async move {
-                for event in found {
-                    let _ = reply
-                        .send(Ok(RelayMessage::Event {
-                            subscription_id: subscription_id.clone(),
-                            event,
-                        }))
-                        .await;
-                }
-                let _ = reply.send(Ok(RelayMessage::Eose { subscription_id })).await;
-            });
+impl Recording {
+    /// `lists` are shared out among `indexers`: the mock answers a REQ inline, and one answer of
+    /// more than 1000 events fills the session's channel before the relay reads any.
+    fn new(indexers: Vec<RelayUrl>, lists: impl IntoIterator<Item = Event>) -> Self {
+        let mock = MockTransport::new();
+        for (index, list) in lists.into_iter().enumerate() {
+            mock.relay(&indexers[index % indexers.len()]).store([list]);
         }
-        self.log
-            .lock()
-            .unwrap()
-            .push((Instant::now(), self.url.clone(), message));
-        Box::pin(async { Ok(()) })
+        let log = Log::default();
+        let (polled, stamped) = (mock.clone(), Arc::clone(&log));
+        tokio::spawn(async move {
+            let mut seen = 0;
+            loop {
+                let sent = polled.sent();
+                let now = Instant::now();
+                {
+                    let mut stamped = stamped.lock().unwrap();
+                    for sent in &sent[seen..] {
+                        let (url, message) = message_of(sent);
+                        stamped.push((now, url, message));
+                    }
+                }
+                seen = sent.len();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        Self {
+            mock,
+            log,
+            indexers,
+        }
+    }
+
+    /// The log length once the poller has caught up with everything written.
+    async fn written(&self) -> usize {
+        loop {
+            let len = self.log.lock().unwrap().len();
+            if len == self.mock.sent().len() {
+                return len;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 
-impl Transport for Recording {
-    fn connect(&self, url: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        let (sender, incoming) = mpsc::channel(4096);
-        self.incoming
-            .lock()
-            .unwrap()
-            .insert(url.clone(), sender.clone());
-        let lists = (url == self.indexer).then(|| Arc::clone(&self.lists));
-        let writer = Arc::new(Writer {
-            url,
-            log: Arc::clone(&self.log),
-            reply: sender,
-            lists,
-        });
-        Box::pin(async move {
-            Ok(TransportSession {
-                connection: writer,
-                incoming,
-            })
-        })
-    }
-    fn document(
-        &self,
-        _: RelayUrl,
-    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Err(TransportError::new("no document")) })
+fn message_of(sent: &Sent) -> (RelayUrl, ClientMessage) {
+    match sent {
+        Sent::Req { relay, id, filters } => (
+            relay.clone(),
+            ClientMessage::Req {
+                subscription_id: id.clone(),
+                filters: filters.clone(),
+            },
+        ),
+        Sent::Close { relay, id } => (
+            relay.clone(),
+            ClientMessage::Close {
+                subscription_id: id.clone(),
+            },
+        ),
+        Sent::Event { relay, event } => (relay.clone(), ClientMessage::Event(event.clone())),
     }
 }
 
@@ -214,7 +191,7 @@ async fn measure(
     from: usize,
     sent_at: Instant,
     expected_pairs: usize,
-    indexer: &RelayUrl,
+    indexers: &[RelayUrl],
 ) -> Cost {
     if expected_pairs > 0 {
         tokio::time::timeout(Duration::from_secs(60), async {
@@ -243,7 +220,7 @@ async fn measure(
         reflected: Duration::ZERO,
     };
     for (at, url, message) in &log[from..] {
-        if url != indexer {
+        if !indexers.contains(url) {
             cost.bytes += encode(message).unwrap().len();
         }
         match message {
@@ -256,7 +233,7 @@ async fn measure(
                 cost.note_reqs.entry(url.clone()).or_default().push(authors);
                 cost.reflected = cost.reflected.max(*at - sent_at);
             }
-            ClientMessage::Close { .. } if url != indexer => {
+            ClientMessage::Close { .. } if !indexers.contains(url) => {
                 *cost.closes.entry(url.clone()).or_default() += 1
             }
             _ => {}
@@ -293,7 +270,7 @@ fn fava_over(transport: &Recording, routers: impl IntoIterator<Item = PreparedRo
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             std::num::NonZeroUsize::new(10_000).unwrap(),
         ))),
-        FavaRelayPools::builder(Arc::new(transport.clone())),
+        FavaRelayPools::builder(Arc::new(transport.mock.clone())),
         routers,
     )
     .unwrap()
@@ -371,17 +348,17 @@ async fn run_steps(
         ),
     ];
     for (name, list, expected) in steps {
-        let from = transport.log.lock().unwrap().len();
+        let from = transport.written().await;
         let sent_at = Instant::now();
-        let incoming = transport.incoming.lock().unwrap()[list_relay].clone();
-        incoming
-            .send(Ok(RelayMessage::Event {
+        transport
+            .mock
+            .relay(list_relay)
+            .reply(RelayMessage::Event {
                 subscription_id: list_sub.clone(),
                 event: list,
-            }))
-            .await
-            .unwrap();
-        let cost = measure(&transport.log, from, sent_at, expected, &transport.indexer).await;
+            })
+            .await;
+        let cost = measure(&transport.log, from, sent_at, expected, &transport.indexers).await;
         show(name, &cost);
         check(name, &cost);
     }
@@ -389,12 +366,7 @@ async fn run_steps(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_pinned_relays() {
-    let transport = Recording {
-        log: Log::default(),
-        incoming: Incoming::default(),
-        indexer: relay("no-indexer"),
-        lists: Arc::new(BTreeMap::new()),
-    };
+    let transport = Recording::new(vec![relay("no-indexer")], []);
     let fava = fava_over(&transport, []);
     let me = TestAccount::new("cost-me");
     let pinned = [relay("a"), relay("b"), relay("c")];
@@ -461,14 +433,9 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
             .unwrap();
         lists.insert(*key, account.sign(event).await);
     }
-    let indexer = relay("indexer");
-    let transport = Recording {
-        log: Log::default(),
-        incoming: Incoming::default(),
-        indexer: indexer.clone(),
-        lists: Arc::new(lists),
-    };
-    let fava = fava_over(&transport, [OutboxRouter::build([indexer.clone()])]);
+    let indexers = vec![relay("indexer1"), relay("indexer2"), relay("indexer3")];
+    let transport = Recording::new(indexers.clone(), lists.into_values());
+    let fava = fava_over(&transport, [OutboxRouter::build(indexers)]);
 
     let me = TestAccount::new("cost-me");
     let home = relay("home");
