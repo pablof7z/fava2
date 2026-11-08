@@ -1125,6 +1125,11 @@ names a command leaves in the caller's scope (the agent's words are unavailable)
 
 > yeah, fair enough, the example should have been something more like $__profile_signer or something like that -- that's fine
 
+On 2026-11-08 (session and exact UTC message time unavailable), about the bundled `new-profile`
+command, the user wrote:
+
+> delete new-profile
+
 On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
@@ -1217,19 +1222,12 @@ The user then corrected the operator, which changes the first request's `||`:
     puts its own `line N:` first. A variable moved inside a command is told as `moved on <file>
     line N`. A name with no file and no bundled command is an error naming both places.
   - **Bundled.** No `print` command ships: the user gave it as an example, and on 2026-11-06 told an
-    agent to delete it ("delete the run! repl \"print\" --- it was an example!"). `new-profile` takes a profile object as
-    `$1` and requires its `name` field (`$1.name` fails the call before anything is published; the
-    object's JSON is the kind 0 content), generates a `LocalSigner`, publishes the kind 0 through
-    the caller's `$fava` as that signer (`with_session`, so the session is untouched), and returns
-    the signer; it leaves `$__profile_name`, `$__profile_signer` and `$__profile_publication` bound. Which relays
-    receive the event is the caller's routers' choice, and the command returns once the
-    publication starts, not when a relay accepts it. Both are in
-    `examples/fava-repl/commands/` with their usage.
+    agent to delete it ("delete the run! repl \"print\" --- it was an example!"). `new-profile`
+    shipped at first, and on 2026-11-08 the user said "delete new-profile"; no `new-profile`
+    command ships. Bundled commands are in `examples/fava-repl/commands/` with their usage.
   - **Checks.** In-process tests cover override, subdirectory names, missing commands, ownership
     and errors. `examples/fava-repl/tests/commands.rs` runs the binary: a bundled
-    command with no user configuration (proving the bundling), and two `new-profile` calls against the ordinary relay fixture, read
-    back through a second `Fava` with an empty cache of its own, and a later event signed by the
-    returned signer, read back the same way.
+    command with no user configuration (proving the bundling).
 
 - A114. **Module READMEs show how an app uses a feature; showcase READMEs explain what a script
   shows (2026-11-06; built).** The user's words are under "End-to-end apps" in
@@ -1288,8 +1286,8 @@ The user then corrected the operator, which changes the first request's `||`:
   two lines by hand call them, and each such script's header comment says where `$alice` and the
   others come from. Other people (`pablo`, `dave`, `erin`, a project account) stay written in the
   script, as do the lines in `account-accounts` and `nip19-events` where making or encoding the
-  key is the point. (6) No follow or unfollow command ships and `new-profile` stays; both wait on
-  the user.
+  key is the point. (6) No follow or unfollow command ships and it waits on the user; `new-profile` was
+  deleted on 2026-11-08 at the user's word ("delete new-profile").
 - A121. **`/hide` removes a widget; `/collapse` and `/expand` show it; `/show` is deleted
   (2026-11-06; built).** The user's words are under "Hiding a widget", Requested, and change the
   earlier "go with /show and /hide". The terminal has three instructions, each naming a bound

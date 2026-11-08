@@ -1920,7 +1920,7 @@ pub(crate) mod tests {
             None,
             Bindings::default(),
             false,
-            &["run!(\"new-profile\", { name: \"x\" })"],
+            &["run!(\"plain-sqlite\")"],
             &[],
             &[],
         )
@@ -1928,7 +1928,7 @@ pub(crate) mod tests {
         assert!(
             outcome
                 .err
-                .starts_with("line 1: new-profile.fava (bundled) line 3: `$fava` is not bound"),
+                .starts_with("line 1: plain-sqlite.fava (bundled) line 2: "),
             "{}",
             outcome.err
         );
@@ -2086,14 +2086,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_user_file_overrides_the_bundled_command_and_a_slash_names_a_subdirectory() {
         let directory = commands_dir(&[
-            ("new-profile", "\"custom ${1}\"\n"),
+            ("plain", "\"custom ${1}\"\n"),
             ("profiles/alice", "\"alice says ${1}\"\n"),
         ]);
         let outcome = play_commands::<Mounts>(
             &directory,
             false,
             &[
-                "$a = run!(\"new-profile\", \"bob\")",
+                "$a = run!(\"plain\", \"bob\")",
                 "assert_eq!($a, \"custom bob\")",
                 "$b = run!(\"profiles/alice\", \"hi\")",
                 "assert_eq!($b, \"alice says hi\")",
@@ -2191,26 +2191,5 @@ pub(crate) mod tests {
             outcome.err
         );
         assert!(!outcome.out.contains("unreached"), "{}", outcome.out);
-    }
-
-    #[tokio::test]
-    async fn the_bundled_new_profile_returns_the_signer_it_published_as() {
-        let outcome = script(&[
-            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([\"ws://127.0.0.1:9\"])])",
-            "$alice = run!(\"new-profile\", { name: \"alice\" })",
-            "$bob = run!(\"new-profile\", { name: \"bob\" })",
-            "assert_ne!($alice.public_key(), $bob.public_key())",
-            // The caller's session is untouched; the command's variables are the caller's.
-            "assert_eq!($fava.current_pubkey(), null)",
-            "assert_eq!($__profile_signer.public_key(), $bob.public_key())",
-            // The kind 0 was signed by the signer the command returned, with the given profile.
-            "$p = $fava.publication($__profile_publication)",
-            "wait!($p.record.event.sig != null)",
-            "assert_eq!($p.record.event.kind, 0)",
-            "assert_eq!($p.record.event.content, \"{\\\"name\\\":\\\"bob\\\"}\")",
-            "assert_eq!($p.record.event.pubkey, $bob.public_key())",
-        ])
-        .await;
-        assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);
     }
 }

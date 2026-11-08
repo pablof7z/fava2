@@ -412,12 +412,12 @@ fn run_call(args: Vec<MacroArg>, binding: Option<String>) -> ModalResult<Kind> {
             MacroArg::Expr(expr) => expr,
             MacroArg::Path(path) => Expr::Path(path),
             MacroArg::Comparison(_) => {
-                return label("`run!` takes values, not comparisons: `run!(\"new-profile\", { name: \"bob\" })`");
+                return label("`run!` takes values, not comparisons: `run!(\"plain-sqlite\", \"/tmp/cache.db\")`");
             }
         });
     }
     if exprs.is_empty() || matches!(exprs[0], Expr::Path(_)) {
-        return label("`run!` takes the command's name as text first: `run!(\"new-profile\", { name: \"bob\" })`");
+        return label("`run!` takes the command's name as text first: `run!(\"plain-sqlite\", \"/tmp/cache.db\")`");
     }
     let name = exprs.remove(0);
     Ok(Kind::Run {

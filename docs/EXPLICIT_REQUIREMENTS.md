@@ -4150,6 +4150,13 @@ example as a bundled command, the user wrote:
 No `print` command ships; the examples that used it use a bundled command or one defined in a test
 fixture.
 
+On 2026-11-08, about the bundled `new-profile` command (session and exact UTC message time
+unavailable), the user wrote:
+
+> delete new-profile
+
+No `new-profile` command ships.
+
 On what lives in `fava-repl/modules/<crate>` and `fava-repl/showcase/<slug>` (2026-11-06; session
 and exact UTC message time unavailable), after the module READMEs had been moved to
 `showcase/stories/`, the user wrote:
