@@ -107,6 +107,7 @@ let fava = Fava::new(store, cache, pool, routers)?;
 [`subscriptions-multiplexing`](../../showcase/subscriptions-multiplexing/) opens four overlapping
 subscriptions and counts three REQs on the relay;
 [`relays-traffic-folding`](../../showcase/relays-traffic-folding/) shows the frames.
+[`subscriptions-close-on-eose`](../../showcase/subscriptions-close-on-eose/) shows `.close_on_eose()`'s `CLOSE` per relay in the traffic cards.
 
 ## Skip relays checked recently
 

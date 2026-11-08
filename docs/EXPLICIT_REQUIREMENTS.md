@@ -4039,6 +4039,11 @@ to see compatible subscriptions merge and a reactive filter grow in that visuali
 
 > is there a showcase that shows the req merging when two subs have compatible filters withing the req debounce winidow, and showing how reactive filter works when adding an item to the filter? I want to see that with the traffic visualizer
 
+On 2026-11-08 (session id and exact UTC message time unavailable), after `close_on_eose` was
+implemented, the user asked for a showcase of it in the live traffic widget:
+
+> any showcase that demonstrates this, showing live traffic on the repl? I want one
+
 On a showcase script for the relay pool's connection states and running it (2026-11-04; session
 id and exact UTC time unavailable), the user wrote:
 

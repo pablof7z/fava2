@@ -1422,6 +1422,18 @@ The user then corrected the operator, which changes the first request's `||`:
   lifecycle and substitutes the profile's addresses as before. File arguments are absolute;
   stdin redirection resolves in the invoking shell. Tests resolve only declared Bazel runfiles.
 
+- A124. **`showcase/subscriptions-close-on-eose` shows `close_on_eose` in the live traffic cards
+  (2026-11-08; built; the user's words are under "End-to-end apps" in
+  [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)).** Agent decisions: (1) it is an ordinary
+  `Fava` and the existing `TrafficLog` cards, one per fixture relay; the script adds no REPL
+  subscription lifecycle and no monitoring. (2) A plain subscription stays open on both relays
+  as the control, and the one-shot subscription's `REQ`, `EVENT`, `EOSE` and `CLOSE` show on each
+  card, then a live note reaches the control. The fixture relays answer promptly, so the showcase
+  does not claim to show a slow relay. (3) It is terminal-only for the cards (`/expand`); the
+  regression in `modules/fava/tests/scripts.rs` runs it piped without the `/expand` lines and
+  asserts the captured `REQ`, `EOSE` and `CLOSE` frames of both relays. (4) The interactive run
+  is `with-relay` with an absolute script path, because `bazel run` starts in its runfiles.
+
 - A123. **A value has only the members its Rust type has (2026-11-06; built; the user's words are
   under "A value has only its Rust type's members" above).** Supersedes the "Fields stay" part of
   A111 and the `npub`, `nsec`, `private_key`, `public_key` and `pubkey` text reads of A41, A68 and

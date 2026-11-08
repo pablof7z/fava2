@@ -60,6 +60,7 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 | [`relays-traffic-folding`](relays-traffic-folding/) | Compatible subscriptions merge, a reactive filter grows, and dropping a peer permits consolidation, all in the live traffic widget. Needs a relay address in `--var relay`. |
 | [`replaceable-update`](replaceable-update/) | A late edit does not overwrite a newer replaceable list. Needs the test harness's relay. |
 | [`routing`](routing/) | A read with no relay named, sent where the outbox and fallback routers choose. Needs the test harness's relays. |
+| [`subscriptions-close-on-eose`](subscriptions-close-on-eose/) | `.close_on_eose()`: each relay's `REQ`, `EVENT`, `EOSE`, then `CLOSE` in two live traffic cards, while an ordinary subscription's `REQ` stays open. Run with `with-relay` at a terminal. |
 | [`subscriptions-multiplexing`](subscriptions-multiplexing/) | Four overlapping subscriptions on one `$fava`: each holds what its filter matches, the relay holds three REQs. Needs the test harness's relay. |
 | [`subscriptions-req-debounce`](subscriptions-req-debounce/) | The REQ debounce wait. Needs the test harness's relay. |
 | [`subscriptions-staleness`](subscriptions-staleness/) | Recent relay checks and `.accepted_staleness(..)`. Needs the test harness's relay. |

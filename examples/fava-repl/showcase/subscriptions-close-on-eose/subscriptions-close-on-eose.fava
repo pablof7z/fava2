@@ -1,0 +1,58 @@
+# Each relay's REQ ends at that relay's EOSE, in the live traffic widget. Run through the ordinary
+# fixture profile with `--var relay={relay} --var fallback={fallback}`: $relay is the ordinary relay
+# (A) and $fallback another relay (B). $alice and $bob come from the bundled commands `alice` and
+# `bob`. The script stores its notes with `nak event`, so `nak` must be on PATH.
+run!("relay")
+run!("plain")
+run!("alice")
+run!("bob")
+
+# Bob's note is on both relays; Alice's only on relay A.
+$bob_a = cmd!("nak event --sec ${bob_signer} -k 1 -c 'Bob on relay A' --ts 1700000011 ${relay}")
+$bob_b = cmd!("nak event --sec ${bob_signer} -k 1 -c 'Bob on relay B' --ts 1700000012 ${fallback}")
+$alice_note = cmd!("nak event --sec ${alice_signer} -k 1 -c 'Alice on relay A' --ts 1700000010 ${relay}")
+
+# An ordinary subscription for Alice stays open on both relays: its REQs are the control, and also
+# connect both sockets (a connection's first frames are written before a traffic log can attach).
+$keeper = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$relay, $fallback]).start()
+wait!($keeper.heard.eose.count == 2)
+
+# One traffic log per relay, each drawn as its own card.
+$a = $fava.pool().relay($relay)
+$b = $fava.pool().relay($fallback)
+$traffic_a = TrafficLog::new($a)
+$traffic_b = TrafficLog::new($b)
+/expand $traffic_a
+/expand $traffic_b
+
+# Bob's subscription asks both relays and ends each relay's REQ at that relay's EOSE. Watch each
+# card: REQ, EVENT, EOSE, then CLOSE for Bob's request id, on that relay alone. Alice's REQ is never
+# closed.
+$once = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay, $fallback]).close_on_eose().start()
+wait!($once.heard.eose.count == 2)
+wait!($once.requests().count == 0)
+wait!($once.event_count == 2)
+# The control keeps one REQ on each relay. Relay request ids count per relay: Alice's is fava-1, Bob's
+# fava-2.
+assert_eq!($a.subscriptions().count, 1)
+assert_eq!($b.subscriptions().count, 1)
+assert_eq!($a.subscriptions().0.id, "fava-1")
+assert_eq!($b.subscriptions().0.id, "fava-1")
+
+# The wire says the same, per relay, in the captured traffic: Bob's REQ written, his EVENT and
+# EOSE received, his CLOSE written. Each write is followed by a "sent" record.
+wait!($traffic_a.entries.count == 6)
+wait!($traffic_b.entries.count == 6)
+assert_eq!($traffic_a.entries.0.raw, "[\"REQ\",\"fava-2\",{\"authors\":[\"${bob}\"],\"kinds\":[1]}]")
+assert_eq!($traffic_b.entries.0.raw, "[\"REQ\",\"fava-2\",{\"authors\":[\"${bob}\"],\"kinds\":[1]}]")
+assert_eq!($traffic_a.entries.3.raw, "[\"EOSE\",\"fava-2\"]")
+assert_eq!($traffic_b.entries.3.raw, "[\"EOSE\",\"fava-2\"]")
+assert_eq!($traffic_a.entries.4.raw, "[\"CLOSE\",\"fava-2\"]")
+assert_eq!($traffic_b.entries.4.raw, "[\"CLOSE\",\"fava-2\"]")
+
+# Bob's subscription stays open but holds no REQ. Alice's ordinary subscription keeps its REQ on both
+# relays and still receives a live note.
+assert_eq!($keeper.requests().count, 2)
+$live = cmd!("nak event --sec ${alice_signer} -k 1 -c 'Alice live on relay A' --ts 1700000013 ${relay}")
+wait!($keeper.event_count == 2)
+assert_eq!($once.event_count, 2)
