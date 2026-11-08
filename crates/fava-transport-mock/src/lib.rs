@@ -147,15 +147,18 @@ impl MockTransport {
     /// A new connection to `url`: the relay forgets what the last one had open.
     fn open_session(&self, url: &RelayUrl) -> TransportSession {
         let (incoming, received) = mpsc::channel(1000);
+        let (answers, answering) = mpsc::unbounded_channel();
         let session = Arc::new(Session {
             url: url.clone(),
             incoming: Mutex::new(Some(incoming)),
+            answers,
             traffic: Mutex::new(None),
             order: Mutex::new(()),
             closed: AtomicBool::new(false),
             ended: tokio::sync::Notify::new(),
         });
         let relay = self.relay(url);
+        tokio::spawn(answer_in_order(Arc::downgrade(&relay.0), answering));
         relay.0.open.lock().unwrap().clear();
         relay.0.held.lock().unwrap().clear();
         *relay.0.session.lock().unwrap() = Some(Arc::clone(&session));
@@ -293,6 +296,9 @@ struct Session {
     url: RelayUrl,
     /// `None` once the connection ended.
     incoming: Mutex<Option<mpsc::Sender<Result<RelayMessage, TransportError>>>>,
+    /// What the relay answers on its own, in the order written. A write does not wait for its
+    /// answer to be read, so an answer of any size cannot block the client that reads it.
+    answers: mpsc::UnboundedSender<Held>,
     traffic: Mutex<Option<TrafficCallback>>,
     /// Serializes the traffic callback.
     order: Mutex<()>,
@@ -331,6 +337,21 @@ impl Session {
 enum Held {
     Req(String, Vec<FilterSnapshot>),
     Event(Event),
+}
+
+/// Answers each message of one connection in turn. Ends when the connection is dropped.
+async fn answer_in_order(relay: Weak<RelayState>, mut answers: mpsc::UnboundedReceiver<Held>) {
+    while let Some(held) = answers.recv().await {
+        let Some(relay) = relay.upgrade().map(MockRelay) else {
+            return;
+        };
+        match held {
+            Held::Req(subscription_id, filters) => {
+                relay.answer_req(subscription_id, &filters).await;
+            }
+            Held::Event(event) => relay.answer_event(&event).await,
+        }
+    }
 }
 
 impl MockRelay {
@@ -675,12 +696,7 @@ impl Writer {
             relay.0.held.lock().unwrap().push(answer);
             return Ok(());
         }
-        match answer {
-            Held::Req(subscription_id, filters) => {
-                relay.answer_req(subscription_id, &filters).await;
-            }
-            Held::Event(event) => relay.answer_event(&event).await,
-        }
+        let _ = self.session.answers.send(answer);
         Ok(())
     }
 
@@ -809,6 +825,39 @@ mod tests {
             relay.send(event).await,
             Some(SendOutcome::Accepted { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_more_events_than_the_channel_holds_reaches_the_client() {
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        let account = TestAccount::new("alice");
+        let mut events = Vec::new();
+        for n in 0..2500 {
+            events.push(account.note(&format!("note {n}"), n).await);
+        }
+        mock.store(events);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&heard);
+        let relay = Relay::new(
+            url(),
+            Arc::new(transport.clone()),
+            EventInput {
+                record: Arc::new(move |_, _| {
+                    counted.fetch_add(1, Ordering::AcqRel);
+                }),
+                settled: Arc::new(|task| task()),
+            },
+        );
+        let req = relay.request(notes(), ReqOptions::default());
+        let mut progress = req.progress();
+        while !progress.snapshot().eose {
+            tokio::time::timeout(std::time::Duration::from_secs(10), progress.changed())
+                .await
+                .expect("the answer never reached EOSE")
+                .unwrap();
+        }
+        assert_eq!(heard.load(Ordering::Acquire), 2500);
     }
 
     #[tokio::test]

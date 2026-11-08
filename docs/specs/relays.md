@@ -1568,9 +1568,10 @@ The length is chosen once, at setup (A62).
      next backfill. A `Req` that only ever shares (every backfill covered by, or shared with,
      another `Req`) never folds. Two cases leave more REQs than a fold would: a REQ a backfill
      shares with another `Req` stays beside the `Req`'s own (the scenario in
-     `crates/fava-relay/scenarios/b_delayed_backfill.txt`: three REQs on relay3), and a fold
-     opportunity that appears because the other holder let go waits until the REQs have their
-     `EOSE` (`a_late_eose.txt`).
+     `a_req_batched_with_another_stays_on_their_req_when_the_other_grows` in
+     `crates/fava-relay/tests/relay.rs`), and a fold opportunity that appears because the other
+     holder let go waits until the REQs have their `EOSE`
+     (`a_fold_waits_for_every_backfill`).
   3. A fold changes no `Req`'s progress and runs no `on_eose`. A late joiner's queued `on_eose`
      (A46) runs when every subscription the `Req` holds now has `eose` on the connection it joined
      on, so a fold in between does not cancel it. The `Req` keeps that connection until the first
@@ -1626,18 +1627,18 @@ The length is chosen once, at setup (A62).
   that already holds all it asks for.
 
   A fold writes the whole filter its `Req` asks for now, not the union of the REQs it folds, so
-  values left in an old REQ by a `Req` that let go are not copied (`a_late_eose.txt`: relay1
-  folds `[1,3,10]` and `[4]` into `[3,4]` for sub3 alone after sub1 left). Values a shared REQ
-  also carries are written again (`b_delayed_backfill.txt`: relay1's `[1,3,4]` beside the shared
-  `[1,10]`): nothing the `Req` asks for then depends on another `Req` keeping a REQ open, and
-  when the other `Req` lets go, the shared REQ simply closes (relay1 at t+500) instead of
-  folding the whole list again. An event that matches both arrives on both REQs and is merged on
+  values left in an old REQ by a `Req` that let go are not copied
+  (`a_fold_writes_what_the_req_asks_for_now_not_the_union_of_its_reqs`). Values a shared REQ
+  also carries are written again
+  (`a_req_batched_with_another_stays_on_their_req_when_the_other_grows`): nothing the `Req`
+  asks for then depends on another `Req` keeping a REQ open, and when the other `Req` lets go,
+  the shared REQ simply closes instead of folding the whole list again. An event that matches both arrives on both REQs and is merged on
   arrival; the user accepted that duplicate traffic over subtracting what shared REQs cover:
   "yeah, that's fine; it's such a corner case that it doesn't make sense to try to work around it
   at the cost of extra machinery and performance..." (2026-11-04, ledger, the 2026-11-04 REQ-fold
   entry). It starts only when it replaces at least two REQs with one. It
   is tried on every `EOSE` and whenever a `Req` becomes the sole holder of its REQs
-  (`a_instant_eose.txt`: relay1 folds sub3's two REQs when sub1 is dropped at t+20). A `CLOSED`
+  (`a_req_that_becomes_the_sole_holder_folds_its_reqs`). A `CLOSED`
   answer to a fold's new REQ excludes its sources until the next `EOSE` of a REQ their `Req`
   holds (A60.4).
 

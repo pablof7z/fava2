@@ -2652,3 +2652,40 @@ async fn a_reconnect_drops_an_unfinished_fold_and_folds_again() {
     assert_eq!(held_by(&relay, &four), Some(1));
     assert!(list.progress().snapshot().eose);
 }
+
+#[tokio::test]
+async fn an_idle_relay_lets_go_of_its_transport_after_the_last_handle_drops() {
+    let transport = Arc::new(MockTransport::new());
+    let mock = transport.relay(&url());
+    let relay = Relay::new(url(), transport.clone(), discarded_records());
+    let request = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        Default::default(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while transport.reqs().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the REQ was never written");
+    // No demand is left: the connection closes and the relay waits for more.
+    drop(request);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !transport.closed(&transport.reqs()[0].1) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the REQ was never closed");
+
+    drop(relay);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while Arc::strong_count(&transport) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the relay still held its transport after the last handle dropped");
+    assert_eq!(mock.connects(), 1, "an idle relay does not reconnect");
+}

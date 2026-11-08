@@ -104,13 +104,6 @@ pub(crate) struct Requests {
     /// until the next `EOSE` of another subscription their `Req` holds (A60).
     refused: BTreeSet<u64>,
     next: u64,
-    /// What this decided, for the scenario tables.
-    #[cfg(test)]
-    pub(crate) trace: Vec<trace::Entry>,
-    /// Why each demand's last fold check did not start a fold, so that an unchanged answer is not
-    /// recorded again.
-    #[cfg(test)]
-    put_off: BTreeMap<u64, BTreeSet<trace::Why>>,
 }
 
 impl Requests {
@@ -122,62 +115,6 @@ impl Requests {
             debounce,
             refused: BTreeSet::new(),
             next: 1,
-            #[cfg(test)]
-            trace: Vec::new(),
-            #[cfg(test)]
-            put_off: BTreeMap::new(),
-        }
-    }
-
-    /// Records that `demand`'s fold check started no fold, unless it is for the reasons it was last
-    /// put off for.
-    #[cfg(test)]
-    fn note_put_off(&mut self, demand: u64, id: u64, why: BTreeSet<trace::Why>) {
-        if self.put_off.get(&demand) == Some(&why) {
-            return;
-        }
-        self.note(trace::Decision::FoldPutOff {
-            demand,
-            id,
-            why: why.clone(),
-        });
-        self.put_off.insert(demand, why);
-    }
-
-    #[cfg(test)]
-    fn note(&mut self, decision: trace::Decision) {
-        self.trace.push(trace::Entry {
-            sequence: trace::next_sequence(),
-            at: Instant::now(),
-            decision,
-        });
-    }
-
-    #[cfg(test)]
-    fn holders_now(&self) -> BTreeMap<u64, BTreeSet<u64>> {
-        self.subscriptions
-            .iter()
-            .map(|(id, subscription)| (*id, subscription.holders.clone()))
-            .collect()
-    }
-
-    /// Records the subscriptions whose holders differ from `before`.
-    #[cfg(test)]
-    fn note_holders(&mut self, before: &BTreeMap<u64, BTreeSet<u64>>) {
-        let now = self.holders_now();
-        let ids: BTreeSet<u64> = before.keys().chain(now.keys()).copied().collect();
-        let empty = BTreeSet::new();
-        for id in ids {
-            let was = before.get(&id).unwrap_or(&empty);
-            let is = now.get(&id).unwrap_or(&empty);
-            if was != is {
-                self.note(trace::Decision::Held {
-                    id,
-                    gained: is.difference(was).copied().collect(),
-                    lost: was.difference(is).copied().collect(),
-                    holders: is.clone(),
-                });
-            }
         }
     }
 
@@ -307,20 +244,11 @@ impl Requests {
 
     /// The relay subscriptions a demand asking for `filters` references, with new ones opened or
     /// waiting ones widened for what nothing covers (A7, A8). Writes nothing.
-    #[cfg_attr(not(test), allow(unused_variables))] // `demand` only names the trace
-    fn plan(&mut self, demand: u64, filters: &[FilterSnapshot], groupable: bool) -> BTreeSet<u64> {
+    fn plan(&mut self, filters: &[FilterSnapshot], groupable: bool) -> BTreeSet<u64> {
         if !groupable || filters.is_empty() {
             let id = self.open(filters.to_vec(), !groupable);
-            #[cfg(test)]
-            self.note(trace::Decision::Opened {
-                demand,
-                id,
-                filter: filters.to_vec(),
-            });
             return BTreeSet::from([id]);
         }
-        #[cfg(test)]
-        let mut decided = Vec::new();
         let mut holds = BTreeSet::new();
         for filter in filters {
             let mut rest = filter.clone();
@@ -332,13 +260,6 @@ impl Requests {
                     .any(|open| covers(open, &rest) == Cover::All)
             }) {
                 holds.insert(id);
-                #[cfg(test)]
-                decided.push(trace::Decision::Covered {
-                    demand,
-                    id,
-                    filter: rest.clone(),
-                    all: true,
-                });
                 continue;
             }
             // Take away what each covers, oldest first. Each subtraction shrinks `rest`, so a
@@ -349,29 +270,12 @@ impl Requests {
                     match covers(open, &rest) {
                         Cover::All => {
                             holds.insert(id);
-                            #[cfg(test)]
-                            decided.push(trace::Decision::Covered {
-                                demand,
-                                id,
-                                filter: rest.clone(),
-                                all: true,
-                            });
                             covered = true;
                             break 'subscriptions;
                         }
                         Cover::Values(shared) => {
                             holds.insert(id);
-                            #[cfg(test)]
-                            let asked = rest.clone();
-                            let done = subtract(&mut rest, &shared);
-                            #[cfg(test)]
-                            decided.push(trace::Decision::Covered {
-                                demand,
-                                id,
-                                filter: if done { asked } else { rest.clone() },
-                                all: done,
-                            });
-                            if done {
+                            if subtract(&mut rest, &shared) {
                                 covered = true;
                                 break 'subscriptions;
                             }
@@ -383,31 +287,11 @@ impl Requests {
             if covered {
                 continue;
             }
-            #[cfg(test)]
-            let wanted = rest.clone();
-            let id = if let Some(id) = self.absorb_pending(&rest) {
-                #[cfg(test)]
-                decided.push(trace::Decision::Joined {
-                    demand,
-                    id,
-                    merged: self.subscriptions[&id].filters[0].clone(),
-                });
-                id
-            } else {
-                let id = self.open(vec![rest], false);
-                #[cfg(test)]
-                decided.push(trace::Decision::Opened {
-                    demand,
-                    id,
-                    filter: vec![wanted],
-                });
-                id
+            let id = match self.absorb_pending(&rest) {
+                Some(id) => id,
+                None => self.open(vec![rest], false),
             };
             holds.insert(id);
-        }
-        #[cfg(test)]
-        for decision in decided {
-            self.note(decision);
         }
         holds
     }
@@ -479,9 +363,7 @@ impl Requests {
             return None;
         }
         let before = self.held(demand);
-        #[cfg(test)]
-        let holders_before = self.holders_now();
-        let holds = self.plan(demand, &filters, hooks.groupable);
+        let holds = self.plan(&filters, hooks.groupable);
         for id in &holds {
             self.subscriptions
                 .get_mut(id)
@@ -494,8 +376,6 @@ impl Requests {
                 subscription.holders.remove(&demand);
             }
         }
-        #[cfg(test)]
-        self.note_holders(&holders_before);
         let tell = hooks.on_eose.is_some();
         let late = self.demands.get(&demand).and_then(|held| held.late);
         self.demands.insert(
@@ -589,11 +469,6 @@ impl Requests {
             // Refused: the sources were never closed and keep serving. They are not tried again
             // now, which would be refused again; the next `EOSE` that finds them tries them (A60).
             // The refused subscription has no holders and is `CLOSE`d.
-            #[cfg(test)]
-            self.note(trace::Decision::FoldRefused {
-                id,
-                sources: sources.clone(),
-            });
             self.refused.extend(sources);
         } else if let Some(demand) = demand {
             self.complete_fold(id, demand, sources);
@@ -616,18 +491,8 @@ impl Requests {
             .get(&demand)
             .is_some_and(|held| held.filters.iter().all(|filter| covered(filter, &after)))
         {
-            #[cfg(test)]
-            self.note(trace::Decision::FoldAbandoned { demand, id });
             return;
         }
-        #[cfg(test)]
-        let holders_before = self.holders_now();
-        #[cfg(test)]
-        self.note(trace::Decision::FoldCompleted {
-            demand,
-            id,
-            sources: sources.clone(),
-        });
         let mut moved = false;
         for source in sources {
             if let Some(source) = self.subscriptions.get_mut(&source)
@@ -643,8 +508,6 @@ impl Requests {
                 .holders
                 .insert(demand);
         }
-        #[cfg(test)]
-        self.note_holders(&holders_before);
         self.refresh(demand);
     }
 
@@ -655,93 +518,25 @@ impl Requests {
     fn start_folds(&mut self) -> bool {
         let mut sole: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let mut waiting = BTreeSet::new();
-        // What keeps each demand from folding, and how many REQs each holds.
-        #[cfg(test)]
-        let mut why: BTreeMap<u64, BTreeSet<trace::Why>> = BTreeMap::new();
-        #[cfg(test)]
-        let mut held: BTreeMap<u64, usize> = BTreeMap::new();
         for (id, subscription) in &self.subscriptions {
-            #[cfg(test)]
-            if !subscription.exclusive
-                && !matches!(subscription.progress.state, ReqState::Closed(_))
-            {
-                for holder in &subscription.holders {
-                    *held.entry(*holder).or_default() += 1;
-                    if subscription.holders.len() > 1 {
-                        why.entry(*holder).or_default().insert(trace::Why::Shared {
-                            id: *id,
-                            with: subscription
-                                .holders
-                                .iter()
-                                .copied()
-                                .filter(|other| other != holder)
-                                .collect(),
-                        });
-                    }
-                }
-            }
             let [demand] = subscription.holders.iter().copied().collect::<Vec<_>>()[..] else {
                 continue;
             };
             if self.foldable(*id) {
                 if !self.refused.contains(id) {
                     sole.entry(demand).or_default().push(*id);
-                } else {
-                    #[cfg(test)]
-                    why.entry(demand)
-                        .or_default()
-                        .insert(trace::Why::Refused(*id));
                 }
             } else if !subscription.exclusive
                 && !subscription.progress.eose
                 && !matches!(subscription.progress.state, ReqState::Closed(_))
             {
                 waiting.insert(demand);
-                #[cfg(test)]
-                why.entry(demand)
-                    .or_default()
-                    .insert(trace::Why::Backfill(*id));
-            } else if !subscription.exclusive && self.in_fold(*id) {
-                #[cfg(test)]
-                why.entry(demand)
-                    .or_default()
-                    .insert(trace::Why::Running(*id));
-            } else if !subscription.exclusive
-                && subscription.progress.eose
-                && subscription.filters.len() > 1
-            {
-                #[cfg(test)]
-                why.entry(demand)
-                    .or_default()
-                    .insert(trace::Why::SeveralFilters(*id));
             }
-        }
-        #[cfg(test)]
-        {
-            self.put_off
-                .retain(|demand, _| held.get(demand) >= Some(&2));
         }
         let mut started = false;
         for (demand, members) in sole {
             if members.len() >= 2 && !waiting.contains(&demand) {
-                let begun = self.start_fold_for(demand, members);
-                started |= begun;
-                #[cfg(test)]
-                {
-                    if begun {
-                        self.put_off.remove(&demand);
-                    }
-                    why.remove(&demand);
-                }
-            }
-        }
-        // The rest held several REQs and did not fold.
-        #[cfg(test)]
-        for (demand, why) in why {
-            if let Some(id) = why.iter().filter_map(trace::Why::id).min()
-                && held.get(&demand) >= Some(&2)
-            {
-                self.note_put_off(demand, id, why);
+                started |= self.start_fold_for(demand, members);
             }
         }
         started
@@ -757,16 +552,12 @@ impl Requests {
             .get(&demand)
             .and_then(|held| one_filter(&held.filters))
         else {
-            #[cfg(test)]
-            self.note_put_off(demand, members[0], [trace::Why::Unjoinable].into());
             return false;
         };
         // The others already serve all of it: the members are not needed, and letting go of
         // them is `place`'s business.
         let others = self.filters_held(demand, |id| !members.contains(&id));
         if covered(&asked, &others) {
-            #[cfg(test)]
-            self.note_put_off(demand, members[0], [trace::Why::Served].into());
             return false;
         }
         // A member that already is the filter keeps it; the demand only lets go of the others.
@@ -775,27 +566,12 @@ impl Requests {
             .copied()
             .find(|member| self.subscriptions[member].filters[0] == asked)
         {
-            #[cfg(test)]
-            let holders_before = self.holders_now();
-            let dropped: Vec<u64> = members
-                .into_iter()
-                .filter(|member| *member != survivor)
-                .collect();
-            for member in &dropped {
+            for member in members.into_iter().filter(|member| *member != survivor) {
                 self.subscriptions
-                    .get_mut(member)
+                    .get_mut(&member)
                     .expect("member")
                     .holders
                     .remove(&demand);
-            }
-            #[cfg(test)]
-            {
-                self.note(trace::Decision::FoldKept {
-                    demand,
-                    survivor,
-                    dropped,
-                });
-                self.note_holders(&holders_before);
             }
             return true;
         }
@@ -803,13 +579,6 @@ impl Requests {
         // has its `EOSE`, so nothing is ever rewritten under an id the relay holds.
         let new = self.next;
         self.next += 1;
-        #[cfg(test)]
-        self.note(trace::Decision::FoldStarted {
-            demand,
-            id: new,
-            members: members.clone(),
-            filter: asked.clone(),
-        });
         self.subscriptions.insert(
             new,
             Request {
@@ -843,13 +612,9 @@ impl Requests {
     /// The demand ended: it no longer references anything.
     pub(crate) fn release(&mut self, demand: u64) {
         self.demands.remove(&demand);
-        #[cfg(test)]
-        let holders_before = self.holders_now();
         for subscription in self.subscriptions.values_mut() {
             subscription.holders.remove(&demand);
         }
-        #[cfg(test)]
-        self.note_holders(&holders_before);
         self.tidy();
     }
 
@@ -900,126 +665,5 @@ impl Requests {
             self.refresh(demand);
         }
         self.tidy();
-    }
-}
-
-/// The decisions `Requests` made, in the order it made them: what the scenario tables print, so
-/// that they show the code's own decisions. Compiled for tests only.
-#[cfg(test)]
-pub(crate) mod trace {
-    use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use fava_primitives::FilterSnapshot;
-    use tokio::time::Instant;
-
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-    /// The next place in the one order that decisions, wire frames and app actions share.
-    pub(crate) fn next_sequence() -> u64 {
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    }
-
-    pub(crate) struct Entry {
-        pub(crate) sequence: u64,
-        pub(crate) at: Instant,
-        pub(crate) decision: Decision,
-    }
-
-    pub(crate) enum Decision {
-        /// A new relay subscription for what nothing covers or joins.
-        Opened {
-            demand: u64,
-            id: u64,
-            filter: Vec<FilterSnapshot>,
-        },
-        /// The filter joined relay subscription `id`, still waiting for its first write.
-        Joined {
-            demand: u64,
-            id: u64,
-            merged: FilterSnapshot,
-        },
-        /// Open relay subscription `id` serves part of what the demand asks for. With `all`, that
-        /// completes it and `filter` is what it asked for: nothing is written. Otherwise `filter`
-        /// is what is still to be served.
-        Covered {
-            demand: u64,
-            id: u64,
-            filter: FilterSnapshot,
-            all: bool,
-        },
-        /// The demands that reference `id` changed.
-        Held {
-            id: u64,
-            gained: BTreeSet<u64>,
-            lost: BTreeSet<u64>,
-            holders: BTreeSet<u64>,
-        },
-        FoldStarted {
-            demand: u64,
-            id: u64,
-            members: Vec<u64>,
-            filter: FilterSnapshot,
-        },
-        /// A member already was the whole filter: the demand only let go of the others.
-        FoldKept {
-            demand: u64,
-            survivor: u64,
-            dropped: Vec<u64>,
-        },
-        FoldCompleted {
-            demand: u64,
-            id: u64,
-            sources: BTreeSet<u64>,
-        },
-        /// The demand changed during the fold, so nothing moved.
-        FoldAbandoned {
-            demand: u64,
-            id: u64,
-        },
-        FoldRefused {
-            id: u64,
-            sources: BTreeSet<u64>,
-        },
-        /// The demand holds several relay subscriptions and no fold started, for these reasons.
-        /// `id` is the lowest subscription among them.
-        FoldPutOff {
-            demand: u64,
-            id: u64,
-            why: BTreeSet<Why>,
-        },
-    }
-
-    /// A reason a fold did not start.
-    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-    pub(crate) enum Why {
-        /// Subscription `id` has not answered `EOSE`: its backfill is pending.
-        Backfill(u64),
-        /// Subscription `id` is also referenced by the demands `with`, and a shared one is never
-        /// folded.
-        Shared { id: u64, with: BTreeSet<u64> },
-        /// Subscription `id` is already being replaced by a fold.
-        Running(u64),
-        /// A fold's REQ replacing subscription `id` was refused; it waits for another `EOSE`.
-        Refused(u64),
-        /// Subscription `id` has several filters.
-        SeveralFilters(u64),
-        /// The demand's filters cannot be joined into one.
-        Unjoinable,
-        /// The demand's other subscriptions already serve all it asks for.
-        Served,
-    }
-    impl Why {
-        /// The subscription this is about, if one.
-        pub(crate) fn id(&self) -> Option<u64> {
-            match self {
-                Self::Backfill(id)
-                | Self::Running(id)
-                | Self::Refused(id)
-                | Self::SeveralFilters(id)
-                | Self::Shared { id, .. } => Some(*id),
-                Self::Unjoinable | Self::Served => None,
-            }
-        }
     }
 }

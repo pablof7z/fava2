@@ -48,12 +48,12 @@ struct Recording {
 }
 
 impl Recording {
-    /// `lists` are shared out among `indexers`: the mock answers a REQ inline, and one answer of
-    /// more than 1000 events fills the session's channel before the relay reads any.
+    /// Every indexer holds all of `lists`.
     fn new(indexers: Vec<RelayUrl>, lists: impl IntoIterator<Item = Event>) -> Self {
         let mock = MockTransport::new();
-        for (index, list) in lists.into_iter().enumerate() {
-            mock.relay(&indexers[index % indexers.len()]).store([list]);
+        let lists: Vec<Event> = lists.into_iter().collect();
+        for indexer in &indexers {
+            mock.relay(indexer).store(lists.clone());
         }
         let log = Log::default();
         let (polled, stamped) = (mock.clone(), Arc::clone(&log));
@@ -433,7 +433,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
             .unwrap();
         lists.insert(*key, account.sign(event).await);
     }
-    let indexers = vec![relay("indexer1"), relay("indexer2"), relay("indexer3")];
+    let indexers = vec![relay("indexer")];
     let transport = Recording::new(indexers.clone(), lists.into_values());
     let fava = fava_over(&transport, [OutboxRouter::build(indexers)]);
 
