@@ -99,8 +99,9 @@ if let Some(connection) = fava.pool().relay(url).transport() {
 }
 ```
 
-Each observation has a capture number and the relay URL. A row reads
-`<number> <→|←> <relay host> <command>`; one line per frame, cut to the card's width with `…`:
+Each observation has a capture number. A row reads `<number> <→|←> <command>`; one line per frame,
+cut to the card's width with `…`. The relay is the same for every row, so the card header names it once
+(`Traffic log · relay.primal.net · 9 frames`):
 
 ```text
 0003 → relay.primal.net REQ fava-2 {"kinds":[1],"limit":10}

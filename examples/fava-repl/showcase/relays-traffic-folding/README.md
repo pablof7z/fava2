@@ -14,7 +14,7 @@ subscription holds the REQs does the relay consolidate: it writes one REQ for th
 filter, waits for its EOSE, then sends `CLOSE` for the old ones. The traffic log is a collector
 the connection calls with each raw message, before decoding, so it holds exactly the frames
 above. The card parses each frame for display, one line per frame, such as
-`0004 ← relay.primal.net fava-2 EOSE` or `0007 → relay.primal.net CLOSE fava-2`; a frame that
+`0004 ← fava-2 EOSE` or `0007 → CLOSE fava-2`; a frame that
 does not parse shows raw.
 
 ## Run

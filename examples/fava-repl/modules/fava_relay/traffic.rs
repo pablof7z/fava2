@@ -34,23 +34,32 @@ use super::params;
 const PAGE: u16 = 12;
 const SELECTED: Color = Color::Indexed(240);
 
-/// One frame as the card shows it: `prefix` is `0004 ← relay.primal.net`, `body` the parsed
-/// command.
+/// One frame as the card shows it: `prefix` is `0004 ←`, `body` the parsed command. The relay
+/// is the same for every frame, so it is drawn once, in the header.
 struct Label {
     prefix: String,
     body: String,
 }
 
 struct Transcript {
+    /// The relay host the log follows, shown once in the card header.
+    host: String,
     entries: Mutex<Vec<Json>>,
     /// One label per entry, pushed with it (lock `entries` first).
     labels: Mutex<Vec<Label>>,
     revision: LiveValue<u64>,
 }
 
-impl Default for Transcript {
-    fn default() -> Self {
+impl Transcript {
+    fn new(relay: &RelayUrl) -> Self {
+        let url = relay.to_string();
+        let host = url
+            .split_once("://")
+            .map_or(url.as_str(), |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_owned();
         Self {
+            host,
             entries: Mutex::new(Vec::new()),
             labels: Mutex::new(Vec::new()),
             revision: LiveValue::new(0),
@@ -59,7 +68,7 @@ impl Default for Transcript {
 }
 
 impl Transcript {
-    fn record(&self, relay: &RelayUrl, activity: Traffic<'_>) {
+    fn record(&self, activity: Traffic<'_>) {
         let (direction, raw, error) = match activity {
             Traffic::Sending(raw) => ("sending", Some(raw), None),
             Traffic::Sent => ("sent", None, None),
@@ -70,10 +79,9 @@ impl Transcript {
         // the append-only history, not the wakeup, carries the observations.
         let mut entries = self.entries.lock().expect("REPL traffic poisoned");
         let sequence = entries.len() + 1;
-        let label = label(sequence, relay, direction, raw, error.as_deref());
+        let label = label(sequence, direction, raw, error.as_deref());
         entries.push(json!({
             "sequence": sequence,
-            "relay": relay.to_string(),
             "direction": direction,
             "raw": raw,
             "error": error,
@@ -162,23 +170,13 @@ fn sent_body(raw: &str) -> Option<String> {
     })
 }
 
-fn label(
-    sequence: usize,
-    relay: &RelayUrl,
-    direction: &str,
-    raw: Option<&str>,
-    error: Option<&str>,
-) -> Label {
+fn label(sequence: usize, direction: &str, raw: Option<&str>, error: Option<&str>) -> Label {
     let mark = match direction {
         "sending" => "→",
         "received" => "←",
         "sent" => "✓",
         _ => "✕",
     };
-    let host = relay.to_string();
-    let host = host
-        .split_once("://")
-        .map_or(host.as_str(), |(_, rest)| rest);
     let body = match (direction, raw) {
         ("received", Some(raw)) => received_body(raw),
         ("sending", Some(raw)) => sent_body(raw),
@@ -190,7 +188,7 @@ fn label(
         (None, None) => "write completed".to_owned(),
     });
     Label {
-        prefix: format!("{sequence:04} {mark} {}", host.trim_end_matches('/')),
+        prefix: format!("{sequence:04} {mark}"),
         body,
     }
 }
@@ -274,13 +272,14 @@ struct TrafficWidget;
 
 impl TrafficWidget {
     fn header(
+        host: &str,
         viewport: &Viewport,
         total: usize,
         matched: usize,
         first: usize,
         shown: usize,
     ) -> String {
-        let mut text = format!("Traffic log · {total} frames");
+        let mut text = format!("Traffic log · {host} · {total} frames");
         if viewport.editing || !viewport.query.is_empty() {
             text.push_str(&format!(
                 " · /{}{} {matched} match{}",
@@ -388,7 +387,14 @@ impl Widget for TrafficWidget {
         };
         let mut lines = vec![
             Line::from(truncate(
-                &Self::header(&viewport, entries.len(), matched, first, shown.len()),
+                &Self::header(
+                    &monitor.capture.transcript.host,
+                    &viewport,
+                    entries.len(),
+                    matched,
+                    first,
+                    shown.len(),
+                ),
                 width,
             )),
             Line::from(truncate(hint, width)),
@@ -646,8 +652,8 @@ async fn install(
     }
     let recorded = Arc::clone(transcript);
     let _ = connection
-        .on_traffic(Some(Arc::new(move |relay, activity| {
-            recorded.record(relay, activity);
+        .on_traffic(Some(Arc::new(move |_, activity| {
+            recorded.record(activity);
         })))
         .await;
 }
@@ -671,7 +677,7 @@ pub(super) fn monitor_binding() -> TypeBinding {
                             ));
                         }
                     };
-                    let capture = Capture::start(relay, Arc::new(Transcript::default())).await;
+                    let capture = Capture::start(relay.clone(), Arc::new(Transcript::new(relay.url()))).await;
                     Ok(Value::Native(Native::App(Arc::new(Monitor {
                         capture,
                         viewport: Mutex::new(Viewport::default()),
@@ -730,7 +736,7 @@ mod tests {
     fn monitor() -> Monitor {
         Monitor {
             capture: Capture {
-                transcript: Arc::new(Transcript::default()),
+                transcript: Arc::new(Transcript::new(&url())),
                 installed: Arc::default(),
                 follower: Mutex::new(None),
             },
@@ -758,8 +764,8 @@ mod tests {
 
     #[test]
     fn raw_callbacks_retain_unknown_malformed_repeated_and_multiline_text() {
-        let transcript = Transcript::default();
         let relay = RelayUrl::parse("ws://127.0.0.1:7777").unwrap();
+        let transcript = Transcript::new(&relay);
         let raw = "  [\"UNKNOWN\",\n {\"untouched\": true}]  ";
         for activity in [
             Traffic::Sending("[\"REQ\",\"one\",{}]"),
@@ -768,7 +774,7 @@ mod tests {
             Traffic::Received(raw),
             Traffic::Sent,
         ] {
-            transcript.record(&relay, activity);
+            transcript.record(activity);
         }
         let entries = transcript.entries.lock().unwrap();
         assert_eq!(entries.len(), 5);
@@ -777,7 +783,6 @@ mod tests {
         assert_eq!(entries[3]["raw"], raw);
         for (index, entry) in entries.iter().enumerate() {
             assert_eq!(entry["sequence"], index + 1);
-            assert_eq!(entry["relay"], relay.to_string());
         }
     }
 
@@ -833,7 +838,7 @@ mod tests {
             fava_relay::ReqOptions::default(),
         );
         until(|| relay.transport().is_some()).await;
-        let capture = Capture::start(relay.clone(), Arc::new(Transcript::default())).await;
+        let capture = Capture::start(relay.clone(), Arc::new(Transcript::new(&url()))).await;
         let account = TestAccount::new("traffic");
         let (one, two, three) = (
             account.note("one", 1).await,
@@ -874,13 +879,12 @@ mod tests {
     #[tokio::test]
     async fn coalesced_wakes_keep_every_observation_in_order() {
         let monitor = monitor();
-        let relay = RelayUrl::parse("ws://127.0.0.1:7777").unwrap();
         let mut changes = monitor.watch().remove(0);
         for number in 0..100 {
             monitor
                 .capture
                 .transcript
-                .record(&relay, Traffic::Received(&format!("message {number}")));
+                .record(Traffic::Received(&format!("message {number}")));
         }
         changes.changed().await.unwrap();
         let entries = monitor.capture.transcript.entries.lock().unwrap();
@@ -892,19 +896,17 @@ mod tests {
     }
 
     fn record_many(monitor: &Monitor, count: usize) {
-        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
         for number in 0..count {
             monitor
                 .capture
                 .transcript
-                .record(&relay, Traffic::Received(&format!("message {number}")));
+                .record(Traffic::Received(&format!("message {number}")));
         }
     }
 
     #[test]
     fn frames_are_parsed_for_display_and_unparsable_ones_show_raw() {
-        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
-        let body = |direction: &str, raw: &str| label(1, &relay, direction, Some(raw), None).body;
+        let body = |direction: &str, raw: &str| label(1, direction, Some(raw), None).body;
         assert_eq!(
             body("sending", r#"["REQ","fava-2",{"kinds":[1]}]"#),
             r#"REQ fava-2 {"kinds":[1]}"#
@@ -929,17 +931,27 @@ mod tests {
         assert_eq!(body("received", "this is not JSON"), "this is not JSON");
         assert_eq!(body("received", r#"["AUTH","x"]"#), r#"["AUTH","x"]"#);
         assert_eq!(body("sending", r#"["REQ"]"#), r#"["REQ"]"#);
-        let row = label(4, &relay, "received", Some(r#"["EOSE","fava-2"]"#), None);
-        assert_eq!(row.prefix, "0004 ← relay.primal.net");
+        let row = label(4, "received", Some(r#"["EOSE","fava-2"]"#), None);
+        assert_eq!(row.prefix, "0004 ←");
+        let shown = {
+            let monitor = monitor();
+            record_many(&monitor, 1);
+            draw(&monitor, 70, PAGE + 2)
+        };
+        assert!(
+            shown[0].contains("Traffic log · 127.0.0.1:7777 · 1 frames"),
+            "{}",
+            shown[0]
+        );
+        assert!(!shown[2].contains("127.0.0.1"), "{}", shown[2]);
     }
 
     #[tokio::test]
     async fn event_frames_show_kind_short_id_and_content() {
         let event = TestAccount::new("traffic").note("hello\nworld", 1).await;
-        let relay = RelayUrl::parse("wss://relay.primal.net/").unwrap();
         let raw = serde_json::to_string(&json!(["EVENT", "fava-2", event])).unwrap();
-        let row = label(7, &relay, "received", Some(&raw), None);
-        assert_eq!(row.prefix, "0007 ← relay.primal.net");
+        let row = label(7, "received", Some(&raw), None);
+        assert_eq!(row.prefix, "0007 ←");
         assert_eq!(
             row.body,
             format!(
@@ -949,7 +961,7 @@ mod tests {
         );
         let sent = serde_json::to_string(&json!(["EVENT", event])).unwrap();
         assert!(
-            label(8, &relay, "sending", Some(&sent), None)
+            label(8, "sending", Some(&sent), None)
                 .body
                 .starts_with("EVENT kind:1 ")
         );
@@ -959,11 +971,13 @@ mod tests {
     fn the_card_has_one_height_and_one_line_per_frame() {
         let monitor = monitor();
         assert_eq!(TrafficWidget.height(&monitor, 0, 40), PAGE + 2);
-        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
-        monitor.capture.transcript.record(
-            &relay,
-            Traffic::Received(&format!("LONG-BEGIN {} LONG-END", "0123456789".repeat(100))),
-        );
+        monitor
+            .capture
+            .transcript
+            .record(Traffic::Received(&format!(
+                "LONG-BEGIN {} LONG-END",
+                "0123456789".repeat(100)
+            )));
         record_many(&monitor, 100);
         assert_eq!(TrafficWidget.height(&monitor, 0, 40), PAGE + 2);
         let shown = draw(&monitor, 40, PAGE + 2);
@@ -975,7 +989,7 @@ mod tests {
         assert!(header.contains("page 9/9"), "{header}");
         TrafficWidget.key(&monitor, KeyCode::Home);
         let first = draw(&monitor, 40, PAGE + 2);
-        assert!(first[2].contains("0001 ← relay.primal.net"), "{}", first[2]);
+        assert!(first[2].contains("0001 ←"), "{}", first[2]);
         assert!(
             first[2].trim_end().ends_with('…'),
             "cut, not wrapped: {}",
@@ -1010,8 +1024,7 @@ mod tests {
     #[test]
     fn slash_filters_live_by_fuzzy_match_over_row_and_raw_and_esc_clears() {
         let monitor = monitor();
-        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
-        let record = |activity| monitor.capture.transcript.record(&relay, activity);
+        let record = |activity| monitor.capture.transcript.record(activity);
         record(Traffic::Sending(r#"["REQ","fava-2",{"kinds":[1]}]"#));
         record(Traffic::Received(r#"["NOTICE","rate limited"]"#));
         record(Traffic::Received(r#"["EOSE","fava-2"]"#));
@@ -1055,10 +1068,7 @@ mod tests {
     async fn a_row_prints_its_exact_frame_with_one_action() {
         let monitor = monitor();
         record_many(&monitor, 3);
-        monitor.capture.transcript.record(
-            &RelayUrl::parse("wss://relay.primal.net").unwrap(),
-            Traffic::Sent,
-        );
+        monitor.capture.transcript.record(Traffic::Sent);
         draw(&monitor, 60, PAGE + 2);
         let rows = TrafficWidget.rows(&monitor, "$traffic");
         assert_eq!(rows.len(), 4);
