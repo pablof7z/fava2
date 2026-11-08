@@ -71,8 +71,11 @@ callback on a connection (`on_traffic`, below); the REPL has no callback to give
 installs its own collector on the relay's current connection and again on each reconnect (a
 reconnect is a different connection). One history spans them. A relay with no open connection
 is captured from its next one, minus the frames written before the callback attaches. The
-traffic card shows each message as the relay saw it, which makes REQ merging visible
-([`relays-traffic-folding`](../../showcase/relays-traffic-folding/) walks through it).
+traffic card shows each message on one line, which makes REQ merging visible
+([`relays-traffic-folding`](../../showcase/relays-traffic-folding/) walks through it). The
+callback carries only text; the card parses each frame itself for display (received frames with
+`fava_relay::decode`, sent REQ/CLOSE/EVENT as JSON), and `$traffic.entries` keeps the exact raw
+text.
 
 ```text
 $r = $fava.pool().relay($relay)
@@ -96,9 +99,28 @@ if let Some(connection) = fava.pool().relay(url).transport() {
 }
 ```
 
-Each observation has a capture number and the relay URL. The card wraps full messages; select the
-expanded card and use PageUp/PageDown to browse, Home to reach the beginning and End to follow
-arrivals. `/collapse $traffic` collapses it to its chip; `/hide $traffic` removes it from the bar.
+Each observation has a capture number and the relay URL. A row reads
+`<number> <→|←> <relay host> <command>`; one line per frame, cut to the card's width with `…`:
+
+```text
+0003 → relay.primal.net REQ fava-2 {"kinds":[1],"limit":10}
+0004 ← relay.primal.net fava-2 EVENT kind:1 3f9a1c07 "gm nostr"
+0005 ← relay.primal.net fava-2 EOSE
+0006 ← relay.primal.net NOTICE rate limited
+0007 → relay.primal.net CLOSE fava-2
+0008 ← relay.primal.net OK 3f9a1c07 true
+0009 ← relay.primal.net fava-2 CLOSED auth-required
+```
+
+`✓` is a completed write and `✕` a failed one. A frame that does not parse shows its raw text.
+
+The expanded card is always 12 frames tall plus a header with the count, the range on screen and
+the page. Select the card and use PageUp/PageDown to change page, Home for the first frame and
+End to follow arrivals. `/` starts a fuzzy filter (nucleo, as in fzf: `req fava-2` matches words
+in any order) over each row's text and its raw text, live as you type; Enter keeps the filter,
+Esc clears it, and Esc again returns to the prompt. Up from the chip selects a frame; Enter (or
+`f`) prints that frame's exact text, as `$traffic.entries.N.raw` does. `/collapse $traffic`
+collapses the card to its chip; `/hide $traffic` removes it from the bar.
 
 ## The cards
 

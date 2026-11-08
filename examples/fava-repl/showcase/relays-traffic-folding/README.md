@@ -12,7 +12,10 @@ that start inside it share one REQ. Changing a live filter adds a new REQ for wh
 and the shared REQ keeps serving the other subscriptions. Only when the peer is dropped and one
 subscription holds the REQs does the relay consolidate: it writes one REQ for the current full
 filter, waits for its EOSE, then sends `CLOSE` for the old ones. The traffic log is a collector
-the connection calls with each raw message, before decoding, so it shows exactly the frames above.
+the connection calls with each raw message, before decoding, so it holds exactly the frames
+above. The card parses each frame for display, one line per frame, such as
+`0004 ← relay.primal.net fava-2 EOSE` or `0007 → relay.primal.net CLOSE fava-2`; a frame that
+does not parse shows raw.
 
 ## Run
 
@@ -54,7 +57,9 @@ Now `$main` is the sole holder of its two REQs. A fresh REQ asks for its current
 Alice and Carol, with `limit:1`. Its `EOSE` precedes the `CLOSE`s for the old Alice/Bob and Carol
 REQs. Bob is absent from the new filter. The second remaining REQ is the kind:0 warm-up.
 
-Select the expanded traffic chip with Option+Down and Left/Right. PageUp/PageDown browse the
-complete wrapped history; Home reaches the beginning, End follows arrivals, and Esc returns to
-the prompt. `/collapse $traffic` collapses it to its chip, `/hide $traffic` removes it from the bar and `/expand $traffic` brings it back open. `$traffic.stop()` stops
+Select the expanded traffic chip with Option+Down and Left/Right. The card is a fixed 12 frames
+tall and its header shows the page. PageUp/PageDown change page; Home reaches the beginning, End
+follows arrivals. `/` starts a fuzzy filter over the row text and the raw frame, live as you
+type (`req fava-2` or `eose`); Enter keeps it and Esc clears it. Up from the chip selects a
+frame, and Enter on it prints that frame's exact text. Esc otherwise returns to the prompt. `/collapse $traffic` collapses it to its chip, `/hide $traffic` removes it from the bar and `/expand $traffic` brings it back open. `$traffic.stop()` stops
 capture and keeps the history available.

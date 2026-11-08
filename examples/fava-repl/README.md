@@ -332,10 +332,13 @@ stays on the bar until you remove it; `x hide` on a card removes it from the bar
 Raw traffic uses the same widget controls. `$traffic = TrafficLog::new($relay)` starts capturing
 that relay's raw messages, on its current connection and on every reconnect, and creates a chip
 with its captured count. `/expand $traffic`
-expands the live traffic card; `/collapse $traffic` collapses it to its chip and `/hide $traffic` removes it. The card keeps access to complete
-wrapped messages and earlier observations while capture continues. Select the expanded widget
-to browse with PageUp/PageDown, reach the beginning with Home, or follow arrivals with End.
-`$traffic.entries` reads the entire ordered history; `$traffic.stop()` awaits callback removal
+expands the live traffic card; `/collapse $traffic` collapses it to its chip and `/hide $traffic` removes it. The card is a fixed 12 frames tall, one line per frame, parsed for display
+(`0004 ← relay.primal.net fava-2 EVENT kind:1 3f9a1c07 "gm"`, `→ REQ fava-2 {…}`, `← NOTICE …`); a
+frame that does not parse shows raw. Select the expanded widget to change page with
+PageUp/PageDown, reach the beginning with Home, or follow arrivals with End; the header shows the
+range and page. `/` starts a live fuzzy filter over the row and raw text (Enter keeps it, Esc
+clears it); Up selects a frame and Enter prints its exact text.
+`$traffic.entries` reads the entire ordered history as exact raw text; `$traffic.stop()` awaits callback removal
 and leaves the card and history available.
 [`fava_relay`](modules/fava_relay/README.md#watch-raw-traffic) and
 [`relays-traffic-folding`](showcase/relays-traffic-folding/) walk through the complete scenario.

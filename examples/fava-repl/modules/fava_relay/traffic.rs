@@ -1,29 +1,50 @@
 //! The REPL's `TrafficLog`: `TrafficLog::new($relay)` installs a raw traffic callback on the
 //! relay's connection and on each later connection of the same relay. The connection only
 //! invokes its callback; this module owns the ordered history and its ordinary live widget.
+//!
+//! The history keeps the exact text. The card parses each frame itself, for display only:
+//! received frames with `fava_relay::decode`, sent frames (REQ, CLOSE, EVENT) as the JSON
+//! arrays they are. A frame that does not parse is shown raw.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::KeyCode;
 use fava_live::{Changes, Value as LiveValue};
-use fava_primitives::RelayUrl;
-use fava_relay::{Relay, Traffic, TransportConnection};
+use fava_primitives::{Event, RelayUrl};
+use fava_relay::{Relay, RelayMessage, Traffic, TransportConnection, decode};
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
 use serde_json::{Value as Json, json};
+use unicode_width::UnicodeWidthStr;
 
 use crate::module::{Failure, Function, Receiver, TypeBinding};
 use crate::value::{AppObject, Native, Value};
-use crate::widget::{Pulse, Widget};
+use crate::widget::{Action, Pulse, Row, Widget};
 
 use super::params;
 
+/// How many frames one page of the expanded card shows. The card is this many rows plus its
+/// two header rows tall, whatever the count.
+const PAGE: u16 = 12;
+const SELECTED: Color = Color::Indexed(240);
+
+/// One frame as the card shows it: `prefix` is `0004 ← relay.primal.net`, `body` the parsed
+/// command.
+struct Label {
+    prefix: String,
+    body: String,
+}
+
 struct Transcript {
     entries: Mutex<Vec<Json>>,
+    /// One label per entry, pushed with it (lock `entries` first).
+    labels: Mutex<Vec<Label>>,
     revision: LiveValue<u64>,
 }
 
@@ -31,6 +52,7 @@ impl Default for Transcript {
     fn default() -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
+            labels: Mutex::new(Vec::new()),
             revision: LiveValue::new(0),
         }
     }
@@ -48,6 +70,7 @@ impl Transcript {
         // the append-only history, not the wakeup, carries the observations.
         let mut entries = self.entries.lock().expect("REPL traffic poisoned");
         let sequence = entries.len() + 1;
+        let label = label(sequence, relay, direction, raw, error.as_deref());
         entries.push(json!({
             "sequence": sequence,
             "relay": relay.to_string(),
@@ -55,6 +78,10 @@ impl Transcript {
             "raw": raw,
             "error": error,
         }));
+        self.labels
+            .lock()
+            .expect("REPL traffic poisoned")
+            .push(label);
         let notification = self
             .revision
             .set_notify_later(sequence as u64)
@@ -64,74 +91,215 @@ impl Transcript {
     }
 }
 
+/// The first eight characters of an id, enough to tell frames apart.
+fn short(id: impl ToString) -> String {
+    id.to_string().chars().take(8).collect()
+}
+
+/// One line of text: control characters (newlines, tabs) become spaces.
+fn flat(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn event_body(event: &Event) -> String {
+    format!(
+        "EVENT kind:{} {} \"{}\"",
+        event.kind,
+        short(event.id),
+        flat(&event.content)
+    )
+}
+
+/// The parsed command of a frame the relay sent us, or `None` when it does not parse.
+fn received_body(raw: &str) -> Option<String> {
+    Some(match decode(raw).ok()?? {
+        RelayMessage::Event {
+            subscription_id,
+            event,
+        } => format!("{subscription_id} {}", event_body(&event)),
+        RelayMessage::Eose { subscription_id } => format!("{subscription_id} EOSE"),
+        RelayMessage::Closed {
+            subscription_id,
+            message,
+        } => format!("{subscription_id} CLOSED {}", flat(&message)),
+        RelayMessage::Ok {
+            event_id,
+            accepted,
+            message,
+        } => format!(
+            "OK {} {accepted} {}",
+            short(event_id),
+            flat(message.as_deref().unwrap_or_default())
+        ),
+        RelayMessage::Notice { message } => format!("NOTICE {}", flat(&message)),
+    })
+}
+
+/// The parsed command of a frame we sent (a client message), or `None` when it does not parse.
+fn sent_body(raw: &str) -> Option<String> {
+    let Json::Array(parts) = serde_json::from_str(raw).ok()? else {
+        return None;
+    };
+    let word = parts.first()?.as_str()?;
+    Some(match word {
+        "REQ" => {
+            let filters: Vec<String> = parts.get(2..)?.iter().map(Json::to_string).collect();
+            format!("REQ {} {}", parts.get(1)?.as_str()?, filters.join(" "))
+                .trim_end()
+                .to_owned()
+        }
+        "CLOSE" => format!("CLOSE {}", parts.get(1)?.as_str()?),
+        "EVENT" => event_body(&serde_json::from_value(parts.get(1)?.clone()).ok()?),
+        _ => return None,
+    })
+}
+
+fn label(
+    sequence: usize,
+    relay: &RelayUrl,
+    direction: &str,
+    raw: Option<&str>,
+    error: Option<&str>,
+) -> Label {
+    let mark = match direction {
+        "sending" => "→",
+        "received" => "←",
+        "sent" => "✓",
+        _ => "✕",
+    };
+    let host = relay.to_string();
+    let host = host
+        .split_once("://")
+        .map_or(host.as_str(), |(_, rest)| rest);
+    let body = match (direction, raw) {
+        ("received", Some(raw)) => received_body(raw),
+        ("sending", Some(raw)) => sent_body(raw),
+        _ => None,
+    }
+    .unwrap_or_else(|| match (raw, error) {
+        (Some(raw), _) => flat(raw),
+        (None, Some(error)) => format!("send failed: {}", flat(error)),
+        (None, None) => "write completed".to_owned(),
+    });
+    Label {
+        prefix: format!("{sequence:04} {mark} {}", host.trim_end_matches('/')),
+        body,
+    }
+}
+
 struct Monitor {
     capture: Capture,
     viewport: Mutex<Viewport>,
 }
 
+/// Which frames are on screen. `visible` holds the positions in `entries` of the rows drawn
+/// last, which is what the selectable rows refer to.
 struct Viewport {
-    start: usize,
+    top: usize,
     page: usize,
-    max_start: usize,
+    max_top: usize,
     follow_tail: bool,
+    query: String,
+    editing: bool,
+    visible: Vec<usize>,
+    /// The positions matching `query`, for the query and entry count they were computed for.
+    matched: Option<(String, usize, Vec<usize>)>,
 }
 
 impl Default for Viewport {
     fn default() -> Self {
         Self {
-            start: 0,
-            page: 1,
-            max_start: 0,
+            top: 0,
+            page: usize::from(PAGE),
+            max_top: 0,
             follow_tail: true,
+            query: String::new(),
+            editing: false,
+            visible: Vec::new(),
+            matched: None,
         }
     }
+}
+
+/// The positions of the frames whose row text or raw text fuzzy-matches `query`, in order.
+fn search(query: &str, labels: &[Label], entries: &[Json]) -> Vec<usize> {
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buffer = Vec::new();
+    let mut score = |text: &str| {
+        pattern
+            .score(Utf32Str::new(text, &mut buffer), &mut matcher)
+            .is_some()
+    };
+    (0..labels.len())
+        .filter(|&at| {
+            let label = &labels[at];
+            let raw = entries[at]["raw"]
+                .as_str()
+                .or_else(|| entries[at]["error"].as_str())
+                .unwrap_or_default();
+            score(&format!("{} {}", label.prefix, label.body)) || score(raw)
+        })
+        .collect()
+}
+
+/// `text` cut to `width` columns, with `…` where it was cut.
+fn truncate(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for character in text.chars() {
+        let step = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        if used + step + 1 > width {
+            break;
+        }
+        out.push(character);
+        used += step;
+    }
+    out.push('…');
+    out
 }
 
 struct TrafficWidget;
 
 impl TrafficWidget {
-    fn lines(monitor: &Monitor, width: u16) -> Vec<Line<'static>> {
-        let entries = monitor
-            .capture
-            .transcript
-            .entries
-            .lock()
-            .expect("REPL traffic poisoned");
-        let mut lines = Vec::new();
-        for entry in entries.iter() {
-            let (mark, colour) = match entry["direction"].as_str().expect("traffic direction") {
-                "sending" => ("→", Color::Cyan),
-                "received" => ("←", Color::Green),
-                "sent" => ("✓", Color::DarkGray),
-                _ => ("✕", Color::Red),
-            };
-            let prefix = format!(
-                "{:04} {mark} {} ",
-                entry["sequence"].as_u64().expect("traffic sequence"),
-                entry["relay"].as_str().expect("traffic relay")
-            );
-            let raw = entry["raw"]
-                .as_str()
-                .or_else(|| entry["error"].as_str())
-                .unwrap_or("write completed");
-            for (index, part) in raw.split('\n').enumerate() {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        if index == 0 {
-                            prefix.clone()
-                        } else {
-                            String::new()
-                        },
-                        Style::new().fg(colour),
-                    ),
-                    Span::raw(part.to_owned()),
-                ]));
-            }
+    fn header(
+        viewport: &Viewport,
+        total: usize,
+        matched: usize,
+        first: usize,
+        shown: usize,
+    ) -> String {
+        let mut text = format!("Traffic log · {total} frames");
+        if viewport.editing || !viewport.query.is_empty() {
+            text.push_str(&format!(
+                " · /{}{} {matched} match{}",
+                viewport.query,
+                if viewport.editing { "▌" } else { "" },
+                if matched == 1 { "" } else { "es" }
+            ));
         }
-        if lines.is_empty() {
-            lines.push(Line::from("No traffic captured yet"));
+        if shown > 0 {
+            let page = viewport.page.max(1);
+            text.push_str(&format!(
+                " · {}–{} of {matched} · page {}/{}",
+                first + 1,
+                first + shown,
+                (first + shown).div_ceil(page),
+                matched.div_ceil(page)
+            ));
         }
-        crate::render::wrap(lines, width)
+        text
     }
 }
 
@@ -158,8 +326,9 @@ impl Widget for TrafficWidget {
         ))]
     }
 
-    fn height(&self, monitor: &Monitor, _: usize, width: u16) -> u16 {
-        u16::try_from(Self::lines(monitor, width).len().saturating_add(2)).unwrap_or(u16::MAX)
+    /// Constant: two header rows and one page of frames, whatever the count.
+    fn height(&self, _: &Monitor, _: usize, _: u16) -> u16 {
+        PAGE + 2
     }
 
     fn draw(
@@ -167,82 +336,174 @@ impl Widget for TrafficWidget {
         monitor: &Monitor,
         _: Pulse,
         _: usize,
-        _: Option<usize>,
+        focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,
     ) {
-        let lines = Self::lines(monitor, area.width);
-        let count = monitor
+        let entries = monitor
             .capture
             .transcript
             .entries
             .lock()
-            .expect("REPL traffic poisoned")
-            .len();
-        Paragraph::new(vec![
-            Line::from(format!("Traffic log · {count} observations")),
-            Line::from("PgUp/PgDn scroll · Home first · End follow latest"),
-        ])
-        .render(
-            Rect::new(area.x, area.y, area.width, area.height.min(2)),
-            buffer,
-        );
-        let page = usize::from(area.height.saturating_sub(2));
+            .expect("REPL traffic poisoned");
+        let labels = monitor
+            .capture
+            .transcript
+            .labels
+            .lock()
+            .expect("REPL traffic poisoned");
         let mut viewport = monitor.viewport.lock().expect("traffic viewport poisoned");
-        viewport.page = page.max(1);
-        viewport.max_start = lines.len().saturating_sub(page);
-        viewport.start = if viewport.follow_tail {
-            viewport.max_start
+        let width = usize::from(area.width);
+        let page = usize::from(area.height.saturating_sub(2)).max(1);
+        viewport.page = page;
+        let current = viewport
+            .matched
+            .as_ref()
+            .is_some_and(|(query, count, _)| *query == viewport.query && *count == entries.len());
+        if !current {
+            let positions = if viewport.query.trim().is_empty() {
+                (0..entries.len()).collect()
+            } else {
+                search(&viewport.query, &labels, &entries)
+            };
+            viewport.matched = Some((viewport.query.clone(), entries.len(), positions));
+        }
+        let matched = viewport.matched.as_ref().expect("matches computed").2.len();
+        viewport.max_top = matched.saturating_sub(page);
+        viewport.top = if viewport.follow_tail {
+            viewport.max_top
         } else {
-            viewport.start.min(viewport.max_start)
+            viewport.top.min(viewport.max_top)
         };
-        Paragraph::new(
-            lines
-                .into_iter()
-                .skip(viewport.start)
-                .take(page)
-                .collect::<Vec<_>>(),
-        )
-        .render(
-            Rect::new(
-                area.x,
-                area.y.saturating_add(2),
-                area.width,
-                area.height.saturating_sub(2),
-            ),
-            buffer,
-        );
+        let first = viewport.top;
+        let shown: Vec<usize> = viewport.matched.as_ref().expect("matches computed").2
+            [first..(first + page).min(matched)]
+            .to_vec();
+        viewport.visible = shown.clone();
+
+        let hint = if viewport.editing {
+            "type to filter · ⏎ keep filter · Esc clear"
+        } else {
+            "↑↓ select · ⏎ show frame · PgUp/PgDn page · Home first · End latest · / search · Esc clear"
+        };
+        let mut lines = vec![
+            Line::from(truncate(
+                &Self::header(&viewport, entries.len(), matched, first, shown.len()),
+                width,
+            )),
+            Line::from(truncate(hint, width)),
+        ];
+        for (index, &at) in shown.iter().enumerate() {
+            let label = &labels[at];
+            let colour = match entries[at]["direction"]
+                .as_str()
+                .expect("traffic direction")
+            {
+                "sending" => Color::Cyan,
+                "received" => Color::Green,
+                "sent" => Color::DarkGray,
+                _ => Color::Red,
+            };
+            let prefix = truncate(&label.prefix, width);
+            let body = truncate(
+                &format!(" {}", label.body),
+                width.saturating_sub(prefix.width()),
+            );
+            let mut line = Line::from(vec![
+                Span::styled(prefix, Style::new().fg(colour)),
+                Span::raw(body),
+            ]);
+            if focus == Some(index) {
+                line = line.style(Style::new().bg(SELECTED));
+            }
+            lines.push(line);
+        }
+        if shown.is_empty() {
+            lines.push(Line::from(if entries.is_empty() {
+                "No traffic captured yet"
+            } else {
+                "No frame matches"
+            }));
+        }
+        Paragraph::new(lines).render(area, buffer);
+    }
+
+    /// One row per frame on screen; `⏎` prints that frame's exact text.
+    fn rows(&self, monitor: &Monitor, variable: &str) -> Vec<Row> {
+        let entries = monitor
+            .capture
+            .transcript
+            .entries
+            .lock()
+            .expect("REPL traffic poisoned");
+        let viewport = monitor.viewport.lock().expect("traffic viewport poisoned");
+        viewport
+            .visible
+            .iter()
+            .filter_map(|&at| entries.get(at))
+            .map(|entry| {
+                let field = if entry["raw"].is_null() {
+                    "error"
+                } else {
+                    "raw"
+                };
+                let shown = entry[field].is_string();
+                Row {
+                    actions: if shown {
+                        vec![Action::new(
+                            'f',
+                            "frame",
+                            format!(
+                                "{variable}.entries.{}.{field}",
+                                entry["sequence"].as_u64().expect("traffic sequence") - 1
+                            ),
+                        )]
+                    } else {
+                        Vec::new()
+                    },
+                }
+            })
+            .collect()
     }
 
     fn key(&self, monitor: &Monitor, key: KeyCode) -> bool {
-        if !matches!(
-            key,
-            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
-        ) {
-            return false;
-        }
         let mut viewport = monitor.viewport.lock().expect("traffic viewport poisoned");
         match key {
             KeyCode::PageUp => {
-                viewport.start = viewport.start.saturating_sub(viewport.page);
+                viewport.top = viewport.top.saturating_sub(viewport.page);
                 viewport.follow_tail = false;
             }
             KeyCode::PageDown => {
-                viewport.start = viewport
-                    .start
+                viewport.top = viewport
+                    .top
                     .saturating_add(viewport.page)
-                    .min(viewport.max_start);
-                viewport.follow_tail = viewport.start == viewport.max_start;
+                    .min(viewport.max_top);
+                viewport.follow_tail = viewport.top == viewport.max_top;
             }
             KeyCode::Home => {
-                viewport.start = 0;
+                viewport.top = 0;
                 viewport.follow_tail = false;
             }
             KeyCode::End => {
-                viewport.start = viewport.max_start;
+                viewport.top = viewport.max_top;
                 viewport.follow_tail = true;
             }
-            _ => unreachable!(),
+            KeyCode::Esc if viewport.editing || !viewport.query.is_empty() => {
+                viewport.query.clear();
+                viewport.editing = false;
+                viewport.follow_tail = true;
+            }
+            KeyCode::Char('/') if !viewport.editing => viewport.editing = true,
+            KeyCode::Char(character) if viewport.editing => {
+                viewport.query.push(character);
+                viewport.follow_tail = true;
+            }
+            KeyCode::Backspace if viewport.editing => {
+                viewport.query.pop();
+                viewport.follow_tail = true;
+            }
+            KeyCode::Enter if viewport.editing => viewport.editing = false,
+            _ => return false,
         }
         true
     }
@@ -630,55 +891,194 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_wrapped_line_of_one_large_message_is_accessible_by_paging() {
-        let monitor = monitor();
-        let relay = RelayUrl::parse("ws://127.0.0.1:7777").unwrap();
-        let raw = format!("LONG-BEGIN {} LONG-END", "0123456789".repeat(100));
-        monitor
-            .capture
-            .transcript
-            .record(&relay, Traffic::Received(&raw));
-        let all: Vec<_> = TrafficWidget::lines(&monitor, 24)
-            .iter()
-            .map(Line::to_string)
-            .collect();
-        assert!(all.len() > 12);
-        assert!(all.join("").contains(&raw));
-        assert!(draw(&monitor, 24, 6).join("").contains("LONG-END"));
-        assert!(TrafficWidget.key(&monitor, KeyCode::Home));
-        let mut seen = std::collections::BTreeSet::new();
-        loop {
-            let shown = draw(&monitor, 24, 6);
-            let viewport = monitor.viewport.lock().unwrap();
-            for index in 0..viewport.page.min(all.len() - viewport.start) {
-                assert_eq!(
-                    shown[index + 2].trim_end(),
-                    all[viewport.start + index].trim_end()
-                );
-                seen.insert(viewport.start + index);
-            }
-            let at_end = viewport.start == viewport.max_start;
-            drop(viewport);
-            if at_end {
-                break;
-            }
-            assert!(TrafficWidget.key(&monitor, KeyCode::PageDown));
+    fn record_many(monitor: &Monitor, count: usize) {
+        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
+        for number in 0..count {
+            monitor
+                .capture
+                .transcript
+                .record(&relay, Traffic::Received(&format!("message {number}")));
         }
-        assert_eq!(seen.len(), all.len());
-        TrafficWidget.key(&monitor, KeyCode::Home);
-        let first = draw(&monitor, 24, 6);
-        monitor
-            .capture
-            .transcript
-            .record(&relay, Traffic::Received("new arrival"));
+    }
+
+    #[test]
+    fn frames_are_parsed_for_display_and_unparsable_ones_show_raw() {
+        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
+        let body = |direction: &str, raw: &str| label(1, &relay, direction, Some(raw), None).body;
         assert_eq!(
-            draw(&monitor, 24, 6)[2..],
-            first[2..],
-            "paging back stays pinned while traffic arrives"
+            body("sending", r#"["REQ","fava-2",{"kinds":[1]}]"#),
+            r#"REQ fava-2 {"kinds":[1]}"#
         );
-        TrafficWidget.key(&monitor, KeyCode::End);
-        assert!(draw(&monitor, 24, 6).join("").contains("new arrival"));
+        assert_eq!(body("sending", r#"["CLOSE","fava-2"]"#), "CLOSE fava-2");
+        assert_eq!(body("received", r#"["EOSE","fava-2"]"#), "fava-2 EOSE");
+        assert_eq!(
+            body("received", r#"["NOTICE","slow\ndown"]"#),
+            "NOTICE slow down"
+        );
+        assert_eq!(
+            body("received", r#"["CLOSED","fava-2","blocked"]"#),
+            "fava-2 CLOSED blocked"
+        );
+        assert_eq!(
+            body(
+                "received",
+                r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",false,"no"]"#
+            ),
+            "OK 00000000 false no"
+        );
+        assert_eq!(body("received", "this is not JSON"), "this is not JSON");
+        assert_eq!(body("received", r#"["AUTH","x"]"#), r#"["AUTH","x"]"#);
+        assert_eq!(body("sending", r#"["REQ"]"#), r#"["REQ"]"#);
+        let row = label(4, &relay, "received", Some(r#"["EOSE","fava-2"]"#), None);
+        assert_eq!(row.prefix, "0004 ← relay.primal.net");
+    }
+
+    #[tokio::test]
+    async fn event_frames_show_kind_short_id_and_content() {
+        let event = TestAccount::new("traffic").note("hello\nworld", 1).await;
+        let relay = RelayUrl::parse("wss://relay.primal.net/").unwrap();
+        let raw = serde_json::to_string(&json!(["EVENT", "fava-2", event])).unwrap();
+        let row = label(7, &relay, "received", Some(&raw), None);
+        assert_eq!(row.prefix, "0007 ← relay.primal.net");
+        assert_eq!(
+            row.body,
+            format!(
+                "fava-2 EVENT kind:1 {} \"hello world\"",
+                &event.id.to_string()[..8]
+            )
+        );
+        let sent = serde_json::to_string(&json!(["EVENT", event])).unwrap();
+        assert!(
+            label(8, &relay, "sending", Some(&sent), None)
+                .body
+                .starts_with("EVENT kind:1 ")
+        );
+    }
+
+    #[test]
+    fn the_card_has_one_height_and_one_line_per_frame() {
+        let monitor = monitor();
+        assert_eq!(TrafficWidget.height(&monitor, 0, 40), PAGE + 2);
+        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
+        monitor.capture.transcript.record(
+            &relay,
+            Traffic::Received(&format!("LONG-BEGIN {} LONG-END", "0123456789".repeat(100))),
+        );
+        record_many(&monitor, 100);
+        assert_eq!(TrafficWidget.height(&monitor, 0, 40), PAGE + 2);
+        let shown = draw(&monitor, 40, PAGE + 2);
+        assert_eq!(shown.len(), usize::from(PAGE) + 2);
+        assert!(shown.iter().all(|row| row.chars().count() == 40));
+        let header = draw(&monitor, 70, PAGE + 2).remove(0);
+        assert!(header.contains("101 frames"), "{header}");
+        assert!(header.contains("90–101 of 101"), "{header}");
+        assert!(header.contains("page 9/9"), "{header}");
+        TrafficWidget.key(&monitor, KeyCode::Home);
+        let first = draw(&monitor, 40, PAGE + 2);
+        assert!(first[2].contains("0001 ← relay.primal.net"), "{}", first[2]);
+        assert!(
+            first[2].trim_end().ends_with('…'),
+            "cut, not wrapped: {}",
+            first[2]
+        );
+        assert!(first[3].contains("message 0"), "next frame on the next row");
+    }
+
+    #[test]
+    fn paging_moves_by_a_page_and_home_and_end_keep_their_meaning() {
+        let monitor = monitor();
+        record_many(&monitor, 100);
+        assert!(draw(&monitor, 60, PAGE + 2)[13].contains("message 99"));
+        assert!(TrafficWidget.key(&monitor, KeyCode::PageUp));
+        let shown = draw(&monitor, 60, PAGE + 2);
+        assert!(shown[13].contains("message 87"), "{}", shown[13]);
+        assert!(shown[0].contains("77–88 of 100"), "{}", shown[0]);
+        assert!(TrafficWidget.key(&monitor, KeyCode::Home));
+        let first = draw(&monitor, 60, PAGE + 2);
+        assert!(first[2].contains("message 0"));
+        record_many(&monitor, 1);
+        assert_eq!(
+            draw(&monitor, 60, PAGE + 2)[2..],
+            first[2..],
+            "paging back stays pinned"
+        );
+        assert!(TrafficWidget.key(&monitor, KeyCode::End));
+        assert!(draw(&monitor, 60, PAGE + 2)[0].contains("90–101 of 101"));
         assert!(!TrafficWidget.key(&monitor, KeyCode::Char('x')));
+    }
+
+    #[test]
+    fn slash_filters_live_by_fuzzy_match_over_row_and_raw_and_esc_clears() {
+        let monitor = monitor();
+        let relay = RelayUrl::parse("wss://relay.primal.net").unwrap();
+        let record = |activity| monitor.capture.transcript.record(&relay, activity);
+        record(Traffic::Sending(r#"["REQ","fava-2",{"kinds":[1]}]"#));
+        record(Traffic::Received(r#"["NOTICE","rate limited"]"#));
+        record(Traffic::Received(r#"["EOSE","fava-2"]"#));
+        record(Traffic::Received("opaque-payload-xyz"));
+        draw(&monitor, 80, PAGE + 2);
+        assert!(
+            !TrafficWidget.key(&monitor, KeyCode::Char('n')),
+            "not searching: keys fall through"
+        );
+        assert!(TrafficWidget.key(&monitor, KeyCode::Char('/')));
+        for character in "ntc".chars() {
+            assert!(TrafficWidget.key(&monitor, KeyCode::Char(character)));
+        }
+        let shown = draw(&monitor, 80, PAGE + 2);
+        assert!(shown[0].contains("/ntc▌ 1 match"), "{}", shown[0]);
+        assert!(shown[2].contains("NOTICE rate limited"));
+        assert!(shown[3].trim().is_empty());
+        assert_eq!(TrafficWidget.rows(&monitor, "$t").len(), 1);
+        for _ in 0..3 {
+            TrafficWidget.key(&monitor, KeyCode::Backspace);
+        }
+        for character in "xyz".chars() {
+            TrafficWidget.key(&monitor, KeyCode::Char(character));
+        }
+        assert!(draw(&monitor, 80, PAGE + 2)[2].contains("opaque-payload-xyz"));
+        assert!(TrafficWidget.key(&monitor, KeyCode::Enter));
+        assert!(
+            draw(&monitor, 80, PAGE + 2)[0].contains("/xyz 1 match"),
+            "filter stays after enter"
+        );
+        assert!(TrafficWidget.key(&monitor, KeyCode::Esc));
+        let shown = draw(&monitor, 80, PAGE + 2);
+        assert!(shown[0].contains("4 frames") && !shown[0].contains("match"));
+        assert!(
+            !TrafficWidget.key(&monitor, KeyCode::Esc),
+            "nothing to clear: Esc leaves the card"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_row_prints_its_exact_frame_with_one_action() {
+        let monitor = monitor();
+        record_many(&monitor, 3);
+        monitor.capture.transcript.record(
+            &RelayUrl::parse("wss://relay.primal.net").unwrap(),
+            Traffic::Sent,
+        );
+        draw(&monitor, 60, PAGE + 2);
+        let rows = TrafficWidget.rows(&monitor, "$traffic");
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[1].actions[0].line, "$traffic.entries.1.raw");
+        let bindings = crate::engine::Bindings::default();
+        bindings.bind("traffic", Value::Native(Native::App(Arc::new(monitor))));
+        let outcome = crate::app::tests::play_init::<crate::bindings::Repl>(
+            None,
+            bindings,
+            true,
+            &["$traffic.entries.1.raw"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.out, "\"message 1\"\n");
+        assert!(
+            rows[3].actions.is_empty(),
+            "a completed write has no frame text"
+        );
     }
 }

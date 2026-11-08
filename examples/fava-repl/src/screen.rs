@@ -997,16 +997,22 @@ impl Screen {
             return;
         };
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && control) {
+        if key.code == KeyCode::Char('c') && control {
             self.focus = None;
             return;
         }
+        // The expanded card sees the key first, Esc included: a card with something to
+        // clear, such as a search, takes it before Esc returns to the prompt.
         if self
             .widgets
             .iter()
             .find(|widget| widget.id == focus.widget())
             .is_some_and(|widget| widget.expanded && widget.drawing.key(&widget.value, key.code))
         {
+            return;
+        }
+        if key.code == KeyCode::Esc {
+            self.focus = None;
             return;
         }
         if key.code == SWITCH_TAB {
