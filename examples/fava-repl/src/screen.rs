@@ -61,6 +61,8 @@ use crate::widget::{Action, Drawing, Presentation, Pulse, Row, SWITCH_TAB, Shown
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 // The status bar's own 256-colour palette, the same greys the cards use.
+/// The ground of every expanded card, so a card reads apart from the scrollback text.
+const CARD: Color = Color::Indexed(236);
 const BAR: Color = Color::Indexed(238);
 const SELECTED: Color = Color::Indexed(240);
 const FG: Color = Color::Indexed(253);
@@ -708,6 +710,7 @@ impl Screen {
                     Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
                     _ => None,
                 };
+                paint_card(frame.buffer_mut(), *area);
                 widget.drawing.draw(
                     &widget.value,
                     Pulse::new(widget.started.elapsed()),
@@ -1202,6 +1205,12 @@ impl Screen {
     }
 }
 
+/// The ground every card is drawn on: cells the card leaves unstyled keep it, so each card,
+/// whatever it draws, shows on a background apart from the scrollback text.
+fn paint_card(buffer: &mut ratatui::buffer::Buffer, area: ratatui::layout::Rect) {
+    buffer.set_style(area, Style::new().fg(FG).bg(CARD));
+}
+
 /// A terminal with an inline viewport `height` rows tall at the cursor.
 fn make(height: u16) -> io::Result<Term> {
     Terminal::with_options(
@@ -1268,6 +1277,20 @@ mod tests {
 
     fn text(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(Line::to_string).collect()
+    }
+
+    #[test]
+    fn a_card_that_draws_plain_text_still_sits_on_the_card_ground() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        let area = Rect::new(0, 0, 12, 2);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 3));
+        paint_card(&mut buffer, area);
+        Paragraph::new("Traffic log").render(area, &mut buffer);
+        assert_eq!(buffer[(0, 0)].bg, CARD);
+        assert_eq!(buffer[(0, 0)].symbol(), "T");
+        assert_eq!(buffer[(11, 1)].bg, CARD);
+        assert_eq!(buffer[(0, 2)].bg, Color::Reset);
     }
 
     #[test]
