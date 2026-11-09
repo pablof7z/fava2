@@ -268,6 +268,8 @@ pub(crate) struct Engine {
     commands: Option<PathBuf>,
     /// The command file being run, as its errors name it; `None` at the prompt and in the init file.
     file: Option<String>,
+    /// Commands captured for this session's orderly shutdown, in registration order.
+    exit_hooks: Vec<(String, Vec<Value>)>,
 }
 
 impl Engine {
@@ -282,6 +284,7 @@ impl Engine {
             shown: 0,
             commands: None,
             file: None,
+            exit_hooks: Vec::new(),
         }
     }
 
@@ -775,6 +778,21 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         match call {
             Macro::Cmd { binding, text } => self.cmd(binding, &text, line, reader).await,
+            Macro::Hook { event, name, args } => {
+                let event = self.value_of(&event, line, reader).await?;
+                if !matches!(&event, Value::Text(name) if name == "on_exit") {
+                    return Err(CommandError::new("`hook!` takes the event \"on_exit\""));
+                }
+                let (name, args) = self
+                    .command_arguments(&name, &args, "hook!", line, reader)
+                    .await?;
+                for arg in &args {
+                    self.consume(arg, line);
+                }
+                self.exit_hooks
+                    .push((name, args.into_iter().map(|arg| arg.value).collect()));
+                Ok(Reply::Silent)
+            }
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
@@ -818,6 +836,8 @@ impl Engine {
                                          directory, else a bundled one) on these variables; `$1`,
                                          `${2.name}` are its arguments, null if missing; gives
                                          its last statement's value
+  hook!(\"on_exit\", \"name\", args..)      captures a command and argument values to run once when
+                                         this session exits; registrations accumulate
   $x ?? expr                             $x when it is bound, else expr
   input!(\"Question\", [[\"Label\", value]])  asks at a terminal: pick an option by number or label,
                                          or type a value; without options, asks for text
@@ -1242,12 +1262,13 @@ Modules:",
         }
     }
 
-    /// The name and arguments of a `run!`, evaluated in the caller's statement context. A variable
+    /// A command's name and arguments, evaluated in the caller's statement context. A variable
     /// given twice is the call's error, before anything moves.
     async fn command_arguments(
         &self,
         name: &Expr,
         args: &[Expr],
+        macro_name: &str,
         line: usize,
         reader: &Console,
     ) -> Result<(String, Vec<Evaluated>), CommandError> {
@@ -1262,7 +1283,9 @@ Modules:",
             .await
             .map_err(command_error)?;
         let Value::Text(name) = name.value else {
-            return Err(CommandError::new("`run!` takes the command's name as text"));
+            return Err(CommandError::new(format!(
+                "`{macro_name}` takes the command's name as text"
+            )));
         };
         let args = self
             .eval_args(args, &mut env)
@@ -1289,23 +1312,53 @@ Modules:",
             let (name, args) = within(
                 self.passwords.clone(),
                 Arc::clone(&self.last_wait),
-                self.command_arguments(name, args, line, reader),
+                self.command_arguments(name, args, "run!", line, reader),
             )
             .await?;
-            let StatementFile { file, text } =
+            let command =
                 commands::find(self.commands.as_deref(), &name).map_err(CommandError::new)?;
             for arg in &args {
                 self.consume(arg, line);
             }
-            let _arguments = Positionals::bind(
-                &self.bindings,
+            self.run_command(
+                command,
                 args.into_iter().map(|arg| arg.value).collect(),
-            );
-            let caller = self.file.replace(file.clone());
-            let result = self.command_statements(&file, &text, reader).await;
+                reader,
+            )
+            .await
+        })
+    }
+
+    /// The common command runner for immediate calls and captured session hooks.
+    fn run_command<'a>(
+        &'a mut self,
+        command: StatementFile,
+        args: Vec<Value>,
+        reader: &'a Console,
+    ) -> CommandRun<'a> {
+        Box::pin(async move {
+            let _arguments = Positionals::bind(&self.bindings, args);
+            let caller = self.file.replace(command.file.clone());
+            let result = self
+                .command_statements(&command.file, &command.text, reader)
+                .await;
             self.file = caller;
             result
         })
+    }
+
+    /// Attempts every registered cleanup once, keeping the session's original outcome.
+    pub(crate) async fn exit(&mut self, reader: &Console) {
+        self.file = None;
+        for (name, args) in std::mem::take(&mut self.exit_hooks) {
+            let result = match commands::find(self.commands.as_deref(), &name) {
+                Ok(command) => self.run_command(command, args, reader).await.map(|_| ()),
+                Err(error) => Err(CommandError::new(error)),
+            };
+            if let Err(error) = result {
+                reader.print(Printed::InitError(format!("on_exit `{name}`: {error}")));
+            }
+        }
     }
 
     /// The statements of a command file in order; the last one's value is the command's. A

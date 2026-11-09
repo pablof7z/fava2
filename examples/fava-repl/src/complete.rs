@@ -9,12 +9,13 @@ use crate::module::{Function, Registry};
 use crate::value::Value;
 
 /// The macros, which a statement may start with.
-const MACROS: [&str; 7] = [
+const MACROS: [&str; 8] = [
     "assert_eq!(",
     "assert_ne!(",
     "assert!(",
     "cmd!(",
     "help!(",
+    "hook!(",
     "input!(",
     "run!(",
 ];

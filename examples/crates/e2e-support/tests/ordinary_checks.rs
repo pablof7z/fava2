@@ -46,3 +46,15 @@ fn supervised_ordinary_fixture_lifetime_checks_pass() {
         "fixture lifetime check",
     );
 }
+
+#[test]
+fn standalone_ordinary_relay_command_checks_pass() {
+    assert_success(
+        Command::new("python3")
+            .arg(runfile("examples/crates/e2e-support/live/check-ordinary-command.py"))
+            .arg(ordinary_relay())
+            .status()
+            .expect("run the standalone ordinary-relay command check"),
+        "standalone ordinary-relay command check",
+    );
+}

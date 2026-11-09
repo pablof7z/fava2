@@ -50,7 +50,7 @@ pub(crate) fn statements(text: &str) -> Vec<(usize, String)> {
 }
 
 /// Runs `work` on a new Tokio runtime and returns the exit status its result gives.
-pub(crate) fn execute(work: impl Future<Output = bool>) -> ExitCode {
+pub(crate) fn execute(work: impl Future<Output = ExitCode>) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -61,11 +61,7 @@ pub(crate) fn execute(work: impl Future<Output = bool>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if runtime.block_on(work) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    runtime.block_on(work)
 }
 
 /// Runs one statement of a session.
@@ -124,13 +120,23 @@ pub(crate) async fn drive<A: App>(
     commands: Option<PathBuf>,
     console: Console,
 ) -> bool {
-    let interactive = console.interactive();
     let mut engine =
         Engine::new(Arc::new(Registry::new(A::modules())), bindings).with_commands(commands);
     engine.attach(console.clone());
+    let passed = tokio::select! {
+        passed = session(&mut engine, init.as_ref(), &console) => passed,
+        () = console.interrupted() => false,
+    };
+    engine.exit(&console).await;
+    console.finish().await;
+    passed
+}
+
+async fn session(engine: &mut Engine, init: Option<&StatementFile>, console: &Console) -> bool {
+    let interactive = console.interactive();
     let mut passed = true;
-    if let Some(init) = &init
-        && !run_init(&mut engine, init, &console).await
+    if let Some(init) = init
+        && !run_init(engine, init, console).await
     {
         passed = interactive;
     }
@@ -142,15 +148,14 @@ pub(crate) async fn drive<A: App>(
         // A statement may span lines; an error points at the line it starts on.
         let start = number + 1;
         number += text.split('\n').count();
-        let result = statement(&mut engine, &text, start, &console).await;
+        let result = statement(engine, &text, start, console).await;
         // A script stops at its first failure; a person goes on.
-        if !print_reply(&console, result, |message| Printed::Error {
+        if !print_reply(console, result, |message| Printed::Error {
             line: start,
             message,
         }) {
             passed = interactive;
         }
     }
-    console.finish().await;
     passed
 }

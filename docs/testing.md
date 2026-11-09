@@ -32,7 +32,10 @@ The target supplies the built REPL and relay to the existing supervisor as decla
 The supervisor starts no build. Its other profiles are documented in
 [`live/README.md`](../examples/crates/e2e-support/live/README.md).
 
-For a program without fixture relays, use `tools/fava-repl`. It runs in the directory you call it from, so file arguments
+For a standalone program, use `tools/fava-repl`. Bundled `run!("relays/ordinary")` starts a
+disposable relay when the program needs one and registers its owner's session-exit cleanup;
+the owner's absolute TTL defaults to 180 seconds. The close-on-EOSE showcase uses this path.
+`tools/fava-repl` runs in the directory you call it from, so file arguments
 are relative to it (`tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.fava`).
 
 ## checks

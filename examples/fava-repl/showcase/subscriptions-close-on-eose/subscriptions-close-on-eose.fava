@@ -1,8 +1,9 @@
-# Each relay's REQ ends at that relay's EOSE, in the live traffic widget. Run through the ordinary
-# fixture profile with `--var relay={relay} --var fallback={fallback}`: $relay is the ordinary relay
-# (A) and $fallback another relay (B). $alice and $bob come from the bundled commands `alice` and
-# `bob`. The script stores its notes with `nak event`, so `nak` must be on PATH.
-run!("relay")
+# Each relay's REQ ends at that relay's EOSE, in the live traffic widget. The two disposable
+# relays are cleaned up on session exit, or after $relay_ttl ?? 180 seconds. `nak` must be on PATH.
+$relay_a = run!("relays/ordinary")
+$relay_b = run!("relays/ordinary")
+$relay = $relay_a.address
+$fallback = $relay_b.address
 run!("plain")
 run!("alice")
 run!("bob")
