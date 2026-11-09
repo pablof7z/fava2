@@ -11,8 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use crate::live_query::Bindings;
 use fava_live::{Input, Live};
-use fava_observations::Seen;
+use fava_observations::{Seen, Witnesses};
 
 /// A set and whether it is current.
 pub(crate) struct Piece<V> {
@@ -22,9 +23,13 @@ pub(crate) struct Piece<V> {
     /// What the events that name each of `values` say about it, for a sorted read: a query's own,
     /// or its first part's through a `without` or `intersect`. `None` for a plain or live set.
     pub(crate) seen: Option<Live<BTreeMap<V, Seen>>>,
+    /// Exact event identities underlying `seen`, for derived maps and unions.
+    pub(crate) witnesses: Option<Live<Witnesses<V>>>,
     /// The identity of the started query this is, so one query held twice counts as one input.
     /// `None` for a plain or live set, each of which is its own input.
     pub(crate) query: Option<(usize, usize)>,
+    /// Lexical dependencies of this result, without capturing an unrelated operation.
+    pub(crate) bindings: Arc<Bindings>,
 }
 
 impl<V> Clone for Piece<V> {
@@ -33,7 +38,9 @@ impl<V> Clone for Piece<V> {
             values: self.values.clone(),
             current: self.current.clone(),
             seen: self.seen.clone(),
+            witnesses: self.witnesses.clone(),
             query: self.query,
+            bindings: Arc::clone(&self.bindings),
         }
     }
 }
@@ -72,13 +79,27 @@ impl<V: Ord + Send + Sync + 'static> Piece<V> {
             values,
             current: Live::fixed(true),
             seen: None,
+            witnesses: None,
             query: None,
+            bindings: Arc::new(Bindings::default()),
         }
     }
 
     /// The empty set, current: what a stopped query reads as.
     pub(crate) fn empty() -> Self {
         Self::plain(Live::fixed(BTreeSet::new()))
+    }
+}
+
+impl<V: Ord + Clone + Send + Sync + 'static> Piece<V> {
+    /// Membership read from the same frame as its event facts. Native mapped sets deliberately
+    /// have a separate, quieter notification source; joining that source with newer witnesses
+    /// could otherwise mix revisions during a synchronous wake.
+    pub(crate) fn event_values(&self) -> Live<BTreeSet<V>> {
+        self.witnesses.as_ref().map_or_else(
+            || self.values.clone(),
+            |witnesses| witnesses.map(|events| events.keys().cloned().collect()),
+        )
     }
 }
 
@@ -187,7 +208,11 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
     all.extend(fold_closed(rest));
     let current = all_current(&all);
     let first_seen = all[0].seen.clone();
+    let first_witnesses = all[0].witnesses.clone();
     let all = Arc::new(all);
+    let bindings = Arc::new(Bindings::combine(
+        all.iter().map(|piece| piece.bindings.as_ref()),
+    ));
     let combined = {
         let all = Arc::clone(&all);
         Arc::new(move || {
@@ -216,6 +241,7 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
     // The receiver's facts about the values that remain, held and released with the set: only a
     // sorted read builds on this, and the derived read computes nothing until it is read.
     let seen = first_seen.map(|first_seen| {
+        let combined = Arc::clone(&combined);
         let mut seen_inputs = inputs(&all);
         seen_inputs.push(Input::from(&first_seen));
         gated(seen_inputs, moving_now, is_whole, move || {
@@ -228,11 +254,50 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
                 .collect::<BTreeMap<V, Seen>>()
         })
     });
+    let witnesses = first_witnesses.map(|first_witnesses| {
+        let event_parts: Vec<_> = all
+            .iter()
+            .map(|part| Piece {
+                values: part.event_values(),
+                ..part.clone()
+            })
+            .collect();
+        let mut witness_inputs = inputs(&event_parts);
+        witness_inputs.push(Input::from(&first_witnesses));
+        let all = Arc::clone(&all);
+        let current = current.clone();
+        gated(
+            witness_inputs,
+            {
+                let all = Arc::clone(&all);
+                move || moving(&all).count()
+            },
+            move || *current.snapshot(),
+            move || {
+                let (first, rest) = event_parts.split_first().expect("a first part");
+                let others = union_of(
+                    &rest
+                        .iter()
+                        .map(|part| part.values.clone())
+                        .collect::<Vec<_>>(),
+                );
+                let kept = op(&first.values.snapshot(), &others);
+                first_witnesses
+                    .snapshot()
+                    .iter()
+                    .filter(|(value, _)| kept.contains(*value))
+                    .map(|(value, witnesses)| (value.clone(), witnesses.clone()))
+                    .collect()
+            },
+        )
+    });
     Piece {
         values,
         current,
         seen,
+        witnesses,
         query: None,
+        bindings,
     }
 }
 
@@ -259,7 +324,9 @@ mod tests {
                 values: self.values.live(),
                 current: self.current.live(),
                 seen: None,
+                witnesses: None,
                 query: None,
+                bindings: Arc::new(Bindings::default()),
             }
         }
         fn move_to(&self, values: &[u8], current: bool) {

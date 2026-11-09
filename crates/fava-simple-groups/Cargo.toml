@@ -16,6 +16,8 @@ fava-nip51.workspace = true
 
 [dev-dependencies]
 cucumber.workspace = true
+fava-feed.workspace = true
+fava-follows.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications-store-memory.workspace = true

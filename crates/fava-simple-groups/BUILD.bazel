@@ -28,6 +28,8 @@ rust_test(
     name = "tests",
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-feed:lib",
+        "//crates/fava-follows:lib",
         "//crates/fava-event-store:lib",
         "//crates/event-store/memory:lib",
         "//crates/publications-store/memory:lib",

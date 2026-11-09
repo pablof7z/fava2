@@ -18,6 +18,22 @@ pub struct Seen {
     pub oldest: Timestamp,
 }
 
+/// The selected event IDs and creation times that name each mapped value. These are the
+/// observation's existing mapping facts, for compositions that must count an event only once
+/// even when several paths name the same value.
+pub type Witnesses<V> = BTreeMap<V, BTreeMap<EventId, Timestamp>>;
+
+/// What distinct event witnesses say about a value.
+pub fn seen_from_witnesses(witnesses: &BTreeMap<EventId, Timestamp>) -> Option<Seen> {
+    let newest = witnesses.values().max().copied()?;
+    let oldest = witnesses.values().min().copied()?;
+    Some(Seen {
+        events: witnesses.len(),
+        newest,
+        oldest,
+    })
+}
+
 /// The order of a list of values with their [`Seen`]. Ties go to the value's own order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
@@ -58,6 +74,9 @@ pub struct Mapped<V> {
     /// it; it changes with every selected event added or removed, where `values` changes only
     /// when the set does.
     pub seen: Live<BTreeMap<V, Seen>>,
+    /// The distinct selected events that support each value. Membership-only changes and
+    /// witness-only changes retain their separate native notification behavior.
+    pub witnesses: Live<Witnesses<V>>,
 }
 
 /// The values `f` gives for an observation's selected events, live, and the callback that keeps
@@ -92,6 +111,10 @@ where
         let held = Arc::clone(&held);
         move || held.lock().expect("mapped values poisoned").seen()
     });
+    let witnesses = Live::derived([events_version.live().into()], {
+        let held = Arc::clone(&held);
+        move || held.lock().expect("mapped values poisoned").witnesses()
+    });
     let on_change: ObservationChangeCallback = Arc::new(move |change: ObservationChange| {
         let (differs, touched) = {
             let mut held = held.lock().expect("mapped values poisoned");
@@ -118,6 +141,7 @@ where
         on_change,
         values,
         seen,
+        witnesses,
     }
 }
 
@@ -205,5 +229,18 @@ impl<V: Ord + Clone> Held<V> {
             }
         }
         seen
+    }
+
+    fn witnesses(&self) -> Witnesses<V> {
+        let mut witnesses = Witnesses::new();
+        for (id, (created_at, values)) in &self.by_event {
+            for value in values {
+                witnesses
+                    .entry(value.clone())
+                    .or_default()
+                    .insert(*id, *created_at);
+            }
+        }
+        witnesses
     }
 }

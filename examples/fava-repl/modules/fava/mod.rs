@@ -206,9 +206,9 @@ fn subscribe_builder_type() -> TypeBinding {
                 Ok(native!(
                     LiveQuery,
                     match mapping {
-                        Mapping::Keys(f) => Query::Keys(builder.flat_map(move |event| f(event))),
-                        Mapping::Ids(f) => Query::Ids(builder.flat_map(move |event| f(event))),
-                        Mapping::Texts(f) => Query::Texts(builder.flat_map(move |event| f(event))),
+                        Mapping::Keys(f) => Query::keys(builder.flat_map(move |event| f(event))),
+                        Mapping::Ids(f) => Query::ids(builder.flat_map(move |event| f(event))),
+                        Mapping::Texts(f) => Query::texts(builder.flat_map(move |event| f(event))),
                     }
                 ))
             },
@@ -285,6 +285,25 @@ fn live_query_type() -> TypeBinding {
         name: "LiveQuery",
         widget: None,
         functions: vec![
+            Function::sync(
+                "union",
+                Some(Receiver::Value),
+                params![("other", "LiveQuery<V>")],
+                "pub fn union(self, other: LiveQuery<V>) -> LiveQuery<V>",
+                "The native union of two queries of the same value type; every attributed value remains intact.",
+                |call| {
+                    let other = call.convert(0, |value| match value {
+                        Value::Native(Native::LiveQuery(query)) => Ok(query.clone()),
+                        _ => Err("expected LiveQuery".to_owned()),
+                    })?;
+                    Ok(native!(
+                        LiveQuery,
+                        this!(call, LiveQuery)
+                            .union(&other)
+                            .map_err(Failure::repl)?
+                    ))
+                },
+            ),
             Function::sync(
                 "start",
                 Some(Receiver::Value),
@@ -367,39 +386,9 @@ fn by_type() -> TypeBinding {
 
 /// `query.without(other)` or `query.intersect(other)`, `other` converted to the query's value type.
 fn set_operation(call: &Call, query: &Query, without: bool) -> Result<Value, Failure> {
-    fn operate<T: Ord + Clone + Send + Sync + 'static>(
-        query: &fava::LiveQuery<T>,
-        other: convert::Field<T>,
-        without: bool,
-    ) -> fava::LiveQuery<T> {
-        let query = query.clone();
-        other.apply(|parts| {
-            if without {
-                query.without(parts)
-            } else {
-                query.intersect(parts)
-            }
-        })
-    }
     Ok(native!(
         LiveQuery,
-        match query {
-            Query::Keys(query) => Query::Keys(operate(
-                query,
-                call.convert(0, |value| convert::values(value, convert::public_key))?,
-                without,
-            )),
-            Query::Ids(query) => Query::Ids(operate(
-                query,
-                call.convert(0, |value| convert::values(value, convert::event_id))?,
-                without,
-            )),
-            Query::Texts(query) => Query::Texts(operate(
-                query,
-                call.convert(0, |value| convert::values(value, convert::text))?,
-                without,
-            )),
-        }
+        call.convert(0, |value| query.select(value, without))?
     ))
 }
 

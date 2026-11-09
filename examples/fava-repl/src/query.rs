@@ -1,265 +1,305 @@
-//! Queries in a session (`docs/specs/e2e-apps.md`, A103): a `LiveQuery` of keys, event ids or
-//! text, the started set it gives, and the Rust function by name that maps an event to the set's
-//! values. `fava` makes `LiveQuery` generic over the value; a session holds the three types a
-//! filter field takes from a tag.
+//! Native query descriptions and handles, with typed value conversion supplied by modules.
 
 use std::any::Any;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
-use fava::{By, LiveQuery, RelayRequest, Seen, ValueSubscription};
+use fava::{By, LiveQuery, RelayRequest, ValueSubscription};
 use fava_live::{Changes, Live};
 use fava_primitives::{Event, EventId, PublicKey};
-use serde_json::json;
 
+use crate::convert;
 use crate::value::{LiveView, Native, Value};
 
-/// A Rust function from an event to values, named in a session by its path
-/// (`public_keys`, `followed_keys`). Each holds a plain `fn`, so it runs on the event worker.
 #[derive(Clone)]
 pub enum Mapping {
-    /// Values for a `PublicKey` field (`authors`, `#p`).
     Keys(Reader<PublicKey>),
-    /// Values for an `EventId` field (`ids`, `#e`).
     Ids(Reader<EventId>),
-    /// Values for a text field (`#d`, `#t`, `#<letter>`).
     Texts(Reader<String>),
 }
-
-/// A function from an event to the values it names.
 pub type Reader<T> = Arc<dyn Fn(&Event) -> Vec<T> + Send + Sync>;
-
 impl Mapping {
-    /// The function `f`, whatever collection of keys it gives.
     pub fn keys<I: IntoIterator<Item = PublicKey> + 'static>(f: fn(&Event) -> I) -> Self {
         Self::Keys(Arc::new(move |event| f(event).into_iter().collect()))
     }
-
-    /// The function `f`, whatever collection of event ids it gives.
     pub fn ids<I: IntoIterator<Item = EventId> + 'static>(f: fn(&Event) -> I) -> Self {
         Self::Ids(Arc::new(move |event| f(event).into_iter().collect()))
     }
-
-    /// The function `f`, whatever collection of text it gives.
     pub fn texts<I: IntoIterator<Item = String> + 'static>(f: fn(&Event) -> I) -> Self {
         Self::Texts(Arc::new(move |event| f(event).into_iter().collect()))
     }
 }
 
-/// A query of one of the value types a session holds.
+type Render<T> = Arc<dyn Fn(&T) -> Value + Send + Sync>;
+type Convert<T> = Arc<dyn Fn(&Value) -> Result<T, String> + Send + Sync>;
+
 #[derive(Clone)]
-pub enum Query {
-    Keys(LiveQuery<PublicKey>),
-    Ids(LiveQuery<EventId>),
-    Texts(LiveQuery<String>),
+pub struct Query(Arc<dyn Description>);
+trait Description: Send + Sync {
+    fn as_any(&self) -> &dyn Any;
+    fn start(&self, by: Option<By>) -> Started;
+    fn union(&self, other: &Query) -> Result<Query, String>;
+    fn select(&self, other: &Value, without: bool) -> Result<Query, String>;
 }
-
+struct TypedQuery<T> {
+    query: LiveQuery<T>,
+    render: Render<T>,
+    convert: Convert<T>,
+}
 impl Query {
-    /// The query as a `LiveQuery<T>`, when it is one.
+    pub(crate) fn new<T: Ord + Clone + Send + Sync + 'static>(
+        query: LiveQuery<T>,
+        render: impl Fn(&T) -> Value + Send + Sync + 'static,
+        convert: impl Fn(&Value) -> Result<T, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(TypedQuery {
+            query,
+            render: Arc::new(render),
+            convert: Arc::new(convert),
+        }))
+    }
+    pub(crate) fn keys(query: LiveQuery<PublicKey>) -> Self {
+        Self::new(
+            query,
+            |key| Value::Native(Native::PublicKey(*key)),
+            convert::public_key,
+        )
+    }
+    pub(crate) fn ids(query: LiveQuery<EventId>) -> Self {
+        Self::new(query, |id| Value::Text(id.to_hex()), convert::event_id)
+    }
+    pub(crate) fn texts(query: LiveQuery<String>) -> Self {
+        Self::new(query, |text| Value::Text(text.clone()), convert::text)
+    }
     pub(crate) fn get<T: Send + Sync + 'static>(&self) -> Option<LiveQuery<T>> {
-        let held: &dyn Any = match self {
-            Self::Keys(query) => query,
-            Self::Ids(query) => query,
-            Self::Texts(query) => query,
-        };
-        held.downcast_ref::<LiveQuery<T>>().cloned()
+        self.0.as_any().downcast_ref::<LiveQuery<T>>().cloned()
     }
-
     pub(crate) fn start(&self) -> Started {
-        match self {
-            Self::Keys(query) => Started::Keys(Arc::new(query.clone().start())),
-            Self::Ids(query) => Started::Ids(Arc::new(query.clone().start())),
-            Self::Texts(query) => Started::Texts(Arc::new(query.clone().start())),
-        }
+        self.0.start(None)
     }
-
     pub(crate) fn sorted(&self, by: By) -> Sorted {
         Sorted {
             query: self.clone(),
             by,
         }
     }
+    pub(crate) fn union(&self, other: &Self) -> Result<Self, String> {
+        self.0.union(other)
+    }
+    pub(crate) fn select(&self, other: &Value, without: bool) -> Result<Self, String> {
+        self.0.select(other, without)
+    }
+}
+impl<T: Ord + Clone + Send + Sync + 'static> Description for TypedQuery<T> {
+    fn as_any(&self) -> &dyn Any {
+        &self.query
+    }
+    fn start(&self, by: Option<By>) -> Started {
+        match by {
+            None => {
+                let started = self.query.clone().start();
+                let render = self.render.clone();
+                let live = LiveView::new(started.live(), move |set| {
+                    Value::List(set.iter().map(|v| render(v)).collect())
+                });
+                Started(Arc::new(TypedStarted {
+                    started,
+                    view: live.clone(),
+                    set: live,
+                    sorted: false,
+                }))
+            }
+            Some(by) => {
+                let started = self.query.clone().sorted(by).start();
+                let render = self.render.clone();
+                let live = LiveView::new(started.live(), move |rows| {
+                    Value::List(
+                        rows.iter()
+                            .map(|(v, seen)| {
+                                Value::Object(
+                                    [
+                                        ("value".to_owned(), render(v)),
+                                        ("events".to_owned(), Value::from_json(seen.events.into())),
+                                        (
+                                            "newest".to_owned(),
+                                            Value::from_json(seen.newest.as_secs().into()),
+                                        ),
+                                        (
+                                            "oldest".to_owned(),
+                                            Value::from_json(seen.oldest.as_secs().into()),
+                                        ),
+                                    ]
+                                    .into(),
+                                )
+                            })
+                            .collect(),
+                    )
+                });
+                let render = self.render.clone();
+                let set = LiveView::new(started.set(), move |set| {
+                    Value::List(set.iter().map(|v| render(v)).collect())
+                });
+                Started(Arc::new(TypedStarted {
+                    started,
+                    view: live,
+                    set,
+                    sorted: true,
+                }))
+            }
+        }
+    }
+    fn union(&self, other: &Query) -> Result<Query, String> {
+        let other = other
+            .get::<T>()
+            .ok_or("union requires queries of the same value type")?;
+        Ok(Query(Arc::new(Self {
+            query: self.query.clone().union(other),
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        })))
+    }
+    fn select(&self, other: &Value, without: bool) -> Result<Query, String> {
+        let parts = convert::values(other, |v| (self.convert)(v))?;
+        let query = parts.apply(|parts| {
+            if without {
+                self.query.clone().without(parts)
+            } else {
+                self.query.clone().intersect(parts)
+            }
+        });
+        Ok(Query(Arc::new(Self {
+            query,
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        })))
+    }
 }
 
-/// A [`Query`] with an order: `LiveQuery::sorted`.
 #[derive(Clone)]
 pub struct Sorted {
     query: Query,
     by: By,
 }
-
 impl Sorted {
     pub(crate) fn start(&self) -> Started {
-        let by = self.by;
-        match &self.query {
-            Query::Keys(query) => Started::SortedKeys(Arc::new(query.clone().sorted(by).start())),
-            Query::Ids(query) => Started::SortedIds(Arc::new(query.clone().sorted(by).start())),
-            Query::Texts(query) => Started::SortedTexts(Arc::new(query.clone().sorted(by).start())),
-        }
+        self.query.0.start(Some(self.by))
     }
 }
 
-/// A started [`Query`], or a started [`Sorted`] one.
 #[derive(Clone)]
-pub enum Started {
-    Keys(Arc<ValueSubscription<PublicKey>>),
-    Ids(Arc<ValueSubscription<EventId>>),
-    Texts(Arc<ValueSubscription<String>>),
-    SortedKeys(Arc<ValueSubscription<PublicKey, Vec<(PublicKey, Seen)>>>),
-    SortedIds(Arc<ValueSubscription<EventId, Vec<(EventId, Seen)>>>),
-    SortedTexts(Arc<ValueSubscription<String, Vec<(String, Seen)>>>),
+pub struct Started(Arc<dyn Running>);
+trait Running: Send + Sync {
+    fn view(&self) -> LiveView;
+    fn set_view(&self) -> LiveView;
+    fn requests(&self) -> Live<Arc<[RelayRequest]>>;
+    fn close(&self);
+    fn stop(&self);
+    fn sorted(&self) -> bool;
 }
-
+struct TypedStarted<T: Ord + Clone + Send + Sync + 'static, C: Send + Sync + 'static> {
+    started: ValueSubscription<T, C>,
+    view: LiveView,
+    set: LiveView,
+    sorted: bool,
+}
+impl<T: Ord + Clone + Send + Sync + 'static, C: Send + Sync + 'static> Running
+    for TypedStarted<T, C>
+{
+    fn view(&self) -> LiveView {
+        self.view.clone()
+    }
+    fn set_view(&self) -> LiveView {
+        self.set.clone()
+    }
+    fn requests(&self) -> Live<Arc<[RelayRequest]>> {
+        self.started.requests()
+    }
+    fn close(&self) {
+        self.started.close();
+    }
+    fn stop(&self) {
+        self.started.stop();
+    }
+    fn sorted(&self) -> bool {
+        self.sorted
+    }
+}
 impl Started {
-    /// The set as a list, live; for a sorted query the list in order, each entry with its
-    /// `events`, `newest` and `oldest`.
     pub(crate) fn view(&self) -> LiveView {
-        match self {
-            Self::Keys(started) => {
-                set_view(started.live(), |key| Value::Native(Native::PublicKey(*key)))
-            }
-            Self::Ids(started) => set_view(started.live(), |id| Value::Text(id.to_hex())),
-            Self::Texts(started) => set_view(started.live(), |text| Value::Text(text.clone())),
-            Self::SortedKeys(started) => sorted_view(started.live(), PublicKey::to_hex),
-            Self::SortedIds(started) => sorted_view(started.live(), EventId::to_hex),
-            Self::SortedTexts(started) => sorted_view(started.live(), String::clone),
-        }
+        self.0.view()
     }
-
-    /// The set, live, as a list in set order: for a sorted query too, where `view` is the ordered
-    /// list. It is what a filter field takes.
     pub(crate) fn set_view(&self) -> LiveView {
-        match self {
-            Self::SortedKeys(started) => {
-                set_view(started.set(), |key| Value::Native(Native::PublicKey(*key)))
-            }
-            Self::SortedIds(started) => set_view(started.set(), |id| Value::Text(id.to_hex())),
-            Self::SortedTexts(started) => set_view(started.set(), |text| Value::Text(text.clone())),
-            _ => self.view(),
-        }
+        self.0.set_view()
     }
-
     pub(crate) fn changes(&self) -> Vec<Changes> {
         self.view().changes()
     }
-
-    /// The values as a card lists them, in the order `view` gives: each as text, with how many
-    /// events name it when the query is sorted.
     pub(crate) fn entries(&self) -> Vec<(String, Option<usize>)> {
-        fn set<T>(set: &BTreeSet<T>, text: impl Fn(&T) -> String) -> Vec<(String, Option<usize>)> {
-            set.iter().map(|value| (text(value), None)).collect()
-        }
-        fn sorted<T>(
-            list: &[(T, Seen)],
-            text: impl Fn(&T) -> String,
-        ) -> Vec<(String, Option<usize>)> {
-            list.iter()
-                .map(|(value, seen)| (text(value), Some(seen.events)))
-                .collect()
-        }
-        match self {
-            Self::Keys(started) => set(&started.live().snapshot(), PublicKey::to_hex),
-            Self::Ids(started) => set(&started.live().snapshot(), EventId::to_hex),
-            Self::Texts(started) => set(&started.live().snapshot(), String::clone),
-            Self::SortedKeys(started) => sorted(&started.live().snapshot(), PublicKey::to_hex),
-            Self::SortedIds(started) => sorted(&started.live().snapshot(), EventId::to_hex),
-            Self::SortedTexts(started) => sorted(&started.live().snapshot(), String::clone),
-        }
+        let Value::List(rows) = self.view().read() else {
+            return Vec::new();
+        };
+        rows.iter()
+            .map(|value| {
+                let json = value.to_json();
+                if self.0.sorted() {
+                    (
+                        display(&json["value"]),
+                        json["events"].as_u64().map(|count| count as usize),
+                    )
+                } else {
+                    (display(&json), None)
+                }
+            })
+            .collect()
     }
-
     pub(crate) fn requests(&self) -> Live<Arc<[RelayRequest]>> {
-        match self {
-            Self::Keys(started) => started.requests(),
-            Self::Ids(started) => started.requests(),
-            Self::Texts(started) => started.requests(),
-            Self::SortedKeys(started) => started.requests(),
-            Self::SortedIds(started) => started.requests(),
-            Self::SortedTexts(started) => started.requests(),
-        }
+        self.0.requests()
     }
-
     pub(crate) fn close(&self) {
-        match self {
-            Self::Keys(started) => started.close(),
-            Self::Ids(started) => started.close(),
-            Self::Texts(started) => started.close(),
-            Self::SortedKeys(started) => started.close(),
-            Self::SortedIds(started) => started.close(),
-            Self::SortedTexts(started) => started.close(),
-        }
+        self.0.close();
     }
-
     pub(crate) fn stop(&self) {
-        match self {
-            Self::Keys(started) => started.stop(),
-            Self::Ids(started) => started.stop(),
-            Self::Texts(started) => started.stop(),
-            Self::SortedKeys(started) => started.stop(),
-            Self::SortedIds(started) => started.stop(),
-            Self::SortedTexts(started) => started.stop(),
-        }
+        self.0.stop();
     }
-
-    /// A handle that does not keep the query open, for a card that must not.
     pub(crate) fn downgrade(&self) -> WeakStarted {
-        match self {
-            Self::Keys(started) => WeakStarted::Keys(Arc::downgrade(started)),
-            Self::Ids(started) => WeakStarted::Ids(Arc::downgrade(started)),
-            Self::Texts(started) => WeakStarted::Texts(Arc::downgrade(started)),
-            Self::SortedKeys(started) => WeakStarted::SortedKeys(Arc::downgrade(started)),
-            Self::SortedIds(started) => WeakStarted::SortedIds(Arc::downgrade(started)),
-            Self::SortedTexts(started) => WeakStarted::SortedTexts(Arc::downgrade(started)),
-        }
+        WeakStarted(Arc::downgrade(&self.0))
     }
 }
-
-/// A [`Started`] that does not keep the query open: [`Started::downgrade`].
-pub(crate) enum WeakStarted {
-    Keys(Weak<ValueSubscription<PublicKey>>),
-    Ids(Weak<ValueSubscription<EventId>>),
-    Texts(Weak<ValueSubscription<String>>),
-    SortedKeys(Weak<ValueSubscription<PublicKey, Vec<(PublicKey, Seen)>>>),
-    SortedIds(Weak<ValueSubscription<EventId, Vec<(EventId, Seen)>>>),
-    SortedTexts(Weak<ValueSubscription<String, Vec<(String, Seen)>>>),
-}
-
+pub(crate) struct WeakStarted(Weak<dyn Running>);
 impl WeakStarted {
-    /// The started query, while its holders keep it.
     pub(crate) fn upgrade(&self) -> Option<Started> {
-        Some(match self {
-            Self::Keys(started) => Started::Keys(started.upgrade()?),
-            Self::Ids(started) => Started::Ids(started.upgrade()?),
-            Self::Texts(started) => Started::Texts(started.upgrade()?),
-            Self::SortedKeys(started) => Started::SortedKeys(started.upgrade()?),
-            Self::SortedIds(started) => Started::SortedIds(started.upgrade()?),
-            Self::SortedTexts(started) => Started::SortedTexts(started.upgrade()?),
-        })
+        self.0.upgrade().map(Started)
     }
 }
-
-fn sorted_view<T: Send + Sync + 'static>(
-    list: Live<Vec<(T, Seen)>>,
-    item: impl Fn(&T) -> String + Send + Sync + 'static,
-) -> LiveView {
-    LiveView::new(list, move |list| {
-        Value::List(
-            list.iter()
-                .map(|(value, seen)| {
-                    Value::from_json(json!({
-                        "value": item(value),
-                        "events": seen.events,
-                        "newest": seen.newest.as_secs(),
-                        "oldest": seen.oldest.as_secs(),
-                    }))
-                })
-                .collect(),
-        )
-    })
+fn display(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
-fn set_view<T: Ord + Send + Sync + 'static>(
-    set: Live<BTreeSet<T>>,
-    item: impl Fn(&T) -> Value + Send + Sync + 'static,
-) -> LiveView {
-    LiveView::new(set, move |set| Value::List(set.iter().map(&item).collect()))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn erased_queries_preserve_typed_values_and_weak_widget_ownership() {
+        let query = Query::new(
+            LiveQuery::<(String, u16)>::empty(),
+            |(name, kind)| Value::from_json(serde_json::json!({"name": name, "kind": kind})),
+            |_| Err("expected a typed row".to_owned()),
+        );
+        assert!(query.get::<(String, u16)>().is_some());
+        assert!(query.get::<String>().is_none());
+        assert!(query.union(&Query::texts(LiveQuery::empty())).is_err());
+        let started = query.union(&query).unwrap().sorted(By::Newest).start();
+        let weak = started.downgrade();
+        let live = started.set_view();
+        assert!(
+            live.live::<std::collections::BTreeSet<(String, u16)>>()
+                .is_some()
+        );
+        assert!(weak.upgrade().is_some());
+        drop(started);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(live.read().to_json(), serde_json::json!([]));
+    }
 }

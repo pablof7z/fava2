@@ -9,6 +9,8 @@ mod live_query;
 mod live_query_tests;
 mod meet;
 #[cfg(test)]
+mod query_composition_tests;
+#[cfg(test)]
 mod sorted_query_tests;
 #[cfg(feature = "uniffi")]
 pub mod uniffi;
@@ -40,7 +42,9 @@ pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 pub use filter::{Filter, snapshot};
 use live_query::{Config, NestedQueries};
-pub use live_query::{LiveQuery, SortedQuery, ValueSubscription};
+pub use live_query::{
+    LiveQuery, SortedQuery, StartedSubscriptionSet, SubscriptionSet, ValueSubscription,
+};
 pub use values::Values;
 
 struct Inner {
@@ -344,6 +348,8 @@ impl Fava {
             groupable: true,
             close_on_eose: false,
             skip_cache: false,
+            capture: None,
+            local_only: false,
         }
     }
     /// Asks the logged-in session's signer to finalize and sign `draft` ([`Signer::sign`]) and
@@ -634,6 +640,8 @@ pub struct SubscribeBuilder {
     groupable: bool,
     close_on_eose: bool,
     skip_cache: bool,
+    capture: Option<Arc<live_query::Bindings>>,
+    local_only: bool,
 }
 
 impl SubscribeBuilder {
@@ -810,18 +818,38 @@ impl SubscribeBuilder {
     /// the first request on. The session is the chained one, or the one logged in now, and the
     /// subscription keeps it. The returned handle is the one the callbacks receive.
     pub fn start(self) -> Subscription {
+        self.start_inner(false)
+    }
+
+    /// Starts the cache observation with relay demand already closed, including every newly
+    /// owned nested query. Captured upstream query dependencies retain their own lifetime.
+    pub fn start_closed(self) -> Subscription {
+        self.start_inner(true)
+    }
+
+    fn start_inner(self, closed: bool) -> Subscription {
         // Read once: the outer and its nested queries run as the same account.
         let session = self.settings.session_now(&self.ops);
-        let scope = self.settings.scope_as(session.clone());
+        let local_only = self.local_only || closed;
+        let scope = if local_only {
+            self.settings
+                .scope_as(session.clone())
+                .with_use_relays(false)
+        } else {
+            self.settings.scope_as(session.clone())
+        };
         // What the queries in the filters' fields inherit: these settings and that session.
-        let nested = NestedQueries::new(Config {
-            settings: Settings {
-                session,
-                ..self.settings.clone()
+        let nested = NestedQueries::with_bindings(
+            Config {
+                settings: Settings {
+                    session,
+                    ..self.settings.clone()
+                },
+                skip_cache: self.skip_cache,
+                local_only,
             },
-            skip_cache: self.skip_cache,
-            local_only: false,
-        });
+            self.capture.clone().unwrap_or_default(),
+        );
         let Self {
             ops,
             filters,
@@ -958,7 +986,11 @@ impl SubscribeBuilder {
             close_on_eose,
             hooks,
         });
-        Subscription::of(observation, demand, nested, current)
+        let subscription = Subscription::of(observation, demand, nested, current);
+        if closed {
+            subscription.close();
+        }
+        subscription
     }
 }
 
@@ -1014,6 +1046,15 @@ impl Subscription {
             .demand
             .requests()
             .map(Arc::clone)
+            .keep_alive(Arc::clone(&self.owner))
+    }
+
+    /// The observation's effective filters, live independently of relay demand. They continue
+    /// following their inputs after `close()`, while `stop()` ends the observation.
+    pub fn filters(&self) -> Live<Vec<fava_primitives::FilterSnapshot>> {
+        self.owner
+            .observation
+            .filters()
             .keep_alive(Arc::clone(&self.owner))
     }
 

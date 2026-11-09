@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::time::Duration;
 
@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use super::{event, fava, group, row};
 use crate::{
     KIND_SIMPLE_GROUP_ADMINS, KIND_SIMPLE_GROUP_MEMBERS, KIND_SIMPLE_GROUP_METADATA, List,
-    SimpleGroup, SimpleGroupAdmin, SimpleGroupMetadata, SimpleGroupPublish, events_in,
-    simple_group_filter, simple_groups_on, simple_groups_saved_by,
+    SimpleGroup, SimpleGroupAdmin, SimpleGroupMetadata, SimpleGroupPublish, simple_group_filter,
+    simple_groups_on, simple_groups_saved_by,
 };
 use fava_event_builder::{Draft, EventBuilder};
 use fava_relay::{ClientMessage, RelayMessage};
@@ -32,7 +32,7 @@ where
     .unwrap_or_else(|_| panic!("expected {expected:?}, got {:?}", live.snapshot()));
 }
 
-async fn state(
+pub(super) async fn state(
     author: &TestAccount,
     kind: u16,
     id: &str,
@@ -66,7 +66,7 @@ async fn wait_metadata(current: &mut Live<Option<SimpleGroupMetadata>>, name: &s
 }
 
 /// Its EOSE runs after the relay's earlier events have gone through all observation callbacks.
-async fn processed(fava: &Fava, relay: RelayUrl, id: EventId) {
+pub(super) async fn processed(fava: &Fava, relay: RelayUrl, id: EventId) {
     let (sent, mut received) = mpsc::unbounded_channel();
     let barrier = fava
         .subscribe(Filter::new().ids(id))
@@ -420,66 +420,6 @@ async fn content_subscribe_returns_the_native_lazy_builder_and_stop_releases_its
     })
     .await
     .unwrap();
-}
-
-#[tokio::test]
-async fn each_event_request_has_only_the_group_ids_selected_on_that_relay() {
-    let transport = MockTransport::new();
-    let fava = fava(&transport);
-    let red = SimpleGroup::new("red", ["wss://red.example"]).unwrap();
-    let blue = SimpleGroup::new("blue", ["wss://blue.example"]).unwrap();
-    let shared = SimpleGroup::new("shared", ["wss://red.example", "wss://blue.example"]).unwrap();
-    let author = TestAccount::new("event-author").public_key();
-    let descriptions = events_in(&fava, [&red, &blue, &shared], |filter| {
-        filter.kinds(9).authors(author).limit(20)
-    });
-    assert!(
-        transport.sent().is_empty(),
-        "describing a query starts nothing"
-    );
-
-    let (finished, mut finishes) = mpsc::unbounded_channel();
-    let subscriptions: Vec<_> = descriptions
-        .into_iter()
-        .map(|(_, builder)| {
-            let finished = finished.clone();
-            builder
-                .on_eose(move |_, relay| finished.send(relay.clone()).unwrap())
-                .start()
-        })
-        .collect();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        finishes.recv().await.unwrap();
-        finishes.recv().await.unwrap();
-    })
-    .await
-    .unwrap();
-
-    let expected = BTreeMap::from([
-        (
-            red.relays()[0].clone(),
-            BTreeSet::from(["red".to_owned(), "shared".to_owned()]),
-        ),
-        (
-            blue.relays()[0].clone(),
-            BTreeSet::from(["blue".to_owned(), "shared".to_owned()]),
-        ),
-    ]);
-    let requests = transport.reqs();
-    assert_eq!(requests.len(), 2);
-    for (relay, _, filters) in requests {
-        assert_eq!(filters.len(), 1);
-        assert_eq!(filters[0].kinds, Some(BTreeSet::from([9])));
-        assert_eq!(filters[0].authors, Some(BTreeSet::from([author])));
-        assert_eq!(filters[0].limit, Some(20));
-        assert_eq!(
-            filters[0].generic_tags[&SingleLetterTag::from_char('h').unwrap()],
-            expected[&relay]
-        );
-    }
-    for subscription in subscriptions {
-        subscription.stop();
-    }
 }
 
 #[tokio::test]

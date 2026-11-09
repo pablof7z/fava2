@@ -709,6 +709,8 @@ impl Hand {
                     values: values.clone(),
                     current: current.clone(),
                     seen: None,
+                    witnesses: None,
+                    bindings: Arc::new(crate::live_query::Bindings::default()),
                     query: None,
                 },
                 subscriptions: Vec::new(),

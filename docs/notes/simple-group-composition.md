@@ -1,8 +1,9 @@
 # Reactive simple-group composition
 
-Implementation handoff, 2026-11-09. The requested workflow is authorized; the API additions
-below are the owning design, not a claim that they are already implemented. The baseline is
-`27e1bb70`; handle-owned `content_subscribe` subsequently landed as `472323bd`.
+Owning contract and acceptance checklist, 2026-11-09. Native query, dynamic-feed and protocol
+APIs below are implemented in the composition branch; integration validation continues until
+the full checklist is proven. The baseline is `27e1bb70`; handle-owned `content_subscribe`
+subsequently landed as `472323bd`.
 
 ## Outcome and authority
 
@@ -18,6 +19,10 @@ The list uses bookmarked OR admined; the feed uses bookmarked OR admined OR memb
 Both follow the current account's live follows. A relationship is `(PublicKey, SimpleGroup)`:
 the person and immutable group handle remain available throughout composition. Metadata enriches
 that row with an optional value; unknown metadata does not remove the relationship.
+
+> to be clear, I dont mean that they are all bookmarked AND admined AND members -- I meant OR for all of those
+
+2026-11-09 15:39 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
 
 ## Owning design
 
@@ -132,7 +137,7 @@ than keeping a parallel compatibility workflow after all callers migrate.
 
 ## Consumer shape
 
-Names of new selector/extension methods are implementation choices within the contracts above:
+The implemented selector and extension methods compose as follows:
 
 ```rust
 let people = fava.follows(fava.current_pubkey());
@@ -202,8 +207,9 @@ Acceptance is requirement-oriented:
   graph. Admin/member discovery remains limited to the supplied host corpus.
 - [ ] Red/A and blue/B routing stays correlated; removal closes obsolete heads/pages, one
   remaining contributor retains a source, and final release closes all held native demand.
-- [ ] Existing requests/relay/paging/boundary views see later additions/removals. Global stop/close
-  includes future children. Removal leaves publication/cache facts unchanged.
+- [ ] Existing `ValueSubscription::requests()` and feed event/relay/paging/boundary views see
+  later additions/removals. Global stop/close includes future children. Removal leaves
+  publication/cache facts unchanged.
 - [ ] Same-event multi-path projections/unions report exact distinct-event `Seen`; witness-only
   changes update ordering without changing membership or rerunning unchanged-value mappers.
 - [ ] Metadata t200 followed by late t100 remains t200; t300 wins through generic selection.

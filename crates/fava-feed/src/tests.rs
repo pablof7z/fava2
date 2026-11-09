@@ -429,7 +429,7 @@ async fn a_filter_change_keeps_the_head_and_the_loaded_pages() {
     feed.load_older(2);
     eventually("page", || times(&events) == [110, 108, 106, 104]).await;
     let (head, pages) = {
-        let source = &feed.inner.sources[0];
+        let source = &feed.inner.sources.snapshot()[0];
         let head = source.heads.lock().unwrap()[0].key;
         (head, source.pages.0.lock().unwrap().pages.len())
     };
@@ -445,16 +445,34 @@ async fn a_filter_change_keeps_the_head_and_the_loaded_pages() {
     .await;
     assert_eq!(harness.transport.page_requests().len(), page_requests);
     {
-        let source = &feed.inner.sources[0];
+        let source = &feed.inner.sources.snapshot()[0];
         let heads = source.heads.lock().unwrap();
         assert_eq!((heads.len(), heads[0].key), (1, head), "the head stays");
     }
-    assert_eq!(feed.inner.sources[0].pages.0.lock().unwrap().pages.len(), 1);
+    assert_eq!(
+        feed.inner.sources.snapshot()[0]
+            .pages
+            .0
+            .lock()
+            .unwrap()
+            .pages
+            .len(),
+        1
+    );
 
     // Unfollowing alice: her events leave the head and the page.
     authors.authors(bob.public_key());
     eventually("alice leaves", || times(&events) == [109, 105]).await;
-    assert_eq!(feed.inner.sources[0].pages.0.lock().unwrap().pages.len(), 1);
+    assert_eq!(
+        feed.inner.sources.snapshot()[0]
+            .pages
+            .0
+            .lock()
+            .unwrap()
+            .pages
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -837,7 +855,7 @@ async fn a_refused_page_is_asked_again_by_the_next_call() {
     })
     .await;
     eventually("page refused", || {
-        feed.inner.sources[0]
+        feed.inner.sources.snapshot()[0]
             .pages
             .0
             .lock()
@@ -878,7 +896,7 @@ async fn only_the_pages_of_a_relay_whose_request_left_are_dropped() {
     eventually("relay a's page", || events.snapshot().len() == 6).await;
     feed.load_older(2);
     eventually("relay b's page", || events.snapshot().len() == 8).await;
-    let source = &feed.inner.sources[0];
+    let source = &feed.inner.sources.snapshot()[0];
     let (head, current) = {
         let heads = source.heads.lock().unwrap();
         (heads[0].key, heads[0].subscription.requests().snapshot())
@@ -1108,7 +1126,7 @@ async fn a_relay_whose_whole_answer_is_unreadable_reads_as_exhausted() {
 /// Waits until every source's head request has been answered: `load_older` pages from answers.
 async fn head_answered(feed: &Feed) {
     eventually("every head answered", || {
-        feed.inner.sources.iter().all(|source| {
+        feed.inner.sources.snapshot().iter().all(|source| {
             let heads = source.heads.lock().unwrap();
             !heads.is_empty()
                 && heads.iter().all(|head| {
@@ -1365,7 +1383,7 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     head_answered(&feed).await;
-    let source = &feed.inner.sources[0];
+    let source = &feed.inner.sources.snapshot()[0];
     let (head, requests) = {
         let heads = source.heads.lock().unwrap();
         (heads[0].key, heads[0].subscription.requests())
@@ -1392,7 +1410,7 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
         subscription: Arc::clone(&slot),
         done: Arc::clone(&done),
     };
-    assert!(source.pages.add(page, &requests).is_none());
+    assert!(source.pages.add(page, &requests, &source.active).is_none());
 
     // The filter change marks the page done while the slot is empty.
     authors.authors(bob.public_key());
@@ -1422,3 +1440,4 @@ async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_i
 
 mod boundary;
 mod changes;
+mod dynamic;

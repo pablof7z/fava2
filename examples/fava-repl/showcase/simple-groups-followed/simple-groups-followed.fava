@@ -1,0 +1,19 @@
+# Read-only public view: no signer, log-in or publication as the named person.
+# Pass either resolved public key as --var view_as=... (see README).
+$view_as = $view_as ?? "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
+$group_hosts = ["wss://basspistol.org", "wss://pyramid.fiatjaf.com"]
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(20000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build(["wss://purplepag.es"])])
+$indexer_traffic = TrafficLog::new($fava.pool().relay("wss://purplepag.es"))
+$basspistol_traffic = TrafficLog::new($fava.pool().relay("wss://basspistol.org"))
+$pyramid_traffic = TrafficLog::new($fava.pool().relay("wss://pyramid.fiatjaf.com"))
+run!("simple-groups-followed")
+wait!($list.live.count != 0)
+wait!($feed.events().count != 0)
+$list.live
+$feed.events()
+$feed.relays()
+$indexer_traffic
+$basspistol_traffic
+$pyramid_traffic
+# At an interactive prompt, /expand $list, /expand $feed or /expand $pyramid_traffic
+# opens the ordinary list/feed/traffic card.

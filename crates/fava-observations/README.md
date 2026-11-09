@@ -155,7 +155,7 @@ whenever a selected event is added or removed, and is computed only when read. `
 ```rust
 # use fava_observations::{By, Mapped, mapped};
 # use fava_primitives::Event;
-let Mapped { on_change, values: authors, seen } = mapped(|event: &Event| [event.pubkey]);
+let Mapped { on_change, values: authors, seen, .. } = mapped(|event: &Event| [event.pubkey]);
 // Pass `on_change` to `observe`; `authors` follows the selected events' authors, and
 // `By::Count.order(&seen.snapshot())` lists them with the most events first.
 # let _ = (on_change, authors, seen);

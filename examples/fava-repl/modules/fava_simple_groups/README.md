@@ -1,25 +1,72 @@
 # fava_simple_groups
 
-REPL bindings for simple-group handles. Construct a handle from its id and relay collection,
-publish a draft through it, and read its content and current metadata.
+Publish drafts, read content and state, manage membership, and edit saved simple-group lists
+in the REPL. A handle supplies its group id and fixed relays for each operation. Ordinary
+drafts, events and decrypted inputs are assumed available in the examples.
+
+List the groups bookmarked or administered by people you follow, retaining each person's key,
+the actual handle and optional metadata. Feed content from bookmarked, administered or membered
+groups through the native feed:
+
+```text
+$people = $fava.follows($fava.current_pubkey())
+$saved = simple_groups_saved_by($fava, $people)
+$admined = simple_groups_admined_by($fava, $people, $group_hosts)
+$membered = simple_groups_membered_by($fava, $people, $group_hosts)
+$groups = $saved.union($admined)
+$list = $groups.with_metadata($fava).start()
+$feed = Feed::new($groups.union($membered).content_subscriptions($fava, { kinds: [9, 11], limit: 50 }))
+$list.live
+$feed.events()
+```
+
+`$group_hosts` is the collection of hosts whose published administrator/member state you want
+to read. Each list row is `{ person, group, metadata }`; unknown metadata remains `null` and
+keeps the person and handle. Saved-group selection reads public bookmark rows; hosts may disclose
+only part of their member lists. The feed owns the reactive sources and paging, with one source
+per distinct selected handle. These are normal query, feed and traffic widgets.
+
+The [followed-groups showcase](../../showcase/simple-groups-followed/) runs the same composition
+against original signed captures at their original URLs and against public remote relays with
+read-only public keys for `_@f7z.io` and `_@fiatjaf.com`.
 
 ```text
 $group = SimpleGroup::new("goostublargh", [$relay])
 $messages = $group.content_subscribe($fava, { kinds: [9, 11], limit: 50 }).start()
 $metadata = $group.metadata($fava)
-$published = $group.publish($fava, EventBuilder::new().kind(9).set_content("hello")).start()
+$published = $group.publish($fava, $post).start()
+$messages
+$metadata
 ```
 
 The configuration record stands in for the Rust callback. Its fields are applied to the fresh
 filter the group supplies, preserving that filter's group id and the ordinary live/nested input
 bindings. Content reads return the normal subscription builder, with its settings, collector
 and widget. Publishing returns the normal publication builder; `start()` returns its id,
-and `$fava.publication(id)` reads its progress. Metadata is the
-native live optional value, null until a state event arrives. `wait!($metadata != null)` waits
-before reading fields such as `$metadata.name`.
+which identifies the resulting publication and its progress. Metadata is the native live
+optional value, null until state is available. Displaying `$metadata` follows updates, selected
+by the ordinary query's newest `created_at` ordering.
 
 The [content showcase](../../showcase/simple-groups-content/) replays signed public records
 without changing their authors, ids, signatures or tags, then writes as a newly generated user.
+
+Read relay-published administrator/member entries or discover hosted groups through the ordinary
+typed query adapters:
+
+```text
+$admin_reads = $group.admins($fava)
+$admins = $admin_reads.0.query.start()
+$member_reads = $group.members($fava)
+$members = $member_reads.0.query.start()
+$hosted = simple_groups_on($fava, $relay).start()
+$admins.live
+$members.live
+$hosted.live
+```
+
+Each direct read keeps its relay URL alongside the query. Administrator rows retain the state
+event's signer, administrator key and roles; member rows retain signer and member. Discovery
+retains signer and decoded metadata.
 
 ## Publish one event into several groups
 
@@ -27,8 +74,8 @@ A plain list of handles uses the same native publish method:
 
 ```text
 $rooms = [$music, $notes]
-$id = $rooms.publish($fava, EventBuilder::new().kind(9).set_content("hello both rooms")).start()
-$progress = $fava.publication($id)
+$id = $rooms.publish($fava, $post).start()
+$id
 ```
 
 The event has both group ids and one id and signature. Its publication targets the union of
@@ -45,6 +92,7 @@ is a string, or `null` for none.
 $put = $music.put_user($bob, ["moderator"])
 $put_id = $music.publish($fava, $put).start()
 $join = $music.join_request("welcome")
+$join
 ```
 
 `edit_metadata` takes the selected `SimpleGroupMetadata` or `null`. Its text setters accept a
@@ -64,16 +112,22 @@ for an `Event` or `Decrypted` value. Public edits preserve the content. Private 
 known decrypted rows and the ordinary draft encryption operation.
 
 ```text
-$saved = List::new().add_group($music).add_relay($relay).add_private_group($secret).encrypt($fava)
-$id = $fava.publish($saved).only_on_relays([$relay]).start()
-$decrypted = $reader.decrypt($readback.events.0)
-$edit = List::from($decrypted).remove_private_group($secret).add_private_group($replacement).encrypt($fava)
+$saved = List::new().add_group($music).add_relay($relay)
+$saved.groups()
+$saved.relays()
+
+$known = List::from($decrypted)
+$known.groups()
+$known.relays()
+$edit = $known.remove_private_group($secret).add_private_group($replacement).encrypt($fava)
+$edit
 ```
 
 Group and relay edits have `add_`, `remove_`, `add_private_` and `remove_private_` methods.
 `groups()` returns actual handles; `relays()` returns relay-browser entries. Both include public
-and known decrypted rows. `Fava::decrypt` returns the original event and its plaintext using the
-logged-in session, and `List::encrypt` forwards to the supplied `Fava`.
+and known decrypted rows. `$decrypted` supplies the original list event and its known plaintext.
+`encrypt($fava)` encrypts private edits through the supplied session and returns the editable
+list draft for the ordinary publication interface.
 
 The [management and list showcase](../../showcase/simple-groups-management/) proves multi-relay
 readback and encrypted-list edits with independent clients. Its ordinary relays record management

@@ -1,15 +1,13 @@
 # fava-simple-groups
 
-Publish events, read group content and state, manage membership, and edit saved-group lists through
-NIP-29 simple-group handles.
+Publish events, read group content and state, manage membership, and discover NIP-29 simple
+groups through the people you follow. Compose attributed group lists and content feeds from
+saved groups, administrators and members.
 
 `SimpleGroup` holds a group id and the relays chosen for it. The same handle supplies the group
 tags and relay selection for its operations. Reads use ordinary subscriptions and live values;
 management methods return editable drafts. `List` reads and edits public and encrypted entries
 in a kind-10009 saved-groups list.
-
-**Proposal status:** `content_subscribe` below is the proposed content-read method and is not
-implemented yet. The other operations shown are implemented.
 
 ```rust,ignore
 let pizza = SimpleGroup::new("pizza", ["wss://groups.example.com"])?;
@@ -21,6 +19,64 @@ pizza.publish(&fava, post).start()?;
 Supply a nonempty id and one or more relay URL strings. The id is kept as supplied; URL parsing
 is delegated to the relay URL parser. The relay collection keeps its supplied order and duplicates.
 The handle's relays stay fixed. `id()` and `relays()` expose the selection.
+
+## Groups around the people you follow
+
+`simple_groups_saved_by`, `simple_groups_admined_by` and `simple_groups_membered_by` return
+the same native query of `(person, group)` pairs. Their people input accepts a public key,
+collection, live value or nested key query. Union combines relationships with **OR** and retains
+who supplied each match. The same person/group pair appears once when several paths select it.
+
+This lists groups bookmarked **or** administered by follows of the current public key, then
+feeds content from groups bookmarked **or** administered **or** joined by those people:
+
+```rust,ignore
+let people = fava.follows(fava.current_pubkey());
+let bookmarked = simple_groups_saved_by(&fava, people.clone());
+let admined = simple_groups_admined_by(&fava, people.clone(), group_hosts.clone());
+let membered = simple_groups_membered_by(&fava, people, group_hosts);
+
+let listed = bookmarked.clone().union(admined.clone());
+let list = listed.with_metadata(&fava).start();
+for (person, group, metadata) in list.live().snapshot().iter() {
+    println!("{person}: {}: {:?}", group.id(), metadata.as_ref().and_then(|m| m.name.as_deref()));
+}
+
+let related = bookmarked.union(admined).union(membered);
+let feed = Feed::new(related.content_subscriptions(
+    &fava,
+    |filter| filter.kinds([9, 11]).limit(50),
+));
+for event in feed.events().snapshot().iter() {
+    println!("{}", event.content);
+}
+```
+
+`with_metadata` keeps every person and group handle, with `None` when matching metadata is unavailable.
+Metadata uses the ordinary query's newest `created_at` ordering. `content_subscriptions`
+describes one source per distinct selected handle. An unchanged handle keeps its source and
+pages; a new handle joins the feed, and a removed handle releases its readers. Overlapping
+sources hold each content event once. The relationship query remains available for attribution.
+Content comes from any author admitted by your filter: follows selects the groups.
+
+Admin and member relationships search the explicit `group_hosts` supplied by the caller. They
+match the people in the hosts' current `p` rows. Member lists may be partial. Saved-group
+discovery reads public kind-10009 rows, whose group handles already include their hosts.
+Upstream follows and saved-list discovery keep their own routing; content and metadata use the
+selected groups' relays. Each source's filter fields and limit are the caller's choices.
+
+The same composition can use these resolved public keys instead of `fava.current_pubkey()`:
+
+| Public identity | Public key |
+| --- | --- |
+| `_@f7z.io` | `fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52` |
+| `_@fiatjaf.com` | `3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d` |
+
+Recorded public examples from 2026-11-09 include f7z following fiatjaf, who bookmarks,
+administers and belongs to `oycleloughr` on `wss://pyramid.fiatjaf.com`; fiatjaf follows Setto,
+who has those relationships to **Mix Tape** (`goostublargh`) on `wss://basspistol.org`.
+Those two hosts provide a concrete search corpus. The example records overlap all three
+relationships; matching any one requested relationship is sufficient.
 
 ## Publish an event
 
@@ -46,9 +102,10 @@ of group references adds each selected id and publishes to their relay union:
 
 ## Read group content
 
-The proposed `content_subscribe` returns an ordinary subscription builder. Its configuration
+`content_subscribe` returns an ordinary subscription builder. Its configuration
 closure receives a fresh filter with the handle's group id supplied. You choose the content
 kinds, other filter fields and any limit. The subscription asks only the handle's relays.
+A limit bounds stored backfill; later matching events continue to arrive.
 
 ```rust,ignore
 let messages = pizza
@@ -176,7 +233,7 @@ Text setters (`name`, `picture`, `banner`, `about`, `parent`) take `Option<Strin
 removes the field. Flags (`private`, `restricted`, `hidden`, `closed`, `livekit`) take a bool.
 `supported_kinds(None)` permits every kind; `supported_kinds(Some(vec![]))` permits none.
 
-## Find simple groups
+## Find simple groups on a relay
 
 `simple_groups_on` returns the metadata a selected relay provides, paired with the signing key:
 
@@ -184,17 +241,6 @@ removes the field. Flags (`private`, `restricted`, `hidden`, `closed`, `livekit`
 let found = simple_groups_on(&fava, relay).start();
 for (signer, metadata) in found.live().snapshot().iter() {
     println!("{signer}: {}: {:?}", metadata.id, metadata.name);
-}
-```
-
-`simple_groups_saved_by` reads public kind-10009 group rows and retains who saved each one.
-Its authors can be a key, a collection, a live set or a nested query of keys. Each readable row
-keeps its own group id and relay; unreadable rows are skipped.
-
-```rust,ignore
-let saved = simple_groups_saved_by(&fava, followed_keys).start();
-for (saver, group) in saved.live().snapshot().iter() {
-    println!("{saver} saved {} on {:?}", group.id(), group.relays());
 }
 ```
 

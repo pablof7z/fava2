@@ -1,6 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
-
-use fava::{By, Fava, Filter, LiveQuery, SubscribeBuilder};
+use fava::{By, Fava, Filter, LiveQuery, SortedQuery, SubscribeBuilder};
 use fava_live::Live;
 use fava_primitives::{Event, PublicKey, RelayUrl};
 
@@ -33,6 +31,13 @@ impl SimpleGroup {
     /// value is `None` until metadata is known. Keeping a clone keeps the read open; dropping
     /// the last clone releases it through the ordinary query lifetime.
     pub fn metadata(&self, fava: &Fava) -> Live<Option<SimpleGroupMetadata>> {
+        self.metadata_query(fava)
+            .start()
+            .live()
+            .map(|values| values.first().map(|(metadata, _)| metadata.clone()))
+    }
+
+    pub(crate) fn metadata_query(&self, fava: &Fava) -> SortedQuery<SimpleGroupMetadata> {
         fava.subscribe(
             Filter::new()
                 .kinds(KIND_SIMPLE_GROUP_METADATA)
@@ -41,9 +46,6 @@ impl SimpleGroup {
         .only_on_relays(self.relays().iter().cloned())
         .flat_map(SimpleGroupMetadata::from_event)
         .sorted(By::Newest)
-        .start()
-        .live()
-        .map(|values| values.first().map(|(metadata, _)| metadata.clone()))
     }
 
     /// Administrator queries for each selected relay, with the signing key retained on each
@@ -83,33 +85,6 @@ impl SimpleGroup {
             })
             .collect()
     }
-}
-
-/// Event subscriptions partitioned by relay: each relay is asked only for the group ids selected
-/// on it. `configure` receives a fresh group filter for each relay and adds the desired kinds,
-/// limits and other fields. Start each returned builder to read its events.
-pub fn events_in<'a>(
-    fava: &Fava,
-    groups: impl IntoIterator<Item = &'a SimpleGroup>,
-    configure: impl Fn(Filter) -> Filter,
-) -> Vec<(RelayUrl, SubscribeBuilder)> {
-    let mut by_relay: BTreeMap<RelayUrl, BTreeSet<String>> = BTreeMap::new();
-    for group in groups {
-        for relay in group.relays() {
-            by_relay
-                .entry(relay.clone())
-                .or_default()
-                .insert(group.id().to_owned());
-        }
-    }
-    by_relay
-        .into_iter()
-        .map(|(relay, ids)| {
-            let filter = configure(simple_group_filter(ids));
-            let builder = fava.subscribe(filter).only_on_relays([relay.clone()]);
-            (relay, builder)
-        })
-        .collect()
 }
 
 /// Typed group metadata discovered on one relay, paired with the state event's signing key.

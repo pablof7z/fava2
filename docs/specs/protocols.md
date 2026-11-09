@@ -967,6 +967,11 @@ the earlier proposed handle-owned content read. It supersedes that proposal's do
 status. The owning contracts and acceptance checklist are in
 [Reactive simple-group composition](../notes/simple-group-composition.md).
 
+> to be clear, I dont mean that they are all bookmarked AND admined AND members -- I meant OR for all of those
+
+2026-11-09 15:39 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
+This explicitly selects OR across the requested relationships, rather than requiring overlap.
+
 ## Assumptions
 
 - A30. **Reactive attributed composition (2026-11-09, implementation design).** Saved, admin
@@ -1056,8 +1061,8 @@ status. The owning contracts and acceptance checklist are in
   other fields and any limit. The method delegates to an ordinary subscription restricted
   to the handle's relays, adding no limit or subscription lifecycle of its own. The caller
   uses the native builder's settings, callbacks and `start()`.
-  `events_in` is superseded by handle subscriptions and native composition; remove it when
-  migrating its callers. `simple_group_filter(ids)` remains an ordinary filter helper.
+  Native query composition and handle subscriptions replace the removed `events_in` batch
+  workflow. `simple_group_filter(ids)` remains an ordinary filter helper.
 - A17. **State reads and deferred relay-specific versions.** State reads trust events
   returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
   `group.admins(&fava)` and `group.members(&fava)` return per-relay

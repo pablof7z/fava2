@@ -76,7 +76,7 @@ rust_test(
         "//crates/fava-transport-mock:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    compile_data = COMMANDS,
+    compile_data = COMMANDS + glob(["showcase/simple-groups-followed/fixtures/*"]),
 )
 
 # What a script run under the shared fixture launcher needs.

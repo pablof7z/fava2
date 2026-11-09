@@ -4,33 +4,26 @@ One live list of events merged from several subscriptions, newest first, with ol
 page by page. An app that shows a timeline describes its subscriptions and renders the list;
 merging, ordering, de-duplication and paging are the feed's.
 
-```rust
-use fava::{Fava, Filter};
-use fava_feed::Feed;
-use fava_primitives::{KIND_TEXT_NOTE, PublicKey, RelayUrl, Timestamp};
+Sources can be a fixed collection of subscription builders or a lazy keyed description that
+adds and removes sources as its input changes. Unchanged sources keep their loaded pages.
 
-# fn example(fava: &Fava, relay_a: RelayUrl, relay_b: RelayUrl, author: PublicKey) {
-let notes = Filter::new().kinds(KIND_TEXT_NOTE).authors(author).limit(20);
-let feed = Feed::new([
-    fava.subscribe(&notes).only_on_relays([relay_a]),
-    fava.subscribe(&notes).only_on_relays([relay_b]),
-]);
+```rust,ignore
+let feed = Feed::new([notes, articles]);
 
-let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
-let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each relay stands
-let boundary = feed.boundary();        // Live<Option<Timestamp>>: where the next page starts
-feed.row_appeared(Timestamp::now(), 20); // a row showed on screen: pages if it reaches the boundary
-feed.load_older(20);                   // "load more": up to 20 older events from the relays at the boundary
-# }
+for event in feed.events().snapshot().iter() {
+    println!("{}", event.content);
+}
+feed.row_appeared(row.created_at, 20); // a visible row may request an older page
+feed.load_older(20);                  // an explicit "load more" action
 ```
-
 ## Subscriptions
 
-`Feed::new` takes unstarted `fava::SubscribeBuilder`s, the value `Fava::subscribe` returns. Each
+`Feed::new` takes unstarted `fava::SubscribeBuilder`s or a lazy `fava::SubscriptionSet<K>`. Each
 builder's chained relay settings and `with_session` decide which relays are asked and as which
 session, so builders can read from different relay sets. A builder's filters may be several, and a
 `Filter` can change later (a setter, or a field bound to a `Live`): each request follows its
-`Filter` handle. The number of filters is fixed when the feed starts.
+`Filter` handle. Each source's number of filters is fixed when that source starts. Filter fields
+and limits are supplied by the caller.
 
 The feed starts the builders itself, one request per filter. It overrides two settings of a
 builder: `groupable(false)` (its requests join no other request, so a relay's `EOSE` is the answer
@@ -38,6 +31,27 @@ to that filter alone) and no `accepted_staleness` (a relay skipped for a recent 
 nothing to page from). Callbacks already on a builder (`on_change`, `on_event_seen`, `on_eose`,
 `on_closed`) keep running beside the feed's, on every request the feed makes for it, pages
 included. Events already known reach the list before `new` returns. It requires a Tokio runtime.
+
+### Follow a changing source selection
+
+Pass a lazy `SubscriptionSet<K>` as the source input. It describes current keys and an ordinary
+builder for each key; the feed starts discovery and owns all resulting heads and pages:
+
+```rust,ignore
+let feed = Feed::new(sources);
+let events = feed.events();
+for event in events.snapshot().iter() {
+    println!("{}: {}", event.pubkey, event.content);
+}
+```
+
+A new key opens its source. An unchanged key retains its subscriptions and paging progress.
+Removing a key stops its heads and pages and removes only their event holders: an event remains
+while another source or page selects it. Removing the final key's contribution releases that
+source. Discovery and each child's explicit relay settings retain their native scopes.
+
+Previously obtained `events()`, `changes()`, `relays()` and `boundary()` values follow source
+additions and removals. Cache contents and publication plans keep their own lifetimes.
 
 ## The list
 
@@ -47,17 +61,15 @@ included. Events already known reach the list before `new` returns. It requires 
 - An event appears once, however many subscriptions and relays supply it.
 - A replaced, deleted or expired event leaves the list, as does one a live filter stops
   selecting. A removal does not pull in an older event to fill its place.
-- Dropping the feed and every `events()` value ends the feed's subscriptions.
+- Feed clones, `events()`, `relays()`, `boundary()` and `changes()` retain the feed. Releasing
+  their final holder ends discovery, heads and pages.
 
 ### Keeping a copy of the list
 
 `feed.events()` is the list to read and compose. A holder of a copy that cannot read the whole
 list again on each change (a list in another language, say) takes the steps instead:
 
-```rust
-use fava_feed::Feed;
-
-# async fn example(feed: &Feed) {
+```rust,ignore
 let mut changes = feed.changes();
 let mut copy = Vec::new();
 loop {
@@ -67,7 +79,6 @@ loop {
         change.apply(&mut copy);
     }
 }
-# }
 ```
 
 A `FeedChange` lists positions removed (in the list before the step, highest first), inserted
@@ -78,24 +89,7 @@ open like `events()`.
 
 ### Other orders
 
-The feed orders by time only. To rank otherwise, derive a list from `events()` with the app's own
-inputs:
-
-```rust
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use fava_feed::Feed;
-use fava_live::Live;
-use fava_primitives::{Event, PublicKey};
-
-# fn example(feed: &Feed, closeness: Live<BTreeMap<PublicKey, u32>>) {
-let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, closeness)| {
-    let mut events = events.as_ref().clone();
-    events.sort_by_key(|event| std::cmp::Reverse(closeness.get(&event.pubkey).copied()));
-    events // stable sort: ties stay newest first
-});
-# }
-```
+`events()` supplies the live event list for a caller's own ranking or display projection.
 
 ## Loading older events
 
@@ -136,23 +130,27 @@ is not paged: the last frame says nothing about the others.
   history for the subscription and is not asked again.
 - A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
   still reaches the list.
-- A page stays until its relay leaves the subscription's requests. When the filters sent to that
+- While relay work is open, a page stays until its relay leaves the subscription's requests.
+  When the filters sent to that
   relay change (a live filter change, outbox routing), the page is replaced by one that re-reads
   the cache for its window and keeps the events it held that still match, dropping the rest; a
   page still waiting for its relay is closed, and the next `load_older` pages that relay from its
   cursor. Older events that only the new filter selects and
   only a relay holds are not fetched into the pages already loaded.
+- After `close()`, pages retain their loaded windows and follow the observation's current
+  effective filters. Locally available events can still enter or leave those windows as the
+  inputs change.
 
 ## Where each relay stands
 
 `feed.relays()` is a `Live<Vec<RelayPaging>>`: a row per subscription and relay the subscription
-asks something of, subscriptions in the order given. It is read beside `events()`,
+asks something of, sources in stable index order. It is read beside `events()`,
 and it changes when a relay answers, closes, connects or disconnects, and when a page starts or
 ends.
 
 | Field | Meaning |
 | --- | --- |
-| `subscription` | Index in the list given to `Feed::new`. |
+| `subscription` | Fixed inputs use their original position; dynamic inputs get a stable index when the source joins. |
 | `relay` | The relay. |
 | `head_answered` | The relay's `EOSE` arrived on the first request. Without it the relay is not paged yet. |
 | `pages` | Pages the relay answered with `EOSE`. |
@@ -164,6 +162,26 @@ ends.
 `Unpaged` (its request asks several filters), `Closed(message)` (the relay sent `CLOSED` on the
 first request or the latest page; a refused page is asked again by the next `load_older`). A subscription with several filters has one row per relay: the oldest cursor, and the status that
 needs attention most. `load_older` asks no relay that is `Ended` or `Unpaged`.
+
+```rust,ignore
+for row in feed.relays().snapshot().iter() {
+    println!("{}: {:?}, next {:?}", row.relay, row.status, row.cursor);
+}
+println!("next page boundary: {:?}", feed.boundary().snapshot());
+```
+
+## Close relay work or stop the feed
+
+`close()` releases discovery, head and page relay demand. Their observations keep following
+locally available events; a source discovered later starts with relay work closed too.
+`stop()` ends discovery and all observations and retains the last list. Paging calls after
+either operation do nothing. Both operations are idempotent; `stop()` also works after `close()`.
+
+```rust,ignore
+feed.close();
+println!("still available: {} events", feed.events().snapshot().len());
+feed.stop();
+```
 
 ## Swift
 
@@ -181,7 +199,3 @@ let rows = FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))   // @MainA
 // In body: List(rows.items) { row in ... row.event ... .onAppear { rows.appeared(row, pageSize: 100) } }
 // Read the array: a List over `rows` itself never redraws (A24).
 ```
-
-## Out of scope
-
-Reposts shown as their target events and list virtualization belong to the app.
