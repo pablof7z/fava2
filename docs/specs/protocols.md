@@ -936,6 +936,14 @@ ordering. This supersedes the arrival-order reading of "latest relay" above. The
 adds its kind/ID filter and typed mapping, not a version-ranking or last-arrival rule. Per-relay
 version retention remains deferred.
 
+> the limit its up to the caller to establish... update the readme based on the stuff we've discussed and found to reflect the current proposal
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
+unavailable. Query limits are chosen by the caller. The README is to describe the current
+proposal, not to treat an implemented batching helper as the required primary interface.
+The proposed handle-owned content-read entry point is recorded as a proposal in A16; this
+documentation request does not authorize its implementation.
+
 ## Assumptions
 
 - A1. A protocol crate is not a dependency of `fava` or another owner crate. It depends on the
@@ -983,7 +991,8 @@ version retention remains deferred.
 - A10. Types use simple-group vocabulary: `SimpleGroup`, `SimpleGroupMetadata`,
   `SimpleGroupMetadataEdit`, `SimpleGroupAdmin`, `SimpleGroupPin`, and `SimpleGroupPublish`.
   The kind-10009 wrapper is `fava_simple_groups::List`, the name the user supplied on 2026-11-02.
-- A11. A group ID is an ordinary non-empty string, retained exactly. The constructor takes
+- A11. `SimpleGroup` is the handle for a group ID and selected relays. A group ID is an
+  ordinary non-empty string, retained exactly. The constructor takes
   an ID string and always a nonempty relay-string collection; each URL delegates unchanged to
   `RelayUrl::parse`. The group stores String ID and Vec<RelayUrl>; each parsed selected host
   is retained in the input order. The user's 2026-08-25 answer called collapsing duplicates
@@ -1006,13 +1015,14 @@ version retention remains deferred.
   behavior. The crate keeps no relay hints on drafts and no publication state.
 - A15. Adding an `h` row is idempotent by group ID and keeps all existing rows, including other
   groups' `h` rows. Any draft and any caller-chosen event kind use the same operation.
-- A16. `events_in(&Fava, groups, configure)` partitions fixed group selections by relay and
-  returns `(RelayUrl, SubscribeBuilder)` pairs. `configure: impl Fn(Filter) -> Filter` receives
-  a fresh group-ID filter for each relay and sets the caller's other fields. Each builder gets
-  only that relay's group IDs in `h` and uses `only_on_relays([relay])`. Passing a configuration
-  closure avoids mutating a caller's filter or cloning its shared mutable handle. Red on
-  relay 1 and blue on relay 2 therefore stay separate; neither relay receives both IDs.
-  `simple_group_filter(ids)` supplies an ordinary filter for explicit or reactive IDs.
+- A16. **Proposed content-read surface; not implemented.**
+  `group.content_subscribe(&Fava, configure) -> SubscribeBuilder` supplies a fresh `h` filter
+  for the handle's ID. `configure: impl Fn(Filter) -> Filter` sets the caller's content kinds,
+  other fields and any limit. The method delegates to an ordinary subscription restricted
+  to the handle's relays, adding no limit or subscription lifecycle of its own. The caller
+  uses the native builder's settings, callbacks and `start()`.
+  Current code still exposes `events_in`; that implementation does not make batching the
+  primary proposed interface. `simple_group_filter(ids)` remains an ordinary filter helper.
 - A17. **State reads and deferred relay-specific versions.** State reads trust events
   returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
   `group.admins(&fava)` and `group.members(&fava)` return per-relay
@@ -1040,8 +1050,9 @@ version retention remains deferred.
   fields use the first readable row; flags are presence; malformed typed rows are skipped.
   The raw tags preserve information for edits. `edit_metadata(Some(&current))` keeps every
   row, replaces `d` with the group's `h`, and changes only fields selected by setters.
-  `edit_metadata(None)` begins with `h`. An edit of one relay's version is published through
-  a single-relay `SimpleGroup` chosen by the app.
+  `edit_metadata(None)` begins with `h`. The app publishes through the same handle and its
+  selected relays; a separate narrower selection is needed only for an intentionally
+  narrower operation.
 - A19. Management builders exist for kinds 9000, 9001, 9002, 9005, 9007, 9008, 9009, 9010, 9021 and
   9022, each with the group's `h` tag and no author. `put_user` keeps the user's roles,
   `update_pin_list` replaces the whole list, and `edit_metadata` writes a complete metadata edit.
@@ -1199,7 +1210,7 @@ event/admin/member reads, relay discovery and live group metadata are implemente
 relay-specific replacement proposal is deferred; the current event/query owners remain
 unchanged (A17).
 
-**Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` takes a nonempty string ID and a
+**Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` creates the handle from a nonempty string ID and a
 nonempty relay collection, delegating parsing and keeping the input order (A11). A group context
 selects fixed hosts for that ID (A9). The exported `KIND_SIMPLE_GROUP_*` constants name the
 management kinds, kind 10009 and state kinds 39000–39005.
@@ -1211,9 +1222,9 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
 
 **Group content and state.** Reads ask only the selected relays, bypassing routing (A3).
 
-- `simple_group_filter(ids)` supplies the `h` field for explicit or reactive IDs.
-  `events_in(&fava, groups, |filter| filter.kinds(9))` partitions fixed selections by relay, returning
-  `(RelayUrl, SubscribeBuilder)` pairs. Each relay receives only its selected IDs (A16).
+- The proposed `group.content_subscribe(&fava, |filter| filter.kinds(9).limit(50))` returns an
+  ordinary subscription builder with the handle's ID and relays supplied. The caller chooses
+  filter fields and limits. This method is not implemented yet (A16).
   An app's own event appears after a selected relay accepts or returns it.
 - `group.metadata(&fava)` returns a started `Live<Option<SimpleGroupMetadata>>`. Its ordinary
   exclusive-relay query uses native newest-`created_at` ordering, and the live value projects
@@ -1239,8 +1250,8 @@ pizza.publish(&fava, EventBuilder::new().kind(9).set_content("hello")).start()?;
 `create_group`, `delete_group`, `create_invite`, `update_pin_list`, `join_request` and
 `leave_request` build the NIP-29 moderation and membership events (A19). Drafts remain editable
 until ordinary publication. Metadata edits retain all rows of the selected current metadata,
-changing only the fields the app sets; relay-specific edits go through a single-relay group
-selection (A18). Pins are one complete ordered list.
+changing only the fields the app sets. The same handle supplies the edit's publication relays
+(A18). Pins are one complete ordered list.
 
 **Saved-group list edits.** `fava_simple_groups::List` is kind 10009 on `fava_nip51::List`:
 `add_group`, `remove_group`, `add_relay` and `remove_relay`, each with a private variant for

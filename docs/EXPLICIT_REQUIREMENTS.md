@@ -3531,6 +3531,12 @@ fava-scope).
   Current Codex takeover conversation; exact session identifier and UTC message times
   unavailable. This resolves "latest relay" as latest `created_at`, using the ordinary filtered
   query and generic event selection; `fava-simple-groups` does not choose or rank versions itself.
+- On 2026-11-09, the user put query limits under the caller's control and asked for the README
+  to describe the proposal:
+
+  > the limit its up to the caller to establish... update the readme based on the stuff we've discussed and found to reflect the current proposal
+
+  Current Codex takeover conversation; exact session identifier and UTC message time unavailable.
 - One public path per function, not both a module path and a root re-export (2026-08-27);
   `from_relays` should be `new`, fixed completely with no backwards compatibility (2026-08-27).
 - Group relays: the user asked whether fava could follow a live relay list instead of simple groups
