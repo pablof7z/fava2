@@ -191,34 +191,54 @@ not cached events, intended destinations or publication plans.
 
 Acceptance is requirement-oriented:
 
-- [ ] The full list/feed expressions run without app-side subscriber orchestration, snapshots,
+- [x] The full list/feed expressions run without app-side subscriber orchestration, snapshots,
   waits or protocol runtime wrappers.
-- [ ] Bookmarked-only and admin-only groups both enter the list; bookmarked-only, admin-only and
+- [x] Bookmarked-only and admin-only groups both enter the list; bookmarked-only, admin-only and
   member-only groups all enter the feed. Overlap deduplicates, rather than requiring all relations.
-- [ ] Attribution retains each matching person and handle; unknown metadata retains the row.
-- [ ] A state event containing `p=[X,Y,Z]` remains selected while follows switch X to Y: X leaves,
+- [x] Attribution retains each matching person and handle; unknown metadata retains the row.
+- [x] A state event containing `p=[X,Y,Z]` remains selected while follows switch X to Y: X leaves,
   Y enters and unrelated Z never enters, without requiring an event-membership delta.
-- [ ] Account/follows/list/state changes update live children. Shared dependencies issue one
+- [x] Account/follows/list/state changes update live children. Shared dependencies issue one
   native demand per operation; a group child cannot re-scope ancestor discovery.
-- [ ] Captured people queries through projected group keys preserve discovery context when
+- [x] Captured people queries through projected group keys preserve discovery context when
   union branch order is reversed. Independently started roots and explicit-setting sibling
   namespaces use their own scopes and never reuse the first root or branch's binding.
-- [ ] A newly discovered host in a bookmark creates its fixed-relay child from a cold empty
+- [x] A newly discovered host in a bookmark creates its fixed-relay child from a cold empty
   graph. Admin/member discovery remains limited to the supplied host corpus.
-- [ ] Red/A and blue/B routing stays correlated; removal closes obsolete heads/pages, one
+- [x] Red/A and blue/B routing stays correlated; removal closes obsolete heads/pages, one
   remaining contributor retains a source, and final release closes all held native demand.
-- [ ] Existing `ValueSubscription::requests()` and feed event/relay/paging/boundary views see
+- [x] Existing `ValueSubscription::requests()` and feed event/relay/paging/boundary views see
   later additions/removals. Global stop/close includes future children. Removal leaves
   publication/cache facts unchanged.
-- [ ] Same-event multi-path projections/unions report exact distinct-event `Seen`; witness-only
+- [x] Same-event multi-path projections/unions report exact distinct-event `Seen`; witness-only
   changes update ordering without changing membership or rerunning unchanged-value mappers.
-- [ ] Metadata t200 followed by late t100 remains t200; t300 wins through generic selection.
+- [x] Metadata t200 followed by late t100 remains t200; t300 wins through generic selection.
   Missing metadata is `None`; per-relay version history is not introduced.
-- [ ] Intended own posts appear offline; confirmed provenance is not fabricated. Clearing an
+- [x] Intended own posts appear offline; confirmed provenance is not fabricated. Clearing an
   intention and later confirmation follow the existing shared admission rule.
-- [ ] Real read-only showcases offer `_@f7z.io` and `_@fiatjaf.com`, show live traffic and typed
+- [x] Real read-only showcases offer `_@f7z.io` and `_@fiatjaf.com`, show live traffic and typed
   list/feed output, and use authentic public contact/list/state events. Deterministic OR and
   mutation tests use owned signed fixture identities, not events forged for real users.
+
+## Verified delivery
+
+The implementation and its followups are merged into `master`. The combined canonical run
+passed 17 test targets: the `fava`, `fava-observations`, `fava-feed` and `fava-simple-groups`
+owner tests/documentation, scoped SDK/EOSE/list-change integration tests, and the REPL unit
+and script targets. This includes 71 `fava` tests, 48 `fava-feed` tests, 22 simple-group tests,
+13 management BDD scenarios, 137 REPL unit tests and 14 REPL script scenarios.
+
+The owner formatting/strict Clippy checks and REPL strict Clippy checks passed. Ten new Rust
+README example blocks also typechecked in an external harness; no harness setup was added to
+consumer READMEs. Unrelated existing formatting in the REPL's `src/app.rs` and `src/syntax.rs`
+was left unchanged.
+
+Both exact remote commands in the [followed-groups showcase](../../examples/fava-repl/showcase/simple-groups-followed/README.md)
+were run successfully again from canonical `master`, as was its deterministic replay command.
+An interactive run additionally showed later metadata enrichment and newly arriving groups in
+the same live views. The current-account fallback has a separate evaluator proof covering
+unlogged state, login, logout and switching accounts without publishing events. Recorded remote
+results are observations, not fixed expected network counts.
 
 The captured public chains include fiatjaf → Setto → Mix Tape at `wss://basspistol.org` and
 f7z → fiatjaf → `oycleloughr` at `wss://pyramid.fiatjaf.com`. These overlap all three relations;

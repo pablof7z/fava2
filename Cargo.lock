@@ -1474,6 +1474,8 @@ dependencies = [
  "fava-event-builder",
  "fava-event-store",
  "fava-event-store-memory",
+ "fava-feed",
+ "fava-follows",
  "fava-live",
  "fava-nip51",
  "fava-primitives",
