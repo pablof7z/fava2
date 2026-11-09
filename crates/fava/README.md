@@ -2,6 +2,9 @@
 
 `fava` is the Nostr SDK entry point for signing, publishing, queries and live subscriptions.
 Operations run through `Fava`; the relay settings of one operation are chained on its builder.
+Lazy queries compose live value sets, match rows against changing keys, and enrich each row with
+an ordered child query. Keyed subscription descriptions let a consumer follow changing sources
+while retaining the discovery context that selected them.
 
 ## How it works
 
@@ -29,17 +32,13 @@ arguments and does all the setup before it returns:
 let fava = Fava::new(
     store,
     cache,
-    FavaRelayPools::builder(transport),
-    [AppRouter::build([app_relay]), OutboxRouter::build([indexer]), FallbackRouter::build()],
+    pool,
+    routers,
 )?;
 ```
 
 A relay waits 5 ms after the first new subscription for others to join it before it writes the
-REQ. The pool builder sets that wait at setup:
-
-```rust,ignore
-let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60));
-```
+REQ. The supplied pool builder carries the caller's setup-time wait.
 
 A router crate's `build` returns a `PreparedRouter`. An app's own router is
 `PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once for each `Fava` the
@@ -93,8 +92,7 @@ so a change through the returned handle reaches the installed router. It returns
 router of type `R` is installed.
 
 ```rust,ignore
-fava.router::<AppRouter>().unwrap().add(url);       // reaches open subscriptions
-fava.router::<FallbackRouter>().unwrap().set([a, b]);
+let installed = fava.router::<AppRouter>();
 ```
 
 ```rust,ignore
@@ -107,7 +105,9 @@ Relay settings are chained on the builder of `subscribe` and `publish`:
 
 - `.on_relays([..])` adds relays to the destinations routers choose;
 - `.only_on_relays([..])` uses only those relays: routers are not consulted, and reads admit only
-  events one of them accepted or returned. When it is set, `.on_relays` is ignored, in either order;
+  matching events one of them accepted or returned, or an active publication currently intends
+  for one of them. Confirmed relay associations remain distinct from publishing intentions.
+  When it is set, `.on_relays` is ignored, in either order;
 - `.use_relays(false)` does no relay work;
 - `.with_session(signer_or_key)` runs the operation as that session instead of the logged-in one: a
   signer, or a public key for a read-only session.
@@ -138,7 +138,7 @@ and the other setters.
 
 ```rust,ignore
 fava.log_in(signer);
-let event = fava.sign(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")).await?;
+let event = fava.sign(draft).await?;
 println!("{} signed {}", event.pubkey, event.id);
 ```
 
@@ -150,20 +150,18 @@ future returns one result; dropping it abandons the request.
 
 ```rust,ignore
 let fava = Fava::new(publications, cache, pool, routers)?
-    .with_encryption_store(FsEncryptionStore::new(app_dir.join("decrypted"))); // optional
-
-let dm = EventBuilder::new().kind(4).tag_pubkey(bob).set_content(Encrypted::to(bob, "hi"));
-fava.publish(dm.encrypt(&fava).await?).start()?; // NIP-44 from the logged-in key
+    .with_encryption_store(encryption_store);
 
 let Decrypted { event, plaintext } = fava.decrypt(&received).await?;
 let ciphertext = fava.encrypt(bob, "raw text").await?;
+println!("{}: {plaintext}", event.pubkey);
 ```
 
 - `fava.decrypt(&event)` returns the event, untouched, with its plaintext. The other party is the
   author, or, for an event the logged-in key wrote, the `p` tag it was sent to (its own key for a
   list or setting). The encryption store answers first; on a miss the logged-in signer decrypts
   NIP-04 or NIP-44 and the store records it. Empty content is empty plaintext.
-- `fava.encrypt(peer, plaintext)` and `draft.encrypt(&fava)` encrypt with NIP-44 from the logged-in
+- `fava.encrypt(peer, plaintext)` encrypts with NIP-44 from the logged-in
   signer and record the plaintext in the store.
 - Without a store every decryption asks the signer. With one, a payload decrypted before reads
   without a signer, a read-only session included.
@@ -175,11 +173,11 @@ let ciphertext = fava.encrypt(bob, "raw text").await?;
 
 `publish(draft)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits it
 and returns its `PublicationId`. The draft is an `EventBuilder` or a draft type that converts into
-one, such as `fava-profile`'s `Profile`, `fava-follows`' `FollowList` or `fava-nip51`'s `List`; `.start()` finalizes it as the
+one; `.start()` finalizes it as the
 session's key (a `pubkey` set on the draft wins), and a draft with no kind fails with
 `PublishError::Build`. An `Event` or `Arc<Event>` is published as it is instead (`fava::Publishable`),
 which is how you republish someone else's event or one you signed with `fava.sign`. A new event from an existing one is
-`fava.publish(EventBuilder::from(&event))`.
+an editable draft supplied to `publish`.
 
 An event with an absent signature is admitted when the session's signer is its author
 (`PublishError::NoSigner` and `PublishError::SignerMismatch` otherwise); the event is retained and
@@ -189,7 +187,7 @@ whoever authored it.
 
 ```rust,ignore
 fava.log_in(signer);
-let publication = fava.publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello")).start()?;
+let publication = fava.publish(draft).start()?;
 let copy = fava.publish(seen_event).only_on_relays([archive]).start()?;
 let progress = fava.publication(publication).expect("admitted publication");
 println!("targets: {:?}", progress.snapshot().record.targets);
@@ -308,6 +306,21 @@ relay demand at once, even while such values are held; matching events that reac
 other means (a publish, another subscription) still arrive. `stop()` also ends the observation.
 Both are idempotent. Relay-enabled subscriptions require Tokio.
 
+`start_closed()` opens an observation with relay demand already closed for its entire newly
+owned query graph. Even a nested query with explicit `use_relays(true)` starts closed. Captured
+upstream dependencies keep their existing relay work and lifetime. This applies from startup,
+so those newly owned queries send no REQ before closing.
+
+`Subscription::filters()` returns the live effective filter snapshots independently of relay
+demand. They keep following their inputs after `close()`; `stop()` ends the observation.
+
+```rust,ignore
+let local = fava.subscribe(filter).start_closed();
+for filter in local.filters().snapshot().iter() {
+    println!("effective filter: {filter:?}");
+}
+```
+
 ## Nested queries
 
 A filter field takes a query's result. `flat_map` turns a subscription into a `LiveQuery`: the
@@ -338,14 +351,14 @@ least one selected event gives it, and `f` skips whatever it cannot read.
 - **Lists.** A field takes a list of parts, and its set is their union. A part is a value, an
   `Option`, a `Live`, a `BTreeSet`, a `LiveQuery` or a list of them. Parts of one type go in an
   array or a `Vec`, parts of different types in a tuple:
-  `.authors((fava.current_pubkey(), pablo))`, `.authors([follows(&fava, a), follows(&fava, b)])`.
+  `.authors((fava.current_pubkey(), pablo))`, `.authors([first_people, second_people])`.
   An empty set is `BTreeSet::new()`.
 - **Difference and intersection.** `a.without(b)` and `a.intersect(b)` take `b` as a field does,
   under the same inherited settings; settings chained on the result apply to every part that sets
-  none: `follows(&fava, me).without(mutes(&fava, me))`.
+  none: `followed_keys.without(muted_keys)`.
 - **One instant.** Where two or more inputs that can change meet (a filter's fields, an operation's
   filters, the parts of a `without`), the read waits until every query under it has read the same
-  inputs. After a switch of the logged-in account, `follows(&fava, me).without(mutes(&fava, me))`
+  inputs. After a switch of the logged-in account, `followed_keys.without(muted_keys)`
   stays on the old account's set until both of the new account's lists are read, then moves once;
   it never combines one account's follows with the other's mutes. A read of one changing input
   moves on every change. Parts in separate subscriptions are not covered.
@@ -364,7 +377,7 @@ least one selected event gives it, and `f` skips whatever it cannot read.
 
   ```rust,ignore
   let reposted = fava
-      .subscribe(Filter::new().kinds(6).authors(follows(&fava, me)))
+      .subscribe(Filter::new().kinds(6).authors(people))
       .flat_map(event_ids)
       .sorted(By::Count)
       .start();
@@ -376,9 +389,86 @@ least one selected event gives it, and `f` skips whatever it cannot read.
 - **Queries.** `fava.query(&filter).get()` reads a nested field once with no relay work; it needs a
   Tokio runtime.
 
-Protocol crates spell common cases as functions that return a `LiveQuery`, such as
-`fava.follows(authors)` (`fava_follows::FavaFollows`), which hang off `Fava` as extension traits
-in the owning crate.
+Protocol helpers can return the same `LiveQuery` values for use in native filters and composition.
+
+## Compose live query results
+
+`LiveQuery` operations remain lazy until started or used by another operation. `union` combines
+matching values with OR. `flat_map` on a query projects each selected value to zero or more
+values; colliding outputs appear once. Here `reviewers` and `authors` are key queries, and
+`tagged_rows` is a query of `(PublicKey, String)` pairs:
+
+```rust,ignore
+let people = reviewers.union(authors);
+let matched = tagged_rows.intersect_by(people, |(person, _)| *person);
+let tags = matched.flat_map(|(_, tag)| [tag.clone()]).sorted(By::Count).start();
+for (tag, seen) in tags.live().snapshot().iter() {
+    println!("{tag}: {} events", seen.events);
+}
+```
+
+`intersect_by` retains rows whose extracted key is currently selected by its second query.
+Either input changes the result: changing the people set updates matching rows even while the
+same event still supplies them. A row's counts come from its own supporting events. Across
+projection and union, each supporting event counts once, even when several paths reach it.
+Changes to those event facts update ordering independently of changes to the value set.
+
+### Enrich rows with their latest matching value
+
+`bind_first` describes one ordered child per selected parent value. It projects the child's
+first result, or `None` when that child is empty. The parent remains selected either way:
+
+```rust,ignore
+let reads = fava.clone();
+let latest = people.bind_first(
+    move |person| reads.subscribe(Filter::new().kinds(1).authors(*person))
+        .flat_map(|event| [event.content.clone()])
+        .sorted(By::Newest),
+    |person, text| (*person, text.cloned()),
+).start();
+for (person, text) in latest.live().snapshot().iter() {
+    println!("{person}: {text:?}");
+}
+```
+
+Unchanged parent values retain their children. New values start children; removed values release
+their children. The selected child uses native ordering. Enriched rows combine their parent's
+and selected child's distinct supporting events; an empty child leaves the parent's facts.
+
+Captured ancestor queries keep the discovery context in which this operation bound them.
+A child's explicit relay settings apply to that child. Separate root operations and explicitly
+configured sibling queries keep their own settings, independent of branch order.
+
+### Describe changing subscription sources
+
+`subscriptions` turns a key query into a lazy `SubscriptionSet<K>`. Its factory returns an
+ordinary unstarted builder for each key; the consumer owns the resulting subscriptions:
+
+```rust,ignore
+let reads = fava.clone();
+let sources = people.subscriptions(move |person| {
+    reads.subscribe(Filter::new().kinds(1).authors(*person).limit(20))
+});
+```
+
+Pass the description to its consuming owner. For direct access, `sources.start()` starts key
+discovery and returns `StartedSubscriptionSet`: `keys()` is its live key set, `builder(&key)`
+returns a native builder retaining the captured discovery context, and `requests()` is discovery's
+live relay demand. The factory's fields and limits are the caller's choices.
+
+```rust,ignore
+let discovery = sources.start();
+for person in discovery.keys().snapshot().iter() {
+    println!("selected: {person}");
+}
+```
+
+`close()` on a value subscription releases relay work throughout its graph while observations
+continue selecting locally available events. Children discovered later start closed too.
+`stop()` ends its observations and future child creation. Its live `requests()` reflects later
+child additions and removals. Holding derived live values retains their native query lifetime.
+On a `StartedSubscriptionSet`, `close()` and `stop()` govern discovery; the consuming owner
+governs children it starts from the returned builders.
 
 ## Swift
 

@@ -666,6 +666,11 @@ unavailable. The complete request for follows → related groups → list/feed i
 [Protocols](protocols.md#reactive-related-group-list-and-feed). It requires generic composition
 primitives, rather than a protocol-owned query runtime.
 
+> to be clear, I dont mean that they are all bookmarked AND admined AND members -- I meant OR for all of those
+
+2026-11-09 15:39 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
+The generic union operation supplies this selection.
+
 ## Assumptions
 
 - A55. **Lazy value composition and correlated children (2026-11-09, implementation design).**
@@ -675,8 +680,8 @@ primitives, rather than a protocol-owned query runtime.
   current gating, child lifecycle and live request enumeration. Distinct selected event witnesses
   supplied by `fava-observations` preserve exact `Seen` through overlapping paths; no protocol
   interpretation enters `fava`. The implementation contract and acceptance checklist are in
-  [Reactive simple-group composition](../notes/simple-group-composition.md). These additions
-  are implementation work; existing `LiveQuery` alone does not yet provide this full composition.
+  [Reactive simple-group composition](../notes/simple-group-composition.md). These additions use
+  the existing native query/result types and fixed operation settings.
 
 - A54. **`SubscribeBuilder::close_on_eose()` (2026-11-07, agent design; the user's words are in
   Requested above).** A per-subscription option, default off, that `start()` forwards as

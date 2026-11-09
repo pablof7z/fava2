@@ -157,6 +157,11 @@ boilerplate (the feed adds behavior: merging, order, paging).
 unavailable. The full request is in [Protocols](protocols.md#reactive-related-group-list-and-feed).
 It requires the feed's source selection to follow the live related-group query.
 
+> to be clear, I dont mean that they are all bookmarked AND admined AND members -- I meant OR for all of those
+
+2026-11-09 15:39 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
+Any requested relationship can contribute a source to the merged feed.
+
 ## Assumptions
 
 - A25. **Reactive keyed sources (2026-11-09, implementation design).** `Feed::new` also consumes
@@ -167,8 +172,11 @@ It requires the feed's source selection to follow the live related-group query.
   reflect future registry changes. Event IDs deduplicate across every contributor. This extends
   A1/A3's formerly fixed source collection; each individual source's filters remain fixed as
   described there. The owning contract is in
-  [Reactive simple-group composition](../notes/simple-group-composition.md); this source mode
-  is implementation work, not an existing capability of the fixed-vector implementation.
+  [Reactive simple-group composition](../notes/simple-group-composition.md). `close()` ends relay
+  work for discovery, heads and pages while observations remain live; later children start
+  closed. `stop()` ends discovery and all observations, retaining the last list. Neither pages
+  after closure nor later source changes after stop reopen demand. All native feed views retain
+  their owner until their final holder is released.
 
 - A1. `Feed::new` takes unstarted `fava::SubscribeBuilder`s (the user, 2026-11-02: "couldn't it
   just take subscriptions? like Feed::new([ fava.subscribe(<filter>),

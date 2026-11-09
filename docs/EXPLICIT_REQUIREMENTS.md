@@ -3302,6 +3302,11 @@ fava-scope).
   alongside the requested complete composition and real-public-key showcase. The user's
   example syntax remains illustrative.
 
+  The user explicitly clarified the selection operator (2026-11-09 15:39 UTC, Codex session
+  `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`):
+
+  > to be clear, I dont mean that they are all bookmarked AND admined AND members -- I meant OR for all of those
+
 - Protocol support belongs to the library, not to app code: there should be "a simple "follow"
   action" from the library, and a button "mustn't own the logic" (2026-07-13, of NMP).
 - Protocol meaning stays in its protocol crate, and the entry point knows no protocol: NIP-29
