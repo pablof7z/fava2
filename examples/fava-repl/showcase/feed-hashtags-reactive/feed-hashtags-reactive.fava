@@ -10,9 +10,9 @@ run!("relay")
 run!("plain")
 
 run!("alice")
-$fava.log_in($alice_signer)
 run!("bob")
 run!("carol")
+$fava.log_in($alice_signer)
 $dave_signer = LocalSigner::generate()
 
 # Bob lists bitcoin and art, Carol lists art and nostr. Dave, whom nobody follows, writes one note

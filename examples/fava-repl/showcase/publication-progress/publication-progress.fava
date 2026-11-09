@@ -12,7 +12,6 @@ $fava.router("FallbackRouter").add($accept)
 $fava.router("FallbackRouter").add($refuse)
 assert_eq!($fava.router("FallbackRouter").relays().count, 2)
 run!("alice")
-$fava.log_in($alice_signer)
 
 # Alice taps Post. Publishing returns at once with the unsigned event; signing and delivery go on.
 $post = EventBuilder::new().kind(1).set_content("Sunset over the harbour tonight").finalize($alice)

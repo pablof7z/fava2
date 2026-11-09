@@ -13,6 +13,21 @@ assert_eq!($fava.current_pubkey(), null)
 }
 
 #[test]
+fn people_commands_log_in_through_fava() {
+    let script = "run!(\"alice\")
+assert_eq!($fava.current_pubkey(), $alice)
+run!(\"bob\")
+assert_eq!($fava.current_pubkey(), $bob)
+run!(\"carol\")
+assert_eq!($fava.current_pubkey(), $carol)
+";
+    let config = support::config_dir("people-commands");
+    let init = support::repository_file("examples/fava-repl/init.fava");
+    let run = support::run_with_init_and_config(&init, &config, script);
+    support::assert_script(&run, "people-commands", script);
+}
+
+#[test]
 fn net_commands_are_discovered_and_call_the_existing_network() {
     let script = "run!(\"net/offline\")
 assert_eq!($net.online, false)

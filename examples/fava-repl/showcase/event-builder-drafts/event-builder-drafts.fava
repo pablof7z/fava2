@@ -66,6 +66,7 @@ $signed.verify()
 # event.
 $again = $alice_signer.sign($draft)
 assert_eq!($again.id, $signed.id)
+$fava.log_out()
 $none = $fava.sign($signed)
 assert_eq!($none.error, true)
 assert_eq!($none.message, "NoSigner")

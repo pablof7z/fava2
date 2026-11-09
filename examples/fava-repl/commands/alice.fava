@@ -1,6 +1,6 @@
 # Binds $alice_signer, a new LocalSigner, and $alice, its public key. A new person on every run; a
-# script or the REPL runs it as run!("alice"). It touches no $fava, logs nobody in and returns
-# the public key.
+# script or the REPL runs it as run!("alice"), logs in as Alice and returns the public key.
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
+$fava.log_in($alice_signer)
 $alice

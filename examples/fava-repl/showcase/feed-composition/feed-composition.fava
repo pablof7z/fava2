@@ -7,9 +7,9 @@ run!("relay")
 run!("plain")
 
 run!("alice")
-$fava.log_in($alice_signer)
 run!("bob")
 run!("carol")
+$fava.log_in($alice_signer)
 
 # Notes from the people Alice follows: the kind-3 lists' `p` rows are the authors. This is what
 # `$fava.follows($fava.current_pubkey())` is, written out.

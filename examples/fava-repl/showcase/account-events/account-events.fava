@@ -9,7 +9,6 @@ run!("plain")
 run!("alice")
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
-$fava.log_in($alice_signer)
 
 $hers = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $announcement = $project_signer.sign(EventBuilder::new().kind(1).set_content("v1 is out"))

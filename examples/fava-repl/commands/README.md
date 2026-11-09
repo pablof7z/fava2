@@ -19,11 +19,10 @@ run!("plain-sqlite", "/tmp/cache.db")
 
 `run!("alice")` binds `$alice_signer`, a new `LocalSigner`, and `$alice`, its public key; `bob` and
 `carol` do the same for `$bob_signer`/`$bob` and `$carol_signer`/`$carol`. Each run makes a new
-person. They touch no `$fava`, log nobody in and return the public key.
+person, logs in through `$fava.log_in($<name>_signer)`, and returns the public key.
 
 ```text
 run!("alice")
-$fava.log_in($alice_signer)
 ```
 
 ## `relay`

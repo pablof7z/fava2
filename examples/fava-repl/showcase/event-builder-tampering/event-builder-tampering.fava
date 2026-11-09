@@ -5,6 +5,7 @@
 # $alice and $bob come from the bundled commands `alice` and `bob`: each binds a new LocalSigner as
 # `$<name>_signer` and its public key as `$<name>`.
 
+run!("plain")
 run!("alice")
 run!("bob")
 

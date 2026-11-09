@@ -10,7 +10,6 @@ run!("relay")
 $net = Network::new(WebSocketTransport::new())
 $fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder($net), [])
 run!("alice")
-$fava.log_in($alice_signer)
 
 # Online first: a read on the relay connects it.
 $first = $fava.subscribe({ authors: $alice, kinds: 1 }).only_on_relays([$relay]).start()

@@ -14,7 +14,8 @@ $note.verify()
 $bobs_note = $bob_signer.sign(EventBuilder::new().kind(1).set_content("Count me in"))
 $bobs_note.verify()
 
-# The default scope has no account in this session, so it signs nothing.
+# Logging out leaves the default scope with no account, so it signs nothing.
+$fava.log_out()
 $none = $fava.sign($draft)
 assert_eq!($none.error, true)
 assert_eq!($none.message, "NoSigner")

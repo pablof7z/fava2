@@ -1,6 +1,6 @@
 # Binds $carol_signer, a new LocalSigner, and $carol, its public key. A new person on every run; a
-# script or the REPL runs it as run!("carol"). It touches no $fava, logs nobody in and returns
-# the public key.
+# script or the REPL runs it as run!("carol"), logs in as Carol and returns the public key.
 $carol_signer = LocalSigner::generate()
 $carol = $carol_signer.public_key()
+$fava.log_in($carol_signer)
 $carol

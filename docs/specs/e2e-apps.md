@@ -1138,6 +1138,10 @@ On 2026-11-09 (current Codex conversation; exact UTC message time unavailable), 
 
 > This is just command convenience, no new network semantics.
 
+On 2026-11-09 (current Codex conversation; exact UTC message time unavailable), the user wrote:
+
+> let's change alice, bob, carol, etc to call $fava.log_in($xxx_signer)
+
 On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
@@ -1243,6 +1247,15 @@ The user then corrected the operator, which changes the first request's `||`:
   commands under A118. A binary test runs the pair with an empty user configuration, proving their
   slash names are discovered.
 
+- A125. **The bundled people commands log in through `$fava` (2026-11-09; the user's words are
+  under "Packaged commands" above).** `alice`, `bob` and `carol` are the full bundled named-person
+  command family. Each binds `$<name>_signer = LocalSigner::generate()` and `$<name> =
+  $<name>_signer.public_key()`, then calls `$fava.log_in($<name>_signer)` and returns the public
+  key. There is no separate REPL identity path. A binary test runs all three with the default
+  `$fava` and checks that each becomes `current_pubkey()`. Event-builder showcase scripts establish
+  `$fava` with `run!("plain")` before a named-person command, and the two examples that demonstrate
+  a signerless default scope explicitly call `$fava.log_out()` before that demonstration.
+
 - A114. **Module READMEs show how an app uses a feature; showcase READMEs explain what a script
   shows (2026-11-06; built).** The user's words are under "End-to-end apps" in
   [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md), after A113 had moved the module READMEs to
@@ -1273,8 +1286,9 @@ The user then corrected the operator, which changes the first request's `||`:
   cache file), `debounced` (plain, 2 s REQ debounce), `routed` (empty app,
   outbox and fallback routers) and `real-relays` (public relays). Each showcase that
   needs a `Fava` opens with `run!("<setup>")`; `subscriptions-req-debounce` keeps its
-  three `Fava::new` calls because the debounce is what it shows, and the `nip19-*` and
-  `event-builder-{comment,reply,tagging,tampering}` scripts use no `Fava`. Agent decisions:
+  three `Fava::new` calls because the debounce is what it shows, and the `nip19-*` scripts use no
+  `Fava`; the event-builder scripts use `plain` before any named-person
+  command (A125). Agent decisions:
   (1) a setup replaces `$fava` and nothing else a showcase reads, so the user's init file cannot
   skew a showcase and the run lines drop `-c /dev/null`; the init file still runs first, and its
   variables are ones no showcase reads. The person commands of the next paragraph are the other
@@ -1296,8 +1310,8 @@ The user then corrected the operator, which changes the first request's `||`:
   `run!("routed")`, `run!("real-relays")`. (5) `run!` names are relative to the commands
   directory, so his `commands/alice` is `run!("alice")`. `alice`, `bob` and `carol` are bundled
   commands: each binds `$<name>_signer = LocalSigner::generate()` and `$<name> =
-  $<name>_signer.public_key()`, touches no `$fava` and logs nobody in. Showcases that wrote those
-  two lines by hand call them, and each such script's header comment says where `$alice` and the
+  $<name>_signer.public_key()`; A125 gives each its `$fava.log_in` call. Showcases that wrote those two
+  lines by hand call them, and each such script's header comment says where `$alice` and the
   others come from. Other people (`pablo`, `dave`, `erin`, a project account) stay written in the
   script, as do the lines in `account-accounts` and `nip19-events` where making or encoding the
   key is the point. (6) No follow or unfollow command ships and it waits on the user; `new-profile` was
