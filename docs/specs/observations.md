@@ -316,7 +316,29 @@ unavailable. The immediate correction changes "coordinate" to "filter". The user
 The metadata helper composes that primitive; it does not give observations new ranking,
 arrival-order or per-relay-history responsibilities ([Protocols](protocols.md) A17).
 
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves the shared cache's temporary intended-relay associations; the full
+request is in [fava-event-store](event-store.md#optimistic-reads-restricted-to-relays).
+Observation results still contain plain events. Live admission must follow intended-relay
+changes, including removals, just as a newly opened read does.
+
 ## Assumptions
+
+- A25. **Admission follows current publishing intentions (2026-11-09).** The shared cache
+  admits a backfill using confirmed or current intended relays. Ordered intention changes from
+  fava-events re-evaluate only the affected event and eligible observations. A new intended
+  relay can add a matching nonholder; losing an intended relay can remove an exclusive holder
+  unless another intended or confirmed relay still qualifies. A view remembers which held IDs
+  already qualified through a confirmed relay, so cache eviction followed by an intention
+  change does not withdraw that confirmed membership. This is an admission change,
+  not a global deletion. Matching memo entries must not hide such a change. Output stays
+  `ObservationChange` with events and removed IDs; observations acquire no publication
+  lifecycle, destination registry or provenance list. Existing replacement, deletion, expiry
+  and backfill-only limit rules remain.
 
 - A24. **Deferred: relay-specific current selection (2026-11-09).** The user deferred
   separate relay metadata versions after reviewing the generic proposal. The existing global
@@ -549,14 +571,15 @@ arrival-order or per-relay-history responsibilities ([Protocols](protocols.md) A
   run outside membership and registry locks. Closing from a callback stops further delivery. The backfill's size
   is bounded by the cache's limits (A13).
   **Held state is IDs (2026-10-23, user-agreed; replaces the earlier rule that held state retained
-  event Arcs).** An observation's state is its held event IDs and its filters, plus two subsets of
-  the held IDs: those marked replaced and those whose event had no signature when last seen
-  (almost always empty, only the app's own unsigned publications). It keeps no event, no
+  event Arcs).** An observation's state is its held event IDs and its filters, plus three subsets:
+  replaced IDs, unsigned IDs (almost always empty, only the app's own publications), and IDs
+  admitted through a confirmed relay. The last records only that view's confirmed membership,
+  not a relay-provenance map or publication plan (A25). It keeps no event, no
   per-event filter justification and no list to update or move; it tells the consumer to add,
   replace or remove an item and keeps only enough to know which. Plus an ID holder index.
-  Held signature updates and removals bypass predicates; repeated relay associations only test
+  Held signature updates and removals bypass predicates; ordinary repeated relay associations only test
   eligible nonholders. A held ID arriving signed while marked unsigned sends
-  `AddedOrUpdated` once; no other repeat reaches a holder.
+  `AddedOrUpdated` once. Current intended-relay changes also re-evaluate held admission (A25).
   Callbacks still deliver `Arc<Event>`; the one copy of each event comes from `fava-events`
   ([fava-events](events.md) A50), so a backfill delivers the `Arc` another observation already
   holds.

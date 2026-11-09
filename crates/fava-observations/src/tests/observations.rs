@@ -63,6 +63,77 @@ fn ids(observation: &CollectedObservation) -> Vec<EventId> {
 }
 
 #[tokio::test]
+async fn intended_relay_changes_admit_existing_and_new_views_and_retract_only_unconfirmed_membership()
+ {
+    let source = Source::new();
+    let event = record(&TestAccount::new("intent"), KIND_TEXT_NOTE, 1, None).await;
+    let a = RelayUrl::parse("wss://a.example").unwrap();
+    let b = RelayUrl::parse("wss://b.example").unwrap();
+    let filter = FilterSnapshot::new().id(event.id());
+    let first = source
+        .views
+        .observe(filter.clone(), Some([a.clone()].into()));
+    let second = source
+        .views
+        .observe(filter.clone(), Some([b.clone()].into()));
+    source.put(event.clone());
+    assert!(ids(&first).is_empty());
+    source.intend(event.id(), [a.clone()].into());
+    assert_eq!(ids(&first), vec![event.id()]);
+    assert!(ids(&second).is_empty());
+    let later = source.views.observe(filter, Some([a.clone()].into()));
+    assert_eq!(ids(&later), vec![event.id()]);
+    source.intend(event.id(), [a.clone(), b.clone()].into());
+    assert_eq!(ids(&second), vec![event.id()]);
+    source.put(shown_by(&event.event, &a));
+    source.evict();
+    source.intend(event.id(), BTreeSet::new());
+    assert_eq!(ids(&first), vec![event.id()]);
+    assert_eq!(ids(&later), vec![event.id()]);
+    assert!(ids(&second).is_empty());
+    // Regaining an intention routes the event again after its old membership was removed.
+    source.intend(event.id(), [b].into());
+    assert_eq!(ids(&second), vec![event.id()]);
+}
+
+#[tokio::test]
+async fn ephemeral_confirmation_survives_an_ended_intention() {
+    let source = Source::new();
+    let event = record(&TestAccount::new("ephemeral-intent"), 20_001, 1, None).await;
+    let relay = RelayUrl::parse("wss://ephemeral.example").unwrap();
+    let view = source.views.observe(
+        FilterSnapshot::new().id(event.id()),
+        Some([relay.clone()].into()),
+    );
+    source.put(event.clone());
+    source.intend(event.id(), [relay.clone()].into());
+    assert_eq!(ids(&view), vec![event.id()]);
+    source.put(shown_by(&event.event, &relay));
+    source.intend(event.id(), BTreeSet::new());
+    assert_eq!(ids(&view), vec![event.id()]);
+}
+
+#[tokio::test]
+async fn an_intention_update_cannot_reintroduce_a_deleted_event_retained_by_its_publisher() {
+    let source = Source::new();
+    let author = TestAccount::new("deleted-intent");
+    let event = record(&author, KIND_TEXT_NOTE, 1, None).await;
+    let relay = RelayUrl::parse("wss://deleted.example").unwrap();
+    let view = source.views.observe(
+        FilterSnapshot::new().id(event.id()),
+        Some([relay.clone()].into()),
+    );
+    source.put(event.clone());
+    source.intend(event.id(), [relay.clone()].into());
+    assert_eq!(ids(&view), vec![event.id()]);
+    source.put(deletion_of(&author, event.id(), 2).await);
+    assert!(ids(&view).is_empty());
+    source.intend(event.id(), BTreeSet::new());
+    source.intend(event.id(), [relay].into());
+    assert!(ids(&view).is_empty());
+}
+
+#[tokio::test]
 async fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
     let source = Source::new();
     let views = source.views.clone();
@@ -618,6 +689,12 @@ impl EventCache for GatedReads {
     }
     fn count(&self) -> Option<u64> {
         self.cache.count()
+    }
+    fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        self.cache.set_intended_relays(id, relays);
+    }
+    fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
+        self.cache.intended_relays(id)
     }
     fn write(&self, change: &EventChange) {
         self.cache.write(change);

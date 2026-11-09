@@ -162,7 +162,15 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
             registry.routing.forget(*id);
         }
         if let Some(record) = &change.event {
-            let contexts = registry.routing.pending(record.event.id, &record.relays);
+            if change.intended_relays_changed {
+                registry.routing.forget(record.id());
+            }
+            let relays = record
+                .relays
+                .union(&change.intended_relays)
+                .cloned()
+                .collect();
+            let contexts = registry.routing.pending(record.event.id, &relays);
             if !contexts.is_empty() {
                 let event = prepared.get_or_init(|| PreparedEvent::new(&record.event));
                 affected = registry.routing.matching(
@@ -291,10 +299,13 @@ impl View {
                     );
                 }
             }
-            let (next, events) =
-                selection.backfilled(generation, prepared_filters, backfill, |id| {
-                    self.source.event(id)
-                });
+            let (next, events) = selection.backfilled(
+                generation,
+                prepared_filters,
+                backfill,
+                self.admitted_relays.as_ref(),
+                |id| self.source.event(id),
+            );
             let delta = selection.difference(&next, &events);
             let touched = selection
                 .memberships()
@@ -336,7 +347,11 @@ impl View {
             let slots = if generation != selection.generation()
                 && change.event.as_ref().is_some_and(|record| {
                     !selection.contains(&record.event.id)
-                        && selection::admits(record, self.admitted_relays.as_ref())
+                        && selection::admits(
+                            record,
+                            &change.intended_relays,
+                            self.admitted_relays.as_ref(),
+                        )
                 }) {
                 let event = &change.event.as_ref().unwrap().event;
                 let event = prepared.get_or_init(|| PreparedEvent::new(event));

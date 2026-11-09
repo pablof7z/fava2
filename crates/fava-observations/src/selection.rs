@@ -26,6 +26,9 @@ pub(super) struct Selection {
     replaced: BTreeSet<EventId>,
     /// Held IDs whose event had no signature when this observation last saw it.
     unsigned: BTreeSet<EventId>,
+    /// Held events confirmed by a relay this observation admits. Retained membership survives
+    /// ordinary cache eviction and partial relay contributions from later arrivals.
+    confirmed: BTreeSet<EventId>,
 }
 impl Selection {
     /// Held IDs the backfill does not contain: events the cache's limited read missed.
@@ -40,10 +43,15 @@ impl Selection {
         generation: Generation,
         filters: Vec<Arc<FilterSnapshot>>,
         backfill: Vec<EventWithRelays>,
+        admitted: Option<&BTreeSet<RelayUrl>>,
         held_event: impl Fn(&EventId) -> Option<Arc<Event>>,
     ) -> (Self, BTreeMap<EventId, Arc<Event>>) {
         let mut candidates = BTreeMap::<EventId, Candidate>::new();
+        let mut confirmed = self.confirmed.clone();
         for record in backfill {
+            if confirmed_admission(&record, admitted) {
+                confirmed.insert(record.id());
+            }
             candidates
                 .entry(record.event.id)
                 .or_insert_with(|| Candidate {
@@ -80,6 +88,9 @@ impl Selection {
             });
             if matched {
                 selected.add(&event, candidate.replaced);
+                if confirmed.contains(&event.id) {
+                    selected.confirmed.insert(event.id);
+                }
                 events.insert(event.id, event);
             }
         }
@@ -140,18 +151,29 @@ impl Selection {
         }
         if let Some(record) = &change.event {
             let event = &record.event;
+            let confirmed = confirmed_admission(record, admitted);
             if self.held.contains(&event.id) {
+                if confirmed {
+                    self.confirmed.insert(event.id);
+                }
+                if change.intended_relays_changed
+                    && !self.confirmed.contains(&event.id)
+                    && !admits(record, &change.intended_relays, admitted)
+                {
+                    self.remove(event.id, &mut delta);
+                    return delta;
+                }
                 if event.sig.is_some() && self.unsigned.remove(&event.id) {
                     delta.added_or_updated.push(Arc::clone(event));
                 }
                 // A current version arriving again after a replacement (its replacement was
                 // stopped) is held by every matching filter again, not only by exact ones.
-                if !change.superseded && admits(record, admitted) {
+                if !change.superseded && admits(record, &change.intended_relays, admitted) {
                     self.replaced.remove(&event.id);
                 }
                 return delta;
             }
-            if admits(record, admitted) {
+            if admits(record, &change.intended_relays, admitted) {
                 let slots: Vec<_> = slots
                     .iter()
                     .copied()
@@ -159,6 +181,9 @@ impl Selection {
                     .collect();
                 if !slots.is_empty() {
                     self.add(event, change.superseded);
+                    if confirmed {
+                        self.confirmed.insert(event.id);
+                    }
                     delta.added_or_updated.push(Arc::clone(event));
                 }
             }
@@ -187,12 +212,21 @@ impl Selection {
         if self.held.remove(&id) {
             self.replaced.remove(&id);
             self.unsigned.remove(&id);
+            self.confirmed.remove(&id);
             delta.removed.push(id);
         }
     }
 }
-pub(super) fn admits(record: &EventWithRelays, admitted: Option<&BTreeSet<RelayUrl>>) -> bool {
-    admitted.is_none_or(|relays| !record.relays.is_disjoint(relays))
+pub(super) fn admits(
+    record: &EventWithRelays,
+    intended: &BTreeSet<RelayUrl>,
+    admitted: Option<&BTreeSet<RelayUrl>>,
+) -> bool {
+    admitted
+        .is_none_or(|relays| !record.relays.is_disjoint(relays) || !intended.is_disjoint(relays))
+}
+fn confirmed_admission(record: &EventWithRelays, admitted: Option<&BTreeSet<RelayUrl>>) -> bool {
+    !record.relays.is_empty() && admitted.is_none_or(|relays| !record.relays.is_disjoint(relays))
 }
 fn exact(filter: &FilterSnapshot, id: EventId) -> bool {
     filter.ids.as_ref().is_some_and(|ids| ids.contains(&id))

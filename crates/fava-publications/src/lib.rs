@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_event_builder::{BuildError, Publishable};
-use fava_event_model::{EventCallback, EventStopCallback, EventWithRelays};
+use fava_event_model::{EventCallback, EventIntentionCallback, EventStopCallback, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Signature};
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
@@ -144,8 +144,8 @@ pub struct PublicationRecord {
     /// scope had no session.
     pub session: Option<PublicKey>,
     /// Every relay this publication is intended to reach, including relays discovered later by
-    /// routing. This is the only place intended relays are kept: the event cache links an event
-    /// only to relays that accepted or showed it. Never shrinks on its own.
+    /// routing. This is the authoritative plan; the shared event cache holds a temporary
+    /// intended-relay projection for read admission. Never shrinks on its own.
     pub targets: BTreeSet<RelayUrl>,
     /// Each relay's first recorded answer, keyed by relay URL (see [`RelayAnswer`]). A relay can
     /// appear here even if it was never added to `targets`.
@@ -399,6 +399,7 @@ pub struct FavaPublications {
     records: Arc<Mutex<BTreeMap<PublicationId, Value<PublicationState>>>>,
     emitted: Arc<Mutex<Option<EventCallback>>>,
     stopped: Arc<Mutex<Option<EventStopCallback>>>,
+    intended: Arc<Mutex<Option<EventIntentionCallback>>>,
     delivery: Arc<Mutex<Option<Delivery>>>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
     /// The signer each unsigned publication was published with, in memory only. After a restart
@@ -491,6 +492,7 @@ impl FavaPublications {
             records: Arc::new(Mutex::new(records)),
             emitted: Arc::new(Mutex::new(None)),
             stopped: Arc::new(Mutex::new(None)),
+            intended: Arc::new(Mutex::new(None)),
             delivery: Arc::new(Mutex::new(None)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
             signers: Arc::new(Mutex::new(BTreeMap::new())),
@@ -515,6 +517,35 @@ impl FavaPublications {
             .emitted
             .lock()
             .expect("publication callback lock poisoned") = Some(on_record);
+    }
+
+    /// Attaches the current intended-relay projection. Sets replace previous sets and can
+    /// shrink; confirmed relay provenance continues through `on_event`.
+    pub fn on_intended_relays(&self, callback: EventIntentionCallback) {
+        *self
+            .intended
+            .lock()
+            .expect("publication callback lock poisoned") = Some(callback);
+    }
+
+    /// Seeds an assembled event cache from unfinished loaded publications before delivery starts.
+    /// Opening and attaching callbacks themselves remain silent.
+    pub fn restore_events(&self) {
+        let records = self
+            .records
+            .lock()
+            .expect("publication records lock poisoned");
+        let mut restored = BTreeSet::new();
+        for value in records.values() {
+            let record = &value.snapshot().record;
+            if !record.is_terminal() {
+                self.emit(record.with_accepted());
+                restored.insert(record.event.id);
+            }
+        }
+        for id in restored {
+            self.emit_intended(id, &records);
+        }
     }
 
     /// Installs automatic signing, routing and relay delivery, and resumes missing work
@@ -656,17 +687,21 @@ impl FavaPublications {
                 .expect("publication signers lock poisoned")
                 .insert(id, signer);
         }
-        self.records
-            .lock()
-            .expect("publication records lock poisoned")
-            .insert(
+        {
+            let mut records = self
+                .records
+                .lock()
+                .expect("publication records lock poisoned");
+            records.insert(
                 id,
                 Value::new(PublicationState {
                     record: publication.clone(),
                     signing_error: None,
                 }),
             );
-        self.emit(publication.with_accepted());
+            self.emit(publication.with_accepted());
+            self.emit_intended(publication.event.id, &records);
+        }
         self.resume(id);
         Ok(id)
     }
@@ -737,8 +772,8 @@ impl FavaPublications {
     }
 
     /// Applies `change` to one record, saves it, and emits the event when `change` returns
-    /// `true`: it signed the event or recorded a new acceptance. Target additions, refusals and
-    /// routing progress carry nothing for the event cache and emit nothing.
+    /// `true`: it signed the event or recorded a new acceptance. Intended-relay changes are
+    /// projected separately, including target additions, refusals and stops.
     fn change(
         &self,
         id: PublicationId,
@@ -772,12 +807,25 @@ impl FavaPublications {
             // Keep event/stop handoffs in transition order under the records lock.
             let publication = &state.record;
             if publication.stopped && !before.record.stopped {
-                self.emit_stop(publication.event.id);
+                self.emit_intended(publication.event.id, &records);
+                let unfinished = records.values().any(|value| {
+                    let state = value.snapshot();
+                    state.record.event.id == publication.event.id && !state.record.is_terminal()
+                });
+                if !unfinished {
+                    self.emit_stop(publication.event.id);
+                }
             } else if emits {
                 let event = publication.with_accepted();
                 if !publication.stopped || !event.relays.is_empty() {
                     self.emit(event);
                 }
+            }
+            if !publication.stopped
+                && (publication.targets != before.record.targets
+                    || publication.answers != before.record.answers)
+            {
+                self.emit_intended(publication.event.id, &records);
             }
             notification
         };
@@ -795,6 +843,33 @@ impl FavaPublications {
             .clone();
         if let Some(callback) = callback {
             callback(id);
+        }
+    }
+
+    fn emit_intended(
+        &self,
+        id: EventId,
+        records: &BTreeMap<PublicationId, Value<PublicationState>>,
+    ) {
+        let callback = self
+            .intended
+            .lock()
+            .expect("publication callback lock poisoned")
+            .clone();
+        if let Some(callback) = callback {
+            let relays = records
+                .values()
+                .flat_map(|value| {
+                    let state = value.snapshot();
+                    let record = &state.record;
+                    if record.event.id == id && !record.stopped {
+                        record.unanswered_relays().cloned().collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect();
+            callback(id, relays);
         }
     }
 
@@ -1222,15 +1297,79 @@ mod tests {
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
     use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
-    use fava_transport_mock::MockTransport;
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use fava_test_support::TestAccount;
+    use fava_transport_mock::MockTransport;
     use std::collections::BTreeSet;
     use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc as std_mpsc;
     use std::time::Duration;
     use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn intended_projection_unions_publications_and_shrinks_with_answers_and_stops() {
+        let publications = FavaPublications::open(MemoryStore::default()).unwrap();
+        let (sent, projected) = std_mpsc::channel();
+        publications
+            .on_intended_relays(Arc::new(move |id, relays| sent.send((id, relays)).unwrap()));
+        let (stopped, stops) = std_mpsc::channel();
+        publications.on_stop(Arc::new(move |id| stopped.send(id).unwrap()));
+        let event = Arc::new(
+            TestAccount::new("multiple-intentions")
+                .note("one event", 1)
+                .await,
+        );
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let first = publications
+            .publish(
+                event.clone(),
+                Scope::default().with_exclusive_relays([a.clone()]),
+            )
+            .unwrap();
+        assert_eq!(projected.recv().unwrap(), (event.id, [a.clone()].into()));
+        let second = publications
+            .publish(
+                event.clone(),
+                Scope::default().with_exclusive_relays([a.clone(), b.clone()]),
+            )
+            .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            projected.recv().unwrap(),
+            (event.id, [a.clone(), b.clone()].into())
+        );
+        publications.stop(first).unwrap();
+        assert_eq!(
+            projected.recv().unwrap(),
+            (event.id, [a.clone(), b.clone()].into())
+        );
+        assert!(stops.try_recv().is_err());
+        publications
+            .answer(
+                second,
+                a,
+                RelayAnswer::Accepted {
+                    message: "ok".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(projected.recv().unwrap(), (event.id, [b.clone()].into()));
+        publications
+            .answer(
+                second,
+                b,
+                RelayAnswer::Refused {
+                    message: "no".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(projected.recv().unwrap(), (event.id, BTreeSet::new()));
+        publications.stop(second).unwrap();
+        assert_eq!(projected.recv().unwrap(), (event.id, BTreeSet::new()));
+        assert_eq!(stops.recv().unwrap(), event.id);
+    }
 
     #[tokio::test]
     async fn progress_wakes_after_commit_and_allows_reentrant_read_and_stop() {

@@ -57,12 +57,21 @@ pub struct EventInput {
 /// Receives the ID of an event whose publication the app stopped.
 pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
 
+/// Replaces the relays an event is currently intended for, independently of confirmed relays.
+pub type EventIntentionCallback = Arc<dyn Fn(EventId, BTreeSet<RelayUrl>) + Send + Sync>;
+
 /// A fully resolved change. Receivers apply it by ID and interpret nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
     /// The arriving event and its relay URLs. Absent when the change only removes or replaces
     /// (expiry, a deletion of a stored event). Never an event that is already deleted or expired.
     pub event: Option<EventWithRelays>,
+    /// Current publication intentions for `event`, used for read admission, never provenance.
+    pub intended_relays: BTreeSet<RelayUrl>,
+    /// This change replaces publication intentions. Unlike an ordinary arrival's additive relay
+    /// contribution, its event carries the confirmed set still held by the cache. A retained
+    /// event absent from the cache has no provenance here; observations keep prior confirmation.
+    pub intended_relays_changed: bool,
     /// `event` is an older version of its coordinate than the current one. Only an `ids` filter
     /// naming it accepts it.
     pub superseded: bool,

@@ -38,8 +38,9 @@ assert!(!context.uses_routers());
 
 `on_relays` adds destinations to routers. An `exclusive_relays` set replaces network destinations,
 suppresses routers and clears `on_relays`. Read admission is unrestricted without exclusivity;
-with exclusivity, an event qualifies once a relay in the exclusive set accepts it or returns it
-on a REQ. A publication awaiting its first qualifying relay remains outside that selection.
+with exclusivity, an event qualifies when a relay in the exclusive set accepted or returned it
+on a REQ, or an active publication currently intends to send it there. The shared cache keeps
+current intentions separately from confirmed provenance.
 
 `use_relays(false)` prevents REQs and publishing delivery; it does not hide events already known
 locally. Publishing with relay work disabled fails rather than creating an undeliverable intent.

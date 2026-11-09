@@ -184,6 +184,15 @@ impl Fava {
         let settled = Arc::clone(&input.settled);
         publications.on_event(events.event_callback());
         publications.on_stop(events.stop_callback());
+        publications.on_intended_relays(events.intention_callback());
+        publications.restore_events();
+        let (restored, ready) = std::sync::mpsc::sync_channel(0);
+        (input.settled)(Box::new(move || {
+            restored
+                .send(())
+                .expect("startup waits for restored events")
+        }));
+        ready.recv().expect("restored events reach the cache");
         let relays = pool.build(input);
         let inner = Arc::new(Inner {
             observations,
@@ -483,8 +492,8 @@ pub struct QueryBuilder {
 }
 
 impl QueryBuilder {
-    /// Admits only events one of `relays` accepted or returned on a REQ. A query does no relay
-    /// work, so this is its one relay setting.
+    /// Admits events one of `relays` accepted or returned on a REQ, or that an active publication
+    /// currently intends to send there. A query does no relay work, so this is its one relay setting.
     pub fn only_on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         self.only_on_relays = Some(relays.into_iter().collect());
         self
@@ -635,9 +644,9 @@ impl SubscribeBuilder {
         self
     }
 
-    /// The only relays to ask, and the only relays whose events the subscription admits (once one
-    /// accepted the event or returned it on a REQ). Routers are not consulted, even when the set
-    /// is empty: an empty set does no relay work.
+    /// The only relays to ask. Admits events one accepted or returned on a REQ, and events an
+    /// active publication currently intends to send to one. Routers are not consulted, even
+    /// when the set is empty: an empty set does no relay work.
     pub fn only_on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         self.settings.only_on_relays = Some(relays.into_iter().collect());
         self

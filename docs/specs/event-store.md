@@ -900,7 +900,34 @@ rule uses latest `created_at` through the ordinary filtered-query primitive. Cac
 selection remains generic; `fava-simple-groups` adds no replacement or arrival-order rule.
 Per-relay version selection remains deferred ([Protocols](protocols.md) A17).
 
+### Optimistic reads restricted to relays
+
+> give me sensible proposal(s) to make this work properly, without hacks, and in a pragmatic way, not by adding a ton of machinery
+
+> I mean the obvious thing is tht we want the event cache to know that the event WILL be published to relayA while that's is still something that we want to do. I.e. the event cache would need to mark in some way similar to how we associate 'event id x was seen on relay x' but that means 'event id x will be sent to relay x' ? something like that.
+
+> perhaps it could be as simple as having an extra column in the event_id<>relay association table that has `seen_at: timestamp` or `seen:bool` or `pending:bool` or perhaps a different table altogether for intended destinations; not sure. we also need to be sure that new routes are added into this associqtion mechanism as they stream in from the router when routing a publication
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message times
+unavailable. The final answer approves the proposal to keep separate temporary intended-relay
+associations in the shared logical cache, supplied by fava-publications as its plans change.
+This changes the 2026-10-23 exclusion of intended relays from cache admission. The suggested
+column names, timestamp and tables illustrate the idea; they do not select a backend schema.
+
 ## Assumptions
+
+- A54. **Current intended relays in the shared cache (2026-11-09, user-approved design).**
+  fava-event-store keeps an in-memory association between an event and its current intended
+  relays, separate from the confirmed relays in `EventWithRelays`. fava-publications owns the
+  plans and supplies the full replacement set for each event; the cache neither chooses
+  destinations nor interprets answers. Intended associations are not additive: removing an
+  intention removes that association without removing a confirmed one. One-shot queries,
+  backfills and live admission admit the union of confirmed and intended relays. The ordinary
+  filter, limit, coordinate replacement, deletion and expiry rules still apply. The projection
+  is shared above the memory and SQLite backends and is rebuilt from loaded publication plans;
+  it adds no physical schema or second read path. Existing cache retention remains unchanged.
 
 - A53. **Deferred: relay-specific current selection (2026-11-09).** The user deferred
   separate relay metadata versions after reviewing the generic proposal. The existing global
@@ -957,7 +984,7 @@ Per-relay version selection remains deferred ([Protocols](protocols.md) A17).
     the unconditioned case). A filter with several kinds or authors, or a tag condition, takes a
     temporary sort. The memory backend sorts matches and truncates.
   - **Fewer is fine.** The limited read comes first; the cache then drops non-current versions,
-    expired events and events seen on none of `admitted_relays`, and reads nothing more to fill
+    expired events and events neither confirmed on nor currently intended for `admitted_relays`, and reads nothing more to fill
     the vacated places. The answer is not a guarantee that fewer than `limit` means no more
     matching events exist. Relay admission is a set test on the associations the read already
     loaded: no SQL join, no extra read. Unflushed writes that match join the read's result before
@@ -969,8 +996,8 @@ Per-relay version selection remains deferred ([Protocols](protocols.md) A17).
     deletes the event then; both deletes are idempotent.
   `versions` reads without a limit.
 
-- A48. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
-  showed an event (2026-10-23; see [fava-events](events.md) A51), implemented.**
+- A48. **`CacheWrite` is folded into `EventChange` (2026-10-23; see
+  [fava-events](events.md) A51); intended admission extended by A54.**
   `EventCache::write(&EventChange)` and `StoreBackend::write(&EventChange)` replace
   `write(CacheWrite)`; `EventCache::stop(&Event, Option<&EventWithRelays>)` and
   `StoreBackend::stop` replace the unmark-and-clear form of A47. `EventRecord` is deleted:
@@ -982,9 +1009,9 @@ Per-relay version selection remains deferred ([Protocols](protocols.md) A17).
   pointer names the stopped ID (`if_current` in the overlay, `WHERE latest_id = ?` in SQLite). The
   overlay and both backends use the shared `pointer` and `deletion_targets` rules, so none of them
   receives pointers or markers as separate inputs.
-  The cache links an event to a relay only when that relay accepted it or showed it. It stores no
-  times and no intended relays: `event_relays` has no `observed_at`, and there is no row for an
-  intended relay (A42, A43 and A47 describe the earlier shapes).
+  Confirmed associations link an event to a relay only when that relay accepted it or showed
+  it. The physical `event_relays` table has no time or intended rows; A54 supplies temporary
+  intended associations in the shared logical cache.
 
 - A47. **Undoing an unconfirmed publication (2026-10-23; see [fava-events](events.md) A49),
   implemented; the write shape is replaced by A48.** A stopped deletion's markers are removed (an ID
@@ -1280,10 +1307,15 @@ every backend, so the memory and SQLite adapters stay plain storage. The cache r
 same-ID arrival contribution and preserves stored signatures and relay information through its
 existing additive merge.
 
+Relay-restricted admission accepts confirmed or current intended associations (A54). The
+returned `EventWithRelays` still contains confirmed provenance only; the cache supplies intended
+associations separately for ordered live admission changes.
+
 The required cache owns received-data visibility and physical storage. fava-events supplies
 additive events and event–relay associations without an existence/relay-history read. The cache
-merges same-ID signing upgrades and relays idempotently. The cache keeps neither intended relays
-nor times (A48); `created_at` never changes with another arrival. fava-events owns Nostr
+merges same-ID signing upgrades and confirmed relays idempotently. Current intended relays are
+a separate in-memory association supplied by fava-publications (A54), never persisted as
+confirmed provenance. `created_at` never changes with another arrival. fava-events owns Nostr
 ranking, deletion and expiry, supplying chosen ranks and explicit resolved deletion instructions.
 
 The app supplies one event cache. Reads return matching records and targeted compact metadata,

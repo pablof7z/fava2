@@ -701,7 +701,9 @@ Planning requested; implementation has not been authorized in this request. Over
 2026-10-23 20:14, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Answers the agent's question
 whether an exclusive-scoped observation shows the app's own unpublished event by its intended relay
 (option i: only once a relay in the scope has accepted it or shown it on a REQ). This overturns the
-2026-09-30 "local events should only qualify if they want to publish in that relay" (A6).
+2026-09-30 "local events should only qualify if they want to publish in that relay". The
+2026-11-09 approval below restores admission by current intended destination through a separate
+temporary cache association (A6).
 
 > > Let Scope compute publication relay selection
 >
@@ -888,7 +890,8 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacen
 2026-11-09, Claude Code session `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location
 517; exact UTC message time unavailable. The crate prepares the draft and chains the existing
 exclusive-relay builder setting. Q3 confirms exclusive-relay admission for simple-group reads:
-own events appear after a group relay accepts or returns them, pending later reconsideration.
+own events appeared after a group relay accepted or returned them. The later 2026-11-09
+optimistic-read approval supersedes that restriction (A6).
 
 > Preserve each relay’s version
 
@@ -919,6 +922,17 @@ unavailable. The immediate correction changes "coordinate" to "filter". The temp
 rule uses latest `created_at` through ordinary filtered queries and generic selection/order.
 Relay source admission and global coordinate replacement remain unchanged; the generic
 per-relay-current proposal stays deferred ([Protocols](protocols.md) A17).
+
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves current intended-relay associations for optimistic reads using the same
+cache query and live admission; the full request is in
+[fava-event-store](event-store.md#optimistic-reads-restricted-to-relays). Supersedes the
+2026-10-23 confirmation-only exclusive-read decision. Relay selection and router participation
+are unchanged.
 
 ## Assumptions
 
@@ -1367,18 +1381,14 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
   exclusive set clears on-relays (A22). `on_relays` is
   additive for reads and writes. `exclusive_relays` suppresses routers, including when empty. The 2026-10-07
   answers replace the previous default-off normalization.
-- A6. With `exclusive_relays`, reads admit an event that a relay in the exclusive set has
-  accepted (`OK` true) or shown (returned it on a REQ) (A22). An event no relay has
-  accepted or shown does not qualify: the app's own unpublished event, a publication awaiting its
-  first acceptance, or one only intended for a listed relay, is not shown until a relay in the set
-  accepts or shows it. This is the 2026-10-23 answer ("show the post once the relay sees it"),
-  which overturns the 2026-09-30 intended-destination rule; the 2026-10-07 mixed-set union was
-  dropped on 2026-10-28 (A22).
-  Intended relays are not relay facts: fava-publications alone keeps them (`targets`), and the
-  event cache and fava-observations see only the relays that accepted or showed an event. The
-  rule affects only reads with an exclusive set. Ending a publication's
-  own retention does not withdraw the event's relays; deletion, expiry and each holder's
-  retention still apply (agent assumption). For publication,
+- A6. With `exclusive_relays`, reads admit an event a relay in that set has accepted (`OK`
+  true) or shown (returned it on a REQ), or that an active publication currently intends to send
+  there. fava-publications owns the plans; the shared cache keeps the temporary intended
+  association in memory, separately from confirmed provenance (2026-11-09,
+  [fava-event-store](event-store.md) A54). Removing an intention withdraws only that association;
+  confirmed associations remain. Unrestricted reads remain optimistic. The ordinary filter,
+  retention, replacement, deletion and expiry rules apply, with global coordinate selection
+  unchanged. The 2026-10-07 mixed-set union was dropped on 2026-10-28 (A22). For publication,
   `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
@@ -1446,7 +1456,7 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
   participation; the input to A10's refusal); read admission is the exclusive set itself
   (unrestricted without one; A22).
   The facade passes `exclusive_relays()` to fava-observations as admission, which matches the
-  relays that accepted or showed an event against it.
+  event's confirmed and current intended relays against it (A6).
   Applying a `Scope` and creating a scoped fava handle are infallible. Converting a partial `Scope`
   to a resolved `Scope` applies it over root defaults; no normalization history is retained.
 

@@ -65,7 +65,8 @@ let messages = pizza
 ```
 
 The builder accepts ordinary subscription settings and callbacks. An event published through
-the handle joins its content read after a selected relay accepts or returns it.
+the handle joins its matching content read while publishing to a selected relay is pending,
+and remains eligible once a selected relay accepts or returns it.
 
 ## Read current metadata
 

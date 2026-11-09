@@ -3,7 +3,8 @@
 
 use fava_event_model::{
     DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventContinuation, EventInput,
-    EventRank, EventStopCallback, EventWithRelays, deletion_targets, expired,
+    EventIntentionCallback, EventRank, EventStopCallback, EventWithRelays, deletion_targets,
+    expired,
 };
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp};
@@ -74,6 +75,7 @@ enum Input {
     Record(EventWithRelays, Option<EventContinuation>),
     Settled(Box<dyn FnOnce() + Send>),
     Stopped(EventId),
+    Intended(EventId, BTreeSet<RelayUrl>),
     Expirations(Vec<(EventId, Timestamp)>),
 }
 struct Worker {
@@ -147,6 +149,12 @@ impl FavaEvents {
         Arc::new(move |id| inner.send(Input::Stopped(id)))
     }
 
+    /// Supplies current publication intentions, in the same order as arriving events and stops.
+    pub fn intention_callback(&self) -> EventIntentionCallback {
+        let inner = Arc::clone(&self.inner);
+        Arc::new(move |id, relays| inner.send(Input::Intended(id, relays)))
+    }
+
     /// The cache's query: matching current events, newest first. The cache owns version
     /// selection, limits (500 for a filter without one), relay admission and expiry, so the
     /// answer can be shorter than a filter's limit. The returned events' expiry deadlines are
@@ -201,6 +209,7 @@ impl Worker {
                 }
                 Ok(Input::Settled(task)) => task(),
                 Ok(Input::Stopped(id)) => self.stop(id),
+                Ok(Input::Intended(id, relays)) => self.intended(id, relays),
                 Ok(Input::Expirations(expirations)) => self.schedule(expirations),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -292,6 +301,7 @@ impl Worker {
                 superseded,
                 replaces,
                 deletes: deletes.into_iter().collect(),
+                ..Default::default()
             }
         };
         let event = Arc::clone(&record.event);
@@ -349,7 +359,53 @@ impl Worker {
         });
     }
 
-    fn emit(&self, change: EventChange) {
+    fn intended(&mut self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        if self.cache.intended_relays(&id) == relays {
+            return;
+        }
+        self.cache.set_intended_relays(id, relays);
+        let record = self
+            .cache
+            .query(&[FilterSnapshot::new().id(id)], None)
+            .into_iter()
+            .next()
+            .or_else(|| {
+                self.interner.get(&id).map(|event| EventWithRelays {
+                    event,
+                    relays: BTreeSet::new(),
+                })
+            });
+        let Some(record) = record else {
+            return;
+        };
+        let event = &record.event;
+        let coordinate = event
+            .coordinate()
+            .map(|coordinate| self.cache.latest(&coordinate).unwrap_or_default());
+        if expired(event, Timestamp::now())
+            || self.cache.is_deleted(&id, &event.pubkey) == Some(true)
+            || coordinate
+                .as_ref()
+                .and_then(|state| state.deleted_before)
+                .is_some_and(|cutoff| event.created_at <= cutoff)
+        {
+            return;
+        }
+        let superseded = coordinate
+            .and_then(|state| state.latest)
+            .is_some_and(|rank| rank.id != id);
+        self.emit(EventChange {
+            event: Some(record),
+            superseded,
+            intended_relays_changed: true,
+            ..Default::default()
+        });
+    }
+
+    fn emit(&self, mut change: EventChange) {
+        if let Some(record) = &change.event {
+            change.intended_relays = self.cache.intended_relays(&record.id());
+        }
         if let Some(output) = self.output.get() {
             output(change);
         }
@@ -491,6 +547,13 @@ mod tests {
 
         fn count(&self) -> Option<u64> {
             self.cache.count()
+        }
+
+        fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+            self.cache.set_intended_relays(id, relays);
+        }
+        fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
+            self.cache.intended_relays(id)
         }
 
         fn write(&self, change: &EventChange) {
@@ -928,6 +991,12 @@ mod tests {
             }
             fn count(&self) -> Option<u64> {
                 panic!("ordinary input counted events");
+            }
+            fn set_intended_relays(&self, _: EventId, _: BTreeSet<RelayUrl>) {
+                panic!("ordinary input changed publication intentions");
+            }
+            fn intended_relays(&self, _: &EventId) -> BTreeSet<RelayUrl> {
+                BTreeSet::new()
             }
             fn write(&self, change: &EventChange) {
                 assert!(change.event.is_some());

@@ -156,6 +156,12 @@ impl EventCache for Cache {
     fn count(&self) -> Option<u64> {
         self.store.count()
     }
+    fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        self.store.set_intended_relays(id, relays);
+    }
+    fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
+        self.store.intended_relays(id)
+    }
     fn write(&self, change: &EventChange) {
         self.store.write(change);
         self.progress.accepted.fetch_add(1, Ordering::Relaxed);

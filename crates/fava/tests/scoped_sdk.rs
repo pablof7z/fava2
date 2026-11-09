@@ -306,6 +306,177 @@ impl fava_routing::RouterWork for FixedRelayWork {
     }
 }
 
+#[derive(Clone)]
+struct StreamingRelays(fava_live::Value<Vec<RelayUrl>>);
+impl fava_routing::Router for StreamingRelays {
+    fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+        Box::new(self.clone())
+    }
+}
+impl fava_routing::RouterWork for StreamingRelays {
+    fn routes(&self, _: &[fava_routing::Destination]) -> fava_routing::RouterObservation {
+        fava_routing::RouterObservation {
+            destinations: self
+                .0
+                .snapshot()
+                .iter()
+                .map(|relay| fava_routing::Destination {
+                    relay: relay.clone(),
+                    filters: Vec::new(),
+                    covers: BTreeSet::new(),
+                })
+                .collect(),
+            finished: false,
+        }
+    }
+    fn changes(&self) -> Option<fava_live::Changes> {
+        Some(self.0.live().changes())
+    }
+}
+
+#[tokio::test]
+async fn relay_scoped_optimism_follows_streamed_routes_for_existing_and_new_subscriptions() {
+    let a = RelayUrl::parse("wss://offline-a.example").unwrap();
+    let b = RelayUrl::parse("wss://offline-b.example").unwrap();
+    let transport = MockTransport::new();
+    transport.offline(&a, true);
+    transport.offline(&b, true);
+    let destinations = fava_live::Value::new(vec![a.clone()]);
+    let router = StreamingRelays(destinations.clone());
+    let cache = Arc::new(EventStore::new(MemoryCache::default()));
+    let fava = Fava::new(
+        MemoryStore::default(),
+        cache.clone(),
+        FavaRelayPools::builder(Arc::new(transport)),
+        [fava::PreparedRouter::new(move |_| router.clone())],
+    )
+    .unwrap();
+    let event = Arc::new(
+        TestAccount::new("streamed-intention")
+            .note("offline", 1)
+            .await,
+    );
+    let filter = Filter::new().ids(event.id);
+    let first = collect_events(
+        fava.subscribe(&filter)
+            .only_on_relays([a.clone()])
+            .use_relays(false),
+    );
+    let second = collect_events(
+        fava.subscribe(&filter)
+            .only_on_relays([b.clone()])
+            .use_relays(false),
+    );
+    let publication = fava.publish(event.clone()).start().unwrap();
+    wait_for(|| (first.events.snapshot().len() == 1).then_some(())).await;
+    assert!(second.events.snapshot().is_empty());
+    assert_eq!(
+        fava.query(&filter).only_on_relays([a.clone()]).get(),
+        vec![event.clone()]
+    );
+    let later = collect_events(
+        fava.subscribe(&filter)
+            .only_on_relays([a.clone()])
+            .use_relays(false),
+    );
+    assert_eq!(&later.events.snapshot()[..], std::slice::from_ref(&event));
+    assert!(
+        cache.query(&[FilterSnapshot::new().id(event.id)], None)[0]
+            .relays
+            .is_empty()
+    );
+    destinations.set(vec![a.clone(), b.clone()]).unwrap();
+    wait_for(|| (second.events.snapshot().len() == 1).then_some(())).await;
+    assert_eq!(fava.query(&filter).only_on_relays([b]).get(), vec![event]);
+    fava.stop_publication(publication).unwrap();
+    wait_for(|| {
+        (first.events.snapshot().is_empty()
+            && second.events.snapshot().is_empty()
+            && later.events.snapshot().is_empty())
+        .then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn recovered_intentions_are_readable_before_new_returns_with_either_cache_backend() {
+    use fava_publications::FavaPublications;
+    use fava_scope::Scope;
+    let a = RelayUrl::parse("wss://recovered-a.example").unwrap();
+    let b = RelayUrl::parse("wss://recovered-b.example").unwrap();
+    let event = Arc::new(
+        TestAccount::new("recovered-intention")
+            .note("offline", 1)
+            .await,
+    );
+    let store = MemoryStore::default();
+    let publications = FavaPublications::open(store.clone()).unwrap();
+    publications
+        .publish(
+            event.clone(),
+            Scope::default().with_exclusive_relays([a.clone()]),
+        )
+        .unwrap();
+    let refused = publications
+        .publish(
+            event.clone(),
+            Scope::default().with_exclusive_relays([b.clone()]),
+        )
+        .unwrap();
+    publications
+        .answer(
+            refused,
+            b.clone(),
+            RelayAnswer::Refused {
+                message: "no".into(),
+            },
+        )
+        .unwrap();
+    let caches: Vec<Arc<dyn EventCache>> = vec![
+        Arc::new(EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(100).unwrap(),
+            ),
+        )),
+        Arc::new(EventStore::new(
+            fava_event_store_sqlite::SqliteStoreBackend::open(":memory:").unwrap(),
+        )),
+    ];
+    for cache in caches {
+        let transport = MockTransport::new();
+        transport.offline(&a, true);
+        let fava = Fava::new(
+            store.clone(),
+            cache.clone(),
+            FavaRelayPools::builder(Arc::new(transport)),
+            [],
+        )
+        .unwrap();
+        let filter = Filter::new().ids(event.id);
+        assert_eq!(
+            fava.query(&filter).only_on_relays([a.clone()]).get(),
+            vec![event.clone()]
+        );
+        assert!(
+            fava.query(&filter)
+                .only_on_relays([b.clone()])
+                .get()
+                .is_empty()
+        );
+        assert!(
+            cache.query(&[FilterSnapshot::new().id(event.id)], None)[0]
+                .relays
+                .is_empty()
+        );
+        let view = collect_events(
+            fava.subscribe(&filter)
+                .only_on_relays([a.clone()])
+                .use_relays(false),
+        );
+        assert_eq!(&view.events.snapshot()[..], std::slice::from_ref(&event));
+    }
+}
+
 /// `Fava::new` starts delivery of a restored publication itself: with nothing called after `new`,
 /// the restored publication attempts a connection to its saved target. The saved target is
 /// routing's finished answer from the first life; the second life consults no router and does not

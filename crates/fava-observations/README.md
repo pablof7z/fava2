@@ -77,10 +77,10 @@ nothing beyond the list's inline slot. Each observation's
 callbacks run serially after membership is committed, outside membership and registry locks.
 
 `admitted_relays` fixes relay admission for the observation's lifetime. `None` accepts every
-matching event. `Some(set)` requires a relay in that set that accepted or showed the event; an
-event no relay has accepted or shown (a publication still waiting for its first acceptance) is not
-admitted until one does. An event keeps
-its admission once held.
+matching event. `Some(set)` requires a relay in that set that accepted or showed the event, or
+that an active publication currently intends to reach. Intention changes can add or remove
+matching exclusive membership. Once confirmed admission is held, losing a publishing
+intention does not retract it.
 
 The installed callback holds the registry weakly; open observations keep it
 alive.

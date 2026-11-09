@@ -31,8 +31,9 @@ println!("{}: {}", found[0].id(), found[0].event.content);
 
 `write(&EventChange)` stores `change.event`, unions its relays and keeps a known signature.
 It sets the coordinate pointer unless the change is `superseded`, records the deletion event's
-targets through `deletion_targets`, and hard-deletes `change.deletes`. Relay associations contain
-only relays that accepted the event or returned it on a REQ.
+targets through `deletion_targets`, and hard-deletes `change.deletes`. Confirmed relay associations
+contain only relays that accepted the event or returned it on a REQ. Current intended relays
+are kept separately in the shared cache's memory; relay admission accepts either association.
 
 Pending events, removals, coordinate state and author-qualified deletion markers are readable
 by key. The writer applies changes in submission order; completing an older write preserves newer

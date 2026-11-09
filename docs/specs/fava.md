@@ -645,6 +645,16 @@ ahead". A50, A51.
 `PublishBuilder`; the protocol-specific surface stays in `fava-simple-groups`
 ([Protocols](protocols.md) A3, A13–A17).
 
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves the shared cache's temporary intended-relay association; the full request
+is in [fava-event-store](event-store.md#optimistic-reads-restricted-to-relays). Assembly connects
+its ordered updates and initializes unfinished loaded publications before routers and delivery
+start. Apps keep the ordinary query, subscription and publication APIs.
+
 ## Assumptions
 
 - A54. **`SubscribeBuilder::close_on_eose()` (2026-11-07, agent design; the user's words are in
@@ -809,7 +819,9 @@ ahead". A50, A51.
     `Fn` and the value is `Clone`, a recipe that builds one router for each `Fava` it is listed
     for, because a Swift object cannot be given up to `Fava::new`; it ran once and was not
     `Clone` before.
-  - Order: open the publication store; create fava-events and fava-observations; complete the pool;
+  - Order: open the publication store; create fava-events and fava-observations; connect event,
+    current-intention and stop inputs; initialize unfinished loaded events and intentions and
+    wait for that input to settle; complete the pool;
     create the routing owner and `Fava`; build each router; install them; start delivery of the
     restored and new publications (`publications.start_delivery`); return. Delivery starts last,
     so a restored publication's first route already sees the routers.
@@ -1538,10 +1550,12 @@ builds fava-events, fava-observations, fava-routing, fava-publications and fava-
 and fava-publications to fava-events' nonblocking handoff; its callback invocation is synchronous, but
 fava-events processes the record on its own worker before sending resolved changes to fava-observations.
 Observation
-queries pass through fava-events with its fixed cache and fava-publications dependencies.
+queries pass through fava-events to its fixed shared cache.
 Construction loads fava-publications silently, creates fava-events, attaches its processing-only
-event callback to producers, completes the pool, builds and installs the routers, then starts
-publication delivery (A49). fava applies no event interpretation.
+event and current-intention callbacks to producers, initializes unfinished loaded publications
+through the ordered input and waits for that input to settle, completes the pool, builds and
+installs the routers, then starts publication delivery (A49,
+[fava-publications](publications.md) A44). fava applies no event interpretation.
 fava-relay-pools creates one
 `Relay` for each URL through `fava.pool().relay(url)`; the relay owns
 its own connection work, and accounts never name a relay ([Authentication](authentication.md) A11). What a policy decides is in [Authentication](authentication.md).

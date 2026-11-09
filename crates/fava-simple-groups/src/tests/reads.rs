@@ -369,7 +369,7 @@ async fn each_event_request_has_only_the_group_ids_selected_on_that_relay() {
 }
 
 #[tokio::test]
-async fn group_event_reads_wait_for_acceptance_and_exclude_same_id_on_other_relays() {
+async fn group_event_reads_show_intended_publications_only_on_their_relays() {
     let transport = MockTransport::new();
     let group = group();
     let relay_url = group.relays()[0].clone();
@@ -433,11 +433,25 @@ async fn group_event_reads_wait_for_acceptance_and_exclude_same_id_on_other_rela
         let ClientMessage::Event(event) = relay.next_write().await.finish() else {
             panic!("group publishing issues EVENT");
         };
-        assert!(
+        // This arrives while the relay's OK is still withheld.
+        assert_eq!(events.recv().await.unwrap(), event.id);
+        assert_eq!(
             fava.query(simple_group_filter("pizza").kinds(9))
                 .only_on_relays([relay_url.clone()])
                 .get()
-                .is_empty()
+                .iter()
+                .map(|event| event.id)
+                .collect::<Vec<_>>(),
+            vec![event.id]
+        );
+        assert_eq!(
+            fava.query(simple_group_filter("pizza").kinds(9))
+                .only_on_relays(fork.relays().to_vec())
+                .get()
+                .iter()
+                .map(|event| event.id)
+                .collect::<Vec<_>>(),
+            vec![fork_event]
         );
         relay
             .reply(RelayMessage::Ok {
@@ -446,7 +460,15 @@ async fn group_event_reads_wait_for_acceptance_and_exclude_same_id_on_other_rela
                 message: None,
             })
             .await;
-        assert_eq!(events.recv().await.unwrap(), event.id);
+        let mut publication = fava.publication(id).unwrap();
+        while !publication
+            .snapshot()
+            .record
+            .accepted_relays()
+            .contains(&relay_url)
+        {
+            publication.changed().await.unwrap();
+        }
         assert_eq!(
             fava.publication(id).unwrap().snapshot().record.event.id,
             event.id

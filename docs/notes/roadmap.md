@@ -18,8 +18,9 @@ broad facts, global ingestion locking or deletion-triggered refill.
 **Scoped query correction (2026-10-20), replaced 2026-10-23.** `FavaEvents::query` is the cache's
 query: the cache owns version selection and deletion, and unfinished publications are ordinary
 cache contents ([fava-events](../specs/events.md) A48). Stored-history premerge is removed from
-fava-events. Loading publication intent remains silent, so with a memory cache restored
-publications stay out of queries until delivery re-emits them.
+fava-events. Loading publication intent remains silent. The 2026-11-09 approved optimistic
+relay-read change initializes unfinished loaded events and their current intended-relay
+projection in the shared cache before delivery; recovery no longer waits for a later emission.
 
 Two facts frame all of it. The user's request behind this note (this session's brief, not a
 stamped message): SRP, simplicity and very clear boundaries are fundamental, and what they

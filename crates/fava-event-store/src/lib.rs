@@ -48,7 +48,7 @@ pub trait EventCache: Send + Sync {
     /// larger. A filter naming an ID gets that exact stored version; any other filter gets only
     /// a coordinate's current version. Removed and expired events are never returned, and an
     /// expired one found is deleted. `admitted_relays` of `Some` restricts results to events seen
-    /// on at least one of them; `None` admits every event.
+    /// on at least one of them or currently intended for one; `None` admits every event.
     ///
     /// The answer is not a completeness guarantee: the limited read happens before version
     /// selection, expiry and relay admission drop events, so fewer than the limit can come back
@@ -69,6 +69,11 @@ pub trait EventCache: Send + Sync {
     /// query: writes not yet applied are not counted, so just after a write it can disagree with
     /// `query`.
     fn count(&self) -> Option<u64>;
+    /// Replaces the relays this event is currently intended for. This read projection stays in
+    /// memory; the publication owner supplies it again after reopening.
+    fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>);
+    /// The current intended-relay projection, distinct from confirmed event provenance.
+    fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl>;
     /// Stores `change.event` (skipped if ephemeral) and adds its relays. Makes it its
     /// coordinate's current version unless `superseded`. Marks `deletion_targets(event)`.
     /// Hard-deletes `deletes`.
@@ -247,6 +252,7 @@ pub struct EventStore<B> {
     backend: B,
     sender: mpsc::Sender<(u64, Arc<Write>)>,
     pending: Arc<Mutex<Pending>>,
+    intended_relays: Arc<Mutex<BTreeMap<EventId, BTreeSet<RelayUrl>>>>,
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
@@ -275,6 +281,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             backend,
             sender,
             pending,
+            intended_relays: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -297,6 +304,7 @@ impl<B: Clone> Clone for EventStore<B> {
             backend: self.backend.clone(),
             sender: self.sender.clone(),
             pending: self.pending.clone(),
+            intended_relays: self.intended_relays.clone(),
         }
     }
 }
@@ -419,14 +427,22 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 .then_with(|| left.id().cmp(&right.id()))
         });
         let mut included = BTreeSet::new();
+        let intended = self
+            .intended_relays
+            .lock()
+            .expect("cache intentions lock poisoned");
         for filter in &filters {
             included.extend(
                 records
                     .iter()
                     .filter(|record| {
                         matches_filter(&record.event, filter)
-                            && admitted_relays
-                                .is_none_or(|relays| !record.relays.is_disjoint(relays))
+                            && admitted_relays.is_none_or(|relays| {
+                                !record.relays.is_disjoint(relays)
+                                    || intended
+                                        .get(&record.id())
+                                        .is_some_and(|pending| !pending.is_disjoint(relays))
+                            })
                             && (filter
                                 .ids
                                 .as_ref()
@@ -513,6 +529,27 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
 
     fn count(&self) -> Option<u64> {
         self.backend.count().ok()
+    }
+
+    fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        let mut intended = self
+            .intended_relays
+            .lock()
+            .expect("cache intentions lock poisoned");
+        if relays.is_empty() {
+            intended.remove(&id);
+        } else {
+            intended.insert(id, relays);
+        }
+    }
+
+    fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
+        self.intended_relays
+            .lock()
+            .expect("cache intentions lock poisoned")
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn write(&self, change: &EventChange) {

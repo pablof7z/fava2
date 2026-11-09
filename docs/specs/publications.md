@@ -1252,7 +1252,8 @@ intended" reading are replaced by the 2026-10-23 answer below (A38).
 
 2026-10-23 19:57, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. fava-publications owns
 the intended relays (`targets`); the event cache keeps only relays that accepted or showed an event
-([fava-events](events.md) A51).
+as confirmed provenance ([fava-events](events.md) A51). The 2026-11-09 approval below adds a
+separate temporary cache association for current intentions.
 
 > that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
 >
@@ -1394,7 +1395,34 @@ unsigned event is signed by the signer of its author (A37).
 signer to use is the signer of that key; a publication whose author has no signer sits with
 `SignerUnavailable(pubkey)` (A37, A40). Republishing other people's events is yours to do, so the record keeps the publishing account apart from the author (A41).
 
+### Optimistic reads restricted to relays
+
+> … we also need to be sure that new routes are added into this associqtion mechanism as they stream in from the router when routing a publication
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message times
+unavailable. The first is the final sentence of the schema-sketch message, quoted in full in
+[fava-event-store](event-store.md#optimistic-reads-restricted-to-relays). The second approves
+separate intended associations in the shared cache's memory, with fava-publications remaining
+the owner of the plans and forwarding changes as routing and delivery progress. This extends
+the 2026-10-23 confirmed-only handoff rather than persisting intended relays as sightings.
+
 ## Assumptions
+
+- A44. **Current intentions feed the shared cache (2026-11-09, user-approved design).**
+  fava-publications supplies complete replacement sets of current intended relays per event.
+  They are the union of unanswered targets across that event's unstopped publications, so
+  stopping one publication does not withdraw another's intention. Publish, newly discovered
+  route destinations, answers and stop update this projection. A refusal removes that relay's
+  intention; acceptance supplies confirmed provenance, keeping admission. An unreachable relay
+  stays intended while its destination remains unanswered. New route targets reach the ordered
+  cache handoff before their sends start. `targets` remains the durable destination history;
+  the current intended set is derived from it and `answers`/`stopped`, not a second plan owner.
+  Stopping requests the existing event undo only when no other unfinished publication of that
+  event remains. The shared cache's in-memory projection is initialized from unfinished loaded
+  records before routers and delivery resume; `open` itself remains silent. Confirmed relay
+  associations stay distinct and survive intention removal.
 
 - A39. **Live progress (2026-10-24 agent API decision; implemented 2026-10-25).** `publish` continues to
   return `PublicationId`. The sole `publication(id)` read returns
@@ -1417,17 +1445,18 @@ signer to use is the signer of that key; a publication whose author has no signe
   Reassembling delivery through the existing `start_delivery` clears a previous runtime error
   only when a new unstopped attempt starts.
 
-- A38. **Intended relays stay here; the cache gets accepted relays (2026-10-23; see
-  [fava-events](events.md) A51), implemented.** `PublicationRecord.event` is the `Arc<Event>`
+- A38. **Confirmed provenance delivery (2026-10-23; see [fava-events](events.md) A51),
+  extended by A44's intended associations.** `PublicationRecord.event` is the `Arc<Event>`
   (it was an `EventRecord` with a relay map). `targets` holds the intended relays and `answers`
   the confirmations, so the duplicate relay map is gone; `accepted_relays()` lists the relays whose
   answer is `Accepted`. `FavaPublications::publish` and `Scoped::publish` take the event alone.
   The record emitted to fava-events is `EventWithRelays { event, relays: accepted relays }`; on
   publish the relays are empty. `change()` emits only on publish, on signing and on a new
-  `Accepted` answer: target additions, refusals, `routing_finished` and repeat answers carry
-  nothing for the cache and no longer emit. A stopped publication emits only when its `answers`
+  `Accepted` answer. Target additions and refusals also update current intended associations
+  through A44's separate handoff. A stopped publication emits an event only when its `answers`
   hold an `Accepted`. The publication JSON format changes with no compatibility code. An app asks
-  `targets` "to which relays will this publication be sent?"; the cache does not know.
+  `targets` "to which relays will this publication be sent?"; the shared cache keeps only the
+  current intended-relay projection for admission.
 
 - A37. **Who signs (2026-10-28).** An unsigned event is signed by the signer whose key is its
   author (`event.pubkey`). The signer is asked once, directly (`Signer::signature(&event)`, so id and author stay fixed); the
@@ -1512,10 +1541,11 @@ signer to use is the signer of that key; a publication whose author has no signe
   This implements A19's immediate-deletion policy without copying lifecycle rules into storage.
   In-memory terminal receipts remain readable for the current process.
 
-- A36. **Silent loading and fixed event delivery (2026-10-21), implemented.**
+- A36. **Silent loading and fixed event delivery (2026-10-21), initialization extended by A44.**
   `FavaPublications::open(store)` loads queryable records without emitting them. `on_event`
   attaches a callback shared by clones; `start_delivery` installs the existing signing/routing/
-  relay dependencies and resumes unfinished work. fava-events owns interpretation, including
+  relay dependencies and resumes unfinished work. Assembly first initializes the shared cache
+  from unfinished records and their current intentions (A44). fava-events owns interpretation, including
   effects from publication records that arrive through the ordinary flow. This replaces A8a's
   restoration replay.
 
@@ -1527,9 +1557,9 @@ signer to use is the signer of that key; a publication whose author has no signe
   into the ordinary flow (A34), so `FavaEvents::query` reads them from the cache and
   `FavaPublications::query` and fava-events' dependency on this crate are deleted
   ([fava-events](events.md) A48). Publication lifecycle remains private to fava-publications;
-  delivery, durability and terminal-record eligibility are unchanged. Consequence: restored
-  publications are not replayed (A36), so with a memory cache they stay out of queries until delivery
-  re-emits them; a persistent cache already holds them. Stopping an unconfirmed publication out of
+  delivery, durability and terminal-record eligibility are unchanged. A44 adds explicit startup
+  initialization through the ordinary event input; restored unfinished publications no longer
+  depend on a later delivery change to enter a memory cache. Stopping an unconfirmed publication out of
   the cache is [fava-events](events.md) A49: `stop` no longer re-emits the record; it calls the
   `FavaPublications::on_stop` callback with the event ID (a stop is not a record, so it has its own
   door), which the facade wires to `FavaEvents::stop_callback()`.
@@ -1780,10 +1810,10 @@ completion advances its own publication (A26).
 
 A publication's event enters the ordinary flow through fava-events' quick handoff, unsigned or
 signed; its callback return does not promise that a live view consumed it. Once processed it is
-in the cache and visible to queries (A34–A35). Current Rust processes fava-events inline;
-this target documentation changes neither the durable publication store nor delivery. An exclusive read
-requires a relay that accepted or showed the event, so an unpublished event is not shown to it until
-a relay in the scope accepts it (scope A6). The event level and how reads combine it with stored events are
+in the cache and visible to queries (A34–A35). fava-events processes the input on its worker.
+An exclusive read
+also admits a current intended destination through the shared cache's temporary association
+(A44, scope A6). The event level and how reads combine it with stored events are
 [fava-observations](observations.md)'.
 
 ### Destinations and answers
@@ -1803,8 +1833,8 @@ For each destination without a settled result, fava-publications holds `relays.r
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
 `SendOutcome::Refused { message }` ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)). An intended
-destination stays in `targets` and is sent to fava-events with nothing; acceptance sends the full
-event with that relay (A38). The first relay
+destination stays in `targets` and participates in the cache's current intention set while
+unanswered and unstopped (A44); acceptance sends the full event with that confirmed relay (A38). The first relay
 answer is recorded with its exact message and settles that destination (A11). A destination with
 no relay answer is given up locally only when another destination accepted the intent and its active
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
@@ -1826,6 +1856,9 @@ per publication in the directory the app supplies; it is separate from `fava-pub
 adapter deletes terminal files (A18, A19). Restart restores the event and progress needed to resume signing, acceptance, routing
 and unsettled sends (A20), rather than reconstructing intent from a status label. A store
 failure fails admission or loses a later write without stopping in-memory progress (A17).
+Assembly initializes unfinished loaded events and their current intended associations through
+the existing event worker before routers and delivery start (A44); pending associations
+themselves are not persisted in the event backend.
 
 ### Building events
 

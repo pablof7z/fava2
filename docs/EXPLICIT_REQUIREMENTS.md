@@ -2394,7 +2394,27 @@ relay's `EOSE`, independently per relay; a nested subscription opts in on its ow
   cache store to keep": the cache may drop times, and they are not required. The event record type
   is now `EventWithRelays` with only the relays that accepted or showed the event; the illustrative
   `EventWithRelay { event, relay, seen_at }` of 2026-10-22 (Product) was an example, and this
-  answer is what holds.
+  answer defines confirmed relay associations. The 2026-11-09 approval below adds separate
+  temporary intended associations in the shared cache; observation times remain unnecessary.
+- On 2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429` (exact UTC message
+  times unavailable), the user asked to restore optimistic visibility for reads restricted to
+  the publication's intended relays:
+
+  > give me sensible proposal(s) to make this work properly, without hacks, and in a pragmatic way, not by adding a ton of machinery
+
+  > I mean the obvious thing is tht we want the event cache to know that the event WILL be published to relayA while that's is still something that we want to do. I.e. the event cache would need to mark in some way similar to how we associate 'event id x was seen on relay x' but that means 'event id x will be sent to relay x' ? something like that.
+
+  > perhaps it could be as simple as having an extra column in the event_id<>relay association table that has `seen_at: timestamp` or `seen:bool` or `pending:bool` or perhaps a different table altogether for intended destinations; not sure. we also need to be sure that new routes are added into this associqtion mechanism as they stream in from the router when routing a publication
+
+  An agent proposed separate intended-relay associations in the shared event cache's memory,
+  with fava-publications still owning the plans and supplying updates as routing and delivery
+  change them. The user approved:
+
+  > sounds good; let's do it at the event store shared cache in memory
+
+  This changes the 2026-10-23 confirmation-only exclusive-read decision (fava-scope below).
+  The column names, timestamp and table examples are illustrative; no physical storage schema
+  was selected. Confirmed associations remain distinct from current publishing intentions.
 - A rejected answer is a rejection with the relay's reason, not "waiting" or "stopped" (2026-09-10);
   `restricted:` is a rejection with a different reason (see Authentication). An agent proposed
   treating a rejection as permanent; the user agreed (2026-07-29, predecessor).
@@ -2860,9 +2880,9 @@ fava-scope).
 
   > ok, fuck it, let's go with option i: show the post once the relay sees it; it'll only affect queries that ask for a specific relay so that's fine
 
-  This later answer holds now: an exclusive read admits an event only after a relay in the scope has
-  accepted it (`OK` true) or shown it on a REQ; an intended relay does not qualify. It overturns the
-  2026-09-30 entry above.
+  This overturned the 2026-09-30 entry above. It was itself changed by the 2026-11-09 approval
+  under fava-publications: current intended-relay associations in the shared cache also qualify
+  for exclusive reads, without claiming that a relay accepted or showed the event.
 - In the same answers (2026-09-11) the user agreed ("y") that a publication with relays off is
   accepted locally and sent nowhere (item 4), that one relay set serves reading and writing (item
   5), and that odd scope combinations get meanings instead of errors (item 7). All three were

@@ -668,7 +668,8 @@ query or observation error channel.
 2026-10-12, current conversation. Relay information accompanies the full event; a listed relay without an
 observation time expresses intention. This rejects the redundant bool and id-only forms without
 approving an entire replacement API. The "no time means intended" part is replaced for the cache by
-the 2026-10-23 answer below (A51): the cache keeps no intended relays.
+the 2026-10-23 answer below (A51). The 2026-11-09 approval adds separate in-memory intended
+associations (A59), not the earlier timestamp encoding.
 
 > … my question is: $wtf does add_source even exist? the event cache and publications as sources of events are known... so why have it as this runtime thing that's added at any random time? this seems unnecessary flexibility
 
@@ -1099,7 +1100,27 @@ unavailable. The immediate correction changes "coordinate" to "filter". The user
 crate does not own version ranking. Generic replacement remains unchanged; the per-relay
 proposal remains deferred ([Protocols](protocols.md) A17).
 
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves separate temporary intended-relay associations in the shared cache;
+[fava-event-store](event-store.md#optimistic-reads-restricted-to-relays) quotes the full request.
+The common event input carries the event, and ordered intention updates supply current
+destinations. This changes A51's confirmation-only read consequence, not confirmed provenance.
+
 ## Assumptions
+
+- A59. **Ordered intended-relay updates (2026-11-09, user-approved design).** fava-events
+  forwards complete intended-relay sets from fava-publications to the shared cache on the same
+  worker as event arrivals and stops. It owns neither the plans nor another searchable copy.
+  A changed set re-evaluates that event's live admission using its confirmed and intended
+  relays; an empty set can withdraw exclusive membership without deleting a confirmed event.
+  `EventWithRelays` continues to report only relays that accepted or showed the event.
+  Queries remain the cache's query (A48). Recovery initializes unfinished loaded publications
+  and their current intentions through this input before ordinary delivery resumes. Global
+  coordinate replacement stays unchanged (A58).
 
 - A58. **Deferred: relay-specific current selection (2026-11-09).** The later user ruling
   above defers the earlier A-only metadata requirement for now. Global coordinate selection
@@ -1107,8 +1128,8 @@ proposal remains deferred ([Protocols](protocols.md) A17).
   retained in [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md),
   rather than implemented through a protocol-local replacement engine.
 
-- A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
-  showed an event (2026-10-23; implemented).** `EventRecord` is deleted; `EventWithRelays`
+- A51. **`CacheWrite` is folded into `EventChange` (2026-10-23); intended admission extended
+  by A59.** `EventRecord` is deleted; `EventWithRelays`
   (`event: Arc<Event>`, `relays: BTreeSet<RelayUrl>`) is the one event-plus-relays type for
   arrivals, the cache and the change message.
   - fava-events sends one resolved `EventChange` to `EventCache::write(&change)` and then to
@@ -1123,8 +1144,9 @@ proposal remains deferred ([Protocols](protocols.md) A17).
     `restored` (or is cleared) only if it names `stopped.id`. The conditional is
     `if_current` in the pending overlay and `WHERE latest_id = ?` in SQLite.
   - A relay is linked to an event only when it accepted it (`OK` true) or returned it on a REQ.
-    The cache stores no times and no intended relays: `event_relays` has no `observed_at` and no row
-    for an intended relay. fava-publications alone keeps intended relays, in `targets`. The 2026-10-12
+    The physical cache stores no times or intended relay rows: `event_relays` has no
+    `observed_at`. fava-publications owns intended relays in `targets` and supplies their current
+    projection to the logical cache (A59). The 2026-10-12
     "no time means intended" ruling no longer reaches the cache, and a cache with no times narrows
     the earlier "might be useful for the event cache store to keep" of the observations ruling.
   - An expired arrival is dropped like an already-deleted one: nothing is written and nothing is
@@ -1133,9 +1155,8 @@ proposal remains deferred ([Protocols](protocols.md) A17).
     2026-10-23 flow above puts it in the cache: cache writes return nothing, and fava-events needs
     the outcome to emit `deletes` and the restored version. Stop restore skips expired versions
     while searching, passes the stopped event it already read, and calls `cache.stop`.
-  - Consequence for reads (scope A6): an event no relay has accepted or shown, such as the app's
-    own unpublished event, has no relay, so an observation that names relays does not admit it
-    until a relay in the set accepts or shows it.
+  - Relay-restricted reads also admit current intended destinations through A59. The
+    2026-10-23 confirmation-only consequence is superseded by the 2026-11-09 approval.
 
 - A50. **One live copy of each event (2026-10-23, user-agreed design; implemented).**
   User: "the consumer would directly manage retrieving the event object directly with something
@@ -1174,9 +1195,8 @@ proposal remains deferred ([Protocols](protocols.md) A17).
     as `event` beside `deletes: [id]`, so observations that lost it to the replacement get it
     back. With none remaining the pointer is cleared, so an
     older version a relay sends afterwards is current, not `superseded`.
-  - A relay accepting the event later arrives as an ordinary event (A47). One event published by
-    two publications is removed when either stops while unaccepted; the other publication's next
-    relay answer brings it back.
+  - A relay accepting the event later arrives as an ordinary event (A47). fava-publications
+    requests undo only when no other unfinished publication of that event remains (A59).
   - fava-publications emits a publication's events and its stop under the publication lock, so
     they reach fava-events in order. After the stop it emits the event only once a relay has
     accepted it: a late refusal, signature or route change does not bring the event back.
@@ -1210,10 +1230,9 @@ proposal remains deferred ([Protocols](protocols.md) A17).
     the selection rules.
   - Unfinished publications reach queries as ordinary cache contents: `publish` emits the record
     (`EventWithRelays` with no relays yet) through `event_callback`, and the worker writes every
-    arrival to the cache. Consequence, accepted under "IT MUST NOT FUCKING REPLAY SHIT"
-    ([fava-publications](publications.md)): with a memory cache, publications restored at startup
-    do not appear in queries or observations until delivery re-emits them (a persistent cache
-    already holds them). LRU eviction can also drop one from reads.
+    arrival to the cache. A59 extends startup assembly to initialize unfinished loaded
+    publications and their current intentions before delivery, so recovery no longer depends on
+    a later relay answer or signature update. LRU eviction can still drop one from reads.
   - Stopping an unconfirmed publication is A49. Not built here: the in-memory interning of events.
   - A42's combined sources, A43's fixed publication dependency and A46's `QueryResult` are
     replaced by this assumption.
@@ -1379,7 +1398,7 @@ proposal remains deferred ([Protocols](protocols.md) A17).
   `query`, `observe` and `refilter` take `cache` plus
   `Option<BTreeSet<RelayUrl>>` admission directly from the resolved `Scope`. `None` admits every
   combined record; `Some` admits it only when its merged relays intersect the set. An intended
-  relay is not one of them (A51).
+  relay participates separately in the shared cache's current admission view (A59).
 - A34. Replaced by A36. Same-id events and relay information now combine through ordinary record
   admission and selection (A51 removed intended destinations and relay observation times).
 - A35. **Expired causal-input implementation decision (2026-10-14), replaced for expired arrivals
@@ -1639,7 +1658,8 @@ querying an expired unfinished publication does not re-enqueue its past deadline
   ([fava-primitives](primitives.md)); `fava-event-model` builds on them.
 - `EventWithRelays` is one event with the relays that accepted it (`OK` true) or showed it
   (returned it on a REQ). Intended relays are not in it (fava-publications keeps them), and no
-  times are kept (A51). Relay updates use the full event and the relay. There is no separate
+  times are kept (A51). The shared cache's separate current-intention projection is A59.
+  Relay updates use the full event and the relay. There is no separate
   `intended` bool or id-only form. `merge` unions two copies' relays and keeps a signed copy.
 - `EventRank` contains a winner ID and `created_at`; `CoordinateState` adds its deletion cutoff.
 - `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff.
@@ -1649,7 +1669,8 @@ names are replaced by A41, rather than a compatibility surface to preserve.
 
 ### Observation boundary
 
-fava-events emits timestamp-free event changes and resolved effects as IDs (A47).
+fava-events emits timestamp-free event changes and resolved effects as IDs (A47), with the
+cache's current intended relays supplied separately from confirmed provenance (A59).
 fava-observations routes them by event ID and active filters, retains explicit IDs when
 replaced, applies relay admission, and delivers individual added/updated events and removed IDs
 ([fava-observations](observations.md)). fava-subscriptions manages the

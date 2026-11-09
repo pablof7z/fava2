@@ -1108,6 +1108,16 @@ complete request and the README-first contract are in [fava-event-builder](event
 This corrects key names and textual representations throughout the product. Historical user
 quotations and third-party API identifiers retain their original spelling.
 
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves separate current intended-relay associations in the shared cache, so
+relay-restricted reads also show matching optimistic publications. The full request and chosen
+owner split are in [fava-event-store](event-store.md#optimistic-reads-restricted-to-relays).
+Confirmed relay provenance remains the meaning of `EventWithRelays`.
+
 ## Assumptions
 
 - A16. **Relay wording (2026-10-22), type replaced 2026-10-23.** Describe which relays accepted or
@@ -1115,7 +1125,8 @@ quotations and third-party API identifiers retain their original spelling.
   `relays: BTreeMap<RelayUrl, Option<Timestamp>>` (no timestamp: an intended destination; a
   timestamp: an observation). It is deleted: `EventWithRelays` has `event: Arc<Event>` and
   `relays: BTreeSet<RelayUrl>`, only the relays that accepted (`OK` true) or showed (returned on a
-  REQ) the event; fava-publications keeps intended relays ([fava-events](events.md) A51).
+  REQ) the event. fava-publications owns intended relays and supplies their temporary
+  shared-cache admission projection ([fava-events](events.md) A59).
 
 - A15. **Event vocabulary (2026-10-22).** An `Event` is an event, signed or unsigned.
   `EventWithRelays` pairs an event with the relays that accepted or showed it; `Event::content` is

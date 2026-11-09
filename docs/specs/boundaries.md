@@ -1286,6 +1286,17 @@ uses ordinary filtered queries and native `created_at` selection/order; `fava-si
 owns its NIP-29 filter and typed mapping, not version ranking. The generic per-relay-current
 proposal remains deferred ([Protocols](protocols.md) A17).
 
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves the shared cache's temporary intended-relay projection, with
+fava-publications still owning publishing plans. The full request is in
+[fava-event-store](event-store.md#optimistic-reads-restricted-to-relays). fava-events orders the
+updates, fava-observations owns membership, and fava assembles recovery. Confirmed provenance
+and current intentions remain distinct.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1413,7 +1424,7 @@ entries used only in tests.
 | `fava-encryption-store` | the `EncryptionStore` trait: decrypted payloads by reader, peer and ciphertext ([fava](fava.md) A51) | `fava-primitives` | signers, which NIP, how a store is opened |
 | `fava-encryption-store-fs` | decrypted payloads as `<hash>.raw` files in one directory | `fava-encryption-store`, `fava-primitives` | signers, decryption |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
-| `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
+| `fava-event-store` | logical cache visibility, the in-memory current intended-relay projection, and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
@@ -1449,7 +1460,9 @@ those kinds.
 
 The implementation splits additive storage merging from Nostr interpretation: the cache merges same-ID
 signatures and event–relay associations; fava-events chooses coordinate winners and deletion/expiry
-effects. fava-observations receives relay URLs for admission and delivers event additions/updates
+effects. fava-publications supplies current intentions; their temporary projection belongs to
+the shared logical cache and never becomes confirmed relay provenance. fava-observations
+receives confirmed and current intended relay URLs for admission and delivers event additions/updates
 and removed IDs; relay provenance has a separate, not-yet-selected API (A17/A19). The worker belongs to
 fava-events, pending visibility to the cache, and view-oriented coalescing to fava-observations.
 Observation limits bound stored backfills; matching live arrivals grow the view past them (A18).

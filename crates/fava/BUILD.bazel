@@ -41,6 +41,7 @@ rust_test(
         "//crates/fava-primitives:lib",
         "//crates/fava-event-store:lib",
         "//crates/event-store/sqlite:lib",
+        "//crates/event-store/memory:lib",
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
         "//crates/publications-store/json:lib",

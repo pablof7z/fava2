@@ -127,6 +127,12 @@ impl EventCache for TestCache {
     fn count(&self) -> Option<u64> {
         self.store.count()
     }
+    fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        self.store.set_intended_relays(id, relays);
+    }
+    fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
+        self.store.intended_relays(id)
+    }
     fn write(&self, change: &EventChange) {
         self.store.write(change);
     }
@@ -256,6 +262,11 @@ impl Source {
     /// and returns once the observations have received the resulting change.
     pub(super) fn put(&self, record: EventWithRelays) {
         self.views.events.accept(record);
+        self.settle();
+    }
+
+    pub(super) fn intend(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        self.views.events.intention_callback()(id, relays);
         self.settle();
     }
 

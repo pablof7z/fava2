@@ -39,6 +39,47 @@ fn change(event: &EventWithRelays) -> EventChange {
 }
 
 #[tokio::test]
+async fn intended_relays_admit_reads_without_changing_confirmed_or_persisted_associations() {
+    let (backend, store, started, permit, done) = gated(4);
+    let event = signed(&TestAccount::new("intent"), KIND_TEXT_NOTE, 1, vec![]).await;
+    let a = RelayUrl::parse("wss://a.example").unwrap();
+    let b = RelayUrl::parse("wss://b.example").unwrap();
+    let filters = [FilterSnapshot::new().id(event.id())];
+    store.write(&change(&event));
+    started.recv().unwrap();
+    assert!(store.query(&filters, Some(&[a.clone()].into())).is_empty());
+    store.set_intended_relays(event.id(), [a.clone()].into());
+    assert_eq!(
+        store.query(&filters, Some(&[a.clone()].into())),
+        vec![event.clone()]
+    );
+    assert!(store.query(&filters, Some(&[b.clone()].into())).is_empty());
+    store.set_intended_relays(event.id(), [a.clone(), b.clone()].into());
+    assert_eq!(
+        store.query(&filters, Some(&[b.clone()].into())),
+        vec![event.clone()]
+    );
+    let mut confirmed = event.clone();
+    confirmed.relays.insert(a.clone());
+    store.write(&change(&confirmed));
+    store.set_intended_relays(event.id(), BTreeSet::new());
+    assert_eq!(
+        store.query(&filters, Some(&[a.clone()].into())),
+        vec![confirmed.clone()]
+    );
+    assert!(store.query(&filters, Some(&[b.clone()].into())).is_empty());
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    store.set_intended_relays(event.id(), [b.clone()].into());
+    let reopened = EventStore::new(backend);
+    assert_eq!(reopened.query(&filters, Some(&[a].into())), vec![confirmed]);
+    assert!(reopened.query(&filters, Some(&[b].into())).is_empty());
+    assert!(reopened.intended_relays(&event.id()).is_empty());
+}
+
+#[tokio::test]
 async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     let (backend, store, started, permit, done) = gated(4);
     let author = TestAccount::new("author");

@@ -195,9 +195,10 @@ let progress = fava.publication(publication).expect("admitted publication");
 println!("targets: {:?}", progress.snapshot().record.targets);
 ```
 
-The publication's `targets` hold the relays it is intended for; the event cache links the event to
-a relay only once that relay accepts it or shows it. Publishing and resuming unfinished delivery
-work require Tokio.
+The publication's `targets` hold the relays it is intended for. The shared event cache keeps
+current publishing intentions in memory separately from confirmed relay associations; both
+qualify matching relay-restricted reads. Publishing and resuming unfinished delivery work
+require Tokio.
 
 ## Follow publication progress and stop delivery
 

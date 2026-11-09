@@ -900,8 +900,9 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
 517; exact UTC message time unavailable. Q1 changes the earlier event-builder extension and
 delivery-hint proposals: the group prepares the draft and delegates to ordinary publishing.
 Q2 answers whether state needs the relay's NIP-11 `self` key as author; the user chooses to trust
-what the selected relays return. Q3 keeps the 2026-10-23 exclusive-relay admission rule for now:
-the app's event appears after a group relay accepts or returns it. It does not settle how a
+what the selected relays return. Q3 retained the 2026-10-23 exclusive-relay admission rule:
+the app's event appeared after a group relay accepted or returned it. The later 2026-11-09
+optimistic-read approval below supersedes that restriction. Q3 does not settle how a
 single signing key's divergent coordinate versions on different relays meet global replacement
 (A17).
 
@@ -943,6 +944,16 @@ unavailable. Query limits are chosen by the caller. The README is to describe th
 proposal, not to treat an implemented batching helper as the required primary interface.
 The proposed handle-owned content-read entry point is recorded as a proposal in A16; this
 documentation request does not authorize its implementation.
+
+### Optimistic reads restricted to relays
+
+> sounds good; let's do it at the event store shared cache in memory
+
+2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+unavailable. Approves the shared cache's current intended-relay associations for ordinary
+relay-restricted reads. This also changes simple-group reads through the same primitive;
+the protocol crate adds no optimistic-publication mechanism. The full request is in
+[fava-event-store](event-store.md#optimistic-reads-restricted-to-relays).
 
 ## Assumptions
 
@@ -1225,7 +1236,8 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
 - The proposed `group.content_subscribe(&fava, |filter| filter.kinds(9).limit(50))` returns an
   ordinary subscription builder with the handle's ID and relays supplied. The caller chooses
   filter fields and limits. This method is not implemented yet (A16).
-  An app's own event appears after a selected relay accepts or returns it.
+  Matching events currently intended for a selected relay appear optimistically through the
+  shared cache, and confirmed events remain eligible (scope A6).
 - `group.metadata(&fava)` returns a started `Live<Option<SimpleGroupMetadata>>`. Its ordinary
   exclusive-relay query uses native newest-`created_at` ordering, and the live value projects
   the first metadata result (A17). Holding the live value or a clone keeps the read open;
