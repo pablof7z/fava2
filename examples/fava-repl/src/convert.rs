@@ -146,6 +146,13 @@ pub(crate) fn event(value: &Value) -> Converted<&Event> {
     }
 }
 
+pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
+    match value {
+        Value::Native(Native::Fava(fava)) => Ok(fava),
+        other => expected("Fava", other),
+    }
+}
+
 /// An `EventBuilder`, a value whose type converts into one (a `FollowList`), or an `Event`, which
 /// converts as `&Event` does: a fresh draft with its author, time, id and signature unset.
 pub(crate) fn draft(value: &Value) -> Converted<EventBuilder> {
@@ -244,26 +251,59 @@ pub(crate) fn private_key(text: &str) -> Converted<[u8; 32]> {
 /// `until`, `limit` and `#<letter>`. A field that takes `Values` takes a value, a list or a
 /// `Live` as every `Filter` setter does; a failure names the field.
 pub(crate) fn filter(value: &Value) -> Converted<Filter> {
+    Ok(filter_configuration(value)?.apply(Filter::new()))
+}
+
+type FilterSetter = Box<dyn FnOnce(Filter) -> Filter + Send>;
+
+/// Converted field setters: apply a record to a library-provided fresh filter without
+/// replacing its fields that the record does not name. Live and nested values stay live.
+pub(crate) struct FilterConfiguration(Vec<FilterSetter>);
+
+impl FilterConfiguration {
+    pub(crate) fn apply(self, filter: Filter) -> Filter {
+        self.0.into_iter().fold(filter, |filter, set| set(filter))
+    }
+}
+
+pub(crate) fn filter_configuration(value: &Value) -> Converted<FilterConfiguration> {
     let Value::Object(members) = value else {
         return expected("a filter object or a Filter", value);
     };
-    let filter = Filter::new();
-    for (key, value) in members {
-        filter_field(&filter, key, value)
-            .map_err(|message| format!("filter field `{key}`: {message}"))?;
-    }
-    Ok(filter)
+    members
+        .iter()
+        .map(|(key, value)| {
+            filter_setter(key, value).map_err(|message| format!("filter field `{key}`: {message}"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(FilterConfiguration)
 }
 
-fn filter_field(filter: &Filter, key: &str, value: &Value) -> Converted<()> {
-    match key {
-        "ids" => set_field!(filter.ids, value, event_id),
-        "authors" => set_field!(filter.authors, value, public_key),
-        "kinds" => set_field!(filter.kinds, value, kind),
-        "since" => filter.since(timestamp(value)?),
-        "until" => filter.until(timestamp(value)?),
-        "limit" => filter
-            .limit(usize::try_from(unsigned(value)?).map_err(|_| "limit is too large".to_owned())?),
+fn filter_setter(key: &str, value: &Value) -> Converted<FilterSetter> {
+    macro_rules! field {
+        ($setter:ident, $read:expr) => {{
+            let converted = values(value, $read)?;
+            Box::new(move |filter: Filter| converted.apply(|parts| filter.$setter(parts)))
+                as FilterSetter
+        }};
+    }
+    Ok(match key {
+        "ids" => field!(ids, event_id),
+        "authors" => field!(authors, public_key),
+        "kinds" => field!(kinds, kind),
+        "since" => {
+            let time = timestamp(value)?;
+            Box::new(move |filter| filter.since(time))
+        }
+        "until" => {
+            let time = timestamp(value)?;
+            Box::new(move |filter| filter.until(time))
+        }
+        "limit" => {
+            let limit =
+                usize::try_from(unsigned(value)?).map_err(|_| "limit is too large".to_owned())?;
+            Box::new(move |filter| filter.limit(limit))
+        }
         other => {
             let mut chars = other.strip_prefix('#').unwrap_or("").chars();
             let (Some(letter), None) = (chars.next(), chars.next()) else {
@@ -274,25 +314,16 @@ fn filter_field(filter: &Filter, key: &str, value: &Value) -> Converted<()> {
             };
             let letter = SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
             if letter == SingleLetterTag::LOWERCASE_E {
-                set_field!(filter.events, value, event_id)
+                field!(events, event_id)
             } else if letter == SingleLetterTag::LOWERCASE_P {
-                set_field!(filter.pubkeys, value, public_key)
+                field!(pubkeys, public_key)
             } else {
-                values(value, text)?.apply(|parts| filter.custom_tags(letter, parts))
+                let converted = values(value, text)?;
+                Box::new(move |filter| converted.apply(|parts| filter.custom_tags(letter, parts)))
             }
         }
-    };
-    Ok(())
+    })
 }
-
-/// Runs the filter setter `$filter.$setter` with what `$value` is for the field: a list of
-/// parts.
-macro_rules! set_field {
-    ($filter:ident . $setter:ident, $value:expr, $item:expr) => {
-        values($value, $item)?.apply(|parts| $filter.$setter(parts))
-    };
-}
-pub(crate) use set_field;
 
 /// The parts of a list a `Filter` field takes (`impl Values<T>`), before the setter runs: the
 /// fixed values together, the live sets, and the queries the subscription that reads the filter
@@ -547,6 +578,35 @@ mod tests {
         let error = filter_list(&value(json!({ "kinds": "x" }))).err().unwrap();
         assert!(error.contains("`kinds`"), "{error}");
         assert_eq!(snapshot(value(json!([{}, {}]))).len(), 2);
+    }
+
+    #[test]
+    fn a_filter_configuration_keeps_the_seed_and_its_live_bindings() {
+        let key = PublicKey::from_byte_array([9; 32]);
+        let replacement = PublicKey::from_byte_array([8; 32]);
+        let authors = fava_live::Value::new(BTreeSet::from([key]));
+        let live = Value::Native(Native::Live(crate::value::LiveView::new(
+            authors.live(),
+            |_| Value::Null,
+        )));
+        let config = Value::Object(std::collections::BTreeMap::from([
+            ("authors".to_owned(), live),
+            ("limit".to_owned(), value(json!(1337))),
+        ]));
+        let seed = Filter::new().custom_tags(SingleLetterTag::from_char('h').unwrap(), "pizza");
+        let configured = filter_configuration(&config).unwrap().apply(seed);
+        let snapshot = fava::snapshot(&configured);
+        assert_eq!(
+            snapshot.generic_tags[&SingleLetterTag::from_char('h').unwrap()],
+            BTreeSet::from(["pizza".to_owned()])
+        );
+        assert_eq!(snapshot.authors, Some(BTreeSet::from([key])));
+        assert_eq!(snapshot.limit, Some(1337));
+        authors.set(BTreeSet::from([replacement])).unwrap();
+        assert_eq!(
+            fava::snapshot(&configured).authors,
+            Some(BTreeSet::from([replacement]))
+        );
     }
 
     #[test]
