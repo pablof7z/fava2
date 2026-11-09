@@ -8,5 +8,4 @@ $membered = simple_groups_membered_by($fava, $people, $group_hosts)
 $groups = $saved.union($admined)
 $list = $groups.with_metadata($fava).start()
 $feed = Feed::new($groups.union($membered).content_subscriptions($fava, { kinds: [9, 11], limit: 50 }))
-$list.live
-$feed.events()
+$group_list = SimpleGroupListWidget::new($list)

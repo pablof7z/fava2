@@ -16,15 +16,29 @@ $membered = simple_groups_membered_by($fava, $people, $group_hosts)
 $groups = $saved.union($admined)
 $list = $groups.with_metadata($fava).start()
 $feed = Feed::new($groups.union($membered).content_subscriptions($fava, { kinds: [9, 11], limit: 50 }))
-$list.live
-$feed.events()
+$group_list = SimpleGroupListWidget::new($list)
+/hide $list
+/expand $group_list
+/expand $feed
 ```
 
 `$group_hosts` is the collection of hosts whose published administrator/member state you want
 to read. Each list row is `{ person, group, metadata }`; unknown metadata remains `null` and
 keeps the person and handle. Saved-group selection reads public bookmark rows; hosts may disclose
 only part of their member lists. The feed owns the reactive sources and paging, with one source
-per distinct selected handle. These are normal query, feed and traffic widgets.
+per distinct selected handle.
+
+`SimpleGroupListWidget` displays the existing started list as a live card: group names, ids,
+relay hosts and the followed people contributing each group. It combines people for the same
+full handle while keeping groups with different relays separate. Groups with known metadata
+appear first; others retain their ids and show “metadata unavailable”. The title counts distinct
+groups and people. Select its chip with Option-Down and Left/Right, then use PgUp/PgDn or
+Home/End to browse the full list. Page size adapts to the available terminal space.
+Observed request progress and connection errors remain visible as results arrive.
+
+The widget borrows `$list` at construction and retains the same operation. `$list.live` remains
+available for raw attributed rows. `/expand` is an interactive terminal instruction; ordinary
+scripts can continue consuming `$list.live` and `$feed.events()`.
 
 The [followed-groups showcase](../../showcase/simple-groups-followed/) runs the same composition
 against original signed captures at their original URLs and against public remote relays with

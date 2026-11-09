@@ -1,5 +1,46 @@
 # Recorded executions
 
+## Live group-list presentation
+
+Executed the current README commands in terminal sessions on 2026-11-09 with fresh memory
+caches and real WebSocket transports. The cards opened before data arrived, without printing
+the selected group rows or feed events as JSON. The fiatjaf view showed 133 distinct group
+handles and 30 contributing people; the f7z view showed 222 handles and 98 people in the
+captured frames. These are observations, not fixed expected counts.
+
+The native terminal at 140×65 displayed both feed event previews and the group list. After
+resizing the fiatjaf session to 80×24, the group card showed three groups per page. Selecting
+its chip and pressing PgDn moved from groups 1–3 to 4–6; End reached groups 131–133. Its
+visible rows included:
+
+```text
+GROUPS   Groups of followed people                     133 groups · 30 people
+Requests: 150/253 EOSE · 61 pending · 42 closed · 5 offline hosts
+
+Alchemy                                                             2 follows
+3bebe4491ff4692185d04095a7bb3210 @ spatia-arcana.com
+Follows: 4abc8f17…72470848, c230edd3…8ad4a712
+Alleycats                                                           2 follows
+stuthablou @ pyramid.fiatjaf.com
+Follows: 3f11abb2…32a42f40, 7fa56f5d…751ac194
+```
+
+The final page retained groups without metadata. Authentic relay problems appeared as readable
+`auth-required` CLOSED messages and connection failures, alongside the live request counts.
+The f7z view was also inspected at 100×36 with the same group and feed cards.
+
+Bounded native terminal captures from this run:
+`/tmp/fava-simple-groups-widget-fiatjaf-140x65.txt`,
+`/tmp/fava-simple-groups-widget-fiatjaf-80x24-first.txt`,
+`/tmp/fava-simple-groups-widget-fiatjaf-80x24-next.txt`,
+`/tmp/fava-simple-groups-widget-fiatjaf-80x24-last.txt` and
+`/tmp/fava-simple-groups-widget-f7z-100x36.txt`.
+
+The focused rendering and lifetime checks passed alongside all 141 REPL unit tests and both
+ordinary-WebSocket group showcase scenarios. The captured-event scenarios also draw the
+group-list widget from the same retained native operation and check readable handles, hosts
+and contributing people. Strict REPL Clippy and formatting of the affected Rust files passed.
+
 Executed on 2026-11-09 from the repository root. These are observations at the time each script
 printed its snapshot; they do not claim complete network history or complete public membership.
 
@@ -26,10 +67,10 @@ first printed event was
 These merged feed snapshots include the OR of saved, administered and membered groups;
 their first event need not belong to the first displayed list row.
 
-Raw outputs for this execution are `/tmp/fava-simple-groups-fiatjaf-remote.log` and
-`/tmp/fava-simple-groups-f7z-remote.log`. The commands print the complete selected rows, event
-IDs, native per-relay feed state and traffic counts. At a terminal their native cards remain
-available for inspection.
+Raw outputs for this earlier snapshot execution are `/tmp/fava-simple-groups-fiatjaf-remote.log`
+and `/tmp/fava-simple-groups-f7z-remote.log`. Those runs preceded the live group-list
+presentation. The current showcase opens the group and feed cards immediately at a terminal;
+the historical redirected JSON captures establish data arrival, not the current terminal UI.
 
 ## Original-event replay
 

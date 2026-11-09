@@ -13,6 +13,7 @@ use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{AppObject, LiveView, Value};
 
 mod drafts;
+mod group_list;
 mod lists;
 mod management;
 mod queries;
@@ -22,6 +23,7 @@ mod replay;
 pub fn fava_simple_groups() -> Module {
     queries::register(Module::new("fava_simple_groups"))
         .with_type(group_type())
+        .with_type(group_list::binding())
         .with_type(lists::binding())
         .with_type(management::metadata_edit_type())
         .with_extension(TypeBinding::new("Vec", vec![Function::sync(

@@ -112,6 +112,20 @@ $feed.events()
     let err = String::from_utf8(err).unwrap();
     assert!(passed, "{out}\n{err}");
     assert!(err.is_empty(), "{err}");
+    let widget = bindings
+        .read("group_list")
+        .expect("bundled command retains its group-list widget");
+    let drawn = super::group_list::render_for_test(&widget, 160);
+    assert!(drawn.contains("Groups of followed people"), "{drawn}");
+    assert!(drawn.contains(id), "attributed group is readable: {drawn}");
+    assert!(
+        drawn.contains(host.trim_start_matches("wss://")),
+        "actual host is readable: {drawn}"
+    );
+    assert!(
+        drawn.contains(&crate::bindings::card::short_id(person)),
+        "contributing person is readable: {drawn}"
+    );
     let arrays: Vec<Vec<serde_json::Value>> = out
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())

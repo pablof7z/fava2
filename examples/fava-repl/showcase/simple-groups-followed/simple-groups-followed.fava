@@ -7,13 +7,7 @@ $indexer_traffic = TrafficLog::new($fava.pool().relay("wss://purplepag.es"))
 $basspistol_traffic = TrafficLog::new($fava.pool().relay("wss://basspistol.org"))
 $pyramid_traffic = TrafficLog::new($fava.pool().relay("wss://pyramid.fiatjaf.com"))
 run!("simple-groups-followed")
-wait!($list.live.count != 0)
-wait!($feed.events().count != 0)
-$list.live
-$feed.events()
-$feed.relays()
-$indexer_traffic
-$basspistol_traffic
-$pyramid_traffic
-# At an interactive prompt, /expand $list, /expand $feed or /expand $pyramid_traffic
-# opens the ordinary list/feed/traffic card.
+/hide $list
+/expand $group_list
+/expand $feed
+# Traffic remains available as chips: /expand $indexer_traffic or either group host's traffic.
