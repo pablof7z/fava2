@@ -913,6 +913,16 @@ relay A and newer t2 only on B. A-only reads must retain A's version; ordinary u
 remain globally current. The second requires agreement on the generic replacement design before
 implementation. The result of a read restricted to both A and B is not yet chosen.
 
+> lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now.
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
+unavailable. Temporarily defers the preceding requirement to preserve relay-specific metadata
+versions. The reviewed generic design is retained in
+[Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
+The metadata read supplies one selected value for now. Literal last relay arrival and Nostr
+event-date replacement differ when an older event arrives later; the intended temporary winner
+rule is being clarified rather than inferred. Generic replacement is unchanged.
+
 ## Assumptions
 
 - A1. A protocol crate is not a dependency of `fava` or another owner crate. It depends on the
@@ -953,8 +963,9 @@ implementation. The result of a read restricted to both A and B is not yet chose
   skipped. `simple_groups_saved_by(&Fava, authors)` is the kind-10009 subscription mapped by
   that function, returning `LiveQuery<(PublicKey, SimpleGroup)>`. `simple_group_list(authors)`
   builds its filter, and `authors` accepts ordinary `Values<PublicKey>`, including nested queries.
-- A9. A group context selects one group ID across a fixed relay array. Each host has its own
-  signed state, and the app surfaces divergence (the requested multi-host behavior).
+- A9. A group context selects one group ID across a fixed relay array. The temporary
+  2026-11-09 rule exposes one selected metadata value; preserving divergent per-relay metadata
+  is deferred (A17).
 - A10. Types use simple-group vocabulary: `SimpleGroup`, `SimpleGroupMetadata`,
   `SimpleGroupMetadataEdit`, `SimpleGroupAdmin`, `SimpleGroupPin`, and `SimpleGroupPublish`.
   The kind-10009 wrapper is `fava_simple_groups::List`, the name the user supplied on 2026-11-02.
@@ -988,23 +999,24 @@ implementation. The result of a read restricted to both A and B is not yet chose
   closure avoids mutating a caller's filter or cloning its shared mutable handle. Red on
   relay 1 and blue on relay 2 therefore stay separate; neither relay receives both IDs.
   `simple_group_filter(ids)` supplies an ordinary filter for explicit or reactive IDs.
-- A17. **Relay state and the outstanding coordinate decision.** State reads trust events
+- A17. **State reads and deferred relay-specific versions.** State reads trust events
   returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
-  `group.metadata(&fava)`, `group.admins(&fava)` and `group.members(&fava)` return per-relay
+  `group.admins(&fava)` and `group.members(&fava)` return per-relay
   `(RelayUrl, LiveQuery<(PublicKey, T)>)` collections; the inner key is the event signer and
-  `T` is metadata, an admin, or a member key. The relay URL remains explicit even if relays
+  `T` is an admin or member key. The relay URL remains explicit even if relays
   share a signer. Ordinary query lifetime, replacement, deletion and expiry stay with the
   existing owners.
 
-  The user requires a single-relay read to retain its relay's version even when another relay
-  supplies a newer version of the same `(kind, author, d)` coordinate. The current generic
-  contract removes the older version everywhere except exact-ID reads ([fava-events](events.md) A48,
-  [fava-observations](observations.md) A9). Thus a signer alone is not relay provenance, and
-  even separate queries do not establish full per-relay coordinate state. **Open:** the generic
-  design, including selection for an exclusive set containing several relays, needs the user's
-  agreement before implementation. A relay-local version choice belongs to the generic
-  event/query owners; this crate must not implement its own event
-  history, replacement, deletion or expiry rules.
+  `group.metadata(&fava)` selects one metadata value across its chosen relays for now.
+  **Open:** the user's "latest relay to give us a metadata wins" is being clarified against
+  the existing event-date rule; no arrival-order implementation is authorized by this
+  assumption. The generic per-relay-current proposal is deferred in
+  [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
+  The unchanged core selects a global winner per `(kind, author, d)` by `created_at`, then
+  lower event ID on a tie, not by relay arrival order. Relay-scoped reads then apply source
+  admission; they cannot recover an older same-coordinate winner belonging to another relay.
+  Different signing keys remain different coordinates. The simple-group crate adds no event
+  history, replacement, deletion or expiry engine to change those facts.
 - A18. Metadata decoding exposes id, name, picture, banner, about, private, restricted, hidden,
   closed, livekit, supported kinds, parent, and ordered children, plus every raw tag. Scalar
   fields use the first readable row; flags are presence; malformed typed rows are skipped.
@@ -1162,7 +1174,7 @@ remains unspecified.
 ### fava-simple-groups
 
 This is the target crate design. Its implementation is in progress. The generic relay-specific
-replacement design in A17 needs agreement before that dependent behavior is implemented.
+replacement proposal is deferred; the current event/query owners remain unchanged (A17).
 
 **Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` takes a nonempty string ID and a
 nonempty relay collection, delegating parsing and keeping the input order (A11). A group context
@@ -1180,9 +1192,11 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
   `events_in(&fava, groups, |filter| filter.kinds(9))` partitions fixed selections by relay, returning
   `(RelayUrl, SubscribeBuilder)` pairs. Each relay receives only its selected IDs (A16).
   An app's own event appears after a selected relay accepts or returns it.
-- `group.metadata(&fava)`, `group.admins(&fava)` and `group.members(&fava)` give separate ordinary
-  `LiveQuery` descriptions paired with each relay URL. The event signer stays paired with
-  each typed result. NIP-11 and author filtering do not gate the read (A17).
+- `group.metadata(&fava)` supplies one selected metadata value under the temporary rule in A17.
+  `group.admins(&fava)` and `group.members(&fava)` give separate ordinary `LiveQuery`
+  descriptions paired with each relay URL. These use the existing global coordinate
+  replacement and source admission; no per-relay version retention is promised. The event
+  signer stays paired with each typed result. NIP-11 and author filtering do not gate reads.
 - `simple_groups_on(&fava, relay)` reads typed metadata on one specified relay.
 
 **Publishing to groups.** `SimpleGroupPublish::publish` is the same operation on a single group

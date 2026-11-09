@@ -3502,16 +3502,23 @@ fava-scope).
 
   > Preserve each relay’s version
 
-  This requires the A-only read to retain A's version while an ordinary unscoped read keeps
+  This required the A-only read to retain A's version while an ordinary unscoped read kept
   the globally newest version. When the required generic replacement change was identified,
   the user directed:
 
   > let's agree on what the right design for that fix is; don't yolo/hack it
 
   Current Codex takeover conversation; exact session identifier and UTC message times
-  unavailable. The outcome is required; the generic design still needs agreement before
-  implementation. The answer does not itself choose the result of a read restricted to both
-  A and B.
+  unavailable. The answer did not itself choose the result of a read restricted to both A and
+  B. The later temporary deferral below supersedes implementing this requirement for now.
+- Later in the same 2026-11-09 takeover conversation, the user deferred separate metadata
+  versions and asked to preserve the discussion:
+
+  > lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now.
+
+  Current Codex takeover conversation; exact session identifier and UTC message time
+  unavailable. The user wants one metadata value for now and the per-relay design recorded for
+  later.
 - One public path per function, not both a module path and a root re-export (2026-08-27);
   `from_relays` should be `new`, fixed completely with no backwards compatibility (2026-08-27).
 - Group relays: the user asked whether fava could follow a live relay list instead of simple groups

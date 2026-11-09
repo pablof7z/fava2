@@ -900,6 +900,16 @@ on B: A-only reads must keep A's version. Ordinary unscoped reads stay globally 
 generic design and the result for an exclusive set containing several relays need agreement
 before implementation ([Protocols](protocols.md) A17).
 
+> lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now.
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
+unavailable. Temporarily defers the preceding per-relay metadata requirement. The reviewed
+generic proposal is preserved in
+[Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
+Exclusive-relay source admission and global coordinate replacement remain unchanged. The
+temporary metadata-view winner is being clarified because last relay arrival is distinct
+from Nostr event-date ranking ([Protocols](protocols.md) A17).
+
 ## Assumptions
 
 The 2026-11-09 simple-group ruling replaces the protocol-helper mechanism in A15; see the

@@ -1266,6 +1266,16 @@ version signed by the same key, while retaining global-newest unscoped reads. Th
 replacement design needs agreement before implementation. `fava-simple-groups` must not own
 an alternative event history or replacement engine to supply this result.
 
+> lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now.
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
+unavailable. Temporarily defers the preceding per-relay metadata requirement and the generic
+replacement proposal. Its reviewed ownership and lifecycle design is preserved in
+[Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
+Core ownership and replacement remain unchanged. Arrival-order selection and event-date
+selection are different behaviors; the temporary metadata-view winner is being clarified
+without introducing a second event or replacement owner ([Protocols](protocols.md) A17).
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite

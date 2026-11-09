@@ -1080,14 +1080,22 @@ The second requires agreement on the generic replacement design before implement
 selection for a read restricted to several relays is not yet settled. `fava-events` remains the
 owner of resolved replacement, deletion and expiry facts ([Protocols](protocols.md) A17).
 
+> lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now.
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
+unavailable. Temporarily defers preserving relay-specific metadata versions. The generic design
+is retained in [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md);
+`fava-events` replacement remains unchanged. Literal last arrival is not equivalent to its
+`created_at`/event-ID ranking; the temporary metadata-view winner is being clarified separately
+([Protocols](protocols.md) A17).
+
 ## Assumptions
 
-- A58. **Open: relay-specific current selection (2026-11-09).** The required A-only behavior
-  above supersedes applying a global replacement to every non-exact-ID read. The existing
-  implementation and the earlier global-current descriptions below do not yet satisfy this
-  case. The user requires agreement on its generic design before implementation. No protocol
-  crate may supply a parallel replacement engine; [Protocols](protocols.md) A17 tracks the
-  dependent simple-group behavior.
+- A58. **Deferred: relay-specific current selection (2026-11-09).** The later user ruling
+  above defers the earlier A-only metadata requirement for now. Global coordinate selection
+  and existing source admission remain unchanged. The independently reviewed alternative is
+  retained in [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md),
+  rather than implemented through a protocol-local replacement engine.
 
 - A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
   showed an event (2026-10-23; implemented).** `EventRecord` is deleted; `EventWithRelays`

@@ -296,13 +296,24 @@ The generic design and selection for a read restricted to several relays need ag
 implementation. Observation delivery must agree with cached reads while replacement ranking
 stays with `fava-events` ([fava-events](events.md) A58, [Protocols](protocols.md) A17).
 
+> lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now.
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
+unavailable. Temporarily defers the preceding relay-specific metadata requirement. The reviewed
+proposal is retained in
+[Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
+Observation replacement remains unchanged; current-coordinate events are selected by event
+date, not relay arrival order. The temporary metadata-view winner is being clarified separately
+([Protocols](protocols.md) A17).
+
 ## Assumptions
 
-- A24. **Open: relay-specific current selection (2026-11-09).** Applying every global
-  `replaces` ID to every non-exact-ID holder (A9) does not meet the required A-only behavior.
-  The generic correction needs agreement before implementation. Observation membership
-  remains event IDs; this requirement does not authorize a per-observation provenance map,
-  replacement ranking, event history or protocol-specific selection engine.
+- A24. **Deferred: relay-specific current selection (2026-11-09).** The user deferred
+  separate relay metadata versions after reviewing the generic proposal. The existing global
+  `replaces` behavior (A9) remains unchanged. Observation membership remains event IDs;
+  observations add no per-view provenance map, replacement ranking or event history. The
+  alternative is preserved in
+  [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
 
 - A22. **`mapped` also says how often and when each value was named (2026-11-04, the user's words
   above, [fava](fava.md) A47).** `mapped(f)` returns a `Mapped { on_change, values, seen }`:
