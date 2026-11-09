@@ -1,8 +1,10 @@
 # Protocols
 
 The protocol boundaries for Nostr values, decoders and event builders an app uses.
-`fava-follows` (NIP-02), `fava-profile` ([kind 0](profile.md)) and `fava-nip19` are implemented; the NIP-29 design below remains
-unimplemented. Protocol crates that need subscriptions use `fava` the way an app does.
+`fava-follows` (NIP-02), `fava-profile` ([kind 0](profile.md)) and `fava-nip19` are implemented.
+`fava-simple-groups` provides NIP-29 publishing, management drafts, saved lists, event and
+membership reads, and relay discovery. Its group-metadata reader remains pending the winner
+rule in A17. Protocol crates that need subscriptions use `fava` the way an app does.
 fava-live are in [fava-live](live-values.md), subscriptions in
 [fava-subscriptions](subscriptions.md), publishing in [fava-publications](publications.md), operation
 contexts in [fava-scope](scope.md), and the rules every crate follows in [Product](product.md).
@@ -1007,7 +1009,8 @@ rule is being clarified rather than inferred. Generic replacement is unchanged.
   share a signer. Ordinary query lifetime, replacement, deletion and expiry stay with the
   existing owners.
 
-  `group.metadata(&fava)` selects one metadata value across its chosen relays for now.
+  The planned `group.metadata(&fava)` selects one metadata value across its chosen relays.
+  This helper is not implemented while its temporary winner rule is unresolved.
   **Open:** the user's "latest relay to give us a metadata wins" is being clarified against
   the existing event-date rule; no arrival-order implementation is authorized by this
   assumption. The generic per-relay-current proposal is deferred in
@@ -1031,7 +1034,9 @@ rule is being clarified rather than inferred. Generic replacement is unchanged.
 - A20. Management methods return `EventBuilder`, except the typed metadata-edit draft.
   `SimpleGroupPin` accepts an event ID or coordinate and preserves the complete pin-list order.
   The group publish operation handles their relay selection exactly as for any other draft.
-- A21. Open: which further protocol crates to build. fava-follows and fava-nip19 are implemented and fava-simple-groups is pending; the user has
+- A21. Open: which further protocol crates to build. `fava-follows`, `fava-nip19` and the
+  restored `fava-simple-groups` operations are implemented; its group-metadata reader remains
+  pending A17. The user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
   media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items
   goes through `fava-nip51`, which uses the signer's `nip04()` and `nip44()` parts, reading
@@ -1153,8 +1158,9 @@ A crate is drawn around one concept, not around the NIP document that defines it
 edits, is `fava-nip51` ([fava-nip51](nip51.md)), which owns no kind; a list concept's crate wraps
 its `List` in a typed list with domain methods (A27).
 
-`fava-follows` and `fava-nip19` exist. The specified NIP-29 implementation is absent; removing its obsolete example
-does not withdraw that capability. Other protocols are open
+`fava-follows`, `fava-nip19` and `fava-simple-groups` exist. `fava-simple-groups` supplies
+publishing, management drafts, metadata decoding/editing, saved lists, event/admin/member reads
+and relay discovery; the single-value group-metadata reader remains pending A17. Other protocols are open
 (A21). Whether fava2 will have a UI or content-rendering layer above these crates is unspecified;
 it is a product question ([Product](product.md)).
 
@@ -1173,8 +1179,10 @@ remains unspecified.
 
 ### fava-simple-groups
 
-This is the target crate design. Its implementation is in progress. The generic relay-specific
-replacement proposal is deferred; the current event/query owners remain unchanged (A17).
+Construction, publishing, management drafts, metadata decoding/editing, saved lists,
+event/admin/member reads and relay discovery are implemented. The group-metadata reader remains
+pending its temporary winner rule. The generic relay-specific replacement proposal is deferred;
+the current event/query owners remain unchanged (A17).
 
 **Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` takes a nonempty string ID and a
 nonempty relay collection, delegating parsing and keeping the input order (A11). A group context
@@ -1192,7 +1200,7 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
   `events_in(&fava, groups, |filter| filter.kinds(9))` partitions fixed selections by relay, returning
   `(RelayUrl, SubscribeBuilder)` pairs. Each relay receives only its selected IDs (A16).
   An app's own event appears after a selected relay accepts or returns it.
-- `group.metadata(&fava)` supplies one selected metadata value under the temporary rule in A17.
+- The planned `group.metadata(&fava)` helper awaits the temporary winner rule in A17.
   `group.admins(&fava)` and `group.members(&fava)` give separate ordinary `LiveQuery`
   descriptions paired with each relay URL. These use the existing global coordinate
   replacement and source admission; no per-relay version retention is promised. The event

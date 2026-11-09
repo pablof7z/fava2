@@ -1426,8 +1426,10 @@ entries used only in tests.
 | `fava-follows` | NIP-02 keys, list edits and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, storage, relay connections, signing and publication mechanics |
 | `fava-simple-groups` | NIP-29 kinds, rows, group relay selection, drafts and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, event history, storage, relay connections, replacement, signing and publication mechanics or lifetime |
 
-`fava-follows` owns kind 3. The pending `fava-simple-groups` implementation is assigned kinds 39000 to 39005, the 9000-range group
-management events and kind 10009. `fava-router-outbox` owns kind 10002. `fava-event-builder` builds kind 1111 comments (NIP-22 replies,
+`fava-follows` owns kind 3. `fava-simple-groups` owns kinds 39000 to 39005, the 9000-range group
+management events and kind 10009; its restored operations are in [Protocols](protocols.md),
+while the group-metadata reader remains pending A17 there. `fava-router-outbox` owns kind 10002.
+`fava-event-builder` builds kind 1111 comments (NIP-22 replies,
 [event-builder](event-builder.md) A14) and names the kind through `KIND_COMMENT` in
 `fava-primitives`, the same way `fava-router-outbox` uses `KIND_RELAY_LIST`. No other crate names
 those kinds.
