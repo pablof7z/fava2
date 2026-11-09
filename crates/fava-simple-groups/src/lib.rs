@@ -9,9 +9,11 @@ use fava_primitives::{
 
 mod list;
 mod metadata;
+mod reads;
 
 pub use list::List;
 pub use metadata::{SimpleGroupMetadata, SimpleGroupMetadataEdit};
+pub use reads::{SimpleGroupAdmin, events_in, simple_groups_on};
 
 /// Adds or updates a simple group's user and roles.
 pub const KIND_SIMPLE_GROUP_PUT_USER: u16 = 9000;

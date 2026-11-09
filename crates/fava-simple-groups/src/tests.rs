@@ -12,6 +12,8 @@ use fava_transport_mock::MockTransport;
 
 use super::*;
 
+mod reads;
+
 fn group() -> SimpleGroup {
     SimpleGroup::new("pizza", ["wss://pizza.example"]).unwrap()
 }

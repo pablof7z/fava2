@@ -1,10 +1,11 @@
 # fava-simple-groups
 
-Publish any event into NIP-29 simple groups, manage membership and metadata, and edit saved-group lists.
+Publish any event into NIP-29 simple groups, read members and administrators, manage groups, and edit saved-group lists.
 
 A simple group is a string id and a fixed collection of relays. `publish` adds the group's `h`
 tag and targets its relays, returning the ordinary publication builder. Management methods build
-NIP-29 drafts; `List` edits the public and encrypted rows of a kind-10009 saved-groups list.
+NIP-29 drafts. Reads return ordinary subscription builders or typed live queries; `List` edits
+the public and encrypted rows of a kind-10009 saved-groups list.
 
 ```rust,ignore
 let pizza = SimpleGroup::new("pizza", ["wss://groups.example.com"])?;
@@ -66,6 +67,59 @@ let pins = [event_id.into(), address.into()];
 pizza.publish(&fava, pizza.update_pin_list(pins)).start()?;
 ```
 
+## Read a group's events
+
+`events_in` partitions the selected groups by relay. Its closure receives a fresh group filter
+for each relay and adds the desired kinds, limits and other fields. Each returned subscription
+builder asks only that relay, for only the ids selected on it: `red` on relay 1 and `blue` on
+relay 2 stay separate. The relay set is fixed when the descriptions are constructed.
+
+```rust,ignore
+let feeds: Vec<_> = events_in(&fava, [&pizza, &pasta], |filter| filter.kinds(9).limit(50))
+    .into_iter()
+    .map(|(relay, read)| read.on_change(move |change| {
+        for event in &change.added_or_updated {
+            println!("{relay}: {}: {}", event.pubkey, event.content);
+        }
+    }).start())
+    .collect();
+```
+
+A published event joins its group's read after a selected relay accepts or returns it.
+`simple_group_filter(ids)` supplies the `h` field for other query compositions; its ids can be
+explicit, live or supplied by a nested query.
+
+## Read members and administrators
+
+`group.members(&fava)` and `group.admins(&fava)` return a query for each selected relay, paired
+with that relay's URL. Each value retains the state event's signing key alongside a member key
+or a `SimpleGroupAdmin` (`pubkey`, `roles`). State is read from the selected relay directly.
+
+```rust,ignore
+let members: Vec<_> = pizza.members(&fava).into_iter()
+    .map(|(relay, query)| (relay, query.start()))
+    .collect();
+for (relay, read) in &members {
+    for (signer, member) in read.live().snapshot().iter() {
+        println!("{relay}, signed by {signer}: {member}");
+    }
+}
+```
+
+The live value follows state updates. An absent member event and a published empty list both
+give an empty set. The relay may publish a partial member list, so the set is what it disclosed.
+
+## Find simple groups on a relay
+
+`simple_groups_on` reads the metadata a selected relay returns, paired with the signing key.
+
+```rust,ignore
+let found = simple_groups_on(&fava, relay).start();
+for (signer, metadata) in found.live().snapshot().iter() {
+    println!("{signer}: {}: {:?}", metadata.id, metadata.name);
+}
+```
+
 ## Edit metadata
 
 `SimpleGroupMetadata::from_event` decodes a selected kind-39000 event. Its typed fields expose
@@ -103,9 +157,6 @@ for (saver, group) in saved.live().snapshot().iter() {
     println!("{saver} saved {} on {:?}", group.id(), group.relays());
 }
 ```
-
-`simple_group_filter(ids)` supplies an event filter's `h` field. Supply the desired event kinds
-and relay settings when using that filter; its ids accept the same live and nested inputs.
 
 ## Edit the saved-groups list
 
