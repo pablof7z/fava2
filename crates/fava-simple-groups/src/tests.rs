@@ -12,6 +12,7 @@ use fava_transport_mock::MockTransport;
 
 use super::*;
 
+mod composition;
 mod reads;
 
 fn group() -> SimpleGroup {
