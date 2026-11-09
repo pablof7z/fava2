@@ -484,6 +484,13 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
 ## fava-live
 
+- The user reported the REPL's CPU usage and its effect on the computer (2026-11-09 19:34 UTC,
+  Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`):
+
+  > 71792  fava-repl    299.7
+  >
+  > it's killing my ocmputer
+
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds
   a user picks) changes by itself ("automatically recomputes"). The user asked this of NMP
   (2026-08-12, 2026-08-13), of the first fava (2026-08-24, 2026-08-30: "queries get automatically

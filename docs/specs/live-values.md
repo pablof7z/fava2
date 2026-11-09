@@ -395,7 +395,31 @@ the incremental delivery plan. It does not change fava-live's state-value contra
 subscription whose filter field is another subscription's mapped, live result; the second puts the
 mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacent*: a nested query's result is an ordinary live set ([fava](fava.md) A31).
 
+### Excessive CPU while observing a composed group query
+
+> 71792  fava-repl    299.7
+>
+> it's killing my ocmputer
+
+2026-11-09 19:34 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
+The report concerns the running followed-group showcase. The owning traversal correction
+preserves the existing state-value and wake-only contract.
+
 ## Assumptions
+
+- A15. **Shared dependency traversal (2026-11-09, reviewed implementation design).**
+  Each derived node keeps a private flattened dependency description. Shared producer leaves
+  are deduplicated by identity before stamp collection or change waiting, so a diamond-shaped
+  dependency graph is traversed as shared dependencies rather than expanded into repeated
+  paths. Dynamic `all()` nodes have stable descriptor identities and refresh descriptions of
+  their current children when membership changes.
+
+  Stamp collection reads unique producer revisions directly. The existing before/after
+  validation retries when an input moves; computation remains lazy and memoized (A3/A4).
+  Original `Input`s remain held for their native retention and lifetime (A7). Fresh cursors
+  start caught up; clones of existing `Changes` preserve their pending cursor position.
+  Dynamic membership retargets the cursor's current dependency leaves. Dependency descriptions
+  belong to their native graph; existing signal and closure semantics remain unchanged.
 
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
   `snapshot()` and `live()` are the user's choice (2026-09-06, said of the current account);
@@ -470,7 +494,9 @@ A wake carries nothing: it says the value may have changed, and the reader reads
 view has its own cursor: `live.changed().await` waits for that view's next wake, and
 `live.changes()` returns a separate `Changes` cursor that starts at the current value and reads
 nothing. A new view or a clone starts at the current value, so it does not wake for earlier
-changes. Several changes before a read give one wake (A11). `changed()` returns `Err(Closed)` once
+changes. Cloning an existing `Changes` cursor preserves its position, including a pending wake;
+each cursor can then consume that wake independently. Several changes before a read give one
+wake (A11). `changed()` returns `Err(Closed)` once
 no further wake can come. The crate adds no waiting combinators, accessors or streams on top of
 `snapshot()` and `changed()`: the user kept them out (A12).
 
@@ -492,6 +518,12 @@ nobody reading means no work (A3). After computing, a read checks that no input 
 computes again if one did, so a read of follows minus mutes during an account switch gives
 Alice's follows minus Alice's mutes or Bob's minus Bob's, never a mix (A4). A derived view wakes
 whenever an input wakes. Functions are closures (A5).
+
+Shared dependencies use the node's cached flattened description (A15). A stamp or wait visits
+each distinct producer leaf once in that traversal; repeated paths to the same producer do not
+repeat its work. Dynamic `all()` membership refreshes the current child descriptions while
+keeping source revision validation and cursor positions intact. The original inputs retain
+what they own independently of these traversal descriptions.
 
 ### Lifetime
 
