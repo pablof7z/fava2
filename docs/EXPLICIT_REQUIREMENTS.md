@@ -3644,6 +3644,14 @@ fava-scope).
 
 ## End-to-end apps
 
+- The followed-group showcase must present a readable live group list, so the user can judge
+  the result (2026-11-09 18:17 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`):
+
+  > the examples/fava-repl/showcase/simple-groups-followed showcase simply shows me a bunch of json dumps instead of showing me a nice list of groups in a widget; I would expect maybe a nice widget like SimpleGroupListWidget or something like that -- as it is right now I have no idea if this works or not tbh
+
+  `SimpleGroupListWidget` is the user's illustrative name. The required outcome is an
+  inspectable group list in the showcase, rather than JSON dumps.
+
 - The user requested the same named-object REPL workflow for NIP-19 support:
 
   > use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl

@@ -1165,7 +1165,42 @@ The user then corrected the operator, which changes the first request's `||`:
 
 `$relay ?? input!(..)` holds. The `||` spelling does not exist.
 
+### A readable related-group list
+
+> the examples/fava-repl/showcase/simple-groups-followed showcase simply shows me a bunch of json dumps instead of showing me a nice list of groups in a widget; I would expect maybe a nice widget like SimpleGroupListWidget or something like that -- as it is right now I have no idea if this works or not tbh
+
+2026-11-09 18:17 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
+The suggested type name is illustrative. The showcase must make the selected groups and
+live changes readable through the existing widget system.
+
 ## Assumptions
+
+- A126. **Related-group list widget (2026-11-09, reviewed implementation design).**
+  `SimpleGroupListWidget::new($list)` borrows an existing started native query of
+  `(PublicKey, SimpleGroup, Option<SimpleGroupMetadata>)`. Its presentation adapter retains
+  that same native handle; it starts no additional query. The module owns its binding and
+  card through the existing `Widget` interface. The screen keeps a weak presentation holder,
+  as for `ValueSubscription`, so rendering does not extend the native query's lifetime.
+
+  The card groups rows by the full immutable handle, including the relay collection, and
+  shows available metadata names, the group ID, actual selected hosts and distinct contributing
+  people. Missing metadata leaves the group visible with its ID and a metadata-unavailable
+  label. Group and person counts summarize this view. Grouping changes presentation only:
+  native relationship rows retain each person and handle, and the OR selection is unchanged.
+  A common relationship row does not say which selector matched; the card invents no reason
+  badges or extra protocol facts.
+
+  Native row changes, request membership, request progress and relay connection changes wake
+  the card. Its status describes those observed requests: waiting, answered, closed or no
+  active requests. It distinguishes zero current groups from unavailable metadata and pending
+  responses. EOSE of visible requests does not claim all upstream discovery is complete or
+  that no groups exist outside the searched hosts; nested discovery may not be represented
+  in that request view.
+
+  At a terminal the followed-group showcase mounts the card from `$list`, hides its generic
+  fallback chip and expands the specialized card beside the native feed. It presents updates
+  from the start, without `wait!` gates or bare snapshot-dump statements. Traffic widgets
+  remain available for inspection. Ordinary batch JSON output keeps its existing meaning.
 
 - A119. **`input!` asks for a value and `??` supplies a default (2026-11-06; built; the user's words
   are under "Asking for a value" above).** Agent decisions, each an assumption:
@@ -1879,8 +1914,11 @@ The user then corrected the operator, which changes the first request's `||`:
   --relay <url>...` is `Fava::apply` with `on_relays`, so an app whose subscriptions have no
   router asks a default relay. A script that needs an event to win or lose by time fixes
   `--created-at`, since it has no arithmetic.
-- A27. The group-dependent reactive feed is the account → follows → saved groups → group-state
-  chain; the current explorer demonstrates only its live author/follow inputs.
+- A27. The group-dependent reactive workflow is the account → follows → related groups →
+  metadata/content chain. `simple-groups-followed` lists bookmarked OR administered groups and
+  feeds bookmarked OR administered OR membered groups, with person attribution and explicit
+  group hosts. Its terminal group-list presentation is A126; the ordinary native query and
+  feed own its state and lifecycle ([Protocols](protocols.md) A30).
 - A28. `replaceable-update` opens the author's kind-3 records through `Scoped::subscribe`, retains
   that observation, and passes the selected record's event to `follow` or `unfollow`. A built edit
   is immutable app intent: a replacement arriving before publish does not silently rebase it.
@@ -3159,9 +3197,10 @@ it shows and how the behavior works inside; the bindings and tests are in
 | `relays` | The relay pool, each relay's REQs, holders and EOSE, NIP-11, and retained raw connection traffic, drawn as cards at a terminal (A86, A105). |
 | `routing` | Incremental fava-router-outbox/fava-router-fallback routing configured from the REPL through `$fava.router(..)` (A74). |
 
-The desired NIP-29, interactive AUTH and group-dependent composed-feed examples require absent
-product implementations (A27, A30, A33). Their requirements remain in [Protocols](protocols.md), [Authentication](authentication.md)
-and this spec's Requested section.
+The simple-group content, management and followed-group composition showcases exercise the
+native group operations (A27/A30). The followed-group terminal scene presents the selected
+handles through the dedicated card (A126) and content through the native feed. Interactive
+AUTH scenarios remain the separate authentication work in A33 and [Authentication](authentication.md).
 
 ### The shared REPL
 
