@@ -91,6 +91,18 @@ impl<V: Ord + Send + Sync + 'static> Piece<V> {
     }
 }
 
+impl<V: Ord + Clone + Send + Sync + 'static> Piece<V> {
+    /// Membership read from the same frame as its event facts. Native mapped sets deliberately
+    /// have a separate, quieter notification source; joining that source with newer witnesses
+    /// could otherwise mix revisions during a synchronous wake.
+    pub(crate) fn event_values(&self) -> Live<BTreeSet<V>> {
+        self.witnesses.as_ref().map_or_else(
+            || self.values.clone(),
+            |witnesses| witnesses.map(|events| events.keys().cloned().collect()),
+        )
+    }
+}
+
 /// `pieces` with the ones that can never change folded into one fixed set, so a list of a
 /// thousand written-out values costs what one set costs.
 pub(crate) fn fold_closed<V: Ord + Clone + Send + Sync + 'static>(
@@ -243,7 +255,14 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
         })
     });
     let witnesses = first_witnesses.map(|first_witnesses| {
-        let mut witness_inputs = inputs(&all);
+        let event_parts: Vec<_> = all
+            .iter()
+            .map(|part| Piece {
+                values: part.event_values(),
+                ..part.clone()
+            })
+            .collect();
+        let mut witness_inputs = inputs(&event_parts);
         witness_inputs.push(Input::from(&first_witnesses));
         let all = Arc::clone(&all);
         let current = current.clone();
@@ -255,7 +274,14 @@ pub(crate) fn operate<V: Ord + Clone + Send + Sync + 'static>(
             },
             move || *current.snapshot(),
             move || {
-                let kept = combined();
+                let (first, rest) = event_parts.split_first().expect("a first part");
+                let others = union_of(
+                    &rest
+                        .iter()
+                        .map(|part| part.values.clone())
+                        .collect::<Vec<_>>(),
+                );
+                let kept = op(&first.values.snapshot(), &others);
                 first_witnesses
                     .snapshot()
                     .iter()

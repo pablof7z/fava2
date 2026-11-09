@@ -799,3 +799,52 @@ async fn closing_a_bound_graph_still_tracks_cache_values_and_future_children_sta
         BTreeSet::from([(second.public_key(), None)])
     );
 }
+
+/// Compilation harness for the consumer fragments in the query-composition README sections.
+/// Ordinary inputs live here so the README itself needs no imports or test setup.
+#[tokio::test]
+async fn readme_query_composition_fragments_use_the_native_interfaces() {
+    let fava = quiet();
+    let owner = TestAccount::new("readme-composition").public_key();
+    let reviewers = named_by(&fava, 10000, owner);
+    let authors = named_by(&fava, 10001, owner);
+    let people = reviewers.union(authors);
+    let tagged_rows =
+        named_by(&fava, 10002, owner).flat_map(|person| [(*person, "tag".to_owned())]);
+    let matched = tagged_rows.intersect_by(people, |(person, _)| *person);
+    let tags = matched
+        .flat_map(|(_, tag)| [tag.clone()])
+        .sorted(By::Count)
+        .start();
+    for (tag, seen) in tags.live().snapshot().iter() {
+        println!("{tag}: {} events", seen.events);
+    }
+
+    let people = named_by(&fava, 10000, owner);
+    let reads = fava.clone();
+    let latest = people
+        .bind_first(
+            move |person| {
+                reads
+                    .subscribe(Filter::new().kinds(1).authors(*person))
+                    .flat_map(|event| [event.content.clone()])
+                    .sorted(By::Newest)
+            },
+            |person, text| (*person, text.cloned()),
+        )
+        .start();
+    for (person, text) in latest.live().snapshot().iter() {
+        println!("{person}: {text:?}");
+    }
+
+    let people = named_by(&fava, 10000, owner);
+    let reads = fava.clone();
+    let sources = people.subscriptions(move |person| {
+        reads.subscribe(Filter::new().kinds(1).authors(*person).limit(20))
+    });
+    let discovery = sources.start();
+    for person in discovery.keys().snapshot().iter() {
+        println!("selected: {person}");
+    }
+    assert!(discovery.keys().snapshot().is_empty());
+}

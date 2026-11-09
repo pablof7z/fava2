@@ -37,7 +37,9 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
         LiveQuery::new(Config::default(), move |effective, own, nested| {
             let child = (!own.is_empty()).then(|| nested.child(effective));
             let space = child.as_ref().unwrap_or(nested);
-            let (left, right) = (space.started(&self), space.started(&other));
+            let (mut left, mut right) = (space.started(&self), space.started(&other));
+            left.values = left.event_values();
+            right.values = right.event_values();
             let current = meet::all_current(&[left.clone(), right.clone()]);
             let all = Arc::new(vec![left, right]);
             let bindings = Arc::new(Bindings::combine(
@@ -106,7 +108,7 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
             let child = (!own.is_empty()).then(|| nested.child(effective));
             let space = child.as_ref().unwrap_or(nested);
             let first = space.started(&self);
-            let projection = first.values.map({
+            let projection = first.event_values().map({
                 let mapper = Arc::clone(&mapper);
                 let cache = Mutex::new(Projection::<V, W>::new());
                 move |values| {
@@ -166,7 +168,13 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
             let space = child.as_ref().unwrap_or(nested);
             // Bind selection dependencies first. A receiver's explicit host settings must not
             // move a captured key query off the discovery context in which it was bound.
-            let key_pieces = pieces(key_parts.clone(), space);
+            let key_pieces: Vec<_> = pieces(key_parts.clone(), space)
+                .into_iter()
+                .map(|part| Piece {
+                    values: part.event_values(),
+                    ..part
+                })
+                .collect();
             let key_bindings = Arc::new(Bindings::combine(
                 key_pieces.iter().map(|part| part.bindings.as_ref()),
             ));
@@ -179,7 +187,8 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
                 bindings: key_bindings,
             };
             let left_space = space.child_with_bindings(effective, Arc::clone(&keys.bindings));
-            let rows = left_space.started(&self);
+            let mut rows = left_space.started(&self);
+            rows.values = rows.event_values();
             let bindings = Arc::new(Bindings::combine([
                 rows.bindings.as_ref(),
                 keys.bindings.as_ref(),
