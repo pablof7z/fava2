@@ -17,6 +17,18 @@ pub struct SimpleGroupAdmin {
 }
 
 impl SimpleGroup {
+    /// Describes a content read on this group's relays. `configure` receives a fresh group-ID
+    /// filter and supplies the desired kinds, limits and other constraints. Start the returned
+    /// ordinary builder to read; its settings, callbacks and lifetime are the native ones.
+    pub fn content_subscribe(
+        &self,
+        fava: &Fava,
+        configure: impl FnOnce(Filter) -> Filter,
+    ) -> SubscribeBuilder {
+        fava.subscribe(configure(simple_group_filter(self.id())))
+            .only_on_relays(self.relays().iter().cloned())
+    }
+
     /// Starts reading the newest metadata by `created_at` from the selected relays. The live
     /// value is `None` until metadata is known. Keeping a clone keeps the read open; dropping
     /// the last clone releases it through the ordinary query lifetime.

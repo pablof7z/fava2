@@ -309,6 +309,120 @@ async fn metadata_read_starts_immediately_and_last_live_clone_releases_its_reque
 }
 
 #[tokio::test]
+async fn content_subscribe_keeps_each_calls_constraints_and_uses_only_the_handle_relays() {
+    let transport = MockTransport::new();
+    let group = SimpleGroup::new("pizza", ["wss://one.example", "wss://two.example"]).unwrap();
+    let outside = RelayUrl::parse("wss://outside.example").unwrap();
+    let author = TestAccount::new("content-author").public_key();
+    let fava = fava(&transport);
+    let kinds = vec![9, 42];
+    let constrained = group
+        .content_subscribe(&fava, move |filter| {
+            filter
+                .kinds(kinds)
+                .authors(author)
+                .since(Timestamp::from_secs(7))
+                .until(Timestamp::from_secs(70))
+                .limit(1337)
+        })
+        .on_relays([outside.clone()])
+        .groupable(false);
+    let without_constraints = group
+        .content_subscribe(&fava, |filter| filter)
+        .groupable(false);
+    assert!(transport.sent().is_empty());
+    assert!(
+        group
+            .relays()
+            .iter()
+            .all(|relay| transport.relay(relay).connects() == 0)
+    );
+
+    let (completed, mut completions) = mpsc::unbounded_channel();
+    let subscriptions: Vec<_> = [constrained, without_constraints]
+        .into_iter()
+        .map(|builder| {
+            let completed = completed.clone();
+            builder
+                .on_eose(move |_, _| completed.send(()).unwrap())
+                .start()
+        })
+        .collect();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..4 {
+            completions.recv().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let requests = transport.reqs();
+    assert_eq!(requests.len(), 4);
+    let mut constrained_relays = BTreeSet::new();
+    let mut unconstrained_relays = BTreeSet::new();
+    for (relay, _, filters) in requests {
+        assert_eq!(filters.len(), 1);
+        let filter = &filters[0];
+        assert_eq!(
+            filter.generic_tags[&SingleLetterTag::from_char('h').unwrap()],
+            BTreeSet::from(["pizza".into()])
+        );
+        if filter.kinds.is_some() {
+            assert_eq!(filter.kinds, Some(BTreeSet::from([9, 42])));
+            assert_eq!(filter.authors, Some(BTreeSet::from([author])));
+            assert_eq!(filter.since, Some(Timestamp::from_secs(7)));
+            assert_eq!(filter.until, Some(Timestamp::from_secs(70)));
+            assert_eq!(filter.limit, Some(1337));
+            constrained_relays.insert(relay);
+        } else {
+            assert!(filter.authors.is_none());
+            assert!(filter.since.is_none());
+            assert!(filter.until.is_none());
+            assert!(filter.limit.is_none());
+            unconstrained_relays.insert(relay);
+        }
+    }
+    let selected = group.relays().iter().cloned().collect();
+    assert_eq!(constrained_relays, selected);
+    assert_eq!(unconstrained_relays, selected);
+    assert_eq!(transport.relay(&outside).connects(), 0);
+    for subscription in subscriptions {
+        subscription.stop();
+    }
+}
+
+#[tokio::test]
+async fn content_subscribe_returns_the_native_lazy_builder_and_stop_releases_its_request() {
+    let transport = MockTransport::new();
+    let group = group();
+    let relay = transport.relay(&group.relays()[0]);
+    relay.stepped(true);
+    let fava = fava(&transport);
+    let builder = group.content_subscribe(&fava, |filter| filter.kinds(9));
+    assert_eq!(relay.connects(), 0);
+    let subscription = builder.start();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        relay.next_connect().await.accept();
+        let ClientMessage::Req {
+            subscription_id, ..
+        } = relay.next_write().await.finish()
+        else {
+            panic!("starting a group content read issues REQ");
+        };
+        subscription.stop();
+        let ClientMessage::Close {
+            subscription_id: closed,
+        } = relay.next_write().await.finish()
+        else {
+            panic!("stopping the native subscription issues CLOSE");
+        };
+        assert_eq!(closed, subscription_id);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn each_event_request_has_only_the_group_ids_selected_on_that_relay() {
     let transport = MockTransport::new();
     let fava = fava(&transport);
@@ -379,9 +493,7 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
     let author = TestAccount::new("chat-author");
     fava.log_in(author.signer());
     let (seen, mut events) = mpsc::unbounded_channel();
-    let (_, builder) = events_in(&fava, [&group], |filter| filter.kinds(9))
-        .pop()
-        .unwrap();
+    let builder = group.content_subscribe(&fava, |filter| filter.kinds(9));
     let subscription = builder
         .on_change(move |change| {
             for event in &change.added_or_updated {
@@ -414,9 +526,8 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
             .record
             .event
             .id;
-        let fork_read = fava
-            .subscribe(simple_group_filter("pizza").kinds(9))
-            .only_on_relays(fork.relays().to_vec())
+        let fork_read = fork
+            .content_subscribe(&fava, |filter| filter.kinds(9))
             .flat_map(|event| [event.id])
             .start();
         wait_values(&fork_read, BTreeSet::from([fork_event])).await;
