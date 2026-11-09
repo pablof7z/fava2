@@ -381,13 +381,12 @@ impl Engine {
                     args,
                 } => {
                     let receiver = self.eval(receiver, env, spine).await?;
-                    let Value::Native(native) = &receiver.value else {
+                    let Some(type_name) = receiver.value.method_type_name() else {
                         return Err(Failure::repl(format!(
                             "{} has no methods",
                             receiver.value.type_name()
                         )));
                     };
-                    let type_name = native.type_name();
                     let function = self.registry.method(type_name, name).ok_or_else(|| {
                         Failure::repl(format!(
                             "`{type_name}` has no method `{name}`; `help!($x)` lists them"
@@ -845,16 +844,14 @@ Modules:",
     }
 
     fn value_help(&self, value: &Value) -> String {
-        let Value::Native(native) = value else {
+        let Some(type_name) = value.method_type_name() else {
             return format!(
                 "{} has no methods; read its fields with `.name`",
                 value.type_name()
             );
         };
-        let mut text = format!("{}:\n", native.type_name());
-        text.push_str(&Self::function_lines(
-            self.registry.methods_of(native.type_name()),
-        ));
+        let mut text = format!("{type_name}:\n");
+        text.push_str(&Self::function_lines(self.registry.methods_of(type_name)));
         if let serde_json::Value::Object(fields) = native_fields(value) {
             let names: Vec<&str> = fields.keys().map(String::as_str).collect();
             text.push_str(&format!("\nFields: {}", names.join(", ")));

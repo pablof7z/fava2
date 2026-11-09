@@ -12,9 +12,33 @@ use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{AppObject, LiveView, Value};
 
+mod drafts;
+mod lists;
+mod management;
+
 pub fn fava_simple_groups() -> Module {
     Module::new("fava_simple_groups")
         .with_type(group_type())
+        .with_type(lists::binding())
+        .with_type(management::metadata_edit_type())
+        .with_extension(TypeBinding::new("Vec", vec![Function::sync(
+            "publish",
+            Some(Receiver::Ref),
+            params![("fava", "&Fava"), ("draft", "impl Into<EventBuilder>")],
+            "fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder",
+            "Publishes one event into the simple-group handles in this collection, through their native relay union.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                let draft = call.convert(1, convert::draft)?;
+                let Some(Value::List(values)) = &call.this else {
+                    return Err(Failure::repl("expected a list of SimpleGroup handles"));
+                };
+                let groups: Vec<_> = values.iter().map(|value| {
+                    convert::app_object::<Group>(value, "SimpleGroup").map(|group| &group.0)
+                }).collect::<Result<_, _>>().map_err(Failure::repl)?;
+                Ok(native!(PublishBuilder, Box::new(groups.publish(fava, draft))))
+            },
+        )]))
         .with_type(TypeBinding::new(
             "SimpleGroupMetadata",
             vec![Function::sync(
@@ -29,106 +53,105 @@ pub fn fava_simple_groups() -> Module {
 }
 
 fn group_type() -> TypeBinding {
-    TypeBinding::new(
-        "SimpleGroup",
-        vec![
-            Function::sync(
-                "new",
-                None,
-                params![
-                    ("id", "impl Into<String>"),
-                    ("relays", "impl IntoIterator<Item = impl AsRef<str>>")
-                ],
-                "pub fn new(id: impl Into<String>, relays: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Self, ParseError>",
-                "A nonempty group id and a collection of relay URL strings.",
-                |call| {
-                    let id = call.convert(0, convert::text)?;
-                    let relays = call.convert(1, |value| convert::list(value, convert::text))?;
-                    SimpleGroup::new(id, relays)
-                        .map(group)
-                        .map_err(|error| Failure::call(&error))
-                },
-            ),
-            Function::sync(
-                "id",
-                Some(Receiver::Ref),
-                params![],
-                "pub fn id(&self) -> &str",
-                "The group's id.",
-                |call| Ok(Value::Text(call.app::<Group>()?.0.id().to_owned())),
-            ),
-            Function::sync(
-                "relays",
-                Some(Receiver::Ref),
-                params![],
-                "pub fn relays(&self) -> &[RelayUrl]",
-                "The group's selected relays, in supplied order.",
-                |call| {
-                    Ok(Value::List(
-                        call.app::<Group>()?
-                            .0
-                            .relays()
-                            .iter()
-                            .map(|relay| Value::Text(relay.to_string()))
-                            .collect(),
-                    ))
-                },
-            ),
-            Function::sync(
-                "publish",
-                Some(Receiver::Ref),
-                params![("fava", "&Fava"), ("draft", "impl Into<EventBuilder>")],
-                "fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder",
-                "Adds the group's h row and returns the native publication builder for its relays.",
-                |call| {
-                    let fava = call.convert(0, convert::fava)?;
-                    let draft = call.convert(1, convert::draft)?;
-                    Ok(native!(
-                        PublishBuilder,
-                        Box::new(call.app::<Group>()?.0.publish(fava, draft))
-                    ))
-                },
-            ),
-            Function::sync(
-                "content_subscribe",
-                Some(Receiver::Ref),
-                params![
-                    ("fava", "&Fava"),
-                    ("configure", "impl FnOnce(Filter) -> Filter")
-                ],
-                "pub fn content_subscribe(&self, fava: &Fava, configure: impl FnOnce(Filter) -> Filter) -> SubscribeBuilder",
-                "A native content subscription description. The REPL supplies configuration as a record, applied to the group's fresh filter: { kinds: 9, limit: 50 }.",
-                |call| {
-                    let fava = call.convert(0, convert::fava)?;
-                    let config = call.convert(1, convert::filter_configuration)?;
-                    let builder = call
-                        .app::<Group>()?
+    let mut functions = vec![
+        Function::sync(
+            "new",
+            None,
+            params![
+                ("id", "impl Into<String>"),
+                ("relays", "impl IntoIterator<Item = impl AsRef<str>>")
+            ],
+            "pub fn new(id: impl Into<String>, relays: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Self, ParseError>",
+            "A nonempty group id and a collection of relay URL strings.",
+            |call| {
+                let id = call.convert(0, convert::text)?;
+                let relays = call.convert(1, |value| convert::list(value, convert::text))?;
+                SimpleGroup::new(id, relays)
+                    .map(group)
+                    .map_err(|error| Failure::call(&error))
+            },
+        ),
+        Function::sync(
+            "id",
+            Some(Receiver::Ref),
+            params![],
+            "pub fn id(&self) -> &str",
+            "The group's id.",
+            |call| Ok(Value::Text(call.app::<Group>()?.0.id().to_owned())),
+        ),
+        Function::sync(
+            "relays",
+            Some(Receiver::Ref),
+            params![],
+            "pub fn relays(&self) -> &[RelayUrl]",
+            "The group's selected relays, in supplied order.",
+            |call| {
+                Ok(Value::List(
+                    call.app::<Group>()?
                         .0
-                        .content_subscribe(fava, |filter| config.apply(filter));
-                    Ok(native!(
-                        SubscribeBuilder,
-                        Box::new(Subscribing::from_builder(builder))
+                        .relays()
+                        .iter()
+                        .map(|relay| Value::Text(relay.to_string()))
+                        .collect(),
+                ))
+            },
+        ),
+        Function::sync(
+            "publish",
+            Some(Receiver::Ref),
+            params![("fava", "&Fava"), ("draft", "impl Into<EventBuilder>")],
+            "fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder",
+            "Adds the group's h row and returns the native publication builder for its relays.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                let draft = call.convert(1, convert::draft)?;
+                Ok(native!(
+                    PublishBuilder,
+                    Box::new(call.app::<Group>()?.0.publish(fava, draft))
+                ))
+            },
+        ),
+        Function::sync(
+            "content_subscribe",
+            Some(Receiver::Ref),
+            params![
+                ("fava", "&Fava"),
+                ("configure", "impl FnOnce(Filter) -> Filter")
+            ],
+            "pub fn content_subscribe(&self, fava: &Fava, configure: impl FnOnce(Filter) -> Filter) -> SubscribeBuilder",
+            "A native content subscription description. The REPL supplies configuration as a record, applied to the group's fresh filter: { kinds: 9, limit: 50 }.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                let config = call.convert(1, convert::filter_configuration)?;
+                let builder = call
+                    .app::<Group>()?
+                    .0
+                    .content_subscribe(fava, |filter| config.apply(filter));
+                Ok(native!(
+                    SubscribeBuilder,
+                    Box::new(Subscribing::from_builder(builder))
+                ))
+            },
+        ),
+        Function::sync(
+            "metadata",
+            Some(Receiver::Ref),
+            params![("fava", "&Fava")],
+            "pub fn metadata(&self, fava: &Fava) -> Live<Option<SimpleGroupMetadata>>",
+            "Starts the ordinary metadata read and follows the newest created_at, null until known.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                Ok(native!(
+                    Live,
+                    LiveView::new(call.app::<Group>()?.0.metadata(fava), |value| metadata(
+                        value.clone()
                     ))
-                },
-            ),
-            Function::sync(
-                "metadata",
-                Some(Receiver::Ref),
-                params![("fava", "&Fava")],
-                "pub fn metadata(&self, fava: &Fava) -> Live<Option<SimpleGroupMetadata>>",
-                "Starts the ordinary metadata read and follows the newest created_at, null until known.",
-                |call| {
-                    let fava = call.convert(0, convert::fava)?;
-                    Ok(native!(
-                        Live,
-                        LiveView::new(call.app::<Group>()?.0.metadata(fava), |value| metadata(
-                            value.clone()
-                        ))
-                    ))
-                },
-            ),
-        ],
-    )
+                ))
+            },
+        ),
+    ];
+    functions.extend(management::functions());
+    TypeBinding::new("SimpleGroup", functions)
 }
 
 struct Group(SimpleGroup);

@@ -173,7 +173,7 @@ pub(crate) fn publishable(value: &Value) -> Converted<fava::Publishable> {
         Value::Native(Native::Event(event)) => Ok(fava::Publishable::from((**event).clone())),
         other => draft(other)
             .map(fava::Publishable::from)
-            .or_else(|_| expected("an EventBuilder, a FollowList or an Event", other)),
+            .or_else(|_| expected("an EventBuilder, an Event or a protocol draft", other)),
     }
 }
 
