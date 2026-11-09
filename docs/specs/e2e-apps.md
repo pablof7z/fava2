@@ -1182,6 +1182,15 @@ live changes readable through the existing widget system.
   card through the existing `Widget` interface. The screen keeps a weak presentation holder,
   as for `ValueSubscription`, so rendering does not extend the native query's lifetime.
 
+  The presentation holder obtains its native row and request live views once. Grouped rows
+  and per-request progress and connection facts are native live derivations reused by height,
+  chip and drawing reads until their inputs change. Redrawing does not reconstruct the query's
+  request graph. The holder owns these views; the weak screen state and its change cursors do
+  not keep the native operation alive after the final real holder is released.
+  Mounting or a data wake refreshes a detached presentation frame. Height, chip, drawing and
+  navigation consume that frame; animation redraws reuse it under A85's existing read-on-change
+  rule.
+
   The card groups rows by the full immutable handle, including the relay collection, and
   shows available metadata names, the group ID, actual selected hosts and distinct contributing
   people. Missing metadata leaves the group visible with its ID and a metadata-unavailable

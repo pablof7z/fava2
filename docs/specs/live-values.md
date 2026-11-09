@@ -421,6 +421,14 @@ preserves the existing state-value and wake-only contract.
   Dynamic membership retargets the cursor's current dependency leaves. Dependency descriptions
   belong to their native graph; existing signal and closure semantics remain unchanged.
 
+  The live graph owns dynamic dependency descriptions. `Changes` keeps weak references to
+  those descriptions and retains wake state, rather than their captured live values or native
+  operation holders. A private descriptor-drop wake lets a waiting cursor remove a disappeared
+  dynamic branch; surviving branches remain observable. That wake describes observation
+  metadata and is excluded from producer-liveness calculation. Actual producer closure and
+  pending source wakes keep their existing semantics (A8). Keeping a cursor after the final
+  dynamic view is released does not keep its native operation alive.
+
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
   `snapshot()` and `live()` are the user's choice (2026-09-06, said of the current account);
   `Value`, `Changes`, `changed()`, `changes()`, `Capture`, `Notification`, `Input` and `Closed` are
