@@ -1,0 +1,3 @@
+# Brings the existing $net online. The default init file binds it; run this command as
+# run!("net/online").
+$net.online()

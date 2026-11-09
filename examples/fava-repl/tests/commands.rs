@@ -13,6 +13,20 @@ assert_eq!($fava.current_pubkey(), null)
 }
 
 #[test]
+fn net_commands_are_discovered_and_call_the_existing_network() {
+    let script = "run!(\"net/offline\")
+assert_eq!($net.online, false)
+run!(\"net/online\")
+assert_eq!($net.online, true)
+";
+    // An empty user configuration: both slash-named files must be bundled and found by `run!`.
+    let config = support::config_dir("net-commands");
+    let init = support::repository_file("examples/fava-repl/init.fava");
+    let run = support::run_with_init_and_config(&init, &config, script);
+    support::assert_script(&run, "net-commands", script);
+}
+
+#[test]
 fn relay_keeps_a_bound_relay_and_fails_in_a_script_with_none() {
     let config = support::config_dir("relay");
     let bound = "run!(\"relay\")

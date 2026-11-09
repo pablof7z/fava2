@@ -92,6 +92,13 @@ pub fn run_with_init(init: &std::path::Path, script: &str) -> Run {
     finish(command, script)
 }
 
+/// Runs the script after `init` with `config` as an empty user configuration directory.
+pub fn run_with_init_and_config(init: &std::path::Path, config: &Path, script: &str) -> Run {
+    let mut command = Command::new(binary());
+    command.arg("-c").arg(init).env("XDG_CONFIG_HOME", config);
+    finish(command, script)
+}
+
 /// Runs the file `path` on the binary with no init file, giving standard input `stdin`.
 pub fn run_file(path: &std::path::Path, stdin: &str) -> Run {
     let mut command = Command::new(binary());

@@ -38,3 +38,14 @@ options, or any URL typed. In a script with nobody to ask it fails. A showcase s
 run!("relay")
 $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
 ```
+
+## `net/offline` and `net/online`
+
+`run!("net/offline")` calls `$net.offline()`; `run!("net/online")` later calls
+`$net.online()`. The default `init.fava` binds `$net`.
+
+```text
+run!("net/offline")
+# inspect or work offline
+run!("net/online")
+```

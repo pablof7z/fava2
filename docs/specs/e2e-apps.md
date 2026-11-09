@@ -1130,6 +1130,14 @@ command, the user wrote:
 
 > delete new-profile
 
+On 2026-11-09 (current Codex conversation; exact UTC message time unavailable), the user wrote:
+
+> add commands for net/{offline,online}.fava so I can do `run!("net/offline")` and later I can do `run!("net/online")`
+
+> Existing REPL has $net.offline() / $net.online().
+
+> This is just command convenience, no new network semantics.
+
 On building it, the user wrote:
 
 > implement a version in a worktree so we can choose whether its worth it
@@ -1228,6 +1236,12 @@ The user then corrected the operator, which changes the first request's `||`:
   - **Checks.** In-process tests cover override, subdirectory names, missing commands, ownership
     and errors. `examples/fava-repl/tests/commands.rs` runs the binary: a bundled
     command with no user configuration (proving the bundling).
+
+- A124. **The network commands use the existing network switch (2026-11-09; current Codex
+  conversation, exact UTC message time unavailable).** `net/offline.fava` calls `$net.offline()`
+  and `net/online.fava` calls `$net.online()`; they add no network behavior. Both are bundled
+  commands under A118. A binary test runs the pair with an empty user configuration, proving their
+  slash names are discovered.
 
 - A114. **Module READMEs show how an app uses a feature; showcase READMEs explain what a script
   shows (2026-11-06; built).** The user's words are under "End-to-end apps" in

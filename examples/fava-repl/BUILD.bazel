@@ -121,7 +121,7 @@ rust_test(
         "tests/support.rs",
     ],
     edition = crate_edition(),
-    data = [":fava-repl"] + FIXTURE,
+    data = [":fava-repl", "init.fava"] + FIXTURE,
     env_inherit = ["PATH"],
     rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
     timeout = "long",

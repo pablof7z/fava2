@@ -4214,6 +4214,14 @@ unavailable), the user wrote:
 
 No `new-profile` command ships.
 
+On 2026-11-09 (current Codex conversation; exact UTC message time unavailable), the user wrote:
+
+> add commands for net/{offline,online}.fava so I can do `run!("net/offline")` and later I can do `run!("net/online")`
+
+> Existing REPL has $net.offline() / $net.online().
+
+> This is just command convenience, no new network semantics.
+
 On what lives in `fava-repl/modules/<crate>` and `fava-repl/showcase/<slug>` (2026-11-06; session
 and exact UTC message time unavailable), after the module READMEs had been moved to
 `showcase/stories/`, the user wrote:
