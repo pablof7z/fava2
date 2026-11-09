@@ -4,6 +4,9 @@ Read a group's content and current metadata through its handle, replay original 
 events, and publish a new event as a fresh local user. The subscription, publication progress
 and traffic use the normal REPL displays.
 
+Writes require an accepted relay answer. An independent reader starts with an empty cache and
+checks the received events, so the read assertions require relay EVENT frames.
+
 Run `tools/fava-repl examples/fava-repl/showcase/simple-groups-content/simple-groups-content.fava`
 with a relay supplied as `--var relay=ws://...`, or run the script through the ordinary fixture.
 The three capture paths default to this directory's `fixtures` from the repository root.
