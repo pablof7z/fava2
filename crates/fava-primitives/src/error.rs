@@ -6,7 +6,8 @@ use std::fmt;
 pub struct ParseError(&'static str);
 
 impl ParseError {
-    pub(crate) const fn new(message: &'static str) -> Self {
+    /// A parse failure described by its owning parser.
+    pub const fn new(message: &'static str) -> Self {
         Self(message)
     }
 }

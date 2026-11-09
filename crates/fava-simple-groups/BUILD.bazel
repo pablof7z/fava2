@@ -1,0 +1,56 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+rust_library(
+    name = "lib",
+    crate_name = "fava_simple_groups",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True) + [
+        "//crates/fava:lib",
+        "//crates/fava-event-builder:lib",
+        "//crates/fava-primitives:lib",
+        "//crates/fava-nip51:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    compile_data = ["Cargo.toml", "README.md"],
+    visibility = ["//visibility:public"],
+)
+
+rust_doc_test(
+    name = "doc",
+    crate = ":lib",
+)
+
+rust_test(
+    name = "tests",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-event-store:lib",
+        "//crates/event-store/memory:lib",
+        "//crates/publications-store/memory:lib",
+        "//crates/fava-relay:lib",
+        "//crates/fava-relay-pools:lib",
+        "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
+    ],
+)
+
+rust_test(
+    name = "bdd",
+    crate_name = "fava_simple_groups_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True) + [
+        ":lib",
+        "//crates/fava-event-builder:lib",
+        "//crates/fava-primitives:lib",
+        "//crates/fava-test-support:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    data = glob(["tests/features/**/*.feature"]),
+)

@@ -1464,6 +1464,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-simple-groups"
+version = "0.1.0"
+dependencies = [
+ "cucumber",
+ "fava",
+ "fava-event-builder",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-nip51",
+ "fava-primitives",
+ "fava-publications-store-memory",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-test-support",
+ "fava-transport-mock",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "fava-subscriptions"
 version = "0.1.0"
 dependencies = [
