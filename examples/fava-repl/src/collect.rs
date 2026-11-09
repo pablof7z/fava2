@@ -72,8 +72,13 @@ pub struct Subscribing {
 impl Subscribing {
     /// `fava.subscribe(filters)`.
     pub fn new(fava: &Fava, filters: impl Into<Vec<Filter>>) -> Self {
+        Self::from_builder(fava.subscribe(filters))
+    }
+
+    /// A library-provided native subscription description, collected and drawn normally.
+    pub fn from_builder(builder: SubscribeBuilder) -> Self {
         Self {
-            builder: fava.subscribe(filters),
+            builder,
             accepted_staleness: None,
             groupable: true,
             close_on_eose: false,

@@ -1,0 +1,64 @@
+# Replay original signed public events on a local ordinary relay, then publish as a fresh user.
+# This shows handle-based reads and writes. The ordinary relay does not enforce NIP-29 policy.
+run!("relay")
+run!("plain")
+run!("alice")
+# A separate empty-cache reader proves relay readback instead of optimistic local delivery.
+$reader = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$metadata_file = $metadata_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/metadata.json"
+$content_file = $content_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/content.json"
+$thread_file = $thread_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/thread.json"
+$bootstrap = $reader.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
+wait!($bootstrap.heard.eose == [$relay])
+$r = $reader.pool().relay($relay)
+$traffic = TrafficLog::new($r)
+# At an interactive prompt, /expand $traffic opens its normal traffic card.
+
+# The metadata and two content events retain their original ids, signatures, authors and tags.
+# Turning the captured JSON into an Event does not sign it again.
+$raw_metadata = cmd!("cat '${metadata_file}'")
+$raw_content = cmd!("cat '${content_file}'")
+$raw_thread = cmd!("cat '${thread_file}'")
+$metadata_event = EventBuilder::try_from($raw_metadata).finalize($raw_metadata.pubkey)
+$content_event = EventBuilder::try_from($raw_content).finalize($raw_content.pubkey)
+$thread_event = EventBuilder::try_from($raw_thread).finalize($raw_thread.pubkey)
+$metadata_event.verify()
+$content_event.verify()
+$thread_event.verify()
+assert_eq!($metadata_event.id, $raw_metadata.id)
+assert_eq!($content_event.id, $raw_content.id)
+assert_eq!($thread_event.id, $raw_thread.id)
+
+$group = SimpleGroup::new("goostublargh", [$relay])
+assert_eq!($group.id(), "goostublargh")
+assert_eq!($group.relays(), [$relay])
+$messages = $group.content_subscribe($reader, { kinds: [9, 11], limit: 50 }).start()
+$metadata = $group.metadata($reader)
+$metadata_replay = $fava.publish($metadata_event).only_on_relays([$relay]).start()
+$content_replay = $fava.publish($content_event).only_on_relays([$relay]).start()
+$thread_replay = $fava.publish($thread_event).only_on_relays([$relay]).start()
+wait!($fava.publication($metadata_replay).snapshot().record.accepted_relays() == [$relay])
+wait!($fava.publication($content_replay).snapshot().record.accepted_relays() == [$relay])
+wait!($fava.publication($thread_replay).snapshot().record.accepted_relays() == [$relay])
+wait!($metadata != null)
+wait!($metadata.name == "𝕸𝖎𝖝 𝕿𝖆𝖕𝖊")
+wait!($messages.event_count == 2)
+wait!($messages.heard.events_seen == 2)
+assert_eq!($messages.events.0.id, $thread_event.id)
+assert_eq!($messages.events.1.id, $content_event.id)
+assert_eq!($metadata.id, "goostublargh")
+
+# A new fixture identity writes any event builder through the same handle.
+$published = $group.publish($fava, EventBuilder::new().kind(9).set_content("A new message from the showcase user")).start()
+$progress = $fava.publication($published)
+wait!($progress.snapshot().record.accepted_relays() == [$relay])
+$new_event = $progress.snapshot().record.event
+wait!($messages.events.0.id == $new_event.id)
+wait!($messages.heard.events_seen == 3)
+assert_eq!($new_event.pubkey, $alice)
+assert_eq!($new_event.tags.0, ["h", "goostublargh"])
+assert_eq!($messages.event_count, 3)
+assert_ne!($traffic.count, 0)
+$messages.stop()
+wait!($messages.requests().count == 0)
+$traffic.stop()

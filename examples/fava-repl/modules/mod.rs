@@ -28,6 +28,7 @@ mod fava_router_app;
 mod fava_router_fallback;
 mod fava_router_outbox;
 mod fava_signer_local;
+mod fava_simple_groups;
 mod fava_transport_websocket;
 mod live;
 mod network;
@@ -55,6 +56,7 @@ pub use fava_router_app::fava_router_app;
 pub use fava_router_fallback::fava_router_fallback;
 pub use fava_router_outbox::fava_router_outbox;
 pub use fava_signer_local::fava_signer_local;
+pub use fava_simple_groups::fava_simple_groups;
 pub use fava_transport_websocket::fava_transport_websocket;
 pub use live::fava_live;
 pub use network::network;
@@ -69,6 +71,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava(),
         fava_signer_local(),
         fava_follows(),
+        fava_simple_groups(),
         fava_feed(),
         fava_event_builder(),
         fava_primitives(),
