@@ -1306,6 +1306,7 @@ dependencies = [
  "fava-router-outbox",
  "fava-signer",
  "fava-signer-local",
+ "fava-simple-groups",
  "fava-test-support",
  "fava-transport-mock",
  "fava-transport-websocket",
