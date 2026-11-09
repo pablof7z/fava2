@@ -77,8 +77,8 @@ Run the selected deletion-authorship scenarios with
 `//crates/...` picks up each crate's `bdd` target. Adding a crate:
 
 1. `Cargo.toml` dev-dependencies: `cucumber.workspace = true`, `tokio.workspace = true`,
-   `fava-test-support.workspace = true` (if used); add the `[[test]]` entry above and set
-   `autotests = false` if the crate does not already.
+   `fava-test-support.workspace = true` (if used); add the `[[test]]` entry above. Preserve
+   discovery or explicit registration of the crate's other integration tests.
 2. `BUILD.bazel`: copy the `bdd` `rust_test` from `crates/fava-event-store/BUILD.bazel`
    (`use_libtest_harness = False`, `data = glob(["tests/features/**/*.feature"])`, `:lib` and the
    support crate in `deps`).
@@ -88,6 +88,11 @@ Run the selected deletion-authorship scenarios with
 The accepted-event visibility scenario in `fava-event-store` runs with
 `tools/bazelw test //crates/fava-event-store:bdd`.
 Its controlled backend keeps the physical writer blocked while the real cache is queried.
+
+The three request-sharing scenarios in `fava-relay` run with
+`tools/bazelw test //crates/fava-relay:bdd`. They check pending author aggregation, shared wire
+subscription lifetime, and separation of distinct-author limited filters through the public
+`fava-relay` API and recorded `fava-transport-mock` messages.
 
 ## performance
 

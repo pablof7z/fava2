@@ -908,6 +908,34 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   connection is ready at the deadline, the REQ is sent at once (2026-09-09). The debounce length is
   not the user's: "a few millisecond debounce" (2026-09-14); "I think the debounce is one frame,
   16ms?" was a question (2026-08-31).
+- On 2026-11-09, Codex session `01a1bfe2-05e1-7f43-96de-4f4dfe7d6518`, the user requested
+  crate-level BDD for request sharing:
+
+  > so what I want to have is intra-crate bdd tests that test this behavior:
+  >
+  > * when a subscription is sent to relay1 with something like kinds:[1], authors:[alice] and 1ms later, to the same relay it gets kinds:[1], authors:[bob] -- it should aggregate as one subscription with kinds:[1],authors:[alice,bob]
+  > * when the alice part of the subscription is alice_sub.close() the subscription for authors:[alice,bob] remains active on the relay, new events from alice make it through to the subscriber even though it called .close(), once the bob observer bob_sub.close() the [alice,bob] subscription is closed on the relay for real.
+  > * when the filter includes a limit is not grouped, i.e. kimds:[1], authors:[alice], limit:10 and kinds:[1],authors:[bob], limit:10 doesn't merge into one subscription, i.e. a subscription that inclues `limit`
+
+  When an agent placed the second story under `fava`, the user corrected the placement:
+
+  > why n ot a bdd test on fava-relay? isn't all this behaviors of fava-relay? I don't want fava crate to absorb all behaviors that should exist in their specific crates
+
+  Quoting the agent's claim that this could not prove continued delivery to Alice's
+  `fava::Subscription`, the user narrowed the scenario:
+
+  > then just don't test that part
+
+  This excludes that observation-delivery assertion from the requested scenarios. The agent then
+  showed three `fava-relay` scenarios: requests queued 1 ms apart within a 5 ms debounce produce one
+  Alice/Bob REQ; releasing Alice preserves the shared request without CLOSE or replacement, and
+  releasing Bob closes it; distinct-author `limit:10` filters produce separate REQs. The user
+  approved those scenarios:
+
+  > sounds good to me
+
+  The agent explained that release means dropping the `fava-relay` request handle; the scenarios
+  add no `.close()` API. The user then authorized implementation: "implement".
 - The debounce length is settable (2026-11-04). The user asked:
 
   > I want to make it possible to change the configuration of how to merge subscriptions, right
@@ -4294,6 +4322,9 @@ is A114 in [e2e-apps](specs/e2e-apps.md).
 - An agent recommended replacing the infrastructure-only BDD smoke scenario with the real cache
   expectation that accepted events remain readable before physical writing finishes; the user
   agreed: "ok, yeah, obviously that should be real and not bullshit" (2026-10-24).
+- The three relay-sharing scenarios explicitly approved on 2026-11-09 belong in `fava-relay`;
+  continued delivery to Alice's `fava::Subscription` is excluded. The original request, scope
+  correction and approval are recorded under fava-relay above.
 - A test that asserts an old stored format can no longer be read is still backwards compatibility,
   "Positive or negative awareness are both awareness"; delete legacy handling instead (2026-07-28).
   In the predecessor the user was "in favour of the extreme _compat _legacy, deprecated gate"
