@@ -1173,6 +1173,13 @@ The user then corrected the operator, which changes the first request's `||`:
 The suggested type name is illustrative. The showcase must make the selected groups and
 live changes readable through the existing widget system.
 
+> 71792  fava-repl    299.7
+>
+> it's killing my ocmputer
+
+2026-11-09 19:34 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
+The later report concerns CPU use while running the followed-group showcase.
+
 ## Assumptions
 
 - A126. **Related-group list widget (2026-11-09, reviewed implementation design).**
@@ -1190,6 +1197,7 @@ live changes readable through the existing widget system.
   Mounting or a data wake refreshes a detached presentation frame. Height, chip, drawing and
   navigation consume that frame; animation redraws reuse it under A85's existing read-on-change
   rule.
+  The card's height counts its logical rows instead of constructing a styled body for layout.
 
   The card groups rows by the full immutable handle, including the relay collection, and
   shows available metadata names, the group ID, actual selected hosts and distinct contributing
@@ -1461,6 +1469,8 @@ live changes readable through the existing widget system.
   `--run_under="cd <caller>"`, so relative file arguments and redirections resolve where the
   person is. Showcase run lines use it. Agent decision: `-c /dev/null` stays in the showcase run
   lines; how showcases share setup instead of fighting the init file is a separate change.
+  The normal launcher uses an optimized Bazel build (`-c opt`) with the same REPL arguments
+  and caller-directory behavior (2026-11-09, reviewed CPU correction).
 - A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
   (2026-11-06; built; the stories part is superseded by A114).** The user asked of `fava-repl`: "follows is defined in the repl as its own
   thing instead of using fava-follows?" It is not: `fava_follows` was bound in
@@ -2875,8 +2885,10 @@ live changes readable through the existing widget system.
     recorded provenance for `$feed.seen_on(id)` and the card's per-event relays; deleted, A109.)
   - `$feed.relays` is `Feed::relays()` as rows of `subscription`, `relay`, `head_answered`,
     `pages`, `cursor`, `status` (`not_connected`, `loading`, `ready`, `ended`, `unpaged`,
-    `closed`) and `message` (the `CLOSED` text or `null`). The card draws one row per relay under
-    the events. There is no `skipped` status: the feed clears `accepted_staleness`
+    `closed`) and `message` (the `CLOSED` text or `null`). The card has one logical row per relay
+    under the events. Height counts logical rows without constructing the styled body; drawing
+    formats only relay rows fitting the allocated terminal area. The native relay list, paging
+    and actions retain their full state. There is no `skipped` status: the feed clears `accepted_staleness`
     ([fava-feed](feed.md) A15).
   - Live arrivals do not shift the card. The card is settled once no relay is loading its first
     request and one has answered; its top is then the newest event it shows, and events newer
