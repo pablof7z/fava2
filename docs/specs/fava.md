@@ -655,7 +655,28 @@ is in [fava-event-store](event-store.md#optimistic-reads-restricted-to-relays). 
 its ordered updates and initializes unfinished loaded publications before routers and delivery
 start. Apps keep the ordinary query, subscription and publication APIs.
 
+### Reactive related-group composition
+
+> … the DSL to make this happen should be relatively good, so let's make sure we have a proper good primitives to express this composition in a nice way
+
+> implement it all
+
+2026-11-09, current Codex conversation; exact session identifier and UTC message times
+unavailable. The complete request for follows → related groups → list/feed is quoted in
+[Protocols](protocols.md#reactive-related-group-list-and-feed). It requires generic composition
+primitives, rather than a protocol-owned query runtime.
+
 ## Assumptions
+
+- A55. **Lazy value composition and correlated children (2026-11-09, implementation design).**
+  `LiveQuery` gains same-value union, value-to-values projection, keyed semijoin and ordered-child
+  left enrichment. A lazy native subscription description connects live keys to fixed native
+  builders for consumption by `fava-feed`. `fava` owns query identity, lexical ancestor reuse,
+  current gating, child lifecycle and live request enumeration. Distinct selected event witnesses
+  supplied by `fava-observations` preserve exact `Seen` through overlapping paths; no protocol
+  interpretation enters `fava`. The implementation contract and acceptance checklist are in
+  [Reactive simple-group composition](../notes/simple-group-composition.md). These additions
+  are implementation work; existing `LiveQuery` alone does not yet provide this full composition.
 
 - A54. **`SubscribeBuilder::close_on_eose()` (2026-11-07, agent design; the user's words are in
   Requested above).** A per-subscription option, default off, that `start()` forwards as
@@ -1512,6 +1533,14 @@ start. Apps keep the ordinary query, subscription and publication APIs.
   retain or reconstruct a second publication view.
 
 ## Design
+
+Generic lazy composition and its ownership are specified in A55 and
+[Reactive simple-group composition](../notes/simple-group-composition.md). Each fixed-relay child
+is a separate native operation; adding/removing children changes graph membership without
+changing a handle's explicit relay settings. Captured upstream queries retain the parent discovery
+context, including when referenced by a later child with exclusive relays.
+Independent roots and explicit-setting sibling namespaces remain isolated; query identity is
+shared within its lexical operation context, never through a global first-started-scope table.
 
 `fava` gives the app one entry point to every owner. It builds the owners it needs, connects
 them once, and then passes each call to the owner that answers it. It holds no domain state: its

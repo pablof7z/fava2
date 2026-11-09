@@ -147,7 +147,28 @@ Adjacent, stated in [Product](product.md) and [Boundaries](boundaries.md): one w
 (a feed composes `Fava::subscribe` and opens no second read path), and no crate that only packs
 boilerplate (the feed adds behavior: merging, order, paging).
 
+### Reactive related-group content
+
+> … a "feed of groups {bookmarked,admined,membered} of follows of current pubkey" …
+
+> implement it all
+
+2026-11-09, current Codex conversation; exact session identifier and UTC message times
+unavailable. The full request is in [Protocols](protocols.md#reactive-related-group-list-and-feed).
+It requires the feed's source selection to follow the live related-group query.
+
 ## Assumptions
+
+- A25. **Reactive keyed sources (2026-11-09, implementation design).** `Feed::new` also consumes
+  native lazy subscription descriptions from `fava`. `fava-feed` owns the dynamic registry,
+  heads/pages and their event holders. Added keys open fixed builders; unchanged keys retain
+  paging progress; removed keys release all their heads/pages and holders, leaving cache and
+  publication facts alone. Previously obtained live event, paging, boundary and relay views
+  reflect future registry changes. Event IDs deduplicate across every contributor. This extends
+  A1/A3's formerly fixed source collection; each individual source's filters remain fixed as
+  described there. The owning contract is in
+  [Reactive simple-group composition](../notes/simple-group-composition.md); this source mode
+  is implementation work, not an existing capability of the fixed-vector implementation.
 
 - A1. `Feed::new` takes unstarted `fava::SubscribeBuilder`s (the user, 2026-11-02: "couldn't it
   just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
@@ -201,8 +222,8 @@ boilerplate (the feed adds behavior: merging, order, paging).
   then always that request's, and the last frame before it is the last the relay sent for that
   filter alone. A head is one of the source's `Filter` handles, started with that handle
   (`with_filters(&filter)`), so it follows the handle's changes itself and keeps its head (A20). A
-  source's number of filters is fixed when it is made (A21), so heads neither appear nor go while
-  the feed lives. Two handles with equal values are two heads, each with its own REQs; their
+  source's number of filters is fixed when it is made (A21). Dynamic source membership adds or
+  removes whole sources and their heads (A25). Two handles with equal values are two heads, each with its own REQs; their
   events merge by id (A2). The feed has no other read path and keeps, besides who selects which
   event, only what A4 needs.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
@@ -504,6 +525,10 @@ boilerplate (the feed adds behavior: merging, order, paging).
     Swift does not project it: the one door for paging from Swift is `rowAppeared`.
 
 ## Design
+
+The reactive-source extension in A25 preserves each native source's filtering and pagination
+rules. Generic lazy query descriptions remain in `fava`; `fava-feed` owns all running content
+heads/pages and their live registry. No protocol crate supervises a second source runtime.
 
 `fava-feed` depends on `fava`, `fava-live` and `fava-primitives`.
 

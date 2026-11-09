@@ -942,8 +942,8 @@ version retention remains deferred.
 2026-11-09, current Codex takeover conversation; exact session identifier and UTC message time
 unavailable. Query limits are chosen by the caller. The README is to describe the current
 proposal, not to treat an implemented batching helper as the required primary interface.
-The proposed handle-owned content-read entry point is recorded as a proposal in A16; this
-documentation request does not authorize its implementation.
+This documentation request originally left the handle-owned content-read entry point as a
+proposal. The subsequent explicit composition execution request below authorizes implementation.
 
 ### Optimistic reads restricted to relays
 
@@ -955,7 +955,31 @@ relay-restricted reads. This also changes simple-group reads through the same pr
 the protocol crate adds no optimistic-publication mechanism. The full request is in
 [fava-event-store](event-store.md#optimistic-reads-restricted-to-relays).
 
+### Reactive related-group list and feed
+
+> oh, in the readme and in a showcase I want something like "list of groups {bookmarked,admined} by follows of current pubkey" as well as a "feed of groups {bookmarked,admined,membered} of follows of current pubkey" and demonstrate with real pubkeys (like _@f7z.io and _@fiatjaf.com's pubkeys) that should have people they follow with groups they have bookmarked, are admin of, and/or members of. the DSL to make this happen should be relatively good, so let's make sure we have a proper good primitives to express this composition in a nice way
+
+> implement it all
+
+2026-11-09, current Codex conversation; exact session identifier and UTC message times
+unavailable. The second authorizes implementation after the composition discussion, including
+the earlier proposed handle-owned content read. It supersedes that proposal's documentation-only
+status. The owning contracts and acceptance checklist are in
+[Reactive simple-group composition](../notes/simple-group-composition.md).
+
 ## Assumptions
+
+- A30. **Reactive attributed composition (2026-11-09, implementation design).** Saved, admin
+  and member selectors produce native `(person, SimpleGroup)` query rows. List selection is
+  saved OR admin; content selection is saved OR admin OR member. Admin/member reverse discovery
+  searches an explicit fixed corpus of enforcing group hosts; it matches `p` rows against live
+  people through a generic keyed semijoin, independently of state-event membership changes.
+  Metadata left-enriches each row without removing unknown groups. `fava` owns lazy projection,
+  union, semijoin, ordered-child left enrichment and immutable child descriptions; `fava-feed`
+  owns dynamic content-source lifetimes and paging. The protocol crate decodes and describes
+  native queries, with no subscriber manager or local version selection. The detailed contract,
+  including upstream discovery scope and unchanged intended-publication admission, is in
+  [Reactive simple-group composition](../notes/simple-group-composition.md).
 
 - A1. A protocol crate is not a dependency of `fava` or another owner crate. It depends on the
   owners whose capabilities it uses and composes their existing operations. Event construction
@@ -1026,14 +1050,14 @@ the protocol crate adds no optimistic-publication mechanism. The full request is
   behavior. The crate keeps no relay hints on drafts and no publication state.
 - A15. Adding an `h` row is idempotent by group ID and keeps all existing rows, including other
   groups' `h` rows. Any draft and any caller-chosen event kind use the same operation.
-- A16. **Proposed content-read surface; not implemented.**
+- A16. **Handle-owned content-read surface (implemented 2026-11-09).**
   `group.content_subscribe(&Fava, configure) -> SubscribeBuilder` supplies a fresh `h` filter
-  for the handle's ID. `configure: impl Fn(Filter) -> Filter` sets the caller's content kinds,
+  for the handle's ID. `configure: impl FnOnce(Filter) -> Filter` sets the caller's content kinds,
   other fields and any limit. The method delegates to an ordinary subscription restricted
   to the handle's relays, adding no limit or subscription lifecycle of its own. The caller
   uses the native builder's settings, callbacks and `start()`.
-  Current code still exposes `events_in`; that implementation does not make batching the
-  primary proposed interface. `simple_group_filter(ids)` remains an ordinary filter helper.
+  `events_in` is superseded by handle subscriptions and native composition; remove it when
+  migrating its callers. `simple_group_filter(ids)` remains an ordinary filter helper.
 - A17. **State reads and deferred relay-specific versions.** State reads trust events
   returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
   `group.admins(&fava)` and `group.members(&fava)` return per-relay
@@ -1233,9 +1257,10 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
 
 **Group content and state.** Reads ask only the selected relays, bypassing routing (A3).
 
-- The proposed `group.content_subscribe(&fava, |filter| filter.kinds(9).limit(50))` returns an
+- `group.content_subscribe(&fava, |filter| filter.kinds(9).limit(50))` returns an
   ordinary subscription builder with the handle's ID and relays supplied. The caller chooses
-  filter fields and limits. This method is not implemented yet (A16).
+  filter fields and limits (A16). Reactive attributed list/feed composition builds on the native
+  query and feed contracts (A30), rather than a batch subscription API.
   Matching events currently intended for a selected relay appear optimistically through the
   shared cache, and confirmed events remain eligible (scope A6).
 - `group.metadata(&fava)` returns a started `Live<Option<SimpleGroupMetadata>>`. Its ordinary
