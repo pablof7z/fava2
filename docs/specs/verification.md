@@ -675,6 +675,35 @@ unavailable. "#1" is the feed in `examples/fava-repl/showcase/feed-hashtags/feed
 writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io while the hashtags only grew
 ([fava](fava.md) A53). See A30.
 
+### fava-relay request-sharing BDD
+
+> so what I want to have is intra-crate bdd tests that test this behavior:
+>
+> * when a subscription is sent to relay1 with something like kinds:[1], authors:[alice] and 1ms later, to the same relay it gets kinds:[1], authors:[bob] -- it should aggregate as one subscription with kinds:[1],authors:[alice,bob]
+> * when the alice part of the subscription is alice_sub.close() the subscription for authors:[alice,bob] remains active on the relay, new events from alice make it through to the subscriber even though it called .close(), once the bob observer bob_sub.close() the [alice,bob] subscription is closed on the relay for real.
+> * when the filter includes a limit is not grouped, i.e. kimds:[1], authors:[alice], limit:10 and kinds:[1],authors:[bob], limit:10 doesn't merge into one subscription, i.e. a subscription that inclues `limit`
+
+2026-11-09, Codex session `01a1bfe2-05e1-7f43-96de-4f4dfe7d6518`; exact UTC message time
+unavailable. The user corrected an agent's proposal to move the second story to `fava`:
+
+> why n ot a bdd test on fava-relay? isn't all this behaviors of fava-relay? I don't want fava crate to absorb all behaviors that should exist in their specific crates
+
+On the agent's claim that this could not prove continued delivery to Alice's `fava::Subscription`:
+
+> then just don't test that part
+
+2026-11-09, same session; exact UTC message times unavailable. This excludes observation delivery
+from the requested scenarios. An agent then showed three `fava-relay` Gherkin scenarios for
+pending union, shared wire lifetime after each request handle releases, and separation of distinct
+limited filters. The timing was 0 ms for Alice, 1 ms for Bob and the original deadline at 5 ms;
+release means dropping the request handle. The user approved those scenarios:
+
+> sounds good to me
+
+2026-11-09, same session; exact UTC message time unavailable. The user then authorized
+implementation: "implement". The corresponding relay behavior is specified in
+[fava-relay](relays.md#crate-level-bdd-for-request-sharing).
+
 ## Assumptions
 
 - A30. **`fava-transport-mock` is the one controllable in-memory transport (2026-11-06, agent
@@ -918,7 +947,11 @@ writing kind 1 REQs whose `#t` set shrank against wss://relay.damus.io while the
   binds accepted-event visibility while the physical writer is blocked.
   `fava-events/tests/features/deletion_authorship.feature` binds the two selected product scenarios:
   deletion before its targets and deletion after their emission, including logical storage of the
-  deletion event. Recipe:
+  deletion event. `fava-relay/tests/features/request_grouping.feature` binds the three approved
+  relay-sharing scenarios through real request handles and recorded transport messages: pending
+  Alice/Bob author union, a shared wire subscription surviving until its final handle releases,
+  and separate distinct-author filters containing `limit:10`. These assertions belong to
+  `fava-relay`; they do not assert higher-level observation delivery. Recipe:
   [testing](../testing.md#bdd). `futures-util` is pinned at `=0.3.32` because `cucumber` 0.23 needs
   `futures` `^0.3.32`.
 - A19. No script restates the Cargo workspace members. A crate without a `BUILD.bazel` contributes no

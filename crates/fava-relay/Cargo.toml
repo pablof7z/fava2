@@ -20,6 +20,12 @@ uniffi = { workspace = true, optional = true }
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi"]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-test-support.workspace = true
 fava-transport-mock.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

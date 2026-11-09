@@ -1105,6 +1105,37 @@ observations; the REPL owns their ordered retention and display ([e2e-apps](e2e-
 
 The length is chosen once, at setup (A62).
 
+### Crate-level BDD for request sharing
+
+> so what I want to have is intra-crate bdd tests that test this behavior:
+>
+> * when a subscription is sent to relay1 with something like kinds:[1], authors:[alice] and 1ms later, to the same relay it gets kinds:[1], authors:[bob] -- it should aggregate as one subscription with kinds:[1],authors:[alice,bob]
+> * when the alice part of the subscription is alice_sub.close() the subscription for authors:[alice,bob] remains active on the relay, new events from alice make it through to the subscriber even though it called .close(), once the bob observer bob_sub.close() the [alice,bob] subscription is closed on the relay for real.
+> * when the filter includes a limit is not grouped, i.e. kimds:[1], authors:[alice], limit:10 and kinds:[1],authors:[bob], limit:10 doesn't merge into one subscription, i.e. a subscription that inclues `limit`
+
+2026-11-09, Codex session `01a1bfe2-05e1-7f43-96de-4f4dfe7d6518`; exact UTC message time
+unavailable. When an agent placed the second story under `fava`, the user corrected the placement:
+
+> why n ot a bdd test on fava-relay? isn't all this behaviors of fava-relay? I don't want fava crate to absorb all behaviors that should exist in their specific crates
+
+Quoting the agent's statement that `fava-relay` could not prove continued delivery to Alice's
+`fava::Subscription`, the user narrowed the scenario:
+
+> then just don't test that part
+
+2026-11-09, same session; exact UTC message times unavailable. This removes the observation-delivery
+assertion from the requested scenarios. An agent then showed three Gherkin scenarios in
+`fava-relay`: requests queued 1 ms apart within a 5 ms debounce produce one Alice/Bob REQ;
+releasing Alice preserves its ID and filters without CLOSE or replacement, then releasing Bob
+closes it; distinct-author `limit:10` requests remain separate. Release was explained as dropping
+the request handle, without adding `.close()`. The user approved:
+
+> sounds good to me
+
+2026-11-09, same session; exact UTC message time unavailable. The approved scenarios exercise A6–A9
+through the `fava-relay` public API. The user then authorized implementation: "implement".
+Executable coverage is described in [Verification](verification.md) A18.
+
 ## Assumptions
 
 - A63. **Raw traffic is a connection callback (2026-11-04, approved agent design).**
