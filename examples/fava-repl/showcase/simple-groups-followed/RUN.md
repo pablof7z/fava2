@@ -1,5 +1,40 @@
 # Recorded executions
 
+## Bounded CPU verification
+
+On 2026-11-09, the normal `tools/fava-repl` launcher was exercised after integrating the
+relay runfiles launcher and session exit hooks. Its default optimized build was verified from
+the actual running `fava-repl-bin` executable. Both read-only public views used a fresh memory
+cache and a 120×55 terminal with the group list and feed expanded. Measurement started after
+at least ten seconds of startup and confirmation that both cards had data; no compiler was
+running concurrently.
+
+| Public view | Groups / contributing people | Feed events | CPU during each five-second interval |
+| --- | --- | --- | --- |
+| `_@fiatjaf.com` | 133 / 30 | 1656 | 18.0%, 17.6% |
+| `_@f7z.io` | 222 / 98 | 1464 | 29.0% |
+
+CPU is the change in process user-plus-system CPU time divided by measured monotonic wall
+time; 100% means one core. These are short loaded-scene measurements, not an idle-use claim.
+The original runaway process was observed at 287.6% using `ps`'s CPU estimate, a different
+measurement method. Relay availability and discovered data vary between runs. The f7z capture
+also showed 190 newly arrived feed events awaiting the existing `n` action.
+
+The final commands were the README's normal launcher commands with each public `view_as`
+key. The bounded harness is `/tmp/fava-cpu-integrated-proof.py`; exact commands, executable,
+CPU and wall-time deltas, data counts and cleanup results are in
+`/tmp/fava-cpu-integrated-fiatjaf.json` and `/tmp/fava-cpu-integrated-f7z.json`.
+Readable captures use the corresponding `-before.txt` and `-after.txt` names. Both measured
+processes (26903 and 27864) were terminated and independently verified gone. The preliminary
+launcher-path detection attempt also exited with its process gone before either measurement.
+
+The affected native, group, feed, observation, REPL, terminal, command and script targets all
+passed: 14 Bazel targets, including 34 `fava-live`, 73 `fava`, 48 `fava-feed`, 22
+`fava-simple-groups` and 151 REPL unit tests. `fava-observations` passed 46 tests with its three
+existing ignored tests. Strict Clippy covered the actual Rust `fava-repl-bin`, its tests and the
+changed `fava-live`/`fava` libraries and tests. Rust formatting and launcher shell syntax passed.
+Copied test logs are in `/tmp/fava-cpu-final-checks/`.
+
 ## Live group-list presentation
 
 Executed the current README commands in terminal sessions on 2026-11-09 with fresh memory
