@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use fava::{
@@ -14,13 +14,18 @@ use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp, matches_filter};
 use tokio::sync::{Notify, watch};
 
+mod sources;
+#[doc(hidden)]
+pub use sources::FeedSources;
+use sources::Sources;
+
 #[cfg(feature = "uniffi")]
 mod uniffi;
 
 /// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelayPaging {
-    /// The index of the subscription in the list given to [`Feed::new`].
+    /// The source's index, assigned when it joins the feed and retained while it stays.
     pub subscription: usize,
     pub relay: RelayUrl,
     /// The relay's `EOSE` on the source's head request arrived. Without it the relay is not paged
@@ -145,7 +150,20 @@ impl Feed {
     /// under the builder's scope, none grouped with another request. The callbacks a builder
     /// carries run beside the feed's, on every request the feed makes for it, pages included. The
     /// events already known reach [`events`](Self::events) before this returns.
-    pub fn new(subscriptions: impl IntoIterator<Item = SubscribeBuilder>) -> Self {
+    ///
+    /// Takes an iterable of fixed builders or a lazy [`fava::SubscriptionSet`]. A changing set
+    /// retains unchanged sources and their pages, opens new sources, and removes only the
+    /// holders belonging to sources that left.
+    pub fn new<I, K>(subscriptions: I) -> Self
+    where
+        I: FeedSources<K>,
+    {
+        subscriptions.into_feed()
+    }
+
+    fn create(
+        open_sources: impl FnOnce(&Arc<Shared>, &watch::Receiver<()>) -> Arc<dyn Sources>,
+    ) -> Self {
         let (end, ended) = watch::channel(());
         let shared = Arc::new(Shared {
             state: Mutex::default(),
@@ -155,25 +173,21 @@ impl Feed {
             boundary: Value::new(None),
             waiting: Mutex::new(None),
             sources: OnceLock::new(),
+            phase: AtomicU8::new(OPEN),
         });
-        let sources: Vec<Arc<OpenSource>> = subscriptions
-            .into_iter()
-            .enumerate()
-            .map(|(index, builder)| open(&shared, &ended, index, builder))
-            .collect();
-        let _ = shared
-            .sources
-            .set(sources.iter().map(Arc::downgrade).collect());
+        let sources = open_sources(&shared, &ended);
+        let _ = shared.sources.set(Arc::downgrade(&sources));
         shared.bump_relays();
         let events = shared.revision.live().map({
             let shared = Arc::clone(&shared);
             move |_| shared.state.lock().expect("feed state poisoned").list()
         });
         let relays = shared.relay_revision.live().map({
-            let sources = sources.clone();
+            let shared = Arc::clone(&shared);
             move |_| {
-                sources
-                    .iter()
+                shared
+                    .sources()
+                    .into_iter()
                     .flat_map(|source| source.relay_rows())
                     .collect::<Vec<_>>()
             }
@@ -207,7 +221,7 @@ impl Feed {
     }
 
     /// Where each relay stands in paging each source: a row per source and relay the source asks
-    /// something of, sources in the order given to [`new`](Self::new). It follows the relays'
+    /// something of, sources by their stable index and relays by URL. It follows the relays'
     /// answers, connections and refusals, and the pages. A source with several filters has one
     /// row per relay: its position is the oldest of the filters', and its status the one needing
     /// attention most. Keeping this value keeps the feed open.
@@ -282,6 +296,22 @@ impl Feed {
         self.inner.shared.load_older(count);
     }
 
+    /// Closes discovery, heads and pages to relay work. Their observations keep following
+    /// locally available events. A source that joins later also starts without relay work.
+    pub fn close(&self) {
+        self.inner.shared.phase.fetch_max(CLOSED, Ordering::AcqRel);
+        self.inner.sources.close();
+        self.inner.shared.bump_relays();
+    }
+
+    /// Stops discovery and every head and page, retaining the last list. Later source changes
+    /// and paging calls do nothing. Valid after [`close`](Self::close).
+    pub fn stop(&self) {
+        self.inner.shared.phase.store(STOPPED, Ordering::Release);
+        self.inner.sources.stop();
+        self.inner.shared.bump_relays();
+    }
+
     /// The one call a view makes when a row appears on screen (A24): `created_at` is the row's
     /// `created_at` and `page_size` the `count` of the page it may ask for. When the row is at or
     /// older than the [`boundary`](Self::boundary) this is [`load_older`](Self::load_older)
@@ -290,6 +320,9 @@ impl Feed {
     /// before its relays answer still pages. A row newer than the boundary does nothing.
     pub fn row_appeared(&self, created_at: Timestamp, page_size: usize) {
         let shared = &self.inner.shared;
+        if !shared.is_open() {
+            return;
+        }
         let boundary = {
             let mut waiting = shared.waiting.lock().expect("feed waiting poisoned");
             // Under the lock, so a boundary that appears now finds the row.
@@ -326,6 +359,8 @@ fn open(
         heads: Mutex::default(),
         answers: Mutex::default(),
         pages: Pages::default(),
+        active: AtomicBool::new(true),
+        watching: Mutex::default(),
     });
     for filter in filters {
         open.open_head(filter);
@@ -402,6 +437,9 @@ fn handles(filters: &[FilterSnapshot]) -> Vec<Filter> {
 fn collector(shared: &Arc<Shared>, key: Key) -> impl Fn(ObservationChange) + Send + Sync + 'static {
     let shared = Arc::clone(shared);
     move |change| {
+        if shared.is_stopped() {
+            return;
+        }
         let changed = shared
             .state
             .lock()
@@ -415,7 +453,7 @@ fn collector(shared: &Arc<Shared>, key: Key) -> impl Fn(ObservationChange) + Sen
 
 struct Inner {
     shared: Arc<Shared>,
-    sources: Vec<Arc<OpenSource>>,
+    sources: Arc<dyn Sources>,
     events: Live<Vec<Arc<Event>>>,
     relays: Live<Vec<RelayPaging>>,
     boundary: Live<Option<Timestamp>>,
@@ -425,12 +463,8 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        for source in &self.sources {
-            for head in source.heads.lock().expect("feed heads poisoned").iter() {
-                head.subscription.stop();
-            }
-            source.pages.stop_all();
-        }
+        self.shared.phase.store(STOPPED, Ordering::Release);
+        self.sources.stop();
     }
 }
 
@@ -506,11 +540,16 @@ struct OpenSource {
     /// What each relay answered on each head, by head key.
     answers: Mutex<BTreeMap<Lane, Answer>>,
     pages: Pages,
+    active: AtomicBool,
+    watching: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl OpenSource {
     /// Opens the head that rides `filter`, the caller's own handle.
     fn open_head(self: &Arc<Self>, filter: Filter) {
+        if self.shared.is_stopped() || !self.active.load(Ordering::Acquire) {
+            return;
+        }
         let key = Key {
             source: self.index,
             id: self.shared.next_key.fetch_add(1, Ordering::Relaxed),
@@ -527,23 +566,26 @@ impl OpenSource {
             Arc::clone(&slot),
             Arc::downgrade(self),
         );
-        let subscription = Arc::new(
-            self.builder
-                .clone()
-                .with_filters(filter)
-                .on_change(collector(&self.shared, key))
-                .on_event_seen(move |event, relay| {
-                    if let Some(source) = seen_in.upgrade() {
-                        source.head_event_seen(key, &seen_slot, event, relay);
-                    }
-                })
-                .on_eose(move |subscription, relay| {
-                    if let Some(source) = eose_in.upgrade() {
-                        source.head_eose(key, subscription, relay);
-                    }
-                })
-                .start(),
-        );
+        let builder = self
+            .builder
+            .clone()
+            .with_filters(filter)
+            .on_change(collector(&self.shared, key))
+            .on_event_seen(move |event, relay| {
+                if let Some(source) = seen_in.upgrade() {
+                    source.head_event_seen(key, &seen_slot, event, relay);
+                }
+            })
+            .on_eose(move |subscription, relay| {
+                if let Some(source) = eose_in.upgrade() {
+                    source.head_eose(key, subscription, relay);
+                }
+            });
+        let subscription = Arc::new(if self.shared.is_open() {
+            builder.start()
+        } else {
+            builder.start_closed()
+        });
         let _ = slot.set(Arc::downgrade(&subscription));
         // The pages depend on the requests the head sends, which follow a filter change only after
         // the subscription's debounce, and which are set again on a route refresh whether or not
@@ -551,18 +593,25 @@ impl OpenSource {
         // waiting for a relay that now has other filters.
         let mut changes = subscription.requests().changes();
         let mut _watching = RequestWatch::of(&self.shared, &subscription.requests().snapshot());
-        self.heads
-            .lock()
-            .expect("feed heads poisoned")
-            .push(Head { key, subscription });
-        let (watcher, mut ended) = (Arc::clone(self), self.ended.clone());
-        tokio::spawn(async move {
+        self.heads.lock().expect("feed heads poisoned").push(Head {
+            key,
+            subscription: Arc::clone(&subscription),
+        });
+        if self.shared.is_stopped() || !self.active.load(Ordering::Acquire) {
+            subscription.stop();
+        } else if !self.shared.is_open() {
+            subscription.close();
+        }
+        let (watcher, mut ended) = (Arc::downgrade(self), self.ended.clone());
+        let watching = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = changes.changed() => {
                         if changed.is_err() {
                             break;
                         }
+                        let Some(watcher) = watcher.upgrade() else { break; };
+                        if !watcher.active.load(Ordering::Acquire) { break; }
                         watcher.reconcile(key);
                         if let Some(subscription) = watcher.head_subscription(key) {
                             _watching =
@@ -574,6 +623,10 @@ impl OpenSource {
                 }
             }
         });
+        self.watching
+            .lock()
+            .expect("feed watchers poisoned")
+            .push(watching);
     }
 
     /// The request of `head` to `relay`, if it has one.
@@ -819,6 +872,9 @@ impl OpenSource {
         count: usize,
         boundary: Option<Timestamp>,
     ) {
+        if !self.shared.is_open() || !self.active.load(Ordering::Acquire) {
+            return;
+        }
         let lane = Lane {
             head,
             relay: request.relay.url().clone(),
@@ -903,7 +959,7 @@ impl OpenSource {
             self.discard(page);
             return;
         };
-        if let Some(page) = self.pages.add(page, &subscription.requests()) {
+        if let Some(page) = self.pages.add(page, &subscription.requests(), &self.active) {
             self.discard(page);
             return;
         }
@@ -973,7 +1029,9 @@ impl OpenSource {
         if !self.pages.holds(key) {
             subscription.stop();
             self.drop_page_key(key);
-        } else if done.is_set() {
+        } else if self.shared.is_stopped() || !self.active.load(Ordering::Acquire) {
+            subscription.stop();
+        } else if !self.shared.is_open() || done.is_set() {
             subscription.close();
         }
     }
@@ -1035,6 +1093,9 @@ impl OpenSource {
     /// and replaces the pages whose relay's filters differ from the ones the page was built from;
     /// the other pages stay.
     fn reconcile(self: &Arc<Self>, head: Key) {
+        if !self.shared.is_open() || !self.active.load(Ordering::Acquire) {
+            return;
+        }
         let Some(subscription) = self.head_subscription(head) else {
             return;
         };
@@ -1056,6 +1117,9 @@ impl OpenSource {
     /// leaves the list. The old page was marked done: a page still waiting for its answer asked
     /// the old filters, so its REQ ends with it and nothing is recorded.
     fn replace(&self, stale: Stale) {
+        if !self.active.load(Ordering::Acquire) || self.shared.is_stopped() {
+            return;
+        }
         let held = self
             .shared
             .state
@@ -1118,6 +1182,69 @@ impl OpenSource {
         {
             self.shared.bump();
         }
+    }
+
+    fn close(&self) {
+        let heads: Vec<_> = self
+            .heads
+            .lock()
+            .expect("feed heads poisoned")
+            .iter()
+            .map(|head| Arc::clone(&head.subscription))
+            .collect();
+        for subscription in heads {
+            subscription.close();
+        }
+        self.pages.close_all();
+    }
+
+    fn stop(&self) {
+        self.active.store(false, Ordering::Release);
+        for watching in std::mem::take(&mut *self.watching.lock().expect("feed watchers poisoned"))
+        {
+            watching.abort();
+        }
+        let heads: Vec<_> = self
+            .heads
+            .lock()
+            .expect("feed heads poisoned")
+            .iter()
+            .map(|head| Arc::clone(&head.subscription))
+            .collect();
+        for subscription in heads {
+            subscription.stop();
+        }
+        self.pages.stop_all();
+    }
+
+    /// Releases a source's membership, without removing any of its events from the cache.
+    fn remove(&self) {
+        self.active.store(false, Ordering::Release);
+        let mut keys: Vec<_> = self
+            .heads
+            .lock()
+            .expect("feed heads poisoned")
+            .iter()
+            .map(|head| head.key)
+            .collect();
+        keys.extend(self.pages.keys());
+        self.stop();
+        let mut changed = false;
+        {
+            let mut state = self.shared.state.lock().expect("feed state poisoned");
+            for key in keys {
+                changed |= state.drop_key(key);
+            }
+        }
+        if changed {
+            self.shared.bump();
+        }
+    }
+}
+
+impl Drop for OpenSource {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1300,12 +1427,17 @@ impl Pages {
     /// Keeps `page`, unless the head's request to its relay is not the one it was built from; then
     /// it is handed back. Reads the requests under the lock `retain` takes, so a page is either
     /// refused here or dropped there.
-    fn add(&self, page: Page, requests: &Live<Arc<[RelayRequest]>>) -> Option<Page> {
+    fn add(
+        &self,
+        page: Page,
+        requests: &Live<Arc<[RelayRequest]>>,
+        active: &AtomicBool,
+    ) -> Option<Page> {
         let mut set = self.0.lock().expect("feed pages poisoned");
-        if !requests
-            .snapshot()
-            .iter()
-            .any(|request| request.relay.url() == &page.lane.relay && request.filters == page.base)
+        if !active.load(Ordering::Acquire)
+            || !requests.snapshot().iter().any(|request| {
+                request.relay.url() == &page.lane.relay && request.filters == page.base
+            })
         {
             return Some(page);
         }
@@ -1439,14 +1571,42 @@ impl Pages {
 
     /// Ends every page: its relay demand and its observation.
     fn stop_all(&self) {
-        let mut set = self.0.lock().expect("feed pages poisoned");
-        for page in std::mem::take(&mut set.pages) {
+        let pages = std::mem::take(&mut self.0.lock().expect("feed pages poisoned").pages);
+        for page in pages {
             if let Some(subscription) = page.subscription.get() {
                 subscription.stop();
             }
         }
     }
+
+    fn close_all(&self) {
+        let subscriptions: Vec<_> = self
+            .0
+            .lock()
+            .expect("feed pages poisoned")
+            .pages
+            .iter()
+            .filter_map(|page| page.subscription.get().cloned())
+            .collect();
+        for subscription in subscriptions {
+            subscription.close();
+        }
+    }
+
+    fn keys(&self) -> Vec<Key> {
+        self.0
+            .lock()
+            .expect("feed pages poisoned")
+            .pages
+            .iter()
+            .map(|page| page.key)
+            .collect()
+    }
 }
+
+const OPEN: u8 = 0;
+const CLOSED: u8 = 1;
+const STOPPED: u8 = 2;
 
 struct Shared {
     state: Mutex<State>,
@@ -1459,26 +1619,45 @@ struct Shared {
     /// The oldest `created_at` of the rows that appeared while no relay could page, with the page
     /// size of the latest such call (A24).
     waiting: Mutex<Option<(Timestamp, usize)>>,
-    /// The feed's sources, for the boundary. Set once, right after they are opened.
-    sources: OnceLock<Vec<Weak<OpenSource>>>,
+    /// The one registry owns source membership; the feed's views only read it.
+    sources: OnceLock<Weak<dyn Sources>>,
+    phase: AtomicU8,
 }
 
 impl Shared {
+    fn sources(&self) -> Vec<Arc<OpenSource>> {
+        self.sources
+            .get()
+            .and_then(Weak::upgrade)
+            .map_or_else(Vec::new, |sources| sources.snapshot())
+    }
+
+    fn is_open(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == OPEN
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == STOPPED
+    }
+
     /// Asks the relays at the boundary for `count` older events (`Feed::load_older`).
     fn load_older(&self, count: usize) {
+        if !self.is_open() {
+            return;
+        }
         // One boundary for the whole call: a relay paged first is in flight and no longer counts,
         // which would make the next relay the boundary.
         let boundary = self.boundary_now();
-        let Some(sources) = self.sources.get() else {
-            return;
-        };
-        for source in sources.iter().filter_map(Weak::upgrade) {
+        for source in self.sources() {
             source.load_older(count, boundary);
         }
     }
 
     /// The boundary moved: pages for the rows that appeared before there was one.
     fn page_waiting(&self) {
+        if !self.is_open() {
+            return;
+        }
         let mut waiting = self.waiting.lock().expect("feed waiting poisoned");
         let Some(boundary) = self.boundary_now() else {
             return;
@@ -1519,9 +1698,8 @@ impl Shared {
     /// with a page in flight does not hold the boundary while another can page. A relay not
     /// connected, not answered yet, with no older history or not paged does not count.
     fn boundary_now(&self) -> Option<Timestamp> {
-        let sources = self.sources.get()?;
         let mut votes = Votes::default();
-        for source in sources.iter().filter_map(Weak::upgrade) {
+        for source in self.sources() {
             source.cursors(&mut votes);
         }
         votes.ready.or(votes.refused).or(votes.in_flight)
