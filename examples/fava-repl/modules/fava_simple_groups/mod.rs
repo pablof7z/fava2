@@ -15,9 +15,12 @@ use crate::value::{AppObject, LiveView, Value};
 mod drafts;
 mod lists;
 mod management;
+mod queries;
+#[cfg(test)]
+mod replay;
 
 pub fn fava_simple_groups() -> Module {
-    Module::new("fava_simple_groups")
+    queries::register(Module::new("fava_simple_groups"))
         .with_type(group_type())
         .with_type(lists::binding())
         .with_type(management::metadata_edit_type())
@@ -151,6 +154,7 @@ fn group_type() -> TypeBinding {
         ),
     ];
     functions.extend(management::functions());
+    functions.extend(queries::handle_functions());
     TypeBinding::new("SimpleGroup", functions)
 }
 

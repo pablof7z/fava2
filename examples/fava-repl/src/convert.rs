@@ -254,15 +254,16 @@ pub(crate) fn filter(value: &Value) -> Converted<Filter> {
     Ok(filter_configuration(value)?.apply(Filter::new()))
 }
 
-type FilterSetter = Box<dyn FnOnce(Filter) -> Filter + Send>;
+type FilterSetter = std::sync::Arc<dyn Fn(Filter) -> Filter + Send + Sync>;
 
 /// Converted field setters: apply a record to a library-provided fresh filter without
 /// replacing its fields that the record does not name. Live and nested values stay live.
+#[derive(Clone)]
 pub(crate) struct FilterConfiguration(Vec<FilterSetter>);
 
 impl FilterConfiguration {
-    pub(crate) fn apply(self, filter: Filter) -> Filter {
-        self.0.into_iter().fold(filter, |filter, set| set(filter))
+    pub(crate) fn apply(&self, filter: Filter) -> Filter {
+        self.0.iter().fold(filter, |filter, set| set(filter))
     }
 }
 
@@ -283,8 +284,9 @@ fn filter_setter(key: &str, value: &Value) -> Converted<FilterSetter> {
     macro_rules! field {
         ($setter:ident, $read:expr) => {{
             let converted = values(value, $read)?;
-            Box::new(move |filter: Filter| converted.apply(|parts| filter.$setter(parts)))
-                as FilterSetter
+            std::sync::Arc::new(move |filter: Filter| {
+                converted.clone().apply(|parts| filter.$setter(parts))
+            }) as FilterSetter
         }};
     }
     Ok(match key {
@@ -293,16 +295,16 @@ fn filter_setter(key: &str, value: &Value) -> Converted<FilterSetter> {
         "kinds" => field!(kinds, kind),
         "since" => {
             let time = timestamp(value)?;
-            Box::new(move |filter| filter.since(time))
+            std::sync::Arc::new(move |filter| filter.since(time))
         }
         "until" => {
             let time = timestamp(value)?;
-            Box::new(move |filter| filter.until(time))
+            std::sync::Arc::new(move |filter| filter.until(time))
         }
         "limit" => {
             let limit =
                 usize::try_from(unsigned(value)?).map_err(|_| "limit is too large".to_owned())?;
-            Box::new(move |filter| filter.limit(limit))
+            std::sync::Arc::new(move |filter| filter.limit(limit))
         }
         other => {
             let mut chars = other.strip_prefix('#').unwrap_or("").chars();
@@ -319,7 +321,11 @@ fn filter_setter(key: &str, value: &Value) -> Converted<FilterSetter> {
                 field!(pubkeys, public_key)
             } else {
                 let converted = values(value, text)?;
-                Box::new(move |filter| converted.apply(|parts| filter.custom_tags(letter, parts)))
+                std::sync::Arc::new(move |filter| {
+                    converted
+                        .clone()
+                        .apply(|parts| filter.custom_tags(letter, parts))
+                })
             }
         }
     })
@@ -328,6 +334,7 @@ fn filter_setter(key: &str, value: &Value) -> Converted<FilterSetter> {
 /// The parts of a list a `Filter` field takes (`impl Values<T>`), before the setter runs: the
 /// fixed values together, the live sets, and the queries the subscription that reads the filter
 /// starts. The field's set is their union, in whatever order the list wrote them.
+#[derive(Clone)]
 pub(crate) struct Field<T> {
     fixed: BTreeSet<T>,
     lives: Vec<Live<BTreeSet<T>>>,

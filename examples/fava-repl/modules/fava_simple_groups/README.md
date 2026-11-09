@@ -3,6 +3,32 @@
 REPL bindings for simple-group handles. Construct a handle from its id and relay collection,
 publish a draft through it, and read its content and current metadata.
 
+List the groups bookmarked or administered by people you follow, retaining each person's key,
+the actual handle and optional metadata. Feed content from bookmarked, administered or membered
+groups through the native feed:
+
+```text
+$people = $fava.follows($fava.current_pubkey())
+$saved = simple_groups_saved_by($fava, $people)
+$admined = simple_groups_admined_by($fava, $people, $group_hosts)
+$membered = simple_groups_membered_by($fava, $people, $group_hosts)
+$groups = $saved.union($admined)
+$list = $groups.with_metadata($fava).start()
+$feed = Feed::new($groups.union($membered).content_subscriptions($fava, { kinds: [9, 11], limit: 50 }))
+$list.live
+$feed.events()
+```
+
+`$group_hosts` is the collection of hosts whose published administrator/member state you want
+to read. Each list row is `{ person, group, metadata }`; unknown metadata remains `null` and
+keeps the person and handle. Saved-group selection reads public bookmark rows; hosts may disclose
+only part of their member lists. The feed owns the reactive sources and paging, with one source
+per distinct selected handle. These are normal query, feed and traffic widgets.
+
+The [followed-groups showcase](../../showcase/simple-groups-followed/) runs the same composition
+against original signed captures at their original URLs and against public remote relays with
+read-only public keys for `_@f7z.io` and `_@fiatjaf.com`.
+
 ```text
 $group = SimpleGroup::new("goostublargh", [$relay])
 $messages = $group.content_subscribe($fava, { kinds: [9, 11], limit: 50 }).start()
@@ -20,6 +46,24 @@ before reading fields such as `$metadata.name`.
 
 The [content showcase](../../showcase/simple-groups-content/) replays signed public records
 without changing their authors, ids, signatures or tags, then writes as a newly generated user.
+
+Read relay-published administrator/member entries or discover hosted groups through the ordinary
+typed query adapters:
+
+```text
+$admin_reads = $group.admins($fava)
+$admins = $admin_reads.0.query.start()
+$member_reads = $group.members($fava)
+$members = $member_reads.0.query.start()
+$hosted = simple_groups_on($fava, $relay).start()
+$admins.live
+$members.live
+$hosted.live
+```
+
+Each direct read keeps its relay URL alongside the query. Administrator rows retain the state
+event's signer, administrator key and roles; member rows retain signer and member. Discovery
+retains signer and decoded metadata.
 
 ## Publish one event into several groups
 

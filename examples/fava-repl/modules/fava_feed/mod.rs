@@ -29,13 +29,18 @@ pub fn fava_feed() -> Module {
                 Function::sync(
                     "new",
                     None,
-                    params![("subscriptions", "impl IntoIterator<Item = SubscribeBuilder>")],
-                    "pub fn new(subscriptions: impl IntoIterator<Item = SubscribeBuilder>) -> Feed",
+                    params![("subscriptions", "impl FeedSources<Kind>")],
+                    "pub fn new<Kind>(subscriptions: impl FeedSources<Kind>) -> Feed",
                     "Starts the described subscriptions as the feed's own, one request per filter, and merges them into one list, newest first, each event once.",
                     |call| {
-                        let builders = call.convert(0, |value| convert::list(value, builder))?;
+                        let feed = call.convert(0, |value| {
+                            if let Ok(sources) = convert::app_object::<Sources>(value, "SubscriptionSet") {
+                                return Ok((sources.0)());
+                            }
+                            convert::list(value, builder).map(Feed::new)
+                        })?;
                         Ok(Value::Native(Native::App(Arc::new(FeedObject::new(
-                            Feed::new(builders),
+                            feed,
                         )))))
                     },
                 ),
@@ -94,6 +99,29 @@ pub fn fava_feed() -> Module {
         )
         .with_widget(feed_card::FeedCard),
     )
+}
+
+/// Erases only the native constructor's key type. The native feed owns activation and lifetime.
+pub(super) struct Sources(Arc<dyn Fn() -> Feed + Send + Sync>);
+
+impl Sources {
+    pub(super) fn new<K: Ord + Clone + Send + Sync + 'static>(
+        set: fava::SubscriptionSet<K>,
+    ) -> Self {
+        Self(Arc::new(move || Feed::new(set.clone())))
+    }
+}
+
+impl AppObject for Sources {
+    fn type_name(&self) -> &'static str {
+        "SubscriptionSet"
+    }
+    fn render(&self) -> serde_json::Value {
+        json!("SubscriptionSet")
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 fn builder(value: &Value) -> Result<fava::SubscribeBuilder, String> {

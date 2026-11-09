@@ -30,7 +30,7 @@ pub fn fava_follows() -> Module {
                         call.convert(0, |value| convert::values(value, convert::public_key))?;
                     Ok(native!(
                         LiveQuery,
-                        Query::Keys(authors.apply(|parts| fava.follows(parts)))
+                        Query::keys(authors.apply(|parts| fava.follows(parts)))
                     ))
                 },
             )],
