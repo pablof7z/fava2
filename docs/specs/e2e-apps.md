@@ -1148,6 +1148,11 @@ On building it, the user wrote:
 
 2026-11-06; session id and exact UTC message times unavailable. The first milestone: A118.
 
+On 2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429` (exact UTC message time
+unavailable), after approving intended-relay associations in the shared event cache, the user wrote:
+
+> we should extend the offline-first showcase to make this support visible
+
 ### Asking for a value
 
 The user asked for a macro that asks for a variable a script depends on
@@ -1383,7 +1388,11 @@ live changes readable through the existing widget system.
   not asked. (3) After a long outage `online()` can take minutes to take effect: `fava-relay`
   waits 200 ms after a first failed connect, doubling to 5 minutes, and `online()` does not
   shorten it (measured: 40 s offline, 11 s more to reconnect). The `offline-first` showcase runs
-  the sequence against a local relay.
+  the sequence against a local relay. The user's 2026-11-09 request above extends it to show
+  relay-specific optimism: an existing subscription, a new subscription and a one-shot query
+  restricted to the intended relay all return the note while the network remains offline and the
+  publication has no answer. The new subscription uses no relay work. Both subscriptions retain the
+  note after acceptance; a second client with an independent cache then reads it from the relay.
 - A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
   rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
   as expected from a human perspective it could just use zellij instead of remaking a terminal

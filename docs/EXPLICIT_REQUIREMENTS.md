@@ -5156,6 +5156,16 @@ as directions on how agents work with the user.
 
   Recorded in [e2e-apps](specs/e2e-apps.md) A122.
 
+- The user asked to show relay-specific optimistic publication in the existing offline-first
+  showcase (2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+  unavailable):
+
+  > we should extend the offline-first showcase to make this support visible
+
+  "This support" refers to the approved in-memory intended-relay associations in the shared event
+  cache, which make relay-restricted reads show events while publication to those relays is pending.
+  Recorded in [e2e-apps](specs/e2e-apps.md) A122.
+
 - The user learned that about 37 hand-written fake `Transport` implementations exist across tests and
   READMEs and asked for them to go (2026-11-07; session
   `9417d933-227f-4a70-a9e7-fac540112da7`):
