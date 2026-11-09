@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::Duration;
 
-use fava::{Filter, ValueSubscription};
-use fava_primitives::{Event, RelayUrl, SingleLetterTag, Tag, Timestamp};
+use fava::{Fava, Filter, ValueSubscription};
+use fava_live::Live;
+use fava_primitives::{Event, EventId, RelayUrl, SingleLetterTag, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use fava_transport_mock::MockTransport;
 use tokio::sync::mpsc;
@@ -11,8 +12,8 @@ use tokio::sync::mpsc;
 use super::{event, fava, group, row};
 use crate::{
     KIND_SIMPLE_GROUP_ADMINS, KIND_SIMPLE_GROUP_MEMBERS, KIND_SIMPLE_GROUP_METADATA, List,
-    SimpleGroup, SimpleGroupAdmin, SimpleGroupPublish, events_in, simple_group_filter,
-    simple_groups_on, simple_groups_saved_by,
+    SimpleGroup, SimpleGroupAdmin, SimpleGroupMetadata, SimpleGroupPublish, events_in,
+    simple_group_filter, simple_groups_on, simple_groups_saved_by,
 };
 use fava_event_builder::{Draft, EventBuilder};
 use fava_relay::{ClientMessage, RelayMessage};
@@ -48,6 +49,263 @@ async fn state(
                 .created_at(Timestamp::from_secs(time)),
         ))
         .await
+}
+
+async fn wait_metadata(current: &mut Live<Option<SimpleGroupMetadata>>, name: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !current
+            .snapshot()
+            .iter()
+            .any(|metadata| metadata.name.as_deref() == Some(name))
+        {
+            current.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("expected metadata {name}, got {:?}", current.snapshot()));
+}
+
+/// Its EOSE runs after the relay's earlier events have gone through all observation callbacks.
+async fn processed(fava: &Fava, relay: RelayUrl, id: EventId) {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let barrier = fava
+        .subscribe(Filter::new().ids(id))
+        .only_on_relays([relay])
+        .groupable(false)
+        .on_eose(move |_, _| sent.send(()).unwrap())
+        .start();
+    tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    barrier.stop();
+}
+
+#[tokio::test]
+async fn metadata_uses_native_newest_order_across_signers_and_follows_live_updates() {
+    let transport = MockTransport::new();
+    let group = SimpleGroup::new("pizza", ["wss://one.example", "wss://two.example"]).unwrap();
+    let one = TestAccount::new("metadata-one");
+    let two = TestAccount::new("metadata-two");
+    let a100 = state(
+        &one,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pizza",
+        [row(&["name", "A100"])],
+        100,
+    )
+    .await;
+    let b200 = state(
+        &two,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pizza",
+        [row(&["name", "B200"])],
+        200,
+    )
+    .await;
+    let b200_id = b200.id;
+    let other_group = state(
+        &two,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pasta",
+        [row(&["name", "Other group"])],
+        400,
+    )
+    .await;
+    transport.relay(&group.relays()[0]).store([a100]);
+    transport
+        .relay(&group.relays()[1])
+        .store([b200, other_group]);
+    let fava = fava(&transport);
+    let mut current = group.metadata(&fava);
+    wait_metadata(&mut current, "B200").await;
+
+    let older_late = state(
+        &one,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pizza",
+        [row(&["name", "A150"])],
+        150,
+    )
+    .await;
+    transport
+        .relay(&group.relays()[0])
+        .push(older_late.clone())
+        .await;
+    processed(&fava, group.relays()[0].clone(), older_late.id).await;
+    assert_eq!(
+        current
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("B200")
+    );
+
+    let newer = state(
+        &one,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pizza",
+        [row(&["name", "A300"])],
+        300,
+    )
+    .await;
+    let newer_id = newer.id;
+    transport.relay(&group.relays()[0]).push(newer).await;
+    wait_metadata(&mut current, "A300").await;
+
+    fava.publish(
+        EventBuilder::new()
+            .kind(5)
+            .tag(Tag::custom("e", [newer_id.to_hex()]))
+            .created_at(Timestamp::from_secs(400)),
+    )
+    .with_session(one.signer())
+    .only_on_relays([group.relays()[0].clone()])
+    .start()
+    .unwrap();
+    wait_metadata(&mut current, "B200").await;
+    fava.publish(
+        EventBuilder::new()
+            .kind(5)
+            .tag(Tag::custom("e", [b200_id.to_hex()]))
+            .created_at(Timestamp::from_secs(500)),
+    )
+    .with_session(two.signer())
+    .only_on_relays([group.relays()[1].clone()])
+    .start()
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while current.snapshot().is_some() {
+            current.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("removing all selected metadata clears the current value");
+
+    let requests: Vec<_> = transport
+        .reqs()
+        .into_iter()
+        .filter(|(_, _, filters)| {
+            filters
+                .iter()
+                .any(|filter| filter.kinds == Some(BTreeSet::from([KIND_SIMPLE_GROUP_METADATA])))
+        })
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests
+            .iter()
+            .map(|(relay, _, _)| relay.clone())
+            .collect::<BTreeSet<_>>(),
+        group.relays().iter().cloned().collect()
+    );
+    for (_, _, filters) in requests {
+        assert_eq!(filters.len(), 1);
+        assert_eq!(
+            filters[0].generic_tags[&SingleLetterTag::LOWERCASE_D],
+            BTreeSet::from(["pizza".into()])
+        );
+        assert!(filters[0].authors.is_none());
+    }
+}
+
+#[tokio::test]
+async fn metadata_keeps_the_generic_current_version_when_an_older_same_signer_event_arrives_later()
+{
+    let transport = MockTransport::new();
+    let group = SimpleGroup::new("pizza", ["wss://one.example", "wss://two.example"]).unwrap();
+    let signer = TestAccount::new("metadata-shared-signer");
+    let newest = state(
+        &signer,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pizza",
+        [row(&["name", "Newer"])],
+        200,
+    )
+    .await;
+    transport.relay(&group.relays()[1]).store([newest]);
+    let fava = fava(&transport);
+    let mut current = group.metadata(&fava);
+    wait_metadata(&mut current, "Newer").await;
+    let older = state(
+        &signer,
+        KIND_SIMPLE_GROUP_METADATA,
+        "pizza",
+        [row(&["name", "Older late arrival"])],
+        100,
+    )
+    .await;
+    transport
+        .relay(&group.relays()[0])
+        .push(older.clone())
+        .await;
+    processed(&fava, group.relays()[0].clone(), older.id).await;
+    assert_eq!(
+        current
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Newer")
+    );
+}
+
+#[tokio::test]
+async fn metadata_read_starts_immediately_and_last_live_clone_releases_its_request() {
+    let transport = MockTransport::new();
+    let group = group();
+    let relay = transport.relay(&group.relays()[0]);
+    relay.stepped(true);
+    let fava = fava(&transport);
+    let current = group.metadata(&fava);
+    assert!(current.snapshot().is_none());
+    let mut kept = current.clone();
+    drop(current);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        relay.next_connect().await.accept();
+        let ClientMessage::Req {
+            subscription_id,
+            filters,
+        } = relay.next_write().await.finish()
+        else {
+            panic!("metadata read sends REQ");
+        };
+        assert_eq!(
+            filters[0].kinds,
+            Some(BTreeSet::from([KIND_SIMPLE_GROUP_METADATA]))
+        );
+        let metadata = state(
+            &TestAccount::new("metadata-retained"),
+            KIND_SIMPLE_GROUP_METADATA,
+            "pizza",
+            [row(&["name", "Retained"])],
+            100,
+        )
+        .await;
+        relay
+            .reply(RelayMessage::Event {
+                subscription_id: subscription_id.clone(),
+                event: metadata,
+            })
+            .await;
+        wait_metadata(&mut kept, "Retained").await;
+        drop(kept);
+        let ClientMessage::Close {
+            subscription_id: closed,
+        } = relay.next_write().await.finish()
+        else {
+            panic!("dropping the last metadata live closes its request");
+        };
+        assert_eq!(closed, subscription_id);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

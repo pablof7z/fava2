@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use fava::{Fava, Filter, LiveQuery, SubscribeBuilder};
+use fava::{By, Fava, Filter, LiveQuery, SubscribeBuilder};
+use fava_live::Live;
 use fava_primitives::{Event, PublicKey, RelayUrl};
 
 use crate::{
@@ -16,6 +17,23 @@ pub struct SimpleGroupAdmin {
 }
 
 impl SimpleGroup {
+    /// Starts reading the newest metadata by `created_at` from the selected relays. The live
+    /// value is `None` until metadata is known. Keeping a clone keeps the read open; dropping
+    /// the last clone releases it through the ordinary query lifetime.
+    pub fn metadata(&self, fava: &Fava) -> Live<Option<SimpleGroupMetadata>> {
+        fava.subscribe(
+            Filter::new()
+                .kinds(KIND_SIMPLE_GROUP_METADATA)
+                .identifier(self.id()),
+        )
+        .only_on_relays(self.relays().iter().cloned())
+        .flat_map(SimpleGroupMetadata::from_event)
+        .sorted(By::Newest)
+        .start()
+        .live()
+        .map(|values| values.first().map(|(metadata, _)| metadata.clone()))
+    }
+
     /// Administrator queries for each selected relay, with the signing key retained on each
     /// value. The returned relay URL identifies which relay the query asks and admits.
     pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, SimpleGroupAdmin)>)> {

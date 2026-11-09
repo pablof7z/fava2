@@ -9,6 +9,7 @@ autotests = false
 
 [dependencies]
 fava.workspace = true
+fava-live.workspace = true
 fava-event-builder.workspace = true
 fava-primitives.workspace = true
 fava-nip51.workspace = true

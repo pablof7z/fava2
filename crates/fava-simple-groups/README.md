@@ -4,7 +4,7 @@ Publish any event into NIP-29 simple groups, read members and administrators, ma
 
 A simple group is a string id and a fixed collection of relays. `publish` adds the group's `h`
 tag and targets its relays, returning the ordinary publication builder. Management methods build
-NIP-29 drafts. Reads return ordinary subscription builders or typed live queries; `List` edits
+NIP-29 drafts. Reads return ordinary subscription builders or typed live values; `List` edits
 the public and encrypted rows of a kind-10009 saved-groups list.
 
 ```rust,ignore
@@ -117,6 +117,23 @@ give an empty set. The relay may publish a partial member list, so the set is wh
 let found = simple_groups_on(&fava, relay).start();
 for (signer, metadata) in found.live().snapshot().iter() {
     println!("{signer}: {}: {:?}", metadata.id, metadata.name);
+}
+```
+
+## Read current metadata
+
+`group.metadata(&fava)` starts the read immediately and returns `Live<Option<SimpleGroupMetadata>>`.
+It asks the selected relays for the group's metadata and follows the newest event by `created_at`.
+The value is `None` until metadata is known. Keep the live value, or a clone, for as long as the
+read is needed; dropping the last one releases it.
+
+```rust,ignore
+let mut metadata = pizza.metadata(&fava);
+loop {
+    if let Some(current) = metadata.snapshot().as_ref() {
+        println!("{:?}", current.name);
+    }
+    metadata.changed().await?;
 }
 ```
 
