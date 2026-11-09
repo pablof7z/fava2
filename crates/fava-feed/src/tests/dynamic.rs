@@ -51,14 +51,41 @@ fn dynamic_feed(harness: &Harness) -> Feed {
     }))
 }
 
-fn sent_to(harness: &Harness, name: &str) -> Vec<String> {
+type WireRequest = (RelayUrl, String);
+
+fn sent_to(harness: &Harness, name: &str) -> Vec<WireRequest> {
     harness
         .transport
         .reqs()
         .into_iter()
         .filter(|(relay, ..)| relay == &Harness::url(name))
-        .map(|(_, id, _)| id)
+        .map(|(relay, id, _)| (relay, id))
         .collect()
+}
+
+/// The last wire action for each relay/id pair. A later REQ reopens the pair, so an older CLOSE
+/// cannot establish that the current request ended.
+fn wire_requests(harness: &Harness) -> BTreeMap<WireRequest, Option<Vec<FilterSnapshot>>> {
+    let mut requests = BTreeMap::new();
+    for frame in harness.transport.sent() {
+        match frame {
+            Sent::Req { relay, id, filters } => {
+                requests.insert((relay, id), Some(filters));
+            }
+            Sent::Close { relay, id } => {
+                requests.insert((relay, id), None);
+            }
+            Sent::Event { .. } => {}
+        }
+    }
+    requests
+}
+
+fn all_closed(harness: &Harness, requests: &[WireRequest]) -> bool {
+    let current = wire_requests(harness);
+    requests
+        .iter()
+        .all(|request| matches!(current.get(request), Some(None)))
 }
 
 #[tokio::test]
@@ -112,7 +139,13 @@ async fn closed_feed_refilters_loaded_pages_from_committed_filters_without_relay
                 .map(|answer| (answer.loaded, answer.oldest)),
         )
     };
+    let owned = sent_to(&harness, "a");
     feed.close();
+    eventually(
+        "all source head/page requests closed on their relay",
+        || all_closed(&harness, &owned),
+    )
+    .await;
     eventually("closed head has no requests", || {
         source.heads.lock().unwrap()[0]
             .subscription
@@ -320,10 +353,7 @@ async fn cold_source_graph_updates_old_views_preserves_pages_and_releases_only_r
             && relays.snapshot()[0].relay == Harness::url("b")
     })
     .await;
-    eventually("all a demands close", || {
-        a_requests.iter().all(|id| harness.transport.closed(id))
-    })
-    .await;
+    eventually("all a demands close", || all_closed(&harness, &a_requests)).await;
     assert_eq!(
         harness
             .on("a")
@@ -335,6 +365,7 @@ async fn cold_source_graph_updates_old_views_preserves_pages_and_releases_only_r
         "source removal leaves the cache untouched"
     );
 
+    let b_requests = sent_to(&harness, "b");
     harness
         .relay("discovery")
         .push(selection(&harness, &[], 103).await)
@@ -343,6 +374,10 @@ async fn cold_source_graph_updates_old_views_preserves_pages_and_releases_only_r
         events.snapshot().is_empty()
             && relays.snapshot().is_empty()
             && boundary.snapshot().is_none()
+    })
+    .await;
+    eventually("last child requests closed on b", || {
+        all_closed(&harness, &b_requests)
     })
     .await;
     for change in changes.next().await {
@@ -391,7 +426,18 @@ async fn a_future_closed_source_cannot_reopen_an_explicitly_enabled_nested_query
     }));
     eventually("initial source", || !feed.events().snapshot().is_empty()).await;
     assert!(sent_to(&harness, "nested").is_empty());
+    let owned: Vec<_> = harness
+        .transport
+        .reqs()
+        .into_iter()
+        .map(|(relay, id, _)| (relay, id))
+        .collect();
     feed.close();
+    eventually(
+        "discovery and initial child closed on their own relays",
+        || all_closed(&harness, &owned),
+    )
+    .await;
 
     let next = selection(&harness, &["a", "b"], 101).await;
     let peer = harness
@@ -422,16 +468,12 @@ async fn closing_feed_keeps_cache_observers_but_later_sources_and_pages_send_no_
     let feed = dynamic_feed(&harness);
     let events = feed.events();
     eventually("a selected", || ids(&events) == [notes[0].id]).await;
-    let discovery = sent_to(&harness, "discovery");
-    let a = sent_to(&harness, "a");
+    let owned: Vec<_> = sent_to(&harness, "discovery")
+        .into_iter()
+        .chain(sent_to(&harness, "a"))
+        .collect();
     feed.close();
-    eventually("feed requests closed", || {
-        discovery
-            .iter()
-            .chain(&a)
-            .all(|id| harness.transport.closed(id))
-    })
-    .await;
+    eventually("feed requests closed", || all_closed(&harness, &owned)).await;
 
     // Other readers can still put events in the shared cache after the feed closes.
     let b_reader = harness
@@ -486,7 +528,18 @@ async fn stopping_freezes_and_last_derived_view_releases_discovery_and_children(
     let feed = dynamic_feed(&harness);
     let events = feed.events();
     eventually("initial a", || ids(&events) == [notes[0].id]).await;
+    let owned: Vec<_> = harness
+        .transport
+        .reqs()
+        .into_iter()
+        .map(|(relay, id, _)| (relay, id))
+        .collect();
     feed.stop();
+    eventually(
+        "stopped discovery and child requests closed per relay",
+        || all_closed(&harness, &owned),
+    )
+    .await;
     let next = selection(&harness, &["b"], 101).await;
     let next_id = next.id;
     let peer = harness
@@ -506,24 +559,63 @@ async fn stopping_freezes_and_last_derived_view_releases_discovery_and_children(
     assert!(sent_to(&harness, "b").is_empty());
     assert_eq!(ids(&events), [notes[0].id]);
     peer.stop();
+    eventually("prior stopped and peer requests all closed", || {
+        wire_requests(&harness).values().all(Option::is_none)
+    })
+    .await;
 
+    harness.relay("b").store(notes.clone());
     let live_feed = dynamic_feed(&harness);
     let last = live_feed.events();
+    eventually("fresh graph has an open discovery request", || {
+        wire_requests(&harness)
+            .iter()
+            .any(|((relay, _), filters)| relay == &Harness::url("discovery") && filters.is_some())
+    })
+    .await;
     eventually("b now requested by a fresh graph", || {
         !sent_to(&harness, "b").is_empty()
     })
     .await;
-    let requests: Vec<_> = harness
-        .transport
-        .reqs()
+    head_answered(&live_feed).await;
+    harness.transport.silent(true);
+    live_feed.load_older(1);
+    eventually("fresh graph has an in-flight page on b", || {
+        wire_requests(&harness).iter().any(|((relay, _), filters)| {
+            relay == &Harness::url("b")
+                && filters
+                    .as_ref()
+                    .is_some_and(|filters| filters.iter().any(|filter| filter.until.is_some()))
+        })
+    })
+    .await;
+    let open = wire_requests(&harness);
+    assert!(
+        open.iter().any(|((relay, _), filters)| {
+            relay == &Harness::url("discovery") && filters.is_some()
+        }),
+        "discovery remains open while its head and page are held: {open:#?}"
+    );
+    assert!(open.iter().any(|((relay, _), filters)| {
+        relay == &Harness::url("b")
+            && filters.as_ref().is_some_and(|filters| {
+                !filters.is_empty() && filters.iter().all(|filter| filter.until.is_none())
+            })
+    }));
+    let requests: Vec<_> = open
         .into_iter()
-        .map(|(_, id, _)| id)
+        .filter_map(|(request, filters)| filters.map(|_| request))
         .collect();
     drop(live_feed);
-    assert!(requests.iter().any(|id| !harness.transport.closed(id)));
+    let held = wire_requests(&harness);
+    assert!(
+        requests
+            .iter()
+            .all(|request| { matches!(held.get(request), Some(Some(_))) })
+    );
     drop(last);
     eventually("last view releases every request", || {
-        requests.iter().all(|id| harness.transport.closed(id))
+        all_closed(&harness, &requests)
     })
     .await;
 }
