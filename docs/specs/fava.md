@@ -683,6 +683,15 @@ The generic union operation supplies this selection.
   [Reactive simple-group composition](../notes/simple-group-composition.md). These additions use
   the existing native query/result types and fixed operation settings.
 
+  Each operation namespace owns one cached request graph. Repeated `ValueSubscription::requests()`
+  calls clone that graph instead of constructing new live derivations. The cached graph reads
+  plain version inputs and accesses its namespace weakly; internal child request graphs add no
+  namespace retention. Ownership is added only to the externally returned live view, so a
+  requests-only holder keeps its operation alive without a namespace/cache self-cycle. A
+  values-only holder likewise keeps the native namespace and its cached request facts alive
+  after the original `ValueSubscription` wrapper is dropped. Dynamic request membership and
+  close/stop continue through that same native graph.
+
 - A54. **`SubscribeBuilder::close_on_eose()` (2026-11-07, agent design; the user's words are in
   Requested above).** A per-subscription option, default off, that `start()` forwards as
   `SubscribeInput::close_on_eose` ([fava-subscriptions](subscriptions.md) A49 owns what it does).

@@ -425,8 +425,10 @@ preserves the existing state-value and wake-only contract.
   those descriptions and retains wake state, rather than their captured live values or native
   operation holders. A private descriptor-drop wake lets a waiting cursor remove a disappeared
   dynamic branch; surviving branches remain observable. That wake describes observation
-  metadata and is excluded from producer-liveness calculation. Actual producer closure and
-  pending source wakes keep their existing semantics (A8). Keeping a cursor after the final
+  metadata and is excluded from producer-liveness calculation. Cleanup alone does not return
+  a public changed notification: the cursor refreshes its dependencies and continues waiting
+  for surviving producer signals, or returns `Closed` when none remain. Actual producer closure
+  and pending source wakes keep their existing semantics (A8). Keeping a cursor after the final
   dynamic view is released does not keep its native operation alive.
 
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
