@@ -3289,6 +3289,19 @@ fava-scope).
 
 ## Protocols
 
+- The user requested complete reactive group composition in the README and a showcase
+  (2026-11-09, current Codex conversation; exact session identifier and UTC time unavailable):
+
+  > oh, in the readme and in a showcase I want something like "list of groups {bookmarked,admined} by follows of current pubkey" as well as a "feed of groups {bookmarked,admined,membered} of follows of current pubkey" and demonstrate with real pubkeys (like _@f7z.io and _@fiatjaf.com's pubkeys) that should have people they follow with groups they have bookmarked, are admin of, and/or members of. the DSL to make this happen should be relatively good, so let's make sure we have a proper good primitives to express this composition in a nice way
+
+  After the composition discussion, the user authorized execution:
+
+  > implement it all
+
+  This advances the earlier documentation-only content-read proposal to implementation,
+  alongside the requested complete composition and real-public-key showcase. The user's
+  example syntax remains illustrative.
+
 - Protocol support belongs to the library, not to app code: there should be "a simple "follow"
   action" from the library, and a button "mustn't own the logic" (2026-07-13, of NMP).
 - Protocol meaning stays in its protocol crate, and the entry point knows no protocol: NIP-29
