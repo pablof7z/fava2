@@ -846,19 +846,13 @@ settled requirement for a group context with multiple selected hosts and separat
 constructor request: relay strings always come as a collection, for one or several selected hosts.
 The agent's scalar-only proposal is replaced.
 
-### Requested, not met by master
+### Requested, pending simple-group implementation
 
-The user decided these; master does not do them.
-
-- A scope applies to the protocol queries nested in the operation it scopes: "this scope applies
-  to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and
-  fava_nip02::follows_for" (2026-09-10 08:57), changing the 2026-09-07 09:53 agreement. Firm.
-  Met for `follows`, which is a `LiveQuery` the holding subscription runs under its own scope
-  ([fava](fava.md) A31, A38). Master's `follow_lists`, `saved_by`, `events_in` and `state_of` take `&Fava` and run
-  under the shared defaults; a scope made with `Fava::scoped` does not reach them.
-- Who saved a group is kept and exposed: an agent's choice the user answered "YES" to (2026-08-12,
-  NMP). Firm. Master's `saved_by` returns the groups only. (The diagnostics half of that "YES" is
-  met by the raw list events, A24.)
+- An operation's settings reach protocol queries nested in its filter fields. The user's
+  2026-09-10 requirement is implemented by ordinary `LiveQuery` values ([fava](fava.md) A31,
+  A38); the simple-group helpers use that same primitive.
+- Who saved a group is kept and exposed: an agent's choice the user answered "YES" to
+  (2026-08-12, NMP). The simple-group mapper returns `(saver, group)` pairs (A7).
 
 > Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
 
@@ -887,22 +881,51 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 subscription whose filter field is another subscription's mapped, live result; the second puts the
 mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows` is that DSL ([fava](fava.md) A31).
 
+### Simple-group publishing and state authority
+
+> to publish we could do:
+>
+> Q1.
+> group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
+>
+> no need to change fava.* with simple groups functions
+>
+> Q2. A, trust what the group's relays return.
+>
+> Q3. B, for now; we'll need to revisit this.
+
+2026-11-09, Claude Code session `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location
+517; exact UTC message time unavailable. Q1 changes the earlier event-builder extension and
+delivery-hint proposals: the group prepares the draft and delegates to ordinary publishing.
+Q2 answers whether state needs the relay's NIP-11 `self` key as author; the user chooses to trust
+what the selected relays return. Q3 keeps the 2026-10-23 exclusive-relay admission rule for now:
+the app's event appears after a group relay accepts or returns it. It does not settle how a
+single signing key's divergent coordinate versions on different relays meet global replacement
+(A17).
+
+> Preserve each relay’s version
+
+> let's agree on what the right design for that fix is; don't yolo/hack it
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The first answers a concrete example: the same author/kind/group-id has t1 only on
+relay A and newer t2 only on B. A-only reads must retain A's version; ordinary unscoped reads
+remain globally current. The second requires agreement on the generic replacement design before
+implementation. The result of a read restricted to both A and B is not yet chosen.
+
 ## Assumptions
 
-- A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
-  owner crate. It depends on the owners whose capabilities it uses, opening subscriptions through
-  `fava` as an app does. Its event builders return a plain `fava_event_builder::EventBuilder` that the app publishes itself, so a protocol crate
-  never opens a connection or signs. Neither crate has a publishing wrapper, and none will: the
-  builder is the primitive, `fava.publish` and `FavaHandle::publish` are the one publishing door, and
-  a crate-level `publish` would be a second one ("one way of publishing", 2026-08-19; simple groups
-  "should return the event builder", "likely the norm", 2026-08-28).
+- A1. A protocol crate is not a dependency of `fava` or another owner crate. It depends on the
+  owners whose capabilities it uses and composes their existing operations. Event construction
+  returns an `EventBuilder` or a typed `Draft` convertible into one. The user's 2026-11-09
+  `group.publish` prepares its NIP-29 rows and returns the ordinary `fava::PublishBuilder`;
+  signing, connections, publication state and delivery remain with their existing owners.
 - A2. The current account reaches a protocol crate as an ordinary live set of keys that the app
   derives from accounts. No crate offers its own "current account" input.
-- A3. `events_in` and `state_of` supply the fixed group hosts as an exclusive set, with no routers,
-  to the defaults they
-  run under. How protocol reads meet the user's scope requirement is in
-  [Requested, not met by master](#requested-not-met-by-master); `follows` meets it as a `LiveQuery`
-  ([fava](fava.md) A31, A38).
+- A3. Simple-group event and state reads ask only the selected fixed relays with
+  `only_on_relays`. Crate-owned helpers return ordinary operation builders or `LiveQuery`
+  values, so session and nested-query settings retain their existing behavior. The crate adds
+  no methods or extension trait on `Fava`.
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys. A `p` row whose second value is not lowercase hex of a key is skipped (A5a).
 - A5. `FollowList` is the typed kind-3 list on `fava_nip51::List` ([fava-nip51](nip51.md) A11,
   A12; the free `follow` and `unfollow` that returned an `EventBuilder` are deleted).
@@ -924,59 +947,78 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   `followed_keys` and `follows` read only lowercase 64-digit hex: a row the edits cannot name is
   not a followed key either, and every followed key can be unfollowed. Before, `follow(alice)`
   against an uppercase row for Alice added nothing and `unfollow(alice)` removed it.
-- A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
-  empty id or an unparsable relay. It ignores every other row and the list's content.
+- A7. `saved_simple_groups(&Event)` reads public `["group", id, relay]` rows of kind 10009,
+  returning `(event.pubkey, SimpleGroup)` for each readable row. Each row is a single-relay
+  selection; equal IDs on different relays stay separate. Empty IDs and unparsable relays are
+  skipped. `simple_groups_saved_by(&Fava, authors)` is the kind-10009 subscription mapped by
+  that function, returning `LiveQuery<(PublicKey, SimpleGroup)>`. `simple_group_list(authors)`
+  builds its filter, and `authors` accepts ordinary `Values<PublicKey>`, including nested queries.
 - A9. A group context selects one group ID across a fixed relay array. Each host has its own
   signed state, and the app surfaces divergence (the requested multi-host behavior).
-- A10. The NIP-29 types are named `SimpleGroup`, `SimpleGroupState`,
-  `SimpleGroupReference`, `SimpleGroupMetadata`, `SimpleGroupUser`, `SimpleGroupRole`,
-  `SimpleGroupPin` and `ReferenceError`, following the user's 2026-08-24
-  direction to use simple-groups terms only. The functions keep their names (`create_group`,
-  `delete_group`), which callers write crate-qualified.
+- A10. Types use simple-group vocabulary: `SimpleGroup`, `SimpleGroupMetadata`,
+  `SimpleGroupMetadataEdit`, `SimpleGroupAdmin`, `SimpleGroupPin`, and `SimpleGroupPublish`.
+  The kind-10009 wrapper is `fava_simple_groups::List`, the name the user supplied on 2026-11-02.
 - A11. A group ID is an ordinary non-empty string, retained exactly. The constructor takes
   an ID string and always a nonempty relay-string collection; each URL delegates unchanged to
   `RelayUrl::parse`. The group stores String ID and Vec<RelayUrl>; each parsed selected host
-  is retained once in first-occurrence order, following the user's August 25 B1 choice.
-  URL normalization remains with the parser; constructor and reference decoding share only
-  the selected-host collection rule.
+  is retained in the input order. The user's 2026-08-25 answer called collapsing duplicates
+  "kinda yagni"; the earlier dedup assumption attributed to an unrecovered B1 option is withdrawn.
+  URL normalization remains with the parser.
   It returns the existing `fava_primitives::ParseError`, also used for an empty ID or empty relay
-  collection under the existing Invalid category (agent design); at least one group relay was
-  already requested on 2026-08-24. The ID wrapper and its error are removed, together with
-  their uses in metadata/edit IDs.
+  collection (agent design); at least one group relay was already requested on 2026-08-24.
   The user's selection "A2" on 2026-08-25, as recovered from the agent's options, chose refusing an
   empty id at construction.
-- A12. `SimpleGroupReference` encodes as a NIP-19 `naddr` of kind 39000 with the relay key, the group id
-  and all selected hosts as existing relay hints, plus an optional `?invite=` suffix,
-  percent-encoded. `decode` keeps all relay hints and accepts an optional `nostr:` prefix.
-  The relay key is a reference hint, not a shared authority for all selected hosts (agent codec
-  choice preserving NIP-19).
-- A13. Publishing to groups is two separate parts: `builder.tag_value(group)` adds the `h` tag, and
-  `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. The user's
-  2026-08-28 and 2026-09-06 words put relays on the builder; his 2026-09-10 and 2026-09-17 07:59
-  words ("for now I want .scoped() to be the only way of doing this kind of thing"; reversed for
-  identity on 2026-11-02, [fava-scope](scope.md) A28, still holding for relays) make `scoped` the
-  one way to name relays for publishing and reading, so relays on the builder would be a second
-  door. The 2026-08-28 goal holds: the app does not name the relays, the crate supplies them.
-- A14. `scope(groups)` sets `exclusive_relays` to the union of the groups' hosts, so network
-  work and publication destinations use only those hosts and consult no routers.
-- A15. `tag_value(group)` works on any kind and adds one `h` tag per call. There is no `apply` (A20).
-- A16. `events_in` and `state_of` take a plain group set when they start. They ask only those
-  groups' hosts.
-- A17. Group state counts kinds 39000 to 39005 whose `d` tag is the group id and whose author is the
-  `self` key in the host's current NIP-11 document, wherever the event was seen, including a local
-  publication not yet signed. The hosts are asked with no author filter, so they are asked before
-  their key is known. Each selected host has its own state result, identified by a plain relay
-  URL beside the selected group context (agent representation choice). A host with no key or
-  state is omitted independently; host versions are not merged.
-- A18. Decoders keep the first `name`, `picture`, `banner`, `about`, `livekit` and `parent` row, read
-  flags by presence, and skip rows they cannot read. `members: None` means the members event is
-  not there, not an empty list.
+- A12. Shareable NIP-19 group references remain outside this implementation. The old reference
+  codec was an agent proposal, not an additional user requirement.
+- A13. `SimpleGroupPublish::publish(&self, &Fava, impl Into<EventBuilder>) -> PublishBuilder`
+  is the publishing operation on a `SimpleGroup` and on a collection of group references. The
+  collection receiver preserves the requested multi-group event through the same operation,
+  without a separate publishing function or a new publication builder. This receiver form is
+  an agent choice; the user supplied only the single-group example.
+- A14. `publish` adds each missing group `h` row, then calls
+  `fava.publish(draft).only_on_relays(all_selected_relays)`. The ordinary publication builder
+  owns further settings and `start()`. Empty collections reach the ordinary no-delivery-path
+  behavior. The crate keeps no relay hints on drafts and no publication state.
+- A15. Adding an `h` row is idempotent by group ID and keeps all existing rows, including other
+  groups' `h` rows. Any draft and any caller-chosen event kind use the same operation.
+- A16. `events_in(&Fava, groups, configure)` partitions fixed group selections by relay and
+  returns `(RelayUrl, SubscribeBuilder)` pairs. `configure: impl Fn(Filter) -> Filter` receives
+  a fresh group-ID filter for each relay and sets the caller's other fields. Each builder gets
+  only that relay's group IDs in `h` and uses `only_on_relays([relay])`. Passing a configuration
+  closure avoids mutating a caller's filter or cloning its shared mutable handle. Red on
+  relay 1 and blue on relay 2 therefore stay separate; neither relay receives both IDs.
+  `simple_group_filter(ids)` supplies an ordinary filter for explicit or reactive IDs.
+- A17. **Relay state and the outstanding coordinate decision.** State reads trust events
+  returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
+  `group.metadata(&fava)`, `group.admins(&fava)` and `group.members(&fava)` return per-relay
+  `(RelayUrl, LiveQuery<(PublicKey, T)>)` collections; the inner key is the event signer and
+  `T` is metadata, an admin, or a member key. The relay URL remains explicit even if relays
+  share a signer. Ordinary query lifetime, replacement, deletion and expiry stay with the
+  existing owners.
+
+  The user requires a single-relay read to retain its relay's version even when another relay
+  supplies a newer version of the same `(kind, author, d)` coordinate. The current generic
+  contract removes the older version everywhere except exact-ID reads ([fava-events](events.md) A48,
+  [fava-observations](observations.md) A9). Thus a signer alone is not relay provenance, and
+  even separate queries do not establish full per-relay coordinate state. **Open:** the generic
+  design, including selection for an exclusive set containing several relays, needs the user's
+  agreement before implementation. A relay-local version choice belongs to the generic
+  event/query owners; this crate must not implement its own event
+  history, replacement, deletion or expiry rules.
+- A18. Metadata decoding exposes id, name, picture, banner, about, private, restricted, hidden,
+  closed, livekit, supported kinds, parent, and ordered children, plus every raw tag. Scalar
+  fields use the first readable row; flags are presence; malformed typed rows are skipped.
+  The raw tags preserve information for edits. `edit_metadata(Some(&current))` keeps every
+  row, replaces `d` with the group's `h`, and changes only fields selected by setters.
+  `edit_metadata(None)` begins with `h`. An edit of one relay's version is published through
+  a single-relay `SimpleGroup` chosen by the app.
 - A19. Management builders exist for kinds 9000, 9001, 9002, 9005, 9007, 9008, 9009, 9010, 9021 and
-  9022, each with the group's `h` tag and no author. `put_users` keeps each user's roles,
+  9022, each with the group's `h` tag and no author. `put_user` keeps the user's roles,
   `update_pin_list` replaces the whole list, and `edit_metadata` writes a complete metadata edit.
   None refuses empty input.
-- A20. `SimpleGroup` implements `TagValue` as its `h` tag, so it goes through the builder's one
-  tagging door ([fava-publications](publications.md)).
+- A20. Management methods return `EventBuilder`, except the typed metadata-edit draft.
+  `SimpleGroupPin` accepts an event ID or coordinate and preserves the complete pin-list order.
+  The group publish operation handles their relay selection exactly as for any other draft.
 - A21. Open: which further protocol crates to build. fava-follows and fava-nip19 are implemented and fava-simple-groups is pending; the user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
   media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items
@@ -989,7 +1031,7 @@ mechanism at the primitive level, with `fava-follows` as a DSL over it. `follows
   kind-10009 rows), so the app writes none of them for what the crate covers. The app still gives
   the kind of what it posts to a group, since no content kind is special there (2026-08-28).
 - A24. Malformed rows in a list stay visible in the raw list events, which the app reads through
-  its own scoped kind-3 or kind-10009 query; `saved_by` and `followed_keys` skip them in their
+  its own kind-3 or kind-10009 query; `saved_simple_groups` and `followed_keys` skip them in their
   typed results, and there is no per-row report type (nothing was asked for one beyond the
   2026-08-12 "YES", and the raw event is the diagnostic).
 - A25. `fava.follows(authors)` (the `FavaFollows` extension trait in `fava-follows`; it was the free
@@ -1119,52 +1161,56 @@ remains unspecified.
 
 ### fava-simple-groups
 
-The intended NIP-29 simple-groups design. Its crate and executable example are absent; the shapes
-below describe pending product work, not callable APIs in the current workspace.
+This is the target crate design. Its implementation is in progress. The generic relay-specific
+replacement design in A17 needs agreement before that dependent behavior is implemented.
 
-**Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` always takes a relay collection,
-including for one host (A11). One group context selects fixed
-hosts for that same ID and surfaces each host's state (A9), still unmet by master and part of
-the corrected proposal. `SimpleGroupReference` holds a
-group, the relay's key and an optional invite code, and encodes and decodes the shareable address
-(A12). The kinds 39000 to 39005 are the constants `METADATA`, `ADMINS`, `MEMBERS`, `ROLES`,
-`PARTICIPANTS` and `PINS`.
+**Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` takes a nonempty string ID and a
+nonempty relay collection, delegating parsing and keeping the input order (A11). A group context
+selects fixed hosts for that ID (A9). The exported `KIND_SIMPLE_GROUP_*` constants name the
+management kinds, kind 10009 and state kinds 39000–39005.
 
-**Saved groups.** `saved_by(&fava, authors)` is the live set of groups `authors` saved in their
-kind-10009 lists (A7), without who saved each, and it skips malformed rows (A24).
-Each existing `["group", id, relay]` row remains a singleton host selection; unrelated rows
-are not automatically merged by ID (agent assumption preserving the current row semantics).
+**Saved groups.** `simple_groups_saved_by(&fava, authors)` returns a `LiveQuery` of `(saver,
+group)` pairs from kind-10009 lists. Each readable public row remains its own singleton relay
+selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` filter and
+`saved_simple_groups` event mapper expose the same composition directly.
 
-**Group content and state.** Both take a plain group set and ask only its hosts, bypassing routing
-(A16).
+**Group content and state.** Reads ask only the selected relays, bypassing routing (A3).
 
-- `events_in(&fava, groups, filter)` is a subscription to events matching `filter` with one of the
-  groups' ids in `h`. Matching events
-  already cached show at once, wherever they were seen.
-- `state_of(&fava, groups)` is a `Live<Vec<SimpleGroupState>>`: one result per selected host,
-  identifying the group context and host relay, with metadata, admins, members, roles,
-  participants and pins and each underlying relay-signed event (A17, A18).
-  Its results and each host's NIP-11 document stay live.
+- `simple_group_filter(ids)` supplies the `h` field for explicit or reactive IDs.
+  `events_in(&fava, groups, |filter| filter.kinds(9))` partitions fixed selections by relay, returning
+  `(RelayUrl, SubscribeBuilder)` pairs. Each relay receives only its selected IDs (A16).
+  An app's own event appears after a selected relay accepts or returns it.
+- `group.metadata(&fava)`, `group.admins(&fava)` and `group.members(&fava)` give separate ordinary
+  `LiveQuery` descriptions paired with each relay URL. The event signer stays paired with
+  each typed result. NIP-11 and author filtering do not gate the read (A17).
+- `simple_groups_on(&fava, relay)` reads typed metadata on one specified relay.
 
-**Publishing to groups.** `builder.tag_value(group)` adds the group's `h` tag to an event of any kind
-the app chose (A15, A20, A23). An event can be in several groups: tag each group, then publish once under
-`scope(groups)`, which gives every distinct host as a destination (A13, A14).
+**Publishing to groups.** `SimpleGroupPublish::publish` is the same operation on a single group
+and a collection of group references. It adds the missing `h` rows and returns an ordinary
+publication builder restricted to their relay union (A13–A15).
 
 ```rust,ignore
-// Illustrative.
-let event = EventBuilder::text_note("hello both rooms").tag_value(a.clone())?.tag_value(b.clone())?;
-fava.scoped(scope([&a, &b]))?.publish(event)?;
+let pizza = SimpleGroup::new("pizza", ["wss://groups.example.com"])?;
+pizza.publish(&fava, EventBuilder::new().kind(9).set_content("hello")).start()?;
+[&pizza, &pasta].publish(&fava, draft).with_session(other_signer).start()?;
 ```
 
-**Management.** `put_users`, `remove_users`, `edit_metadata` (with `MetadataEdit`), `delete_event`,
+**Management.** `put_user`, `remove_user`, `edit_metadata` (with `SimpleGroupMetadataEdit`), `delete_event`,
 `create_group`, `delete_group`, `create_invite`, `update_pin_list`, `join_request` and
-`leave_request` build the NIP-29 moderation and membership events (A19).
+`leave_request` build the NIP-29 moderation and membership events (A19). Drafts remain editable
+until ordinary publication. Metadata edits retain all rows of the selected current metadata,
+changing only the fields the app sets; relay-specific edits go through a single-relay group
+selection (A18). Pins are one complete ordered list.
 
 **Saved-group list edits.** `fava_simple_groups::List` is kind 10009 on `fava_nip51::List`:
 `add_group`, `remove_group`, `add_relay` and `remove_relay`, each with a private variant for
 encrypted rows (`add_private_group` and the rest, [fava-nip51](nip51.md) A6), writing
 `["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A11).
+It is a `Draft` convertible into `EventBuilder`. `groups()` and `relays()` read public rows and
+known decrypted rows. Edits retain other rows, content and order through the primitive and use
+the supplied best-known list without later rebasing.
 
-**Not built.** NIP-29 `previous` tags and LiveKit work.
+**Deferred.** `previous` tags remain skipped. Reference codecs, the LiveKit flow and typed
+39003–39005 readers remain separate work.
 
 The requested group REPL remains pending with the implementation ([E2E apps](e2e-apps.md)).

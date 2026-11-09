@@ -159,6 +159,13 @@ unavailable. The orchestrating session put the outline to him (pending content, 
 refusing, `draft.encrypt(&encryptor)`, an encryptor implemented by `Fava` and by a signer); he
 answered "ok, go ahead". This changes A22's "no list support lives here". A26.
 
+> group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
+
+2026-11-09, Claude Code session `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location
+517; exact UTC message time unavailable. *Adjacent*: `fava-simple-groups` prepares its `h` rows
+using the ordinary draft interface and delegates publication. Group-specific draft extensions
+and relay hints on `EventBuilder` are superseded ([Protocols](protocols.md) A13–A15).
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on

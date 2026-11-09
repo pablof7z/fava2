@@ -1242,6 +1242,30 @@ owns Bech32 conversion; `fava-signer-local` owns private-key signing.
 [fava-event-store](event-store.md) A49; the observation side is [fava-observations](observations.md)
 A13–A15.
 
+### Simple-group publication delegates to the ordinary owners
+
+> group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
+>
+> no need to change fava.* with simple groups functions
+>
+> Q2. A, trust what the group's relays return.
+
+2026-11-09, Claude Code session `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location
+517; exact UTC message time unavailable. `fava-simple-groups` owns its `h` rows and relay
+selection and returns the ordinary publication builder. Q2 chooses relay-returned state
+without a NIP-11 author requirement. Event, query and publication ownership stays with the
+existing generic crates ([Protocols](protocols.md) A13–A17).
+
+> Preserve each relay’s version
+
+> let's agree on what the right design for that fix is; don't yolo/hack it
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The user requires relay A's current coordinate version even when B has a newer
+version signed by the same key, while retaining global-newest unscoped reads. The generic
+replacement design needs agreement before implementation. `fava-simple-groups` must not own
+an alternative event history or replacement engine to supply this result.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1324,8 +1348,9 @@ A13–A15.
   (2026-06-30) and for construction, signing and publishing as three separate things (2026-06-28);
   they did not say where the builders live in fava2. On 2026-10-27 the user asked to "add support
   on event builder to tag events and pubkeys", so event and pubkey tagging and reply builders live
-  in `fava-event-builder` ([event-builder](event-builder.md) A8); repost and the group `h`
-  `TagValue` builder remain open.
+  in `fava-event-builder` ([event-builder](event-builder.md) A8). Repost remains open. The group's
+  `h` preparation is settled by the 2026-11-09 `fava-simple-groups` publish operation
+  ([Protocols](protocols.md) A13–A15); no `TagValue` extension is required.
 - A9. Open: whether `fava-subscriptions` may keep its own reduction of accepted events and
   retained publications, including its own replaceable-winner and deletion rules, or whether that
   reduction belongs beside the event store's. The user agreed to one event level (2026-09-19, see
@@ -1388,7 +1413,8 @@ entries used only in tests.
 | `fava-subscriptions` | routes and per-relay demand/progress; recent relay checks, designed and not implemented ([fava-subscriptions](subscriptions.md) A38–A43) | `fava-live`, `fava-relay`, `fava-routing`, `fava-scope` | event records, matching, signing; it reads the scope's relay settings and account, never its signer |
 | `fava` | assembly, delegation, the app's live `Filter` and `Values`, and nested queries (`LiveQuery`, `ValueSubscription`, started once per operation under the operation's settings), and decrypting through the encryption store ([fava](fava.md) A31, A32, A50) | `fava-signer`, `fava-encryption-store`, `fava-event-builder`, `fava-events`, `fava-event-store`, `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope`, `fava-subscriptions`, `fava-transport-websocket` | any protocol, any domain state |
 | `fava-feed` | the merged, ordered list of several sources' events, and the older pages that extend it ([fava-feed](feed.md)) | `fava`, `fava-live`, `fava-primitives` | opening any read path of its own (every read is `Scoped::subscribe`), relay choice beyond pinning a page to a relay a source already asks, sorting other than by time, rendering and virtualization, repost targets |
-| `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
+| `fava-follows` | NIP-02 keys, list edits and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, storage, relay connections, signing and publication mechanics |
+| `fava-simple-groups` | NIP-29 kinds, rows, group relay selection, drafts and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, event history, storage, relay connections, replacement, signing and publication mechanics or lifetime |
 
 `fava-follows` owns kind 3. The pending `fava-simple-groups` implementation is assigned kinds 39000 to 39005, the 9000-range group
 management events and kind 10009. `fava-router-outbox` owns kind 10002. `fava-event-builder` builds kind 1111 comments (NIP-22 replies,
@@ -1436,7 +1462,8 @@ ruling is open.
    per fact (2026-08-30). Owner open: A9.
 2. **`fava-publications` builds other protocols' events (open owner).** Resolved for `reply` on
    2026-10-27: tagging and `reply` live in `fava-event-builder` (A8; the code below was removed
-   earlier, in c11cde9). Only `repost` and the group `h` `TagValue` builder stay open. The
+   earlier, in c11cde9). Only `repost` stays open; group `h` preparation is now the
+   `fava-simple-groups` publish operation (A8). The
    original finding: `crates/fava-publications/src/lib.rs:122-355`
    (`EventTarget`, `RepostTarget`, `ThreadMarker`, `TagValue`, `EventReference`, `EventBuilderExt`,
    `ConstructionError`), `:406-497` (`reply`: NIP-10 for kind 1, NIP-22 kind 1111 otherwise) and

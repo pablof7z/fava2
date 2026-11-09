@@ -867,7 +867,26 @@ and, of what relays send:
 2026-11-01, Claude Code session `467915fe-4232-47ca-a9ab-07130e65d4b1`. Recorded as this spec's
 A50.
 
+### Relay-specific current versions
+
+> Preserve each relay’s version
+
+> let's agree on what the right design for that fix is; don't yolo/hack it
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The first answers the same-author/kind/d case, t1 only on relay A and newer t2 only
+on B: an A-only read must retain A's version. Ordinary unscoped reads remain globally current.
+The generic design and selection for a read restricted to several relays need agreement before
+implementation. This affects cached version selection as well as live reads
+([fava-events](events.md) A58, [Protocols](protocols.md) A17).
+
 ## Assumptions
+
+- A53. **Open: relay-specific current selection (2026-11-09).** A global coordinate pointer
+  followed by relay admission does not meet the required A-only behavior. The existing
+  implementation and earlier global-current descriptions below require a generic design
+  correction, pending user agreement. The store remains the single retained event and metadata
+  owner; adapters receive resolved facts from `fava-events`, not NIP-29-specific rules.
 
 - A50. **A cheap by-id cache read (2026-11-01, user's words quoted above), implemented.** The
   user's request is the outcome, a cheap by-id read per arriving event with unchanged answers;

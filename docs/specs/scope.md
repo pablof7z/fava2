@@ -877,7 +877,33 @@ relay defaults, `Session`). Proposed answer: A28.
 subscription whose filter field is another subscription's mapped, live result; the second puts the
 mechanism at the primitive level, with `fava-follows` as a DSL over it. *Adjacent*: the scope reaches the nested queries ([fava](fava.md) A31, A38).
 
+### Simple-group operations use the ordinary builders
+
+> group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
+>
+> no need to change fava.* with simple groups functions
+>
+> Q3. B, for now; we'll need to revisit this.
+
+2026-11-09, Claude Code session `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location
+517; exact UTC message time unavailable. The crate prepares the draft and chains the existing
+exclusive-relay builder setting. Q3 confirms exclusive-relay admission for simple-group reads:
+own events appear after a group relay accepts or returns them, pending later reconsideration.
+
+> Preserve each relay’s version
+
+> let's agree on what the right design for that fix is; don't yolo/hack it
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The first answers the same-author/kind/d example, t1 only on A and newer t2 only
+on B: A-only reads must keep A's version. Ordinary unscoped reads stay globally current. The
+generic design and the result for an exclusive set containing several relays need agreement
+before implementation ([Protocols](protocols.md) A17).
+
 ## Assumptions
+
+The 2026-11-09 simple-group ruling replaces the protocol-helper mechanism in A15; see the
+Requested addition and [Protocols](protocols.md) A13–A17.
 
 A1 to A27 describe the partial `Scope`, the `Scoped` handles and the app-wide defaults that A28
 replaced; they are history, and where one disagrees with A28 or the [Design](#design), A28 holds.
@@ -1377,11 +1403,12 @@ replaced; they are history, and where one disagrees with A28 or the [Design](#de
   The user's requirement is that the outer scope applies to the nested queries.
 - A14. `watch` is `subscribe` with relay work disabled, through the same code path.
   `query` reads the current event level once and never opens relay work.
-- A15. A protocol crate that needs relays expresses them as a `Scope` and its event content as a
-  transform of the unsigned event; the app publishes with both. A helper covering several groups
-  returns one `Scope` whose `exclusive_relays` is their host union, so fixed-host work does not
-  consult routers. Merging two Scopes replaces the supplied set. The user's 2026-08-17 sketch had the group crate publish itself; how protocol
-  crates look is [Protocols](protocols.md)'.
+- A15. A protocol crate composes ordinary operation builders. The 2026-11-09 simple-group
+  publishing operation adds its `h` rows and returns `fava.publish(draft).only_on_relays(relays)`;
+  the app calls the ordinary builder's `start()`. Its relay union consults no routers.
+  Simple-group reads likewise use ordinary exclusive-relay operations. The crate owns its
+  protocol rows, not settings resolution or publication lifetime ([Protocols](protocols.md)
+  A13–A17).
 - A16. Relay sets in a scope are fixed values, never `Live`.
 - A17. A read with an empty exclusive set opens no REQ and no router and admits no event (A22).
   A read that observes events from given relays without asking them is
@@ -1494,15 +1521,13 @@ The scope chooses its first destinations: the entire exclusive set when supplied
 
 ### Protocol helpers and routers
 
-A protocol crate that needs relays returns them, and the app chains them (A15, not built):
-`fava_simple_groups::relays(groups)` gives the groups' host relays, and
-`fava_simple_groups::apply(group, builder)` adds the group's `h` tag once:
+A protocol crate that needs relays can prepare its protocol rows and return an ordinary
+operation builder with those relays already chained (A15). `fava-simple-groups` supplies its `h` rows
+and complete publication relay set through the group-owned operation:
 
 ```rust
 // Illustrative.
-fava.publish(fava_simple_groups::apply(&group, builder))
-    .only_on_relays(fava_simple_groups::relays([&group]))
-    .start()?;
+group.publish(&fava, builder).start()?;
 ```
 
 Routers use the same builders as app code: the outbox router watches cached relay lists with

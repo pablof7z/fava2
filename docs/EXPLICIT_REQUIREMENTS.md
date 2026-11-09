@@ -3478,7 +3478,40 @@ fava-scope).
   (2026-09-06); idea, not settled: `fava.scoped({ relays: [1, 2] }).publish(builder)` (2026-09-07);
   scoping is "a single cohesive verb" for publishing and subscribing, one scoped call carrying
   account and relays (2026-09-10, 2026-09-17). None of these withdraws the 2026-08-28 wish; which
-  holds for a protocol crate's relays is not settled.
+  holds for a protocol crate's relays was not settled until the 2026-11-09 answer below.
+- On 2026-11-09, the user replaced the event-builder extension with a group-owned publishing
+  call and answered the two remaining proposal questions (Claude Code session
+  `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location 517; exact UTC time unavailable):
+
+  > to publish we could do:
+  >
+  > Q1.
+  > group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
+  >
+  > no need to change fava.* with simple groups functions
+  >
+  > Q2. A, trust what the group's relays return.
+  >
+  > Q3. B, for now; we'll need to revisit this.
+
+  Q2 chooses trusting state returned by the group's relays, without requiring the NIP-11 `self`
+  key as author. Q3 keeps exclusive-relay reads: an app's own event appears after a group relay
+  accepts or returns it; the user explicitly left this choice for later reconsideration.
+- In the 2026-11-09 takeover, asked about metadata signed by the same key with the same group
+  ID, version t1 only on relay A and newer t2 only on relay B, the user chose:
+
+  > Preserve each relay’s version
+
+  This requires the A-only read to retain A's version while an ordinary unscoped read keeps
+  the globally newest version. When the required generic replacement change was identified,
+  the user directed:
+
+  > let's agree on what the right design for that fix is; don't yolo/hack it
+
+  Current Codex takeover conversation; exact session identifier and UTC message times
+  unavailable. The outcome is required; the generic design still needs agreement before
+  implementation. The answer does not itself choose the result of a read restricted to both
+  A and B.
 - One public path per function, not both a module path and a root re-export (2026-08-27);
   `from_relays` should be `new`, fixed completely with no backwards compatibility (2026-08-27).
 - Group relays: the user asked whether fava could follow a live relay list instead of simple groups

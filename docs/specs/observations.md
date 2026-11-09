@@ -283,7 +283,26 @@ app opened, or both, he answered "1. both, depends on the context". The app-open
 crate's: it holds one observation for each subscription (A23). The rest is
 [fava](fava.md#peeking-at-totals).
 
+### Relay-specific current versions
+
+> Preserve each relay’s version
+
+> let's agree on what the right design for that fix is; don't yolo/hack it
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The first answers the same-author/kind/d case, t1 only on relay A and newer t2 only
+on B: an A-only read must retain A's version. Ordinary unscoped reads remain globally current.
+The generic design and selection for a read restricted to several relays need agreement before
+implementation. Observation delivery must agree with cached reads while replacement ranking
+stays with `fava-events` ([fava-events](events.md) A58, [Protocols](protocols.md) A17).
+
 ## Assumptions
+
+- A24. **Open: relay-specific current selection (2026-11-09).** Applying every global
+  `replaces` ID to every non-exact-ID holder (A9) does not meet the required A-only behavior.
+  The generic correction needs agreement before implementation. Observation membership
+  remains event IDs; this requirement does not authorize a per-observation provenance map,
+  replacement ranking, event history or protocol-specific selection engine.
 
 - A22. **`mapped` also says how often and when each value was named (2026-11-04, the user's words
   above, [fava](fava.md) A47).** `mapped(f)` returns a `Mapped { on_change, values, seen }`:

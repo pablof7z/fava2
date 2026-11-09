@@ -636,6 +636,15 @@ covering the reader's key, the peer's key and the ciphertext, so a second accoun
 cannot read the first one's plaintext by decrypting the same public event. He answered "ok, go
 ahead". A50, A51.
 
+> group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
+>
+> no need to change fava.* with simple groups functions
+
+2026-11-09, Claude Code session `2d8c4ab5-3119-4060-b120-6b5022b24451`, transcript location
+517; exact UTC message time unavailable. The group-owned helper returns an ordinary
+`PublishBuilder`; the protocol-specific surface stays in `fava-simple-groups`
+([Protocols](protocols.md) A3, A13–A17).
+
 ## Assumptions
 
 - A54. **`SubscribeBuilder::close_on_eose()` (2026-11-07, agent design; the user's words are in

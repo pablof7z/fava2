@@ -1067,7 +1067,27 @@ SQLite's preference for grouped writes cannot justify fava-events' processing sh
 2026-11-01, Claude Code session `467915fe-4232-47ca-a9ab-07130e65d4b1`. Recorded in A54: a held
 signed copy stands in only for an arrival with an equal signature; any other copy is skipped.
 
+### Relay-specific current versions
+
+> Preserve each relay’s version
+
+> let's agree on what the right design for that fix is; don't yolo/hack it
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The first answers the same-author/kind/d case, t1 only on relay A and newer t2 only
+on B: an A-only read must retain A's version. Ordinary unscoped reads remain globally current.
+The second requires agreement on the generic replacement design before implementation;
+selection for a read restricted to several relays is not yet settled. `fava-events` remains the
+owner of resolved replacement, deletion and expiry facts ([Protocols](protocols.md) A17).
+
 ## Assumptions
+
+- A58. **Open: relay-specific current selection (2026-11-09).** The required A-only behavior
+  above supersedes applying a global replacement to every non-exact-ID read. The existing
+  implementation and the earlier global-current descriptions below do not yet satisfy this
+  case. The user requires agreement on its generic design before implementation. No protocol
+  crate may supply a parallel replacement engine; [Protocols](protocols.md) A17 tracks the
+  dependent simple-group behavior.
 
 - A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
   showed an event (2026-10-23; implemented).** `EventRecord` is deleted; `EventWithRelays`
