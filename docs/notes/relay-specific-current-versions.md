@@ -12,8 +12,18 @@ implementation. After reviewing the proposal, the user deferred it:
 
 2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
 unavailable. The temporary metadata winner rule is separate from this deferred proposal.
-Literal last arrival and Nostr event-date replacement differ when an older event arrives later;
-that distinction must not be silently collapsed. Generic replacement remains unchanged.
+
+The user subsequently clarified it:
+
+> latest created_at wins; which is what fava-events serves us anyway, right? it shouldnt be up to the fava simple groups crate to choose since we are just asking for the coordinate of the metadata events, right?
+
+> not the coordinate itself... the filter...
+
+2026-11-09, same Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The immediate correction is from "coordinate" to "filter". The temporary rule is
+latest `created_at`, using an ordinary filtered query and native generic selection/order.
+Literal relay arrival order is not the chosen rule, and `fava-simple-groups` does not rank or
+choose versions itself. Generic replacement remains unchanged; per-relay versions stay deferred.
 
 The proposal below is retained in full for a later revisit. Its recommendation for a read
 restricted to several relays never received the user's approval.

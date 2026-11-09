@@ -1273,8 +1273,18 @@ unavailable. Temporarily defers the preceding per-relay metadata requirement and
 replacement proposal. Its reviewed ownership and lifecycle design is preserved in
 [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
 Core ownership and replacement remain unchanged. Arrival-order selection and event-date
-selection are different behaviors; the temporary metadata-view winner is being clarified
+selection are different behaviors; the temporary metadata-view winner was then clarified below
 without introducing a second event or replacement owner ([Protocols](protocols.md) A17).
+
+> latest created_at wins; which is what fava-events serves us anyway, right? it shouldnt be up to the fava simple groups crate to choose since we are just asking for the coordinate of the metadata events, right?
+
+> not the coordinate itself... the filter...
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The immediate correction changes "coordinate" to "filter". The metadata helper
+uses ordinary filtered queries and native `created_at` selection/order; `fava-simple-groups`
+owns its NIP-29 filter and typed mapping, not version ranking. The generic per-relay-current
+proposal remains deferred ([Protocols](protocols.md) A17).
 
 ## Assumptions
 
@@ -1424,11 +1434,12 @@ entries used only in tests.
 | `fava` | assembly, delegation, the app's live `Filter` and `Values`, and nested queries (`LiveQuery`, `ValueSubscription`, started once per operation under the operation's settings), and decrypting through the encryption store ([fava](fava.md) A31, A32, A50) | `fava-signer`, `fava-encryption-store`, `fava-event-builder`, `fava-events`, `fava-event-store`, `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope`, `fava-subscriptions`, `fava-transport-websocket` | any protocol, any domain state |
 | `fava-feed` | the merged, ordered list of several sources' events, and the older pages that extend it ([fava-feed](feed.md)) | `fava`, `fava-live`, `fava-primitives` | opening any read path of its own (every read is `Scoped::subscribe`), relay choice beyond pinning a page to a relay a source already asks, sorting other than by time, rendering and virtualization, repost targets |
 | `fava-follows` | NIP-02 keys, list edits and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, storage, relay connections, signing and publication mechanics |
-| `fava-simple-groups` | NIP-29 kinds, rows, group relay selection, drafts and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, event history, storage, relay connections, replacement, signing and publication mechanics or lifetime |
+| `fava-simple-groups` | NIP-29 kinds, rows, group relay selection, drafts and query DSL ([Protocols](protocols.md)) | `fava`, `fava-live`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, event history, storage, relay connections, replacement, signing and publication mechanics or lifetime |
 
 `fava-follows` owns kind 3. `fava-simple-groups` owns kinds 39000 to 39005, the 9000-range group
 management events and kind 10009; its restored operations are in [Protocols](protocols.md),
-while the group-metadata reader remains pending A17 there. `fava-router-outbox` owns kind 10002.
+including live group metadata composed from native query ordering and a live-value projection
+(A17 there). `fava-router-outbox` owns kind 10002.
 `fava-event-builder` builds kind 1111 comments (NIP-22 replies,
 [event-builder](event-builder.md) A14) and names the kind through `KIND_COMMENT` in
 `fava-primitives`, the same way `fava-router-outbox` uses `KIND_RELAY_LIST`. No other crate names

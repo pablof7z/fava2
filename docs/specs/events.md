@@ -1086,8 +1086,18 @@ owner of resolved replacement, deletion and expiry facts ([Protocols](protocols.
 unavailable. Temporarily defers preserving relay-specific metadata versions. The generic design
 is retained in [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md);
 `fava-events` replacement remains unchanged. Literal last arrival is not equivalent to its
-`created_at`/event-ID ranking; the temporary metadata-view winner is being clarified separately
+`created_at`/event-ID ranking; the temporary metadata-view winner was then clarified below
 ([Protocols](protocols.md) A17).
+
+> latest created_at wins; which is what fava-events serves us anyway, right? it shouldnt be up to the fava simple groups crate to choose since we are just asking for the coordinate of the metadata events, right?
+
+> not the coordinate itself... the filter...
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The immediate correction changes "coordinate" to "filter". The user chooses latest
+`created_at` through ordinary filtered queries and generic event selection/order. The protocol
+crate does not own version ranking. Generic replacement remains unchanged; the per-relay
+proposal remains deferred ([Protocols](protocols.md) A17).
 
 ## Assumptions
 

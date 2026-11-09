@@ -303,8 +303,18 @@ unavailable. Temporarily defers the preceding relay-specific metadata requiremen
 proposal is retained in
 [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
 Observation replacement remains unchanged; current-coordinate events are selected by event
-date, not relay arrival order. The temporary metadata-view winner is being clarified separately
+date, not relay arrival order. The temporary metadata-view winner was then clarified below
 ([Protocols](protocols.md) A17).
+
+> latest created_at wins; which is what fava-events serves us anyway, right? it shouldnt be up to the fava simple groups crate to choose since we are just asking for the coordinate of the metadata events, right?
+
+> not the coordinate itself... the filter...
+
+2026-11-09, current Codex takeover conversation; exact session identifier and UTC message times
+unavailable. The immediate correction changes "coordinate" to "filter". The user chooses latest
+`created_at` through the ordinary filtered-query primitive and native generic selection/order.
+The metadata helper composes that primitive; it does not give observations new ranking,
+arrival-order or per-relay-history responsibilities ([Protocols](protocols.md) A17).
 
 ## Assumptions
 

@@ -3519,6 +3519,18 @@ fava-scope).
   Current Codex takeover conversation; exact session identifier and UTC message time
   unavailable. The user wants one metadata value for now and the per-relay design recorded for
   later.
+- The user then clarified the temporary metadata rule in the same 2026-11-09 takeover
+  conversation:
+
+  > latest created_at wins; which is what fava-events serves us anyway, right? it shouldnt be up to the fava simple groups crate to choose since we are just asking for the coordinate of the metadata events, right?
+
+  The immediate correction was:
+
+  > not the coordinate itself... the filter...
+
+  Current Codex takeover conversation; exact session identifier and UTC message times
+  unavailable. This resolves "latest relay" as latest `created_at`, using the ordinary filtered
+  query and generic event selection; `fava-simple-groups` does not choose or rank versions itself.
 - One public path per function, not both a module path and a root re-export (2026-08-27);
   `from_relays` should be `new`, fixed completely with no backwards compatibility (2026-08-27).
 - Group relays: the user asked whether fava could follow a live relay list instead of simple groups
