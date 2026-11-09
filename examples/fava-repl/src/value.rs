@@ -570,6 +570,16 @@ impl Value {
         }
     }
 
+    /// The Rust receiver name used by registered methods. Plain lists bind as `Vec`; their
+    /// element conversion remains with the module providing the method.
+    pub(crate) fn method_type_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Native(native) => Some(native.type_name()),
+            Self::List(_) => Some("Vec"),
+            _ => None,
+        }
+    }
+
     /// `.name`, `.N` and `.count` (A68, A50).
     pub(crate) fn field(&self, name: &str) -> Result<Self, String> {
         match self {

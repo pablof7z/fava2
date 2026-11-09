@@ -604,7 +604,7 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("event", "impl Into<Publishable>")],
                 "pub fn publish(&self, event: impl Into<Publishable>) -> PublishBuilder",
-                "A PublishBuilder for an EventBuilder (or a FollowList), which `.start()` finalizes as the logged-in session (or the one given to with_session), or for an Event, published as it is; an unsigned event is signed by that session's signer. Relay settings are chained on it. Nothing runs before `.start()`.",
+                "A PublishBuilder for an EventBuilder or protocol draft, which `.start()` finalizes as the logged-in session (or the one given to with_session), or for an Event, published as it is; an unsigned event is signed by that session's signer. Relay settings are chained on it. Nothing runs before `.start()`.",
                 |call| {
                     let event = call.convert(0, convert::publishable)?;
                     Ok(native!(
@@ -645,6 +645,21 @@ fn fava_type() -> TypeBinding {
                     this!(call, Fava)
                         .stop_publication(id)
                         .map(|()| Value::Null)
+                        .map_err(|error| Failure::call(&error))
+                },
+            ),
+            Function::asynchronous(
+                "decrypt",
+                Some(Receiver::Ref),
+                params![("event", "&Event")],
+                "pub fn decrypt(&self, event: &Event) -> impl Future<Output = Result<Decrypted, EncryptionError>>",
+                "Decrypts the event's content for the logged-in session and keeps the original event beside its plaintext.",
+                |call| async move {
+                    let event = call.event(0)?;
+                    this!(call, Fava)
+                        .decrypt(event)
+                        .await
+                        .map(super::primitives::decrypted)
                         .map_err(|error| Failure::call(&error))
                 },
             ),

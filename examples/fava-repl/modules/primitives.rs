@@ -1,18 +1,46 @@
 //! `fava_primitives`: `PublicKey` and `Event`.
 
-use fava_primitives::{authors, event_ids, hashtags, identifier, ids, public_keys};
+use fava_primitives::{Decrypted, authors, event_ids, hashtags, identifier, ids, public_keys};
 
 use super::{params, this};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::Mapping;
-use crate::value::Value;
+use crate::value::{AppObject, Native, Value};
 
 pub fn fava_primitives() -> Module {
     Module {
         name: "fava_primitives",
         extensions: Vec::new(),
-        types: vec![public_key_type(), event_type()],
+        types: vec![
+            public_key_type(),
+            event_type(),
+            TypeBinding::new("Decrypted", Vec::new()),
+        ],
         functions: mappings(),
+    }
+}
+
+pub(super) struct DecryptedObject(pub(super) Decrypted);
+
+pub(super) fn decrypted(value: Decrypted) -> Value {
+    super::objects::app(DecryptedObject(value))
+}
+
+impl AppObject for DecryptedObject {
+    fn type_name(&self) -> &'static str {
+        "Decrypted"
+    }
+
+    fn render(&self) -> serde_json::Value {
+        serde_json::json!({ "event": self.0.event, "plaintext": self.0.plaintext })
+    }
+
+    fn field(&self, name: &str) -> Option<Value> {
+        (name == "event").then(|| Value::Native(Native::Event(Box::new(self.0.event.clone()))))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 

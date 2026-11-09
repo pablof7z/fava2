@@ -20,3 +20,61 @@ before reading fields such as `$metadata.name`.
 
 The [content showcase](../../showcase/simple-groups-content/) replays signed public records
 without changing their authors, ids, signatures or tags, then writes as a newly generated user.
+
+## Publish one event into several groups
+
+A plain list of handles uses the same native publish method:
+
+```text
+$rooms = [$music, $notes]
+$id = $rooms.publish($fava, EventBuilder::new().kind(9).set_content("hello both rooms")).start()
+$progress = $fava.publication($id)
+```
+
+The event has both group ids and one id and signature. Its publication targets the union of
+the handles' relays.
+
+## Management drafts
+
+The handle exposes `put_user`, `remove_user`, `delete_event`, `create_group`, `delete_group`,
+`create_invite`, `update_pin_list`, `join_request` and `leave_request`. Each returns its ordinary
+event builder. Pins accept event ids or coordinate strings; `[]` clears the list. A join code
+is a string, or `null` for none.
+
+```text
+$put = $music.put_user($bob, ["moderator"])
+$put_id = $music.publish($fava, $put).start()
+$join = $music.join_request("welcome")
+```
+
+`edit_metadata` takes the selected `SimpleGroupMetadata` or `null`. Its text setters accept a
+string or `null`; its flags take booleans. `supported_kinds` takes a list or `null`, and `parent`
+takes an id or `null`. The typed edit supports ordinary `tag`, `set_content` and `created_at`
+setters and converts to the same publication path.
+
+```text
+$edit = $music.edit_metadata($metadata.snapshot()).name("Music").closed(true)
+$edit_id = $music.publish($fava, $edit).start()
+```
+
+## Public and private saved-group lists
+
+`List::new()` starts a saved-groups list. `List::from(value)` uses the native `From` implementation
+for an `Event` or `Decrypted` value. Public edits preserve the content. Private edits use the
+known decrypted rows and the ordinary draft encryption operation.
+
+```text
+$saved = List::new().add_group($music).add_relay($relay).add_private_group($secret).encrypt($fava)
+$id = $fava.publish($saved).only_on_relays([$relay]).start()
+$decrypted = $reader.decrypt($readback.events.0)
+$edit = List::from($decrypted).remove_private_group($secret).add_private_group($replacement).encrypt($fava)
+```
+
+Group and relay edits have `add_`, `remove_`, `add_private_` and `remove_private_` methods.
+`groups()` returns actual handles; `relays()` returns relay-browser entries. Both include public
+and known decrypted rows. `Fava::decrypt` returns the original event and its plaintext using the
+logged-in session, and `List::encrypt` forwards to the supplied `Fava`.
+
+The [management and list showcase](../../showcase/simple-groups-management/) proves multi-relay
+readback and encrypted-list edits with independent clients. Its ordinary relays record management
+requests; effective NIP-29 authorization and state changes require a relay implementing that policy.
