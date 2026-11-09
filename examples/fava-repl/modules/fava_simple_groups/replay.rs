@@ -172,3 +172,122 @@ async fn original_public_f7z_followed_groups_list_and_feed() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn absent_view_input_uses_live_current_account_across_login_logout_and_switch() {
+    use fava_event_builder::{Draft, EventBuilder};
+    use fava_primitives::{Tag, Timestamp};
+    use fava_test_support::TestAccount;
+
+    let transport = MockTransport::new();
+    let indexer = RelayUrl::parse("wss://account-indexer.example").unwrap();
+    let host = RelayUrl::parse("wss://account-groups.example").unwrap();
+    let alice = TestAccount::new("repl-current-alice");
+    let bob = TestAccount::new("repl-current-bob");
+    let peer_a = TestAccount::new("repl-current-peer-a");
+    let peer_b = TestAccount::new("repl-current-peer-b");
+    for (account, person, room, content) in [
+        (&alice, &peer_a, "account-a", "account-a-content"),
+        (&bob, &peer_b, "account-b", "account-b-content"),
+    ] {
+        let follows = EventBuilder::new()
+            .kind(3)
+            .created_at(Timestamp::from_secs(1))
+            .tag(Tag::parse(["p".to_owned(), person.public_key().to_hex()]).unwrap())
+            .finalize(account.public_key())
+            .unwrap();
+        let saved = EventBuilder::new()
+            .kind(10009)
+            .created_at(Timestamp::from_secs(1))
+            .tag(Tag::parse(["group", room, host.as_str()]).unwrap())
+            .finalize(person.public_key())
+            .unwrap();
+        transport
+            .relay(&indexer)
+            .store([account.sign(follows).await, person.sign(saved).await]);
+        let post = EventBuilder::new()
+            .kind(9)
+            .created_at(Timestamp::from_secs(1))
+            .tag(Tag::parse(["h", room]).unwrap())
+            .set_content(content)
+            .finalize(person.public_key())
+            .unwrap();
+        transport.relay(&host).store([person.sign(post).await]);
+    }
+    let fava = Fava::new(
+        MemoryPublicationStore::new(),
+        Arc::new(EventStore::new(MemoryStoreBackend::new(
+            NonZeroUsize::new(1000).unwrap(),
+        ))),
+        FavaRelayPools::builder(Arc::new(transport.clone())),
+        [AppRouter::build([indexer])],
+    )
+    .unwrap();
+    let bindings = Bindings::default();
+    bindings.bind("fava", Value::Native(Native::Fava(fava)));
+    bindings.bind(
+        "alice_signer",
+        Value::Native(Native::Signer(alice.signer().as_ref().clone())),
+    );
+    bindings.bind(
+        "bob_signer",
+        Value::Native(Native::Signer(bob.signer().as_ref().clone())),
+    );
+    bindings.bind(
+        "peer_a",
+        Value::Native(Native::PublicKey(peer_a.public_key())),
+    );
+    bindings.bind(
+        "peer_b",
+        Value::Native(Native::PublicKey(peer_b.public_key())),
+    );
+    assert!(bindings.get("view_as").is_none());
+    let script = r#"
+$group_hosts = ["wss://account-groups.example"]
+run!("simple-groups-followed")
+assert_eq!($view_as, null)
+assert_eq!($list.live.count, 0)
+assert_eq!($feed.events().count, 0)
+$fava.log_in($alice_signer)
+wait!($list.live.count == 1)
+wait!($feed.events().count == 1)
+assert_eq!($view_as, $alice_signer.public_key())
+assert_eq!($list.live.0.person, $peer_a)
+assert_eq!($list.live.0.group.id(), "account-a")
+assert_eq!($list.live.0.metadata, null)
+assert_eq!($feed.events().0.content, "account-a-content")
+$fava.log_out()
+wait!($list.live.count == 0)
+wait!($feed.events().count == 0)
+assert_eq!($view_as, null)
+$fava.log_in($bob_signer)
+wait!($list.live.count == 1)
+wait!($feed.events().count == 1)
+assert_eq!($view_as, $bob_signer.public_key())
+assert_eq!($list.live.0.person, $peer_b)
+assert_eq!($list.live.0.group.id(), "account-b")
+assert_eq!($feed.events().0.content, "account-b-content")
+"#;
+    let (console, asks) = Console::new(false);
+    let input = Script::new(std::io::Cursor::new(script), crate::syntax::unfinished);
+    let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
+    let passed = drive::<Repl>(None, bindings.clone(), None, console).await;
+    let (out, err) = server.join().unwrap();
+    assert!(
+        passed,
+        "{}\n{}",
+        String::from_utf8_lossy(&out),
+        String::from_utf8_lossy(&err)
+    );
+    assert!(err.is_empty());
+    let Value::Native(Native::Live(view)) = bindings.read("view_as").unwrap() else {
+        panic!("current account input became a snapshot")
+    };
+    assert!(view.live::<Option<PublicKey>>().is_some());
+    assert!(
+        transport
+            .sent()
+            .iter()
+            .all(|sent| !matches!(sent, Sent::Event { .. }))
+    );
+}
