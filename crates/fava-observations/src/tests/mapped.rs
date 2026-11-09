@@ -163,6 +163,7 @@ async fn a_replacement_with_the_same_values_moves_seen_but_not_the_set() {
         on_change,
         values,
         seen,
+        ..
     } = mapped(hashtags);
     let _observation = source.views.0.observe(
         Live::fixed(vec![FilterSnapshot::new().kind(10002)]),

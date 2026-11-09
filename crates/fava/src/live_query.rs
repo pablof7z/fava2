@@ -1,11 +1,16 @@
 //! Queries whose result goes into another filter's field.
 
+mod bind;
+mod compose;
+mod subscription_set;
+pub use subscription_set::{StartedSubscriptionSet, SubscriptionSet};
+
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_live::{Input, Live};
+use fava_live::{Input, Live, Value};
 use fava_observations::{By, Seen};
 use fava_primitives::{Event, RelayUrl};
 use fava_subscriptions::RelayRequest;
@@ -83,6 +88,59 @@ struct Node<V> {
     start: Arc<Start<V>>,
 }
 
+#[derive(Clone)]
+struct Binding {
+    node: Weak<dyn Any + Send + Sync>,
+    piece: Arc<dyn Any + Send + Sync>,
+    namespace: usize,
+}
+
+/// A query result's lexical dependencies. A conflict is deliberately not resolved by visiting
+/// one union branch first: explicit sibling namespaces are not an ambient global cache.
+/// A bare identity with competing contexts is unbound and uses the child's ordinary fresh
+/// evaluation context; neither existing sibling becomes its owner or is altered.
+#[derive(Clone, Default)]
+pub(crate) struct Bindings {
+    entries: BTreeMap<usize, Binding>,
+    ambiguous: BTreeSet<usize>,
+}
+
+impl Bindings {
+    pub(crate) fn combine<'a>(parts: impl IntoIterator<Item = &'a Bindings>) -> Self {
+        let mut combined = Self::default();
+        for part in parts {
+            combined.ambiguous.extend(part.ambiguous.iter().copied());
+            for (key, binding) in &part.entries {
+                if combined.ambiguous.contains(key) {
+                    continue;
+                }
+                match combined.entries.get(key) {
+                    Some(held) if held.namespace != binding.namespace => {
+                        combined.entries.remove(key);
+                        combined.ambiguous.insert(*key);
+                    }
+                    Some(_) => {}
+                    None => {
+                        combined.entries.insert(*key, binding.clone());
+                    }
+                }
+            }
+        }
+        for key in &combined.ambiguous {
+            combined.entries.remove(key);
+        }
+        combined
+    }
+
+    fn get<V: Send + Sync + 'static>(&self, key: usize) -> Option<Piece<V>> {
+        let binding = self
+            .entries
+            .get(&key)
+            .filter(|entry| entry.node.strong_count() > 0)?;
+        binding.piece.downcast_ref::<Piece<V>>().cloned()
+    }
+}
+
 /// One query result, or a difference or intersection of query results, not yet started.
 ///
 /// Put it in any field of a [`Filter`](crate::Filter): the subscription that reads the filter
@@ -138,25 +196,41 @@ impl SubscribeBuilder {
             skip_cache: self.skip_cache,
             ..Config::default()
         };
-        LiveQuery::new(own, move |effective, _, _| {
+        LiveQuery::new(own, move |effective, _, nested| {
             let mut builder = self.clone();
             builder.settings = effective.settings.clone();
             builder.skip_cache = effective.skip_cache;
+            builder.local_only = effective.local_only;
+            builder.capture = Some(Arc::new(Bindings::combine(
+                builder
+                    .capture
+                    .iter()
+                    .map(Arc::as_ref)
+                    .chain([nested.bound.as_ref()]),
+            )));
             let fava_observations::Mapped {
                 on_change,
                 values,
                 seen,
+                witnesses,
             } = fava_observations::mapped({
                 let f = Arc::clone(&f);
                 move |event| f(event)
             });
-            let subscription = Arc::new(builder.on_change(move |change| on_change(change)).start());
+            let builder = builder.on_change(move |change| on_change(change));
+            let subscription = Arc::new(if nested.closed.load(Ordering::SeqCst) {
+                builder.start_closed()
+            } else {
+                builder.start()
+            });
             Started {
                 piece: Piece {
                     values: values.keep_alive(Arc::clone(&subscription)),
                     current: subscription.current(),
                     seen: Some(seen.keep_alive(Arc::clone(&subscription))),
+                    witnesses: Some(witnesses.keep_alive(Arc::clone(&subscription))),
                     query: None,
+                    bindings: Arc::new(subscription.owner.nested.capture()),
                 },
                 subscriptions: vec![subscription],
                 child: None,
@@ -166,6 +240,16 @@ impl SubscribeBuilder {
 }
 
 impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
+    /// The empty, current query. Useful as the identity when combining a possibly empty set of
+    /// query descriptions; it opens no observation or relay demand.
+    pub fn empty() -> Self {
+        Self::new(Config::default(), |_, _, _| Started {
+            piece: Piece::empty(),
+            subscriptions: Vec::new(),
+            child: None,
+        })
+    }
+
     pub(crate) fn new(
         own: Config,
         start: impl Fn(&Config, &Config, &Arc<NestedQueries>) -> Started<V> + Send + Sync + 'static,
@@ -272,11 +356,14 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
     /// ordinary live value; the query runs as the logged-in session unless it chains its own.
     pub fn start(self) -> ValueSubscription<V> {
         let nested = NestedQueries::new(Config::default());
-        let values = nested.values(&self);
+        let piece = nested.started(&self);
+        let lifetime = Arc::new((Arc::clone(&nested), Arc::clone(&self.0)));
+        let values = piece.values.keep_alive(lifetime);
         ValueSubscription {
             set: values.clone(),
             values,
             nested,
+            bindings: piece.bindings,
         }
     }
 
@@ -323,10 +410,12 @@ impl<V: Ord + Clone + Send + Sync + 'static> SortedQuery<V> {
             Some(seen) => seen.map(move |seen| by.order(seen)),
             None => Live::fixed(Vec::new()),
         };
+        let lifetime = Arc::new((Arc::clone(&nested), Arc::clone(&self.query.0)));
         ValueSubscription {
-            values,
-            set: piece.values,
+            values: values.keep_alive(Arc::clone(&lifetime)),
+            set: piece.values.keep_alive(lifetime),
             nested,
+            bindings: piece.bindings,
         }
     }
 }
@@ -337,6 +426,7 @@ pub struct ValueSubscription<V, T = BTreeSet<V>> {
     values: Live<T>,
     set: Live<BTreeSet<V>>,
     nested: Arc<NestedQueries>,
+    bindings: Arc<Bindings>,
 }
 
 impl<V: Ord + Clone + Send + Sync + 'static> ValueSubscription<V, Vec<(V, Seen)>> {
@@ -357,20 +447,7 @@ impl<V: Ord + Clone + Send + Sync + 'static, T: Send + Sync + 'static> ValueSubs
     /// The relay demand of the set's own queries, live; not that of the queries in their filters'
     /// fields.
     pub fn requests(&self) -> Live<Arc<[RelayRequest]>> {
-        let lives: Vec<Live<Arc<[RelayRequest]>>> = self
-            .nested
-            .subscriptions()
-            .iter()
-            .map(|subscription| subscription.requests())
-            .collect();
-        let inputs: Vec<Input> = lives.iter().map(Input::from).collect();
-        Live::derived(inputs, move || {
-            lives
-                .iter()
-                .flat_map(|requests| requests.snapshot().to_vec())
-                .collect::<Vec<_>>()
-                .into()
-        })
+        self.nested.requests()
     }
 
     /// Releases the relay demand of every query that fills the set, now. The set keeps following
@@ -394,6 +471,14 @@ pub(crate) struct NestedQueries {
     state: Mutex<State>,
     closed: AtomicBool,
     stopped: AtomicBool,
+    bound: Arc<Bindings>,
+    version: Value<usize>,
+    revision: AtomicUsize,
+    controls: Mutex<Vec<Weak<dyn Stop>>>,
+}
+
+trait Stop: Send + Sync {
+    fn stop(&self);
 }
 
 #[derive(Default)]
@@ -406,7 +491,8 @@ struct Entry {
     /// Tells a query that was dropped (a field rebound away from it) from one still held.
     node: Weak<dyn Any + Send + Sync>,
     /// The query's `Piece<V>`, for the `V` it was started with.
-    piece: Box<dyn Any + Send + Sync>,
+    piece: Arc<dyn Any + Send + Sync>,
+    bindings: Arc<Bindings>,
     subscriptions: Vec<Arc<Subscription>>,
     /// The key space of a `without` or `intersect` with its own settings.
     child: Option<Arc<NestedQueries>>,
@@ -414,30 +500,34 @@ struct Entry {
 
 impl NestedQueries {
     pub(crate) fn new(config: Config) -> Arc<Self> {
+        Self::with_bindings(config, Arc::new(Bindings::default()))
+    }
+
+    pub(crate) fn with_bindings(config: Config, bound: Arc<Bindings>) -> Arc<Self> {
         Arc::new(Self {
             config,
             state: Mutex::new(State::default()),
             closed: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            bound,
+            version: Value::new(0),
+            revision: AtomicUsize::new(0),
+            controls: Mutex::new(Vec::new()),
         })
     }
 
     /// The query's values for this operation, started on first use. A query started after
     /// `close()` starts closed; after `stop()` nothing starts and the set is empty.
-    pub(crate) fn values<V>(self: &Arc<Self>, query: &LiveQuery<V>) -> Live<BTreeSet<V>>
-    where
-        V: Ord + Clone + Send + Sync + 'static,
-    {
-        self.started(query).values
-    }
-
-    /// [`values`](Self::values) with whether the set is current.
+    /// Returns the set together with its current status and event witnesses.
     pub(crate) fn started<V>(self: &Arc<Self>, query: &LiveQuery<V>) -> Piece<V>
     where
         V: Ord + Clone + Send + Sync + 'static,
     {
         let key = Arc::as_ptr(&query.0) as *const () as usize;
         if let Some(piece) = self.held::<V>(key) {
+            return piece;
+        }
+        if let Some(piece) = self.bound.get::<V>(key) {
             return piece;
         }
         if self.stopped.load(Ordering::SeqCst) {
@@ -448,73 +538,117 @@ impl NestedQueries {
         // Not under the lock: a `without` starts its parts through this same space.
         let mut started = (node.start)(&effective, &node.own, self);
         started.piece.query = Some((Arc::as_ptr(self) as usize, key));
+        let weak = Arc::downgrade(&query.0) as Weak<dyn Any + Send + Sync>;
+        let mut bindings = (*started.piece.bindings).clone();
+        bindings.entries.insert(
+            key,
+            Binding {
+                node: weak.clone(),
+                piece: Arc::new(started.piece.clone()),
+                namespace: Arc::as_ptr(self) as usize,
+            },
+        );
+        bindings.ambiguous.remove(&key);
+        started.piece.bindings = Arc::new(bindings);
+        self.sweep();
         let mut state = self.state.lock().expect("nested queries poisoned");
-        Self::sweep_dead(&mut state);
         if let Some(entry) = state.started.get(&key) {
             // Another thread started it first: keep that one.
-            for subscription in &started.subscriptions {
-                subscription.stop();
-            }
-            if let Some(child) = &started.child {
-                child.stop();
-            }
-            return entry
+            let piece = entry
                 .piece
                 .downcast_ref::<Piece<V>>()
                 .expect("a query keeps its value type")
                 .clone();
-        }
-        if self.stopped.load(Ordering::SeqCst) {
+            drop(state);
             for subscription in &started.subscriptions {
                 subscription.stop();
             }
             if let Some(child) = &started.child {
-                child.stop();
+                self.remove_child(child);
             }
-        } else if self.closed.load(Ordering::SeqCst) {
-            for subscription in &started.subscriptions {
-                subscription.close();
-            }
+            return piece;
         }
-        let weak = Arc::downgrade(&query.0);
+        let subscriptions = started.subscriptions.clone();
+        let child = started.child.clone();
         state.started.insert(
             key,
             Entry {
-                node: weak as Weak<dyn Any + Send + Sync>,
-                piece: Box::new(started.piece.clone()),
+                node: weak,
+                piece: Arc::new(started.piece.clone()),
+                bindings: Arc::clone(&started.piece.bindings),
                 subscriptions: started.subscriptions,
                 child: started.child,
             },
         );
+        drop(state);
+        if self.stopped.load(Ordering::SeqCst) {
+            for subscription in &subscriptions {
+                subscription.stop();
+            }
+            if let Some(child) = &child {
+                child.stop();
+            }
+        } else if self.closed.load(Ordering::SeqCst) {
+            for subscription in &subscriptions {
+                subscription.close();
+            }
+        }
+        self.changed();
         started.piece
     }
 
     /// Stops and forgets the queries no field holds any more (a field rebound away from them),
     /// with the key spaces they made.
     pub(crate) fn sweep(&self) {
-        let mut state = self.state.lock().expect("nested queries poisoned");
-        Self::sweep_dead(&mut state);
-    }
-
-    fn sweep_dead(state: &mut State) {
-        let dead: Vec<usize> = state
-            .started
-            .iter()
-            .filter(|(_, entry)| entry.node.strong_count() == 0)
-            .map(|(key, _)| *key)
-            .collect();
-        for key in dead {
-            let Some(entry) = state.started.remove(&key) else {
-                continue;
-            };
+        let removed = {
+            let mut state = self.state.lock().expect("nested queries poisoned");
+            let dead: Vec<_> = state
+                .started
+                .iter()
+                .filter(|(_, entry)| entry.node.strong_count() == 0)
+                .map(|(key, _)| *key)
+                .collect();
+            let removed: Vec<_> = dead
+                .into_iter()
+                .filter_map(|key| state.started.remove(&key))
+                .collect();
+            for entry in &removed {
+                if let Some(child) = &entry.child {
+                    state.children.retain(|held| !Arc::ptr_eq(held, child));
+                }
+            }
+            removed
+        };
+        let changed = !removed.is_empty();
+        for entry in removed {
             for subscription in &entry.subscriptions {
                 subscription.stop();
             }
-            if let Some(child) = entry.child {
+            if let Some(child) = &entry.child {
                 child.stop();
-                state.children.retain(|held| !Arc::ptr_eq(held, &child));
             }
         }
+        if changed {
+            self.changed();
+        }
+    }
+
+    fn changed(&self) {
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.version.set(revision);
+    }
+
+    fn capture(&self) -> Bindings {
+        let state = self.state.lock().expect("nested queries poisoned");
+        Bindings::combine(
+            std::iter::once(self.bound.as_ref()).chain(
+                state
+                    .started
+                    .values()
+                    .filter(|entry| entry.node.strong_count() > 0)
+                    .map(|entry| entry.bindings.as_ref()),
+            ),
+        )
     }
 
     /// A hit only while the query is alive: a dead one's address may belong to a new query.
@@ -536,7 +670,11 @@ impl NestedQueries {
     /// The key space a `without` or `intersect` with its own settings starts its parts in. It is
     /// closed and stopped with this one.
     fn child(&self, config: &Config) -> Arc<Self> {
-        let child = Self::new(config.clone());
+        self.child_with_bindings(config, Arc::clone(&self.bound))
+    }
+
+    fn child_with_bindings(&self, config: &Config, bound: Arc<Bindings>) -> Arc<Self> {
+        let child = Self::with_bindings(config.clone(), bound);
         let mut state = self.state.lock().expect("nested queries poisoned");
         child
             .closed
@@ -545,40 +683,81 @@ impl NestedQueries {
             .stopped
             .store(self.stopped.load(Ordering::SeqCst), Ordering::SeqCst);
         state.children.push(Arc::clone(&child));
+        drop(state);
+        self.changed();
         child
+    }
+
+    fn remove_child(&self, child: &Arc<Self>) {
+        child.stop();
+        self.state
+            .lock()
+            .expect("nested queries poisoned")
+            .children
+            .retain(|held| !Arc::ptr_eq(held, child));
+        self.changed();
     }
 
     /// Releases the relay demand of every query started so far, and of each later one as it
     /// starts.
     pub(crate) fn close(&self) {
-        let state = self.state.lock().expect("nested queries poisoned");
         self.closed.store(true, Ordering::SeqCst);
-        for entry in state.started.values() {
-            for subscription in &entry.subscriptions {
-                subscription.close();
-            }
+        let (subscriptions, children) = {
+            let state = self.state.lock().expect("nested queries poisoned");
+            (
+                state
+                    .started
+                    .values()
+                    .flat_map(|entry| entry.subscriptions.iter().cloned())
+                    .collect::<Vec<_>>(),
+                state.children.clone(),
+            )
+        };
+        for subscription in subscriptions {
+            subscription.close();
         }
-        for child in &state.children {
+        for child in children {
             child.close();
         }
+        self.version.close();
     }
 
     /// Stops every query; nothing starts afterwards.
     pub(crate) fn stop(&self) {
-        let state = self.state.lock().expect("nested queries poisoned");
         self.closed.store(true, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);
-        for entry in state.started.values() {
-            for subscription in &entry.subscriptions {
-                subscription.stop();
-            }
+        let controls: Vec<_> = self
+            .controls
+            .lock()
+            .expect("query controls poisoned")
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for control in controls {
+            control.stop();
         }
-        for child in &state.children {
+        let (subscriptions, children) = {
+            let state = self.state.lock().expect("nested queries poisoned");
+            (
+                state
+                    .started
+                    .values()
+                    .flat_map(|entry| entry.subscriptions.iter().cloned())
+                    .collect::<Vec<_>>(),
+                state.children.clone(),
+            )
+        };
+        for subscription in subscriptions {
+            subscription.stop();
+        }
+        for child in children {
             child.stop();
         }
+        self.version.close();
     }
 
     /// Every subscription started here and in the key spaces below it.
+    #[cfg(test)]
     pub(crate) fn subscriptions(&self) -> Vec<Arc<Subscription>> {
         let state = self.state.lock().expect("nested queries poisoned");
         let mut all: Vec<Arc<Subscription>> = state
@@ -590,6 +769,40 @@ impl NestedQueries {
             all.extend(child.subscriptions());
         }
         all
+    }
+
+    fn requests(self: &Arc<Self>) -> Live<Arc<[RelayRequest]>> {
+        let weak = Arc::downgrade(self);
+        let version = self.version.live().keep_alive(Arc::clone(self));
+        let requests = version.map(move |_| {
+            let Some(space) = weak.upgrade() else {
+                return Vec::new();
+            };
+            let (subscriptions, children) = {
+                let state = space.state.lock().expect("nested queries poisoned");
+                (
+                    state
+                        .started
+                        .values()
+                        .flat_map(|entry| entry.subscriptions.iter().cloned())
+                        .collect::<Vec<_>>(),
+                    state.children.clone(),
+                )
+            };
+            let mut lives: Vec<_> = subscriptions
+                .iter()
+                .map(|subscription| subscription.requests())
+                .collect();
+            lives.extend(children.iter().map(|child| child.requests()));
+            lives
+        });
+        requests.all().map(|requests| {
+            requests
+                .iter()
+                .flat_map(|part| part.iter().cloned())
+                .collect::<Vec<_>>()
+                .into()
+        })
     }
 }
 
@@ -605,4 +818,56 @@ where
             Part::Query(query) => space.started(&query),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod lexical_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn competing_sibling_bindings_evaluate_fresh_without_owning_either_sibling() {
+        let fava = crate::tests::quiet_fava();
+        let query = fava
+            .subscribe(crate::Filter::new().kinds(10000))
+            .flat_map(fava_primitives::public_keys);
+        let url = |name: &str| RelayUrl::parse(&format!("wss://{name}.example")).unwrap();
+        let (a, b, fresh) = (url("lexical-a"), url("lexical-b"), url("lexical-fresh"));
+        let config = |relay: &RelayUrl| Config {
+            settings: Settings {
+                only_on_relays: Some(BTreeSet::from([relay.clone()])),
+                ..Settings::default()
+            },
+            ..Config::default()
+        };
+        let first = NestedQueries::new(config(&a));
+        let second = NestedQueries::new(config(&b));
+        let left = first.started(&query);
+        let right = second.started(&query);
+        let forward = Bindings::combine([left.bindings.as_ref(), right.bindings.as_ref()]);
+        let backward = Bindings::combine([right.bindings.as_ref(), left.bindings.as_ref()]);
+        let key = Arc::as_ptr(&query.0) as *const () as usize;
+        assert!(forward.get::<fava_primitives::PublicKey>(key).is_none());
+        assert!(backward.get::<fava_primitives::PublicKey>(key).is_none());
+        let child = NestedQueries::with_bindings(config(&fresh), Arc::new(forward));
+        child.started(&query);
+        assert_eq!(
+            child.subscriptions()[0].requests().snapshot()[0]
+                .relay
+                .url(),
+            &fresh
+        );
+        child.stop();
+        assert_eq!(
+            first.subscriptions()[0].requests().snapshot()[0]
+                .relay
+                .url(),
+            &a
+        );
+        assert_eq!(
+            second.subscriptions()[0].requests().snapshot()[0]
+                .relay
+                .url(),
+            &b
+        );
+    }
 }
