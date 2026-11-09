@@ -144,6 +144,12 @@ pub(crate) enum Kind {
 pub(crate) enum Macro {
     /// `[ $name = ] cmd!(text)`: runs `text` with `sh -c` and gives its output (A110).
     Cmd { binding: Option<String>, text: Expr },
+    /// `hook!("on_exit", name, args..)`: captures a command for session shutdown.
+    Hook {
+        event: Expr,
+        name: Expr,
+        args: Vec<Expr>,
+    },
     /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
     Assert(Comparison),
     /// `assert!(expr)`: the value is `true`.
@@ -384,7 +390,7 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     }
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run"
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run" | "hook"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
@@ -397,27 +403,49 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     }))
     .parse_next(input)?;
     let args = list(input, ')', "`,` or `)`", macro_argument)?;
-    if macro_name == "run" {
-        return run_call(args, binding);
+    if matches!(macro_name, "run" | "hook") {
+        return command_call(macro_name, args, binding);
     }
     shape(macro_name, args, binding).map(Kind::Macro)
 }
 
-/// `run!(name, args..)`: the command's name as text first, then its arguments, which are values
-/// (a function named without a call is one, as in `flat_map(identifier)`).
-fn run_call(args: Vec<MacroArg>, binding: Option<String>) -> ModalResult<Kind> {
+/// Command macros take names as text followed by values, including function paths.
+fn command_call(
+    macro_name: &str,
+    args: Vec<MacroArg>,
+    binding: Option<String>,
+) -> ModalResult<Kind> {
     let mut exprs = Vec::new();
     for arg in args {
         exprs.push(match arg {
             MacroArg::Expr(expr) => expr,
             MacroArg::Path(path) => Expr::Path(path),
             MacroArg::Comparison(_) => {
+                if macro_name == "hook" {
+                    return label("`hook!` takes values: `hook!(\"on_exit\", \"pid_cleanup\", $relay.pid)`");
+                }
                 return label("`run!` takes values, not comparisons: `run!(\"plain-sqlite\", \"/tmp/cache.db\")`");
             }
         });
     }
+    if macro_name == "hook" {
+        if exprs.len() < 2 || exprs[..2].iter().any(|expr| matches!(expr, Expr::Path(_))) {
+            return label(
+                "`hook!` takes the event and command name as text first: `hook!(\"on_exit\", \"pid_cleanup\", $relay.pid)`",
+            );
+        }
+        let event = exprs.remove(0);
+        let name = exprs.remove(0);
+        return Ok(Kind::Macro(Macro::Hook {
+            event,
+            name,
+            args: exprs,
+        }));
+    }
     if exprs.is_empty() || matches!(exprs[0], Expr::Path(_)) {
-        return label("`run!` takes the command's name as text first: `run!(\"plain-sqlite\", \"/tmp/cache.db\")`");
+        return label(
+            "`run!` takes the command's name as text first: `run!(\"plain-sqlite\", \"/tmp/cache.db\")`",
+        );
     }
     let name = exprs.remove(0);
     Ok(Kind::Run {
@@ -1128,6 +1156,30 @@ mod tests {
             "run!(\"a\").x()",
             "$a.run!(\"b\")",
             "$x = $y = run!(\"a\")",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn hook_takes_an_event_command_and_value_arguments_without_a_binding() {
+        let Kind::Macro(Macro::Hook { event, name, args }) =
+            kind("hook!(\"on_exit\", $cleanup, $relay.pid, identifier,)")
+        else {
+            panic!()
+        };
+        assert_eq!(event, Expr::String(text("on_exit")));
+        assert_eq!(name, Expr::Var("cleanup".into()));
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[1], Expr::Path(vec!["identifier".into()]));
+        assert!(unfinished("hook!(\"on_exit\","));
+        for input in [
+            "hook!()",
+            "hook!(\"on_exit\")",
+            "hook!(on_exit, \"clean\")",
+            "hook!(\"on_exit\", clean)",
+            "hook!(\"on_exit\", \"clean\", 1 == 2)",
+            "$x = hook!(\"on_exit\", \"clean\")",
         ] {
             assert!(parse(input).is_err(), "{input}");
         }

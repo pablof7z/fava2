@@ -142,8 +142,7 @@ impl Widget for FeedCard {
 
     fn height(&self, feed: &FeedObject, _: usize, _: u16) -> u16 {
         let shown = feed.shown();
-        let events =
-            shown.events.len().min(RECENT).max(1) + usize::from(shown.events.len() > RECENT);
+        let events = shown.events.len().clamp(1, RECENT) + usize::from(shown.events.len() > RECENT);
         let rows =
             6 + events + feed.relays.snapshot().len().max(1) + usize::from(shown.pending > 0);
         u16::try_from(rows).unwrap_or(u16::MAX)

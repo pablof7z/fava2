@@ -54,13 +54,13 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 | [`feed-relay-cases`](feed-relay-cases/) | A feed with an offline relay, `CLOSED`, reversed order, a capped `limit` and an ended history. Needs the harness's `feed` profile. |
 | [`nip19-decode`](nip19-decode/) | Decoding pasted NIP-19 text and rejecting what is not; no relay. |
 | [`nip19-events`](nip19-events/) | Encoding a profile, note and article as NIP-19 links that decode back; no relay. |
-| [`offline-first`](offline-first/) | A note written with the network off is accepted, readable and undelivered, then delivered when the network returns. Needs the test harness's relay. |
+| [`offline-first`](offline-first/) | Existing and new relay-specific reads show a pending note offline; delivery follows when the network returns. Needs the test harness's relay. |
 | [`publication-progress`](publication-progress/) | A post's progress: each relay's answer, a retry, routed targets, a cancel. Needs the harness's `publication-progress` profile. |
 | [`relays-pool`](relays-pool/) | The relay pool and the REQs a relay has on the wire. Needs the test harness's relay. |
 | [`relays-traffic-folding`](relays-traffic-folding/) | Compatible subscriptions merge, a reactive filter grows, and dropping a peer permits consolidation, all in the live traffic widget. Needs a relay address in `--var relay`. |
 | [`replaceable-update`](replaceable-update/) | A late edit does not overwrite a newer replaceable list. Needs the test harness's relay. |
 | [`routing`](routing/) | A read with no relay named, sent where the outbox and fallback routers choose. Needs the test harness's relays. |
-| [`subscriptions-close-on-eose`](subscriptions-close-on-eose/) | `.close_on_eose()`: each relay's `REQ`, `EVENT`, `EOSE`, then `CLOSE` in two live traffic cards, while an ordinary subscription's `REQ` stays open. Run with `with-relay` at a terminal. |
+| [`subscriptions-close-on-eose`](subscriptions-close-on-eose/) | `.close_on_eose()`: each relay's `REQ`, `EVENT`, `EOSE`, then `CLOSE` in two live traffic cards, while an ordinary subscription's `REQ` stays open. Starts its own two disposable relays; run with `tools/fava-repl` at a terminal. |
 | [`subscriptions-multiplexing`](subscriptions-multiplexing/) | Four overlapping subscriptions on one `$fava`: each holds what its filter matches, the relay holds three REQs. Needs the test harness's relay. |
 | [`subscriptions-req-debounce`](subscriptions-req-debounce/) | The REQ debounce wait. Needs the test harness's relay. |
 | [`subscriptions-staleness`](subscriptions-staleness/) | Recent relay checks and `.accepted_staleness(..)`. Needs the test harness's relay. |

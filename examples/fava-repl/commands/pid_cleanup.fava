@@ -1,0 +1,2 @@
+# A fixture may already have reached its TTL. Cleanup still attempts every registered PID.
+cmd!("kill -TERM ${1} 2>/dev/null || true")

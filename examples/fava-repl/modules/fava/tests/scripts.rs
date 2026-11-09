@@ -32,18 +32,13 @@ fn staleness_script_runs_against_the_ordinary_fixture() {
 }
 
 #[test]
-fn close_on_eose_script_runs_against_the_ordinary_fixture() {
+fn close_on_eose_script_starts_its_own_relays() {
     // `/expand` is a terminal instruction; a piped run keeps the script's own wire assertions.
     let script: String = support::script("subscriptions-close-on-eose")
         .lines()
         .filter(|line| !line.starts_with('/'))
         .map(|line| format!("{line}\n"))
         .collect();
-    let run = support::fixture_run(
-        "ordinary",
-        &script,
-        &["relay={relay}", "fallback={fallback}"],
-        None,
-    );
+    let run = support::run(&script);
     support::assert_script(&run, "subscriptions-close-on-eose", &script);
 }

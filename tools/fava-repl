@@ -3,8 +3,9 @@
 # redirections mean what they say: `tools/fava-repl path/to/script.fava --var name=text`.
 set -eu
 
-caller=$PWD
 workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-cd "$workspace"
-exec "$workspace/tools/bazelw" run -c opt --noshow_progress --ui_event_filters=-info \
-  "--run_under=cd '$caller' &&" //examples/fava-repl:fava-repl -- "$@"
+(
+  cd "$workspace"
+  tools/bazelw build -c opt --noshow_progress --ui_event_filters=-info //examples/fava-repl:fava-repl
+)
+exec "$workspace/bazel-bin/examples/fava-repl/fava-repl" "$@"

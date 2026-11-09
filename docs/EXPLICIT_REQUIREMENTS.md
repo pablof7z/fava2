@@ -3651,6 +3651,27 @@ fava-scope).
 
 ## End-to-end apps
 
+- Self-contained disposable relay commands and session exit cleanup (2026-11-09, Codex session
+  `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
+
+  > couldn't all this be simplified with a `run!("relays/ordinary")` and commands/relays/ordinary.fava has something like
+  >
+  > $ttl = $relay_ttl ?? 180 # some default ttl to avoid leaving zombie relays
+  > $relay1 = cmd!("<some-command-to-run-the-fixture-relay> --ttl $ttl") // it outputs something like { address: "ws://127.0.0.1:xxxx", pid: xxx }
+  >
+  > hook!("on_exit", "pid_cleanup ${relay1.pid}")
+  >
+  > `hook!` is a new macro that runs stuff, "on_exit" would run `commands/pid_cleanup` so the relay gets killed on that pid
+  >
+  > ----
+  >
+  > that way something like this shwocase could be ran with `tools/fava-repl examples/fava-repl/showcase/....`
+
+  The syntax is illustrative. After an explanation that the TTL also expires during a healthy
+  REPL session, the user authorized the work:
+
+  > make it so, clean, dont overengineer, simple and properly built
+
 - The followed-group showcase must present a readable live group list, so the user can judge
   the result (2026-11-09 18:17 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`):
 
@@ -5161,6 +5182,16 @@ as directions on how agents work with the user.
 
   > I want to be able to have an "offline" simulator on the repl. the idea would be to be able to easily play with the offline-first featues of fava.
 
+  Recorded in [e2e-apps](specs/e2e-apps.md) A122.
+
+- The user asked to show relay-specific optimistic publication in the existing offline-first
+  showcase (2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429`; exact UTC message time
+  unavailable):
+
+  > we should extend the offline-first showcase to make this support visible
+
+  "This support" refers to the approved in-memory intended-relay associations in the shared event
+  cache, which make relay-restricted reads show events while publication to those relays is pending.
   Recorded in [e2e-apps](specs/e2e-apps.md) A122.
 
 - The user learned that about 37 hand-written fake `Transport` implementations exist across tests and

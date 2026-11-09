@@ -38,6 +38,22 @@ run!("relay")
 $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
 ```
 
+## `relays/ordinary`
+
+`run!("relays/ordinary")` starts one independent disposable ordinary relay and returns
+`{address, pid}` after it listens. The PID names the owner of its child and temporary config/database.
+The command registers `hook!("on_exit", "pid_cleanup", <pid>)`; EOF, script failure and an
+interrupted running statement clean it up. `$relay_ttl ?? 180` sets its absolute lifetime in seconds,
+including while the REPL is active and after abrupt REPL death. Normal `tools/fava-repl` launch
+supplies the declared fixture executable and support files.
+
+```text
+$local = run!("relays/ordinary")
+$fava.subscribe({ kinds: 1 }).only_on_relays([$local.address]).start()
+```
+
+`run!("pid_cleanup", <pid>)` attempts SIGTERM; an owner already expired by TTL needs no action.
+
 ## `net/offline` and `net/online`
 
 `run!("net/offline")` calls `$net.offline()`; `run!("net/online")` later calls

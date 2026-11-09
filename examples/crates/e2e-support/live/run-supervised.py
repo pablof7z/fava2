@@ -650,6 +650,62 @@ async def supervised(args):
     return status
 
 
+async def serve_ordinary(args):
+    """Own one relay for a command caller; share supervised readiness and cleanup."""
+    launcher = Launcher([], relay_bin=args.relay_bin, total_seconds=args.ttl)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+
+    async def run():
+        address = await launcher.start_relay("ordinary relay", launcher.relay_executable())
+        print(json.dumps({"address": address, "pid": os.getpid()}), flush=True)
+        # The starter's capture pipes must close while this owner continues running.
+        with open(os.devnull, "rb") as input_file, (launcher.work / "owner.log").open("ab") as log:
+            os.dup2(input_file.fileno(), 0)
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
+        await launcher.processes["ordinary relay"].wait()
+
+    work = asyncio.create_task(run())
+    stopping = asyncio.create_task(stop.wait())
+    status = 0
+    try:
+        done, _ = await asyncio.wait(
+            [work, stopping], timeout=launcher.remaining(), return_when=asyncio.FIRST_COMPLETED
+        )
+        if work in done:
+            await work
+    except Exception as error:
+        print(error, file=sys.stderr)
+        status = 1
+    finally:
+        work.cancel()
+        stopping.cancel()
+        await asyncio.gather(work, stopping, return_exceptions=True)
+        if not await launcher.cleanup():
+            status = 1
+    return status
+
+
+def start_ordinary(args):
+    owner = subprocess.Popen(
+        [sys.executable, "-u", str(Path(__file__).resolve()), "--serve-ordinary",
+         "--relay-bin", args.relay_bin, "--ttl", str(args.ttl)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+        text=True,
+    )
+    with owner.stdout:
+        ready = owner.stdout.readline()
+    if not ready:
+        return owner.wait() or 1
+    print(ready, end="", flush=True)
+    return 0
+
+
 def parse_arguments():
     parser = argparse.ArgumentParser(
         description="Run one E2E app against the shared disposable loopback fixtures. "
@@ -665,6 +721,12 @@ def parse_arguments():
         "--relay-bin",
         help="the ordinary relay executable, which the profiles that start ordinary relays need",
     )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--start-ordinary", action="store_true",
+                       help="return ready JSON for one detached, TTL-owned ordinary relay")
+    modes.add_argument("--serve-ordinary", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--ttl", type=float, default=180.0,
+                        help="absolute lifetime of a standalone ordinary relay (default: 180)")
     parser.add_argument(
         "--total-timeout",
         type=float,
@@ -691,4 +753,9 @@ def parse_arguments():
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(supervised(parse_arguments())))
+    arguments = parse_arguments()
+    if arguments.start_ordinary:
+        raise SystemExit(start_ordinary(arguments))
+    if arguments.serve_ordinary:
+        raise SystemExit(asyncio.run(serve_ordinary(arguments)))
+    raise SystemExit(asyncio.run(supervised(arguments)))

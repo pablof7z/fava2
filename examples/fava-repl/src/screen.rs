@@ -52,7 +52,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
 use crate::complete::LanguageCompleter;
-use crate::console::{Ask, Printed};
+use crate::console::{Ask, Console, Printed};
 use crate::entry::{Entry, Kind, Step};
 use crate::render;
 use crate::value::{LiveView, Value};
@@ -557,6 +557,7 @@ struct Screen {
     /// Statements of a file named on the command line: each answers the next line question as if
     /// typed, until one fails.
     queued: VecDeque<String>,
+    console: Console,
     _raw: RawMode,
 }
 
@@ -565,6 +566,7 @@ impl Screen {
         completer: LanguageCompleter,
         wakes: mpsc::UnboundedSender<Wake>,
         queued: VecDeque<String>,
+        console: Console,
     ) -> io::Result<Self> {
         let raw = RawMode::enter()?;
         let terminal = make(1)?;
@@ -586,6 +588,7 @@ impl Screen {
             ended: Vec::new(),
             typeahead: VecDeque::new(),
             queued,
+            console,
             _raw: raw,
         })
     }
@@ -1204,10 +1207,8 @@ impl Screen {
     }
 
     /// Ctrl-C while a line runs ends the program, as in a shell.
-    fn interrupt(&mut self) -> ! {
-        let _ = self.clear_viewport();
-        RawMode::leave();
-        std::process::exit(130);
+    fn interrupt(&mut self) {
+        self.console.interrupt();
     }
 }
 
@@ -1232,9 +1233,10 @@ pub(crate) async fn serve(
     mut asks: mpsc::UnboundedReceiver<Ask>,
     completer: LanguageCompleter,
     queued: Vec<String>,
+    console: Console,
 ) -> io::Result<()> {
     let (wakes, mut woken) = mpsc::unbounded_channel();
-    let mut screen = Screen::new(completer, wakes, queued.into())?;
+    let mut screen = Screen::new(completer, wakes, queued.into(), console)?;
     let mut input = Input::spawn();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1257,7 +1259,10 @@ pub(crate) async fn serve(
                     }
                 }
                 // The terminal is gone: the open question gets no answer.
-                _ => break,
+                _ => {
+                    screen.console.stop(1);
+                    break;
+                },
             },
             Some(wake) = woken.recv() => screen.woke(&wake),
             _ = tick.tick(), if !screen.widgets.is_empty() => {}

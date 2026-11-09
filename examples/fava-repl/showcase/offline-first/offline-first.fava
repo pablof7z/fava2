@@ -1,6 +1,6 @@
-# Alice writes a note with no network, reads it back as undelivered, and sees it delivered once the
-# network returns. Run through the ordinary fixture profile with `--var relay={relay}`: $relay is
-# the ordinary relay.
+# Alice writes a note with no network. Existing and newly opened reads restricted to its intended
+# relay show it before acceptance, and delivery follows once the network returns. Run through the
+# ordinary fixture profile with `--var relay={relay}`: $relay is the ordinary relay.
 # $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
 # its public key as `$alice`.
 
@@ -33,11 +33,20 @@ assert_eq!($post.record.targets, [$relay])
 assert_eq!($post.record.answers.count, 0)
 assert_eq!($post.record.is_terminal(), false)
 
-# Reads show it, undelivered. This read uses no relay at all.
-$mine = $fava.subscribe({ authors: $alice, kinds: 1 }).use_relays(false).start()
+# The relay-specific subscription opened online shows the note while the network is still off.
+wait!($first.event_count == 1)
+assert_eq!($first.events.0.id, $note.id)
+assert_eq!($net.online, false)
+assert_eq!($post.record.accepted_relays(), [])
+assert_eq!($post.record.answers.count, 0)
+
+# A newly opened subscription and a one-shot query restricted to the same relay also show it.
+# use_relays(false) opens no REQ; only_on_relays still restricts what the cache admits.
+$mine = $fava.subscribe({ authors: $alice, kinds: 1 }).only_on_relays([$relay]).use_relays(false).start()
 wait!($mine.event_count == 1)
 assert_eq!($mine.events.0.id, $note.id)
 assert_eq!($fava.query({ authors: $alice, kinds: 1 }).get().count, 1)
+assert_eq!($fava.query({ authors: $alice, kinds: 1 }).only_on_relays([$relay]).get().0.id, $note.id)
 assert_eq!($post.record.answers.count, 0)
 
 # The network returns. The relay reconnects on its own, after its current retry wait, and delivers.
@@ -45,6 +54,10 @@ $net.online()
 wait!($post.record.is_terminal() == true)
 assert_eq!($post.record.accepted_relays(), [$relay])
 assert_eq!($fava.pool().relay($relay).connection(), "Connected")
+assert_eq!($first.event_count, 1)
+assert_eq!($first.events.0.id, $note.id)
+assert_eq!($mine.event_count, 1)
+assert_eq!($mine.events.0.id, $note.id)
 
 # A second client with its own cache finds the note on the relay.
 $other = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])

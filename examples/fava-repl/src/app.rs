@@ -172,7 +172,14 @@ pub fn run<A: App>() -> ExitCode {
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(tokio::spawn(screen::serve(asks, completer, queued)))
+            let screen_console = console.clone();
+            Some(tokio::spawn(async move {
+                let result = screen::serve(asks, completer, queued, screen_console.clone()).await;
+                if result.is_err() {
+                    screen_console.stop(1);
+                }
+                result
+            }))
         } else if let Some(file) = file {
             let script = Script::new(io::Cursor::new(file.text), syntax::unfinished);
             std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
@@ -183,7 +190,7 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so the init file runs on the runtime.
-        let mut passed = drive::<A>(Some(init), bindings, commands, console).await;
+        let mut passed = drive::<A>(Some(init), bindings, commands, console.clone()).await;
         if let Some(screen) = screen {
             match screen.await {
                 Ok(Ok(())) => {}
@@ -197,7 +204,13 @@ pub fn run<A: App>() -> ExitCode {
                 }
             }
         }
-        passed
+        if let Some(status) = console.exit_status() {
+            ExitCode::from(status)
+        } else if passed {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
     })
 }
 
@@ -1819,6 +1832,227 @@ pub(crate) mod tests {
     /// Where the file of command `name` in `directory` is, as errors name it.
     fn file_of(directory: &Path, name: &str) -> String {
         directory.join(format!("{name}.fava")).display().to_string()
+    }
+
+    #[tokio::test]
+    async fn exit_hooks_capture_each_nested_calls_arguments_until_session_eof() {
+        let directory = commands_dir(&[
+            (
+                "register",
+                "$relay = $1\nhook!(\"on_exit\", $cleanup, $relay.pid)\n$relay\n",
+            ),
+            ("record", "$seen = \"${seen}${1};\"\n"),
+        ]);
+        let bindings = Bindings::default();
+        let outcome = play_full::<Mounts>(
+            None,
+            Some(directory),
+            bindings.clone(),
+            false,
+            &[
+                "$seen = \"\"",
+                "$cleanup = \"record\"",
+                "run!(\"register\", {pid: 11})",
+                "assert_eq!($seen, \"\")",
+                "run!(\"register\", {pid: 22})",
+                "$cleanup = \"missing\"",
+                "$relay = {pid: 33}",
+                "assert_eq!($seen, \"\")",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(outcome.err.is_empty(), "{}", outcome.err);
+        assert_eq!(bindings.read("seen").unwrap().to_json(), "11;22;");
+        assert_eq!(
+            bindings.read("1").unwrap().to_json(),
+            serde_json::Value::Null
+        );
+    }
+
+    #[tokio::test]
+    async fn exit_hooks_keep_native_values_and_move_them_at_registration() {
+        let directory =
+            commands_dir(&[("clean", "assert_eq!($1.event_count, 0)\n$cleaned = true\n")]);
+        let bindings = Bindings::default();
+        bindings.bind("fava", fresh_fava());
+        let outcome = play_full::<Mounts>(
+            None,
+            Some(directory),
+            bindings.clone(),
+            false,
+            &[
+                "$sub = $fava.subscribe({kinds: [1]}).start()",
+                "hook!(\"on_exit\", \"clean\", $sub)",
+                "$sub",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("$sub was moved on line 2"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.err.contains("on_exit `clean`"), "{}", outcome.err);
+        assert_eq!(bindings.read("cleaned").unwrap().to_json(), true);
+    }
+
+    #[tokio::test]
+    async fn invalid_exit_hooks_leave_native_arguments_with_the_caller() {
+        let directory =
+            commands_dir(&[("clean", "assert_eq!($1.event_count, 0)\n$cleaned = true\n")]);
+        let bindings = Bindings::default();
+        bindings.bind("fava", fresh_fava());
+        let outcome = play_full::<Mounts>(
+            None,
+            Some(directory),
+            bindings.clone(),
+            true,
+            &[
+                "$sub = $fava.subscribe({kinds: [1]}).start()",
+                "hook!(\"other\", \"clean\", $sub)",
+                "assert_eq!($sub.event_count, 0)",
+                "hook!(\"on_exit\", 7, $sub)",
+                "assert_eq!($sub.event_count, 0)",
+                "hook!(\"on_exit\", \"clean\", $sub, $sub)",
+                "assert_eq!($sub.event_count, 0)",
+                "hook!(\"on_exit\", \"clean\", $sub)",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.err.contains("takes the event \"on_exit\""),
+            "{}",
+            outcome.err
+        );
+        assert!(
+            outcome
+                .err
+                .contains("`hook!` takes the command's name as text"),
+            "{}",
+            outcome.err
+        );
+        assert!(
+            outcome.err.contains("$sub is moved more than once"),
+            "{}",
+            outcome.err
+        );
+        assert_eq!(outcome.err.lines().count(), 3, "{}", outcome.err);
+        assert_eq!(bindings.read("cleaned").unwrap().to_json(), true);
+    }
+
+    #[tokio::test]
+    async fn exit_hooks_run_after_init_failure_and_continue_after_cleanup_errors() {
+        let directory = commands_dir(&[
+            ("bad", "assert_eq!(1, 2)\n"),
+            ("clean", "$cleaned = true\n"),
+        ]);
+        for fail in [false, true] {
+            let bindings = Bindings::default();
+            let init = StatementFile {
+                file: "init.fava".into(),
+                text: format!(
+                    "hook!(\"on_exit\", \"missing\")\nhook!(\"on_exit\", \"bad\")\nhook!(\"on_exit\", \"clean\")\n{}",
+                    if fail { "assert_eq!(1, 2)\n" } else { "" },
+                ),
+            };
+            let outcome = play_full::<Mounts>(
+                Some(init),
+                Some(directory.clone()),
+                bindings.clone(),
+                false,
+                &[],
+                &[],
+                &[],
+            )
+            .await;
+            assert_eq!(outcome.passed, !fail, "{}", outcome.err);
+            assert!(
+                outcome
+                    .err
+                    .contains("on_exit `missing`: no command `missing`"),
+                "{}",
+                outcome.err
+            );
+            assert!(outcome.err.contains("on_exit `bad`: "), "{}", outcome.err);
+            assert_eq!(bindings.read("cleaned").unwrap().to_json(), true);
+        }
+    }
+
+    #[tokio::test]
+    async fn interactive_statement_failure_keeps_exit_hooks_until_eof() {
+        let directory = commands_dir(&[("clean", "$cleaned = true\n")]);
+        let bindings = Bindings::default();
+        let outcome = play_full::<Mounts>(
+            None,
+            Some(directory),
+            bindings.clone(),
+            true,
+            &[
+                "$cleaned = false",
+                "hook!(\"on_exit\", \"clean\")",
+                "assert_eq!(1, 2)",
+                "assert_eq!($cleaned, false)",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.err, "error: expected 2, got 1\n");
+        assert_eq!(bindings.read("cleaned").unwrap().to_json(), true);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_running_command_runs_exit_hooks_after_its_frame_is_dropped() {
+        use crate::console::Ask;
+        let directory = commands_dir(&[
+            ("blocked", "help!()\nhang::forever()\n"),
+            ("clean", "$cleaned = $1\n"),
+        ]);
+        let bindings = Bindings::default();
+        bindings.bind("1", Value::Text("caller".into()));
+        let (console, mut asks) = Console::new(true);
+        let mut lines = [
+            "hook!(\"on_exit\", \"clean\", \"captured\")",
+            "run!(\"blocked\", \"inner\")",
+        ]
+        .into_iter();
+        let server = async {
+            while let Some(ask) = asks.recv().await {
+                match ask {
+                    Ask::Line { reply, .. } => {
+                        let _ = reply.send(lines.next().map(str::to_owned));
+                    }
+                    Ask::Print(crate::console::Printed::Help(_)) => console.interrupt(),
+                    Ask::Finish { reply } => {
+                        let _ = reply.send(());
+                        break;
+                    }
+                    _ => panic!("unexpected console request"),
+                }
+            }
+        };
+        let (passed, ()) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::join!(
+                drive::<Mounts>(None, bindings.clone(), Some(directory), console.clone()),
+                server
+            )
+        })
+        .await
+        .expect("cancellation reaches cleanup without waiting for the statement deadline");
+        assert!(!passed);
+        assert_eq!(console.exit_status(), Some(130));
+        assert_eq!(bindings.read("cleaned").unwrap().to_json(), "captured");
+        assert_eq!(bindings.read("1").unwrap().to_json(), "caller");
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 # Shared E2E fixtures
 
-`run-supervised.py [--profile <name>] [--relay-bin <path>] -- <app> <args>...` is the only launcher
-for runnable examples. `--profile` names the fixtures to start (default `ordinary`); `--relay-bin`
+`run-supervised.py [--profile <name>] [--relay-bin <path>] -- <app> <args>...` runs a whole app
+with its fixtures. `--profile` names the fixtures to start (default `ordinary`); `--relay-bin`
 is the ordinary relay executable the profiles with ordinary relays need. The launcher knows
 nothing of the app: it starts the profile's fixtures, replaces each `{name}` in the application's
 arguments with the address of the fixture of that name, and runs the application, which performs
@@ -9,6 +9,15 @@ its own scenario through public fava APIs. A `{name}` the profile does not have 
 the ones it has. Other flags: `--total-timeout <seconds>` (default 300), `--cleanup-timeout
 <seconds>` (default 2) and `--fault-required-fixture <name>`, which terminates one fixture to check
 that the launcher notices.
+
+`run-supervised.py --start-ordinary --relay-bin <path> [--ttl <seconds>]` starts just one ordinary
+relay and returns JSON `{ "address": "ws://127.0.0.1:<port>", "pid": <owner-pid> }` after the
+actual bind. The detached owner uses this launcher's existing readiness and cleanup. It owns the
+child relay and temporary config/database until SIGTERM or the absolute TTL (default 180 seconds),
+whichever comes first. The TTL includes startup and healthy client sessions. The starter closes its
+capture pipes while the owner remains alive. `run!("relays/ordinary")` composes this starter with
+`hook!("on_exit", "pid_cleanup", <owner-pid>)`; normal `fava-repl` launch supplies the declared
+relay and support runfiles. It needs no outer fixture profile.
 
 The names are the profile's fixtures in lowercase. `ordinary` starts ordinary, indexer, fallback,
 and continuously-bound failure fixtures: `{relay}`, `{indexer}`, `{fallback}` and

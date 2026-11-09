@@ -20,21 +20,19 @@ connects both sockets), then Bob's with `.close_on_eose()` on the same relays.
 
 ## Run
 
-The script reads two relays, `$relay` (A) and `$fallback` (B). `with-relay` starts both fixture
-relays and fills in their addresses. The script puts its notes on them with `nak event`, so `nak`
-must be on `PATH`, and it needs a terminal for the cards. `bazel run` starts in its runfiles
-directory, so the script path is absolute; the script is the session's input (`-c` would replace
-the init file instead). From the repository root:
+The script starts its two disposable relays with `run!("relays/ordinary")`. Each command returns
+`{address, pid}` after the relay binds and registers its owner's cleanup for session exit. The
+script puts its notes on them with `nak event`, so `nak` must be on `PATH`, and it needs a terminal
+for the cards. From the repository root:
 
 ```sh
-tools/bazelw run //examples/fava-repl:with-relay -- ordinary \
-  --var 'relay={relay}' --var 'fallback={fallback}' \
-  "$PWD/examples/fava-repl/showcase/subscriptions-close-on-eose/subscriptions-close-on-eose.fava"
+tools/fava-repl examples/fava-repl/showcase/subscriptions-close-on-eose/subscriptions-close-on-eose.fava
 ```
 
 The statements run as if typed, the two cards open expanded, and you are left at the prompt.
-`with-relay` ends the REPL and the fixture relays after five minutes (its default deadline);
-Ctrl-C ends the whole run at once. Both
+Ctrl-D ends the session and cleans up both relay owners, their children and temporary databases.
+Each relay also expires after 180 seconds, including while the REPL is active; set `$relay_ttl`
+before running the command to change that absolute lifetime. Both
 fixture relays answer at once, so this shows each relay closing its own request, not a slow relay
 waiting on a fast one. Select a card chip with Option+Down and Left/Right. Each card names its relay
 once in its header, and its rows read (ports vary; the two cards' order does not matter):

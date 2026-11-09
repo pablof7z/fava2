@@ -1,0 +1,5 @@
+# One independent disposable relay. Its owner bounds lifetime even after abrupt REPL death.
+$ttl = $relay_ttl ?? 180
+$ordinary_relay = cmd!("python3 \"$FAVA_E2E_SUPPORT/run-supervised.py\" --start-ordinary --relay-bin \"$FAVA_E2E_RELAY_BIN\" --ttl ${ttl}")
+hook!("on_exit", "pid_cleanup", $ordinary_relay.pid)
+$ordinary_relay

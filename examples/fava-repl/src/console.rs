@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::widget::{Presentation, Shown};
@@ -123,6 +123,7 @@ pub(crate) struct Console {
     interactive: bool,
     asks: mpsc::UnboundedSender<Ask>,
     waited: Arc<Mutex<Waited>>,
+    stopped: watch::Sender<Option<u8>>,
 }
 
 impl Console {
@@ -134,12 +135,38 @@ impl Console {
             interactive,
             asks,
             waited: Arc::default(),
+            stopped: watch::channel(None).0,
         };
         (console, requests)
     }
 
     pub(crate) fn interactive(&self) -> bool {
         self.interactive
+    }
+
+    /// Requests orderly session cancellation while a statement is running.
+    pub(crate) fn interrupt(&self) {
+        self.stop(130);
+    }
+
+    pub(crate) fn stop(&self, status: u8) {
+        self.stopped.send_if_modified(|stopped| {
+            if stopped.is_some() {
+                false
+            } else {
+                *stopped = Some(status);
+                true
+            }
+        });
+    }
+
+    pub(crate) fn exit_status(&self) -> Option<u8> {
+        *self.stopped.borrow()
+    }
+
+    pub(crate) async fn interrupted(&self) {
+        let mut stopped = self.stopped.subscribe();
+        let _ = stopped.wait_for(Option::is_some).await;
     }
 
     async fn request(
@@ -342,6 +369,14 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+
+    #[test]
+    fn shutdown_keeps_the_status_that_started_it() {
+        let (console, _) = Console::new(true);
+        console.interrupt();
+        console.stop(1);
+        assert_eq!(console.exit_status(), Some(130));
+    }
 
     #[test]
     fn a_script_joins_lines_while_the_statement_is_unfinished() {

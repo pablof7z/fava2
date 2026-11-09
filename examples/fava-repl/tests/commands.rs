@@ -54,3 +54,39 @@ assert_eq!($relay, \"ws://127.0.0.1:7777\")
     let output = format!("{}\n{}", unbound.stdout, unbound.stderr);
     assert!(output.contains("needs a person to answer"), "{output}");
 }
+
+#[test]
+fn exit_hooks_run_once_on_eof_and_script_failure_without_changing_the_exit_status() {
+    for fail in [false, true] {
+        let config = support::config_dir(&format!("exit-hooks-{fail}"));
+        let commands = config.join("fava-repl/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(
+            commands.join("register.fava"),
+            "hook!(\"on_exit\", \"mark\", $1, $2)\n",
+        )
+        .unwrap();
+        std::fs::write(commands.join("bad.fava"), "cmd!(\"exit 7\")\n").unwrap();
+        std::fs::write(
+            commands.join("mark.fava"),
+            "$ignored = cmd!(\"printf '%s\\n' '${1}' >> '${2}'\")\n",
+        )
+        .unwrap();
+        let marker = config.join("cleaned");
+        let script = format!(
+            "hook!(\"on_exit\", \"bad\")\nrun!(\"register\", \"first\", \"{}\")\nrun!(\"register\", \"second\", \"{}\")\n{}",
+            marker.display(),
+            marker.display(),
+            if fail { "assert_eq!(1, 2)\n" } else { "" },
+        );
+        let run = support::run_with_config(&config, &script);
+        assert_eq!(run.status, Some(i32::from(fail)), "{}", run.stderr);
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "first\nsecond\n");
+        assert!(run.stderr.contains("on_exit `bad`: "), "{}", run.stderr);
+        assert!(
+            run.stderr.contains("`cmd!` exited with status 7"),
+            "{}",
+            run.stderr
+        );
+    }
+}

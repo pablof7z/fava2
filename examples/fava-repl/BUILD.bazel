@@ -52,7 +52,7 @@ cargo_build_script(
 )
 
 rust_binary(
-    name = "fava-repl",
+    name = "fava-repl-bin",
     crate_name = "fava_repl",
     srcs = SRCS,
     crate_root = "src/main.rs",
@@ -64,12 +64,40 @@ rust_binary(
         "Cargo.toml",
         "init.fava",
     ] + COMMANDS,
+)
+
+genrule(
+    name = "launch",
+    srcs = [
+        "launch.sh",
+        ":fava-repl-bin",
+        "//:nostr-rs-relay",
+        "//examples/crates/e2e-support/live:run-supervised.py",
+    ],
+    outs = ["launch-generated.sh"],
+    cmd = "sed " +
+          "-e 's|@SUPERVISOR@|$(rlocationpath //examples/crates/e2e-support/live:run-supervised.py)|g' " +
+          "-e 's|@RELAY@|$(rlocationpath //:nostr-rs-relay)|g' " +
+          "-e 's|@REPL@|$(rlocationpath :fava-repl-bin)|g' " +
+          "$(location launch.sh) > $@",
+    executable = True,
+)
+
+sh_binary(
+    name = "fava-repl",
+    srcs = [":launch"],
+    data = [
+        ":fava-repl-bin",
+        "//:nostr-rs-relay",
+        "//examples/crates/e2e-support/live:fixture_files",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
     visibility = ["//visibility:public"],
 )
 
 rust_test(
     name = "tests",
-    crate = ":fava-repl",
+    crate = ":fava-repl-bin",
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True) + [
         "//crates/fava-test-support:lib",

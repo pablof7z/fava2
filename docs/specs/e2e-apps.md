@@ -1148,6 +1148,11 @@ On building it, the user wrote:
 
 2026-11-06; session id and exact UTC message times unavailable. The first milestone: A118.
 
+On 2026-11-09, Codex session `01a1bfc8-1d8c-7c52-add0-189d074b9429` (exact UTC message time
+unavailable), after approving intended-relay associations in the shared event cache, the user wrote:
+
+> we should extend the offline-first showcase to make this support visible
+
 ### Asking for a value
 
 The user asked for a macro that asks for a variable a script depends on
@@ -1180,7 +1185,53 @@ live changes readable through the existing widget system.
 2026-11-09 19:34 UTC, Codex session `01a1bf4c-f99c-7b10-b2fa-cb9a349b2dd8`.
 The later report concerns CPU use while running the followed-group showcase.
 
+### Self-contained disposable relay commands
+
+> couldn't all this be simplified with a `run!("relays/ordinary")` and commands/relays/ordinary.fava has something like
+>
+> $ttl = $relay_ttl ?? 180 # some default ttl to avoid leaving zombie relays
+> $relay1 = cmd!("<some-command-to-run-the-fixture-relay> --ttl $ttl") // it outputs something like { address: "ws://127.0.0.1:xxxx", pid: xxx }
+>
+> hook!("on_exit", "pid_cleanup ${relay1.pid}")
+>
+> `hook!` is a new macro that runs stuff, "on_exit" would run `commands/pid_cleanup` so the relay gets killed on that pid
+>
+> ----
+>
+> that way something like this shwocase could be ran with `tools/fava-repl examples/fava-repl/showcase/....`
+
+2026-11-09, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
+The user gave illustrative syntax. After the agent explained that the absolute relay TTL also
+expires while the session remains healthy, the user authorized implementation:
+
+> make it so, clean, dont overengineer, simple and properly built
+
+2026-11-09, same conversation.
+
 ## Assumptions
+
+- A127. **Commands compose disposable relay ownership with session cleanup (2026-11-09).**
+  `run!("relays/ordinary")` starts one ordinary relay and returns `{address, pid}` after the
+  actual listening address is known. `e2e-support` owns its child, temporary configuration and
+  database, termination and absolute TTL. Its existing launcher supplies the same readiness
+  and cleanup path for a standalone relay and supervised app fixtures. The returned PID names
+  this owner. `$relay_ttl ?? 180` selects seconds of absolute lifetime, including startup and
+  an active REPL session; it bounds relay lifetime even after abrupt REPL death.
+
+  `hook!("on_exit", "pid_cleanup", $relay.pid)` uses the existing `run!` command grammar and
+  captures the command name and native positional values at registration. Registrations append
+  across nested command calls. Returning from a command does not run them. On actual session
+  shutdown, the REPL attempts each registered command once while its engine and command services
+  still exist. Cleanup errors are reported and do not replace the original exit status or prevent
+  later cleanups. EOF, noninteractive script/init failure and running-statement Ctrl-C take this shutdown path;
+  a failed interactive statement keeps the session alive, and prompt Ctrl-C still clears input.
+  Only `on_exit` is supported. Hooks do not run after SIGKILL.
+
+  The normal `fava-repl` target declares the relay and support scripts as runfiles; its launcher
+  resolves them for commands. `tools/fava-repl` builds and executes this target in the caller's
+  directory. The close-on-EOSE showcase starts its two ordinary relays itself, with no fixture
+  profile or injected addresses. This replaces A112's launch mechanism and A124's outer fixture
+  invocation for this showcase.
 
 - A126. **Related-group list widget (2026-11-09, reviewed implementation design).**
   `SimpleGroupListWidget::new($list)` borrows an existing started native query of
@@ -1400,7 +1451,11 @@ The later report concerns CPU use while running the followed-group showcase.
   not asked. (3) After a long outage `online()` can take minutes to take effect: `fava-relay`
   waits 200 ms after a first failed connect, doubling to 5 minutes, and `online()` does not
   shorten it (measured: 40 s offline, 11 s more to reconnect). The `offline-first` showcase runs
-  the sequence against a local relay.
+  the sequence against a local relay. The user's 2026-11-09 request above extends it to show
+  relay-specific optimism: an existing subscription, a new subscription and a one-shot query
+  restricted to the intended relay all return the note while the network remains offline and the
+  publication has no answer. The new subscription uses no relay work. Both subscriptions retain the
+  note after acceptance; a second client with an independent cache then reads it from the relay.
 - A117. **No terminal emulator in the tests (2026-11-06; built).** The user asked: "I want to get
   rid of e2e-terminal and any test that uses it -- if anything wants to check tht something works
   as expected from a human perspective it could just use zellij instead of remaking a terminal
@@ -1465,10 +1520,9 @@ The later report concerns CPU use while running the followed-group showcase.
 - A116. **`tools/fava-repl` runs the REPL in the caller's directory (2026-11-06; built).** The
   user asked "why such a crazy command line to simply run fava-repl? "tools/bazelw run
   //examples/fava-repl:fava-repl" ?? -c /dev/null? why do I need that?". `tools/fava-repl` is a
-  launcher like `tools/bazelw`: it runs `tools/bazelw run //examples/fava-repl:fava-repl` with
-  `--run_under="cd <caller>"`, so relative file arguments and redirections resolve where the
-  person is. Showcase run lines use it. Agent decision: `-c /dev/null` stays in the showcase run
-  lines; how showcases share setup instead of fighting the init file is a separate change.
+  launcher like `tools/bazelw`: it builds `//examples/fava-repl:fava-repl` then executes that
+  launcher from the caller's directory (A127), so relative file arguments and redirections
+  resolve where the person is. Showcase run lines use it. Shared setup commands are A120.
   The normal launcher uses an optimized Bazel build (`-c opt`) with the same REPL arguments
   and caller-directory behavior (2026-11-09, reviewed CPU correction).
 - A113. **`modules/` is named after the fava crates it binds; stories live in `showcase/stories/`
@@ -1497,8 +1551,8 @@ The later report concerns CPU use while running the followed-group showcase.
   `modules/relays` and the like record history.
 
 - A112. **Bazel runs the REPL and its fixture scenarios (2026-11-06).** The standalone command is
-  `tools/fava-repl` (a launcher over `tools/bazelw run //examples/fava-repl:fava-repl` that runs the
-  binary in the caller's directory, so file arguments are relative; A116). The `:with-relay` target takes the existing
+  `tools/fava-repl` (a launcher that builds then executes `//examples/fava-repl:fava-repl` in the
+  caller's directory, so file arguments are relative; A116). The `:with-relay` target takes the existing
   fixture profile as its first argument and the REPL's arguments after it; it supplies the REPL,
   ordinary relay and existing supervisor as declared runfiles. The supervisor owns the fixture
   lifecycle and substitutes the profile's addresses as before. File arguments are absolute;
@@ -1514,7 +1568,8 @@ The later report concerns CPU use while running the followed-group showcase.
   does not claim to show a slow relay. (3) It is terminal-only for the cards (`/expand`); the
   regression in `modules/fava/tests/scripts.rs` runs it piped without the `/expand` lines and
   asserts the captured `REQ`, `EOSE` and `CLOSE` frames of both relays. (4) The interactive run
-  is `with-relay` with an absolute script path, because `bazel run` starts in its runfiles.
+  now starts its own relays through `run!("relays/ordinary")` and runs with `tools/fava-repl`
+  and a relative script path (A127).
 
 - A123. **A value has only the members its Rust type has (2026-11-06; built; the user's words are
   under "A value has only its Rust type's members" above).** Supersedes the "Fields stay" part of
