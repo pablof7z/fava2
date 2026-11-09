@@ -7,7 +7,9 @@ published positive member rows describe what these sources disclose, rather than
 membership directory.
 
 The normal signed-in application input is `$fava.current_pubkey()`; see the
-[module example](../../modules/fava_simple_groups/). This remote showcase takes a public key as
+[module example](../../modules/fava_simple_groups/). The bundled `simple-groups-followed`
+command uses that native live input when `$view_as` is unset, following login, logout and
+account changes. This remote showcase takes a public key as
 a read-only view input. It creates no signer and performs no authentication or publication as
 that person. It uses the native query, feed and traffic widgets.
 
@@ -29,7 +31,7 @@ with authentic signed public events, and exercises direct administrator/member/d
 It preserves unknown metadata rows and proves original post IDs for both view inputs:
 
 ```sh
-tools/bazelw test //examples/fava-repl:tests --test_filter=bindings::fava_simple_groups::replay --test_output=errors
+tools/bazelw test //examples/fava-repl:tests --test_arg=bindings::fava_simple_groups::replay --test_output=errors
 ```
 
 This is captured-data replay. The [capture provenance](fixtures/README.md) records original

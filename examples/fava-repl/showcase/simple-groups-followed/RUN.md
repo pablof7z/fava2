@@ -49,3 +49,14 @@ The original twelve capture files were copied byte for byte. Both additional ori
 passed `nak verify`. Native ingest validates the replayed signed events through its usual path.
 The existing ordinary-WebSocket content and management/List showcases remain separate proofs
 of native publication acceptance/readback, multi-group publication and private-list encryption.
+
+## Native current-account input
+
+The focused `absent_view_input_uses_live_current_account_across_login_logout_and_switch`
+scenario starts the bundled command with `$view_as` unbound and no logged-in account. Its
+default stores `$fava.current_pubkey()` as the native `Live<Option<PublicKey>>`. The same list
+and feed then select the first synthetic owned actor's followed person's group/content after
+login, clear on logout and select the second actor's different group/content after login.
+The assertion inspects the retained typed live input as well as exact person, handle and
+content values. All fixture events are signed by their own synthetic actors; the client writes
+no events. The focused scenario passed with 136 unrelated unit tests filtered out.
