@@ -4,7 +4,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_live::Changes;
+use fava_live::{Changes, Live};
 use fava_primitives::{PublicKey, RelayUrl};
 use fava_relay::{Connection, ReqState};
 use fava_simple_groups::{SimpleGroup, SimpleGroupMetadata};
@@ -22,7 +22,7 @@ use crate::bindings::card::{
 };
 use crate::module::{Failure, Function, TypeBinding};
 use crate::query::Started;
-use crate::value::{AppObject, Native, Value};
+use crate::value::{AppObject, LiveView, Native, Value};
 use crate::widget::{Action, Pulse, Row, Widget};
 
 type Attributed = (PublicKey, SimpleGroup, Option<SimpleGroupMetadata>);
@@ -46,7 +46,7 @@ pub(super) fn binding() -> TypeBinding {
                 if started.set_view().live::<Rows>().is_none() {
                     return Err(Failure::repl("expected a started attributed group list from `.with_metadata($fava).start()`"));
                 }
-                Ok(app(GroupList { started: Arc::new(started.clone()) }))
+                Ok(app(GroupList { started: Arc::new(Presentation::new(started.clone())) }))
             },
         )],
     )
@@ -54,7 +54,57 @@ pub(super) fn binding() -> TypeBinding {
 }
 
 struct GroupList {
-    started: Arc<Started>,
+    started: Arc<Presentation>,
+}
+
+struct Presentation {
+    _started: Started,
+    snapshot: Live<Snapshot>,
+}
+
+impl Presentation {
+    fn new(started: Started) -> Self {
+        let groups = started
+            .set_view()
+            .live::<Rows>()
+            .expect("group-list binding checked its native row type")
+            .map(Snapshot::groups);
+        let requests = started.requests().map(|requests| {
+            requests
+                .iter()
+                .map(|request| {
+                    let relay = request.relay.url().clone();
+                    request
+                        .progress
+                        .zip(&request.relay.connection())
+                        .zip(&request.relay.connect_error())
+                        .map(move |(state, error)| {
+                            let (progress, connection) = state.as_ref();
+                            Request {
+                                relay: relay.clone(),
+                                state: progress.state.clone(),
+                                eose: progress.eose,
+                                connection: **connection,
+                                error: error.as_ref().as_ref().map(ToString::to_string),
+                            }
+                        })
+                })
+                .collect::<Vec<_>>()
+        });
+        let snapshot = groups
+            .zip(&requests.all())
+            .map(|(groups, requests)| Snapshot {
+                groups: groups.as_ref().clone(),
+                requests: requests
+                    .iter()
+                    .map(|request| request.as_ref().clone())
+                    .collect(),
+            });
+        Self {
+            _started: started,
+            snapshot,
+        }
+    }
 }
 
 impl AppObject for GroupList {
@@ -67,12 +117,12 @@ impl AppObject for GroupList {
     }
 
     fn render(&self) -> serde_json::Value {
-        let snapshot = Snapshot::of(&self.started);
+        let snapshot = self.started.snapshot.snapshot();
         json!({ "groups": snapshot.groups.len(), "people": snapshot.people() })
     }
 
     fn watch(&self) -> Vec<Changes> {
-        self.started.changes()
+        vec![self.started.snapshot.changes()]
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -102,36 +152,6 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn of(started: &Started) -> Self {
-        let live = started
-            .set_view()
-            .live::<Rows>()
-            .expect("group-list binding checked its native row type");
-        let groups = Self::groups(&live.snapshot());
-        let requests = started
-            .requests()
-            .snapshot()
-            .iter()
-            .map(|request| {
-                let progress = request.progress.snapshot();
-                Request {
-                    relay: request.relay.url().clone(),
-                    state: progress.state.clone(),
-                    eose: progress.eose,
-                    connection: *request.relay.connection().snapshot(),
-                    error: request
-                        .relay
-                        .connect_error()
-                        .snapshot()
-                        .as_ref()
-                        .as_ref()
-                        .map(ToString::to_string),
-                }
-            })
-            .collect();
-        Self { groups, requests }
-    }
-
     fn groups(rows: &Rows) -> BTreeMap<SimpleGroup, GroupRow> {
         let mut groups = BTreeMap::<SimpleGroup, GroupRow>::new();
         for (person, group, metadata) in rows {
@@ -151,13 +171,45 @@ impl Snapshot {
             .collect::<BTreeSet<_>>()
             .len()
     }
+
+    fn problems(&self) -> BTreeSet<String> {
+        self.requests
+            .iter()
+            .filter_map(|request| {
+                let message = match &request.state {
+                    ReqState::Closed(message) => Some(format!("closed: {message}")),
+                    _ => match request.connection {
+                        Connection::Retrying => Some(format!(
+                            "retrying: {}",
+                            request.error.as_deref().unwrap_or("connection failed")
+                        )),
+                        Connection::Disconnected => Some("disconnected".to_owned()),
+                        _ => None,
+                    },
+                }?;
+                Some(format!("{}: {message}", host(&request.relay)))
+            })
+            .collect()
+    }
+
+    fn problem_rows(&self) -> usize {
+        let count = self.problems().len();
+        count.min(2) + usize::from(count > 2)
+    }
 }
 
 /// The screen retains only a weak handle and its last presentation.
 struct Facts {
-    started: Weak<Started>,
-    last: Mutex<Snapshot>,
-    viewport: Mutex<Viewport>,
+    started: Weak<Presentation>,
+    snapshot: Arc<Snapshot>,
+    viewport: Arc<Mutex<Viewport>>,
+}
+
+/// Only the normal screen data wake reads the native view; animation draws a plain frame.
+struct Reading {
+    started: Weak<Presentation>,
+    last: Mutex<Arc<Snapshot>>,
+    viewport: Arc<Mutex<Viewport>>,
 }
 
 struct Viewport {
@@ -175,15 +227,28 @@ impl Default for Viewport {
 }
 
 impl Facts {
-    fn snapshot(&self) -> (Snapshot, bool) {
+    fn snapshot(&self) -> (Arc<Snapshot>, bool) {
+        (self.snapshot.clone(), self.started.strong_count() == 0)
+    }
+}
+
+impl Reading {
+    fn read(&self) -> Value {
         let mut last = self.last.lock().expect("group-list card poisoned");
-        match self.started.upgrade() {
-            Some(started) => {
-                *last = Snapshot::of(&started);
-                (last.clone(), false)
-            }
-            None => (last.clone(), true),
+        if let Some(started) = self.started.upgrade() {
+            *last = started.snapshot.snapshot();
         }
+        app(Facts {
+            started: self.started.clone(),
+            snapshot: last.clone(),
+            viewport: self.viewport.clone(),
+        })
+    }
+
+    fn changes(&self) -> Vec<Changes> {
+        self.started
+            .upgrade()
+            .map_or_else(Vec::new, |started| vec![started.snapshot.changes()])
     }
 }
 
@@ -371,24 +436,7 @@ impl GroupListCard {
                 BG,
             ));
         }
-        let problems = snapshot
-            .requests
-            .iter()
-            .filter_map(|request| {
-                let message = match &request.state {
-                    ReqState::Closed(message) => Some(format!("closed: {message}")),
-                    _ => match request.connection {
-                        Connection::Retrying => Some(format!(
-                            "retrying: {}",
-                            request.error.as_deref().unwrap_or("connection failed")
-                        )),
-                        Connection::Disconnected => Some("disconnected".to_owned()),
-                        _ => None,
-                    },
-                }?;
-                Some(format!("{}: {message}", host(&request.relay)))
-            })
-            .collect::<BTreeSet<_>>();
+        let problems = snapshot.problems();
         for problem in problems.iter().take(2) {
             lines.push(row(
                 vec![styled(format!("  {problem}"), RED)],
@@ -430,11 +478,16 @@ impl Widget for GroupListCard {
             return None;
         };
         let list = object.as_any().downcast_ref::<GroupList>()?;
-        Some(app(Facts {
+        let reading = Arc::new(Reading {
             started: Arc::downgrade(&list.started),
-            last: Mutex::new(Snapshot::of(&list.started)),
-            viewport: Mutex::new(Viewport::default()),
-        }))
+            last: Mutex::new(list.started.snapshot.snapshot()),
+            viewport: Arc::new(Mutex::new(Viewport::default())),
+        });
+        let reader = reading.clone();
+        Some(Value::Native(Native::Live(LiveView::changing(
+            move || reader.read(),
+            move || reading.changes(),
+        ))))
     }
 
     fn chip(&self, facts: &Facts, _: Pulse) -> Vec<Span<'static>> {
@@ -449,21 +502,16 @@ impl Widget for GroupListCard {
         true
     }
 
-    fn height(&self, facts: &Facts, _: usize, width: u16) -> u16 {
-        let (snapshot, dropped) = facts.snapshot();
-        let viewport = facts.viewport.lock().expect("group-list viewport poisoned");
-        u16::try_from(
-            Self::lines(
-                &snapshot,
-                dropped,
-                None,
-                usize::from(width),
-                viewport.offset,
-                SHOWN,
-            )
-            .len(),
-        )
-        .unwrap_or(u16::MAX)
+    fn height(&self, facts: &Facts, _: usize, _: u16) -> u16 {
+        let groups = facts.snapshot.groups.len();
+        let rows =
+            3 + if groups == 0 {
+                1
+            } else {
+                groups.min(SHOWN) * 3
+            } + usize::from(groups > SHOWN)
+                + facts.snapshot.problem_rows();
+        u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
     fn draw(
@@ -478,8 +526,13 @@ impl Widget for GroupListCard {
         let (snapshot, dropped) = facts.snapshot();
         let mut viewport = facts.viewport.lock().expect("group-list viewport poisoned");
         // Reserve native request/error rows and the range footer before choosing a page.
-        let overhead = Self::lines(&snapshot, dropped, focus, usize::from(area.width), 0, 0).len();
-        viewport.shown = (usize::from(area.height).saturating_sub(overhead) / 3).clamp(1, SHOWN);
+        let available = usize::from(area.height).saturating_sub(3 + snapshot.problem_rows());
+        let whole = (available / 3).clamp(1, SHOWN);
+        viewport.shown = if snapshot.groups.len() <= whole {
+            whole
+        } else {
+            (available.saturating_sub(1) / 3).clamp(1, SHOWN)
+        };
         viewport.offset = viewport
             .offset
             .min(snapshot.groups.len().saturating_sub(viewport.shown));
@@ -516,21 +569,6 @@ impl Widget for GroupListCard {
         ))]
     }
 
-    fn changes(&self, facts: &Facts) -> Vec<Changes> {
-        let Some(started) = facts.started.upgrade() else {
-            return Vec::new();
-        };
-        let mut changes = started.changes();
-        let requests = started.requests();
-        changes.push(requests.changes());
-        for request in requests.snapshot().iter() {
-            changes.push(request.progress.changes());
-            changes.push(request.relay.connection().changes());
-            changes.push(request.relay.connect_error().changes());
-        }
-        changes
-    }
-
     fn key(&self, facts: &Facts, key: crossterm::event::KeyCode) -> bool {
         use crossterm::event::KeyCode;
         let (snapshot, _) = facts.snapshot();
@@ -558,7 +596,7 @@ fn people(number: usize) -> String {
 
 #[cfg(test)]
 pub(super) fn render_for_test(value: &Value, width: u16) -> String {
-    let kept = GroupListCard.kept(value).expect("group-list widget value");
+    let kept = frame(GroupListCard.kept(value).expect("group-list widget value"));
     let facts = GroupListCard::state(&kept).unwrap();
     let height = GroupListCard.height(facts, 0, width);
     let area = Rect::new(0, 0, width, height);
@@ -577,6 +615,14 @@ pub(super) fn render_for_test(value: &Value, width: u16) -> String {
         .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+fn frame(value: Value) -> Value {
+    match value {
+        Value::Native(Native::Live(view)) => view.read(),
+        value => value,
+    }
 }
 
 #[cfg(test)]
@@ -643,11 +689,14 @@ mod tests {
         .start();
         let weak = started.downgrade();
         let widget = app(GroupList {
-            started: Arc::new(started.clone()),
+            started: Arc::new(Presentation::new(started.clone())),
         });
-        let kept = GroupListCard.kept(&widget).unwrap();
+        let Value::Native(Native::Live(view)) = GroupListCard.kept(&widget).unwrap() else {
+            panic!("expected kept live presentation");
+        };
+        let kept = view.read();
         let facts = GroupListCard::state(&kept).unwrap();
-        let changes = GroupListCard.changes(facts);
+        let changes = view.changes();
         drop(widget);
         assert!(
             GroupListCard.done(facts),
@@ -662,6 +711,159 @@ mod tests {
         assert!(GroupListCard.done(facts));
         assert!(text(&facts.snapshot().0).contains("No matching groups yet"));
         drop(changes);
+    }
+
+    #[tokio::test]
+    async fn retained_screen_cursors_do_not_keep_actual_native_requests_open() {
+        use fava::{Fava, Filter};
+        use fava_event_store::EventStore;
+        use fava_event_store_memory::MemoryStoreBackend;
+        use fava_publications_store_memory::MemoryPublicationStore;
+        use fava_relay::ClientMessage;
+        use fava_relay_pools::FavaRelayPools;
+        use fava_router_app::AppRouter;
+        use fava_transport_mock::MockTransport;
+        use std::num::NonZeroUsize;
+        use std::time::Duration;
+
+        let transport = MockTransport::new();
+        let url = RelayUrl::parse("wss://widget-lifetime.example").unwrap();
+        let relay = transport.relay(&url);
+        relay.stepped(true);
+        relay.silent(true);
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            Arc::new(EventStore::new(MemoryStoreBackend::new(
+                NonZeroUsize::new(100).unwrap(),
+            ))),
+            FavaRelayPools::builder(Arc::new(transport)),
+            [AppRouter::build([url])],
+        )
+        .unwrap();
+        let query = fava
+            .subscribe(Filter::new().kinds(9))
+            .flat_map(|_| Vec::<Attributed>::new());
+        let started = Query::new(query, |_| Value::Null, |_| Err("unused".to_owned())).start();
+        let widget = app(GroupList {
+            started: Arc::new(Presentation::new(started.clone())),
+        });
+        let Value::Native(Native::Live(view)) = GroupListCard.kept(&widget).unwrap() else {
+            panic!("expected kept live presentation");
+        };
+        let kept = view.read();
+        let facts = GroupListCard::state(&kept).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), relay.next_connect())
+            .await
+            .unwrap()
+            .accept();
+        let request = tokio::time::timeout(Duration::from_secs(2), relay.next_write())
+            .await
+            .unwrap()
+            .finish();
+        let ClientMessage::Req {
+            subscription_id: request_id,
+            ..
+        } = request
+        else {
+            panic!("expected native REQ");
+        };
+        let changes = view.changes();
+        let before = facts.snapshot().0;
+        let after = facts.snapshot().0;
+        assert!(
+            Arc::ptr_eq(&before, &after),
+            "unchanged redraws share the native memoized presentation"
+        );
+        drop(started);
+        drop(widget);
+        assert!(GroupListCard.done(facts));
+        let close = tokio::time::timeout(Duration::from_secs(2), relay.next_write()).await.expect("final actual holder must release native demand even while screen cursors remain held").finish();
+        assert!(
+            matches!(close, ClientMessage::Close { subscription_id } if subscription_id == request_id)
+        );
+        drop(changes);
+    }
+
+    #[tokio::test]
+    async fn animation_uses_plain_frames_and_data_wakes_capture_updated_groups() {
+        use fava_live::Value as LiveValue;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        let revision = LiveValue::new(0);
+        let computes = Arc::new(AtomicUsize::new(0));
+        let counted = computes.clone();
+        let person = TestAccount::new("group-frame").public_key();
+        let snapshot = revision.live().map(move |revision| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Snapshot {
+                groups: Snapshot::groups(
+                    &[(
+                        person,
+                        SimpleGroup::new(format!("frame{revision}"), ["wss://groups.example"])
+                            .unwrap(),
+                        None,
+                    )]
+                    .into(),
+                ),
+                requests: Vec::new(),
+            }
+        });
+        let started = Query::new(
+            LiveQuery::<Attributed>::empty(),
+            |_| Value::Null,
+            |_| Err("unused".to_owned()),
+        )
+        .start();
+        let widget = app(GroupList {
+            started: Arc::new(Presentation {
+                _started: started,
+                snapshot,
+            }),
+        });
+        let Value::Native(Native::Live(view)) = GroupListCard.kept(&widget).unwrap() else {
+            panic!("weak kept presentation must use normal live view");
+        };
+        let first = view.read();
+        let facts = GroupListCard::state(&first).unwrap();
+        let changes = view.changes();
+        revision.set(1).unwrap();
+        for _ in 0..10 {
+            let area = Rect::new(0, 0, 100, 20);
+            GroupListCard.chip(facts, Pulse::new(Duration::ZERO));
+            GroupListCard.height(facts, 0, 100);
+            GroupListCard.draw(
+                facts,
+                Pulse::new(Duration::ZERO),
+                0,
+                None,
+                area,
+                &mut Buffer::empty(area),
+            );
+            GroupListCard.key(facts, crossterm::event::KeyCode::Home);
+        }
+        assert_eq!(
+            computes.load(Ordering::Relaxed),
+            1,
+            "animation and navigation must not read the changed native snapshot"
+        );
+        tokio::time::timeout(Duration::from_secs(1), crate::wait::any_changed(changes))
+            .await
+            .unwrap()
+            .unwrap();
+        let updated = view.read();
+        let updated = GroupListCard::state(&updated).unwrap();
+        assert_eq!(computes.load(Ordering::Relaxed), 2);
+        assert!(
+            updated
+                .snapshot
+                .groups
+                .keys()
+                .any(|group| group.id() == "frame1")
+        );
+        assert!(
+            Arc::ptr_eq(&facts.viewport, &updated.viewport),
+            "data frame replacement preserves navigation state"
+        );
     }
 
     #[test]
@@ -710,11 +912,11 @@ mod tests {
             .collect();
         let facts = Facts {
             started: Weak::new(),
-            last: Mutex::new(Snapshot {
+            snapshot: Arc::new(Snapshot {
                 groups: Snapshot::groups(&rows),
                 requests: Vec::new(),
             }),
-            viewport: Mutex::new(Viewport::default()),
+            viewport: Arc::new(Mutex::new(Viewport::default())),
         };
         let page = || {
             let viewport = facts.viewport.lock().unwrap();

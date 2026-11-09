@@ -7,7 +7,10 @@
 //! instant: two derived views that share a source never disagree inside one
 //! read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+
+use tokio::sync::watch;
 
 use crate::{Capture, Changes, Live, Value, View};
 
@@ -16,27 +19,18 @@ pub(crate) type Stamp = Vec<(usize, u64)>;
 
 pub(crate) trait Node<T>: Send + Sync {
     fn read(&self) -> (Capture<T>, Stamp);
+    fn dependencies(&self) -> &Dependencies;
     fn changes(&self) -> Changes;
     fn is_closed(&self) -> bool;
 }
 
 trait Erased: Send + Sync {
-    fn stamp(&self) -> Stamp;
-    fn changes(&self) -> Changes;
-    fn is_closed(&self) -> bool;
+    fn dependencies(&self) -> Dependencies;
 }
 
 impl<T: Send + Sync + 'static> Erased for Live<T> {
-    fn stamp(&self) -> Stamp {
-        Live::stamp(self)
-    }
-
-    fn changes(&self) -> Changes {
-        Live::changes(self)
-    }
-
-    fn is_closed(&self) -> bool {
-        Live::is_closed(self)
+    fn dependencies(&self) -> Dependencies {
+        Live::dependencies(self)
     }
 }
 
@@ -46,6 +40,94 @@ impl<T: Send + Sync + 'static> Erased for Live<T> {
 /// from `&Live<T>` references.
 #[derive(Clone)]
 pub struct Input(Arc<dyn Erased>);
+
+/// A dependency describes observation only; original Inputs separately retain their owners.
+pub(crate) struct Source {
+    pub(crate) receiver: watch::Receiver<()>,
+    pub(crate) state: Box<dyn Fn() -> (u64, bool) + Send + Sync>,
+}
+
+pub(crate) struct Collected {
+    pub(crate) outer: Dependencies,
+    pub(crate) inners: Arc<dyn Fn() -> Dependencies + Send + Sync>,
+    pub(crate) lifetime: watch::Sender<()>,
+}
+
+/// Static composition shares these flat descriptions instead of expanding paths through a DAG.
+#[derive(Clone, Default)]
+pub(crate) struct Dependencies {
+    pub(crate) sources: BTreeMap<usize, Arc<Source>>,
+    pub(crate) collected: BTreeMap<usize, Arc<Collected>>,
+}
+
+impl Dependencies {
+    fn of(inputs: &[Input]) -> Self {
+        Self::merge(inputs.iter().map(|input| input.0.dependencies()))
+    }
+
+    fn merge(inputs: impl IntoIterator<Item = Dependencies>) -> Self {
+        let mut dependencies = Self::default();
+        for next in inputs {
+            dependencies.sources.extend(next.sources);
+            dependencies.collected.extend(next.collected);
+        }
+        dependencies
+    }
+
+    fn collected(outer: Dependencies, inners: Arc<dyn Fn() -> Dependencies + Send + Sync>) -> Self {
+        let (lifetime, _) = watch::channel(());
+        let collected = Arc::new(Collected {
+            outer,
+            inners,
+            lifetime,
+        });
+        Self {
+            sources: BTreeMap::new(),
+            collected: [(crate::signal_identity(), collected)].into(),
+        }
+    }
+
+    fn visit_sources(
+        &self,
+        visited: &mut BTreeSet<usize>,
+        sources: &mut BTreeMap<usize, Arc<Source>>,
+    ) {
+        sources.extend(
+            self.sources
+                .iter()
+                .map(|(id, source)| (*id, source.clone())),
+        );
+        for (id, collected) in &self.collected {
+            if visited.insert(*id) {
+                collected.outer.visit_sources(visited, sources);
+                (collected.inners)().visit_sources(visited, sources);
+            }
+        }
+    }
+
+    fn current_sources(&self) -> BTreeMap<usize, Arc<Source>> {
+        let mut sources = BTreeMap::new();
+        self.visit_sources(&mut BTreeSet::new(), &mut sources);
+        sources
+    }
+
+    pub(crate) fn stamp(&self) -> Stamp {
+        self.current_sources()
+            .iter()
+            .map(|(id, source)| (*id, (source.state)().0))
+            .collect()
+    }
+
+    pub(crate) fn changes(&self) -> Changes {
+        Changes::from_dependencies(self)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.current_sources()
+            .values()
+            .all(|source| (source.state)().1)
+    }
+}
 
 impl<T: Send + Sync + 'static> From<&Live<T>> for Input {
     /// Wraps a clone of `live` as a declared input, without consuming the
@@ -70,17 +152,17 @@ struct Memo<T> {
 }
 
 struct Derivation<T> {
-    stamp: Box<dyn Fn() -> Stamp + Send + Sync>,
+    dependencies: Dependencies,
+    // Flattening observation must not release an intermediate view's keep_alive registration.
+    _inputs: Arc<[Input]>,
     compute: Box<dyn Fn() -> T + Send + Sync>,
-    changes: Box<dyn Fn() -> Changes + Send + Sync>,
-    closed: Box<dyn Fn() -> bool + Send + Sync>,
     memo: Mutex<Option<Memo<T>>>,
 }
 
 impl<T: Send + Sync> Node<T> for Derivation<T> {
     fn read(&self) -> (Capture<T>, Stamp) {
         loop {
-            let before = (self.stamp)();
+            let before = self.dependencies.stamp();
             if let Some(memo) = self
                 .memo
                 .lock()
@@ -93,7 +175,7 @@ impl<T: Send + Sync> Node<T> for Derivation<T> {
             // Computed outside the memo lock: the function may read other
             // views or owners.
             let value = Arc::new((self.compute)());
-            let after = (self.stamp)();
+            let after = self.dependencies.stamp();
             if after != before {
                 continue;
             }
@@ -122,11 +204,15 @@ impl<T: Send + Sync> Node<T> for Derivation<T> {
     }
 
     fn changes(&self) -> Changes {
-        (self.changes)()
+        self.dependencies.changes()
     }
 
     fn is_closed(&self) -> bool {
-        (self.closed)()
+        self.dependencies.is_closed()
+    }
+
+    fn dependencies(&self) -> &Dependencies {
+        &self.dependencies
     }
 }
 
@@ -135,7 +221,7 @@ impl<T> Derivation<T> {
         Capture {
             current: Arc::clone(&memo.value),
             revision: memo.revision,
-            closed: (self.closed)(),
+            closed: self.dependencies.is_closed(),
         }
     }
 }
@@ -208,15 +294,10 @@ impl<T: Send + Sync + 'static> Live<T> {
         compute: impl Fn() -> T + Send + Sync + 'static,
     ) -> Self {
         let inputs: Arc<[Input]> = inputs.into_iter().collect();
-        let stamp = Arc::clone(&inputs);
-        let changes = Arc::clone(&inputs);
         Self::from_derivation(Derivation {
-            stamp: Box::new(move || stamp.iter().flat_map(|input| input.0.stamp()).collect()),
+            dependencies: Dependencies::of(&inputs),
+            _inputs: inputs,
             compute: Box::new(compute),
-            changes: Box::new(move || {
-                Changes::any(changes.iter().map(|input| input.0.changes()).collect())
-            }),
-            closed: Box::new(move || inputs.iter().all(|input| input.0.is_closed())),
             memo: Mutex::new(None),
         })
     }
@@ -311,29 +392,17 @@ impl<T: Send + Sync + 'static> Live<Vec<Live<T>>> {
     /// # }
     /// ```
     pub fn all(&self) -> Live<Vec<Arc<T>>> {
-        let stamp = self.clone();
         let compute = self.clone();
-        let changes = self.clone();
-        let closed = self.clone();
+        let outer = self.clone();
         Live::from_derivation(Derivation {
-            stamp: Box::new(move || {
-                let mut stamp_now = stamp.stamp();
-                for inner in stamp.snapshot().iter() {
-                    stamp_now.extend(inner.stamp());
-                }
-                stamp_now
-            }),
+            dependencies: Dependencies::collected(
+                self.dependencies(),
+                Arc::new(move || {
+                    Dependencies::merge(outer.snapshot().iter().map(Live::dependencies))
+                }),
+            ),
+            _inputs: vec![Input::from(self)].into(),
             compute: Box::new(move || compute.snapshot().iter().map(Live::snapshot).collect()),
-            changes: Box::new(move || {
-                let outer = changes.clone();
-                Changes::collected(
-                    changes.changes(),
-                    Arc::new(move || outer.snapshot().iter().map(Live::changes).collect()),
-                )
-            }),
-            closed: Box::new(move || {
-                closed.is_closed() && closed.snapshot().iter().all(Live::is_closed)
-            }),
             memo: Mutex::new(None),
         })
     }
@@ -348,6 +417,266 @@ mod tests {
     use std::time::Duration;
 
     use crate::{Closed, Live, Value};
+
+    struct CountedDependencies(super::Dependencies);
+
+    impl super::Erased for CountedDependencies {
+        fn dependencies(&self) -> super::Dependencies {
+            self.0.clone()
+        }
+    }
+
+    fn counted(source: &Live<u64>, reads: &Arc<AtomicUsize>) -> Live<u64> {
+        let mut dependencies = source.dependencies();
+        for entry in dependencies.sources.values_mut() {
+            let original = entry.clone();
+            let reads = reads.clone();
+            *entry = Arc::new(super::Source {
+                receiver: original.receiver.clone(),
+                state: Box::new(move || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    (original.state)()
+                }),
+            });
+        }
+        let source = source.clone();
+        Live::derived(
+            [super::Input(Arc::new(CountedDependencies(dependencies)))],
+            move || *source.snapshot(),
+        )
+    }
+
+    #[test]
+    fn shared_diamonds_observe_one_source_instead_of_expanding_every_path() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        let producer = Value::new(1_u64);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut result = counted(&producer.live(), &reads);
+        for _ in 0..40 {
+            result = result.zip(&result).map(|(left, right)| **left + **right);
+        }
+        assert_eq!(result.dependencies().sources.len(), 1);
+        reads.store(0, Ordering::Relaxed);
+        assert_eq!(result.dependencies().stamp().len(), 1);
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            1,
+            "one revision read per unique source"
+        );
+        assert_eq!(*result.snapshot(), 1 << 40);
+        reads.store(0, Ordering::Relaxed);
+        assert_eq!(*result.snapshot(), 1 << 40);
+        assert!(
+            reads.load(Ordering::Relaxed) <= 4,
+            "unchanged snapshot must not walk intermediate nodes"
+        );
+        reads.store(0, Ordering::Relaxed);
+        let mut changes = result.changes();
+        assert_eq!(changes.receivers.len(), 1);
+        let mut wait = Box::pin(changes.changed());
+        assert!(matches!(
+            wait.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        drop(wait);
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "wake observation does not read values"
+        );
+        producer.set(2).unwrap();
+        assert_eq!(*result.snapshot(), 2 << 40);
+    }
+
+    #[tokio::test]
+    async fn collected_shared_diamonds_deduplicate_dynamic_paths_and_retarget_cursors() {
+        let producer = Value::new(1_u64);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let mut result = counted(&producer.live(), &reads);
+        let mut lists = Vec::new();
+        for _ in 0..20 {
+            let list = Value::new(vec![result.clone(), result.clone()]);
+            result = list.live().all().map(|values| *values[0] + *values[1]);
+            lists.push(list);
+        }
+        reads.store(0, Ordering::Relaxed);
+        assert_eq!(result.dependencies().stamp().len(), 21);
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            1,
+            "shared dynamic paths visit their source once"
+        );
+        let changes = result.changes();
+        assert_eq!(changes.receivers.len(), 21);
+        assert_eq!(*result.snapshot(), 1 << 20);
+        producer.set(2).unwrap();
+        assert_eq!(*result.snapshot(), 2 << 20);
+
+        let alice = Value::new(1);
+        let bob = Value::new(2);
+        let alice_id = *alice.live().dependencies().sources.keys().next().unwrap();
+        let bob_id = *bob.live().dependencies().sources.keys().next().unwrap();
+        let selected = Value::new(vec![alice.live(), alice.live()]);
+        let all = selected.live().all();
+        let mixed = all.zip(&alice.live());
+        let mut mixed_changes = mixed.changes();
+        let mut all_changes = all.changes();
+        assert_eq!(
+            mixed_changes.receivers.len(),
+            2,
+            "outer list and Alice, despite repeated paths"
+        );
+        alice.set(3).unwrap();
+        selected.set(vec![alice.live(), bob.live()]).unwrap();
+        mixed_changes.refresh();
+        assert!(
+            mixed_changes.receivers[&alice_id].has_changed().unwrap(),
+            "retargeting preserves retained pending wakes"
+        );
+        assert_eq!(mixed_changes.receivers.len(), 3);
+        let cloned = mixed_changes.clone();
+        assert!(cloned.receivers[&alice_id].has_changed().unwrap());
+        let fresh = mixed.changes();
+        assert!(!fresh.receivers[&alice_id].has_changed().unwrap());
+        selected.set(vec![bob.live()]).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), all_changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!all_changes.receivers.contains_key(&alice_id));
+        assert!(all_changes.receivers.contains_key(&bob_id));
+        bob.set(4).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), all_changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            all.snapshot()
+                .iter()
+                .map(|value| **value)
+                .collect::<Vec<_>>(),
+            vec![4]
+        );
+        selected.set(Vec::new()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), all_changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(all_changes.receivers.len(), 1);
+        selected.close();
+        assert!(all.is_closed());
+        assert!(all_changes.is_closed());
+        assert_eq!(all_changes.changed().await, Err(Closed));
+    }
+
+    #[test]
+    fn flattened_descriptions_retain_inputs_but_change_cursors_do_not_retain_owners() {
+        struct Owner(Arc<AtomicBool>);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let producer = Value::new(1);
+        let intermediate = producer
+            .live()
+            .map(|value| value + 1)
+            .keep_alive(Arc::new(Owner(dropped.clone())));
+        let result = Live::derived([super::Input::from(&intermediate)], || 7);
+        let changes = result.changes();
+        drop(intermediate);
+        assert!(!dropped.load(Ordering::Relaxed));
+        drop(result);
+        assert!(dropped.load(Ordering::Relaxed));
+        assert!(
+            !changes.is_closed(),
+            "producer remains open, without keeping its observer's owner"
+        );
+    }
+
+    #[test]
+    fn signal_identity_outlives_released_producer_allocations() {
+        let cursors = (0..256)
+            .map(|_| Value::new(0).live().changes())
+            .collect::<Vec<_>>();
+        let identities = cursors
+            .iter()
+            .flat_map(|cursor| cursor.fixed.iter().copied())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            identities.len(),
+            256,
+            "live cursors must distinguish all old channels after their Shared allocations are freed"
+        );
+        assert!(cursors.iter().all(crate::Changes::is_closed));
+    }
+
+    #[tokio::test]
+    async fn collected_change_cursors_release_view_owners_and_wake_on_descriptor_drop() {
+        struct Owner(Arc<AtomicBool>);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let outer_producer = Value::new(vec![Value::new(1).live()]);
+        let outer = outer_producer
+            .live()
+            .keep_alive(Arc::new(Owner(dropped.clone())));
+        let all = outer.all();
+        let mut changes = all.changes();
+        drop(outer);
+        assert!(!dropped.load(Ordering::Relaxed));
+        drop(all);
+        assert!(
+            dropped.load(Ordering::Relaxed),
+            "wake-only cursor must not retain the outer Live owner"
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), changes.changed())
+                .await
+                .unwrap(),
+            Err(Closed)
+        );
+        assert!(
+            !outer_producer.live().is_closed(),
+            "unrelated original producer still exists"
+        );
+
+        let fixed = Value::new(5);
+        let outer = Value::new(vec![fixed.live()]);
+        let gathered = outer.live().all();
+        let mixed = gathered.zip(&fixed.live());
+        let mut changes = mixed.changes();
+        drop(mixed);
+        drop(gathered);
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        let mut wait = Box::pin(changes.changed());
+        assert!(
+            matches!(
+                wait.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Pending
+            ),
+            "private branch cleanup must remain quiet while fixed source is unchanged"
+        );
+        drop(wait);
+        assert_eq!(
+            changes.receivers.len(),
+            1,
+            "fixed path survives a vanished collected path to the same source"
+        );
+        fixed.set(6).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        fixed.close();
+        assert_eq!(changes.changed().await, Err(Closed));
+    }
 
     #[test]
     fn an_unread_value_does_no_work_and_reads_once_per_change() {

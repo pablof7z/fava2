@@ -126,6 +126,8 @@ pub trait Widget: Send + Sync + 'static {
     /// `Subscription`, whose relay REQs close when its last holder drops: the value the screen
     /// holds in place of the one a line gave. The screen keeps and draws this value, and
     /// [`state`](Self::state) reads it. None by default: the screen holds the line's value.
+    /// A returned `Live` uses the normal read-on-wake view path; its current plain value is
+    /// what animation frames draw.
     fn kept(&self, _value: &Value) -> Option<Value> {
         None
     }

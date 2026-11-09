@@ -8,7 +8,7 @@ pub use subscription_set::{StartedSubscriptionSet, SubscriptionSet};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use fava_live::{Input, Live, Value};
 use fava_observations::{By, Seen};
@@ -475,6 +475,7 @@ pub(crate) struct NestedQueries {
     version: Value<usize>,
     revision: AtomicUsize,
     controls: Mutex<Vec<Weak<dyn Stop>>>,
+    request_view: OnceLock<Live<Arc<[RelayRequest]>>>,
 }
 
 trait Stop: Send + Sync {
@@ -513,6 +514,7 @@ impl NestedQueries {
             version: Value::new(0),
             revision: AtomicUsize::new(0),
             controls: Mutex::new(Vec::new()),
+            request_view: OnceLock::new(),
         })
     }
 
@@ -772,37 +774,46 @@ impl NestedQueries {
     }
 
     fn requests(self: &Arc<Self>) -> Live<Arc<[RelayRequest]>> {
-        let weak = Arc::downgrade(self);
-        let version = self.version.live().keep_alive(Arc::clone(self));
-        let requests = version.map(move |_| {
-            let Some(space) = weak.upgrade() else {
-                return Vec::new();
-            };
-            let (subscriptions, children) = {
-                let state = space.state.lock().expect("nested queries poisoned");
-                (
-                    state
-                        .started
-                        .values()
-                        .flat_map(|entry| entry.subscriptions.iter().cloned())
-                        .collect::<Vec<_>>(),
-                    state.children.clone(),
-                )
-            };
-            let mut lives: Vec<_> = subscriptions
-                .iter()
-                .map(|subscription| subscription.requests())
-                .collect();
-            lives.extend(children.iter().map(|child| child.requests()));
-            lives
-        });
-        requests.all().map(|requests| {
-            requests
-                .iter()
-                .flat_map(|part| part.iter().cloned())
-                .collect::<Vec<_>>()
-                .into()
-        })
+        self.request_view().keep_alive(Arc::clone(self))
+    }
+
+    /// Cached graph belongs to this namespace, with no hold back onto its owner.
+    fn request_view(self: &Arc<Self>) -> Live<Arc<[RelayRequest]>> {
+        self.request_view
+            .get_or_init(|| {
+                let weak = Arc::downgrade(self);
+                let version = self.version.live();
+                let requests = version.map(move |_| {
+                    let Some(space) = weak.upgrade() else {
+                        return Vec::new();
+                    };
+                    let (subscriptions, children) = {
+                        let state = space.state.lock().expect("nested queries poisoned");
+                        (
+                            state
+                                .started
+                                .values()
+                                .flat_map(|entry| entry.subscriptions.iter().cloned())
+                                .collect::<Vec<_>>(),
+                            state.children.clone(),
+                        )
+                    };
+                    let mut lives: Vec<_> = subscriptions
+                        .iter()
+                        .map(|subscription| subscription.requests())
+                        .collect();
+                    lives.extend(children.iter().map(|child| child.request_view()));
+                    lives
+                });
+                requests.all().map(|requests| {
+                    requests
+                        .iter()
+                        .flat_map(|part| part.iter().cloned())
+                        .collect::<Vec<_>>()
+                        .into()
+                })
+            })
+            .clone()
     }
 }
 

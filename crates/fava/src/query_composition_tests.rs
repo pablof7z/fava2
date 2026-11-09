@@ -124,6 +124,113 @@ fn closed(transport: &MockTransport, relay: &RelayUrl, id: &str) -> bool {
         Sent::Close { relay: closed_relay, id: closed_id } if closed_relay == relay && closed_id == id))
 }
 
+#[tokio::test]
+async fn temporary_request_view_cursors_follow_topology_with_only_a_values_holder_and_release_it() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+    let transport = MockTransport::new();
+    let fava = over(&transport);
+    let (discovery, metadata) = (relay("request-view-root"), relay("request-view-child"));
+    let (owner, person) = (
+        TestAccount::new("request-view-owner"),
+        TestAccount::new("request-view-person"),
+    );
+    let shown = fava
+        .subscribe(Filter::new().kinds(10000).authors(owner.public_key()))
+        .only_on_relays([discovery.clone()])
+        .flat_map(public_keys)
+        .bind_first(
+            {
+                let fava = fava.clone();
+                let metadata = metadata.clone();
+                move |person| {
+                    fava.subscribe(Filter::new().kinds(10002).authors(*person))
+                        .only_on_relays([metadata.clone()])
+                        .flat_map(|event| [event.content.clone()])
+                        .sorted(By::Newest)
+                }
+            },
+            |person, value| (*person, value.cloned()),
+        )
+        .start();
+    until(shown.requests(), |requests| requests.len() == 1).await;
+    assert!(
+        shown.requests().ptr_eq(&shown.requests()),
+        "operation exposes one stable request view"
+    );
+    let values = shown.live();
+    let mut changes = shown.requests().changes();
+    drop(shown);
+    let mut wait = Box::pin(changes.changed());
+    assert!(
+        matches!(
+            wait.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ),
+        "temporary getter must stay quiet, while live values retain the operation"
+    );
+    drop(wait);
+    let initial = event(
+        &owner,
+        10000,
+        10,
+        vec![Tag::public_key(person.public_key())],
+    )
+    .await;
+    transport.relay(&discovery).push((*initial).clone()).await;
+    tokio::time::timeout(Duration::from_secs(5), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    condition(|| requested(&transport, 10002).len() == 1).await;
+    let root_requests = requested(&transport, 10000);
+    let child_requests = requested(&transport, 10002);
+    drop(values);
+    condition(|| {
+        root_requests
+            .iter()
+            .chain(&child_requests)
+            .all(|(relay, id)| closed(&transport, relay, id))
+    })
+    .await;
+    assert!(
+        changes.is_closed(),
+        "cached request graph and cursor must not form an owner cycle"
+    );
+}
+
+#[tokio::test]
+async fn a_requests_only_holder_releases_cached_graph_and_actual_wire_demand_on_final_drop() {
+    let transport = MockTransport::new();
+    let fava = over(&transport);
+    let host = relay("request-only-holder");
+    let shown = fava
+        .subscribe(Filter::new().kinds(9))
+        .only_on_relays([host])
+        .flat_map(|event| [event.content.clone()])
+        .start();
+    let requests = shown.requests();
+    until(requests.clone(), |requests| requests.len() == 1).await;
+    condition(|| requested(&transport, 9).len() == 1).await;
+    let opened = requested(&transport, 9);
+    let changes = requests.changes();
+    drop(shown);
+    assert!(
+        opened
+            .iter()
+            .all(|(relay, id)| !closed(&transport, relay, id)),
+        "requests-only holder retains actual operation"
+    );
+    drop(requests);
+    condition(|| {
+        opened
+            .iter()
+            .all(|(relay, id)| closed(&transport, relay, id))
+    })
+    .await;
+    assert!(changes.is_closed());
+}
+
 fn content(fava: &Fava, kind: u16, author: PublicKey) -> LiveQuery<String> {
     fava.subscribe(Filter::new().kinds(kind).authors(author))
         .use_relays(false)

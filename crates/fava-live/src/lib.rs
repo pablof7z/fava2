@@ -1,9 +1,11 @@
 //! Shared observation of one current immutable value.
 #![doc = include_str!("../README.md")]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::task::Poll;
 
@@ -52,8 +54,15 @@ struct SharedState<T> {
 }
 
 struct Shared<T> {
+    identity: usize,
     state: RwLock<SharedState<T>>,
     retentions: Mutex<Retentions>,
+}
+
+// Cursors can outlive their Shared allocation; an allocation address is not a signal identity.
+fn signal_identity() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl<T> Shared<T> {
@@ -270,6 +279,7 @@ impl<T> Value<T> {
         Self {
             producer: Arc::new(Producer {
                 shared: Arc::new(Shared {
+                    identity: signal_identity(),
                     state: RwLock::new(SharedState {
                         current: Arc::new(initial),
                         revision: 0,
@@ -619,87 +629,136 @@ impl<T> Shared<T> {
 /// ```
 #[derive(Clone)]
 pub struct Changes {
-    kind: ChangesKind,
-}
-
-#[derive(Clone)]
-enum ChangesKind {
-    Watch(watch::Receiver<()>),
-    Any(Vec<Changes>),
-    /// Inputs chosen from the value of `outer`: when `outer` wakes, the
-    /// inner cursors are taken again from `inners_now`.
-    Collected {
-        outer: Box<Changes>,
-        inners: Vec<Changes>,
-        inners_now: Arc<dyn Fn() -> Vec<Changes> + Send + Sync>,
-    },
+    receivers: BTreeMap<usize, watch::Receiver<()>>,
+    fixed: BTreeSet<usize>,
+    collected: BTreeMap<usize, Weak<derived::Collected>>,
+    lifetimes: BTreeMap<usize, watch::Receiver<()>>,
 }
 
 type Wait<'a> = Pin<Box<dyn Future<Output = Result<(), Closed>> + Send + 'a>>;
 
 impl Changes {
-    fn watch(receiver: watch::Receiver<()>) -> Self {
+    fn watch(id: usize, receiver: watch::Receiver<()>) -> Self {
         Self {
-            kind: ChangesKind::Watch(receiver),
+            receivers: [(id, receiver)].into(),
+            fixed: [id].into(),
+            collected: BTreeMap::new(),
+            lifetimes: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn any(changes: Vec<Changes>) -> Self {
-        Self {
-            kind: ChangesKind::Any(changes),
+    pub(crate) fn from_dependencies(dependencies: &derived::Dependencies) -> Self {
+        let mut changes = Self {
+            receivers: BTreeMap::new(),
+            fixed: dependencies.sources.keys().copied().collect(),
+            collected: dependencies
+                .collected
+                .iter()
+                .map(|(id, collected)| (*id, Arc::downgrade(collected)))
+                .collect(),
+            lifetimes: BTreeMap::new(),
+        };
+        for (id, source) in &dependencies.sources {
+            changes.receivers.insert(*id, Self::fresh(&source.receiver));
         }
+        changes.refresh();
+        changes
     }
 
-    pub(crate) fn collected(
-        outer: Changes,
-        inners_now: Arc<dyn Fn() -> Vec<Changes> + Send + Sync>,
-    ) -> Self {
-        Self {
-            kind: ChangesKind::Collected {
-                outer: Box::new(outer),
-                inners: inners_now(),
-                inners_now,
-            },
+    fn fresh(receiver: &watch::Receiver<()>) -> watch::Receiver<()> {
+        let mut receiver = receiver.clone();
+        receiver.borrow_and_update();
+        receiver
+    }
+
+    /// Retarget a collected graph, retaining the cursor position of every surviving source.
+    fn refresh(&mut self) {
+        fn visit(
+            dependencies: &derived::Dependencies,
+            previous: &BTreeMap<usize, watch::Receiver<()>>,
+            next: &mut BTreeMap<usize, watch::Receiver<()>>,
+            visited: &mut BTreeSet<usize>,
+            lifetimes: &mut BTreeMap<usize, watch::Receiver<()>>,
+        ) {
+            for (id, source) in &dependencies.sources {
+                next.entry(*id).or_insert_with(|| {
+                    previous
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| Changes::fresh(&source.receiver))
+                });
+            }
+            for (id, collected) in &dependencies.collected {
+                if visited.insert(*id) {
+                    lifetimes.insert(*id, collected.lifetime.subscribe());
+                    // Arm topology inputs before reading their selected children.
+                    visit(&collected.outer, previous, next, visited, lifetimes);
+                    visit(&(collected.inners)(), previous, next, visited, lifetimes);
+                }
+            }
         }
+        let mut next = self
+            .receivers
+            .iter()
+            .filter(|(id, _)| self.fixed.contains(id))
+            .map(|(id, receiver)| (*id, receiver.clone()))
+            .collect();
+        let mut visited = BTreeSet::new();
+        let mut lifetimes = BTreeMap::new();
+        for (id, collected) in &self.collected {
+            if let Some(collected) = collected.upgrade()
+                && visited.insert(*id)
+            {
+                lifetimes.insert(*id, collected.lifetime.subscribe());
+                visit(
+                    &collected.outer,
+                    &self.receivers,
+                    &mut next,
+                    &mut visited,
+                    &mut lifetimes,
+                );
+                visit(
+                    &(collected.inners)(),
+                    &self.receivers,
+                    &mut next,
+                    &mut visited,
+                    &mut lifetimes,
+                );
+            }
+        }
+        self.receivers = next;
+        self.lifetimes = lifetimes;
     }
 
     /// Awaits this cursor's next wake. See [`Value`]'s own example, which
     /// awaits this after a `set`, and [`Changes`]'s own example, which
     /// awaits it on both an original cursor and a clone of it.
     pub async fn changed(&mut self) -> Result<(), Closed> {
-        self.wait().await
-    }
-
-    fn wait(&mut self) -> Wait<'_> {
-        match &mut self.kind {
-            ChangesKind::Watch(receiver) => {
-                Box::pin(async move { receiver.changed().await.map_err(|_| Closed) })
+        loop {
+            let actual = self.receivers.len();
+            let mut waits: Vec<Wait<'_>> = self
+                .receivers
+                .values_mut()
+                .map(|receiver| {
+                    Box::pin(async move { receiver.changed().await.map_err(|_| Closed) })
+                        as Wait<'_>
+                })
+                .collect();
+            waits.extend(self.lifetimes.values_mut().map(|receiver| {
+                Box::pin(async move {
+                    let _ = receiver.changed().await;
+                    Ok(())
+                }) as Wait<'_>
+            }));
+            let woke = first(waits, actual).await;
+            let Some(woke) = woke else {
+                return Err(Closed);
+            };
+            self.refresh();
+            if woke < actual {
+                return Ok(());
             }
-            ChangesKind::Any(changes) => Box::pin(async move {
-                first(changes.iter_mut().map(Changes::wait).collect())
-                    .await
-                    .map(|_| ())
-                    .ok_or(Closed)
-            }),
-            ChangesKind::Collected {
-                outer,
-                inners,
-                inners_now,
-            } => Box::pin(async move {
-                let woke = {
-                    let mut waits = vec![outer.wait()];
-                    waits.extend(inners.iter_mut().map(Changes::wait));
-                    first(waits).await
-                };
-                match woke {
-                    None => Err(Closed),
-                    Some(0) => {
-                        *inners = inners_now();
-                        Ok(())
-                    }
-                    Some(_) => Ok(()),
-                }
-            }),
+            // A descriptor disappearing retargets this wait. It is not a value change.
         }
     }
 
@@ -709,19 +768,25 @@ impl Changes {
     /// [`changed`](Self::changed) may still deliver pending wakes before
     /// returning [`Closed`].
     pub fn is_closed(&self) -> bool {
-        match &self.kind {
-            ChangesKind::Watch(receiver) => receiver.has_changed().is_err(),
-            ChangesKind::Any(changes) => changes.iter().all(Changes::is_closed),
-            ChangesKind::Collected { outer, inners, .. } => {
-                outer.is_closed() && inners.iter().all(Changes::is_closed)
-            }
+        if self
+            .collected
+            .values()
+            .all(|collected| collected.strong_count() == 0)
+        {
+            return self
+                .fixed
+                .iter()
+                .all(|id| self.receivers[id].has_changed().is_err());
         }
+        self.receivers
+            .values()
+            .all(|receiver| receiver.has_changed().is_err())
     }
 }
 
 /// Resolves with the index of the first wait that wakes, or `None` once every
 /// wait has closed.
-async fn first(mut waits: Vec<Wait<'_>>) -> Option<usize> {
+async fn first(mut waits: Vec<Wait<'_>>, actual: usize) -> Option<usize> {
     let mut closed = vec![false; waits.len()];
     std::future::poll_fn(|context| {
         let mut open = false;
@@ -732,7 +797,7 @@ async fn first(mut waits: Vec<Wait<'_>>) -> Option<usize> {
             match wait.as_mut().poll(context) {
                 Poll::Ready(Ok(())) => return Poll::Ready(Some(index)),
                 Poll::Ready(Err(Closed)) => closed[index] = true,
-                Poll::Pending => open = true,
+                Poll::Pending => open |= index < actual,
             }
         }
         if open {
@@ -901,10 +966,12 @@ impl<T> Live<T> {
     /// cursor with a clone of one already held.
     pub fn changes(&self) -> Changes {
         match &self.view {
-            View::Source { receiver, .. } => {
+            View::Source {
+                shared, receiver, ..
+            } => {
                 let mut receiver = receiver.clone();
                 receiver.borrow_and_update();
-                Changes::watch(receiver)
+                Changes::watch(shared.identity, receiver)
             }
             View::Derived { node, .. } => node.changes(),
         }
@@ -1027,16 +1094,33 @@ impl<T> Live<T> {
         self
     }
 
-    /// The leaf revisions this view's current value was computed from.
-    pub(crate) fn stamp(&self) -> derived::Stamp {
+    /// A cached flat description of the sources that can change this view.
+    pub(crate) fn dependencies(&self) -> derived::Dependencies
+    where
+        T: Send + Sync + 'static,
+    {
         match &self.view {
-            View::Source { shared, .. } => {
-                vec![(
-                    Arc::as_ptr(shared) as *const () as usize,
-                    shared.capture().revision,
-                )]
+            View::Source {
+                shared, receiver, ..
+            } => {
+                let id = shared.identity;
+                let shared = Arc::clone(shared);
+                derived::Dependencies {
+                    sources: [(
+                        id,
+                        Arc::new(derived::Source {
+                            receiver: receiver.clone(),
+                            state: Box::new(move || {
+                                let state = shared.state.read().expect("live value lock poisoned");
+                                (state.revision, state.closed)
+                            }),
+                        }),
+                    )]
+                    .into(),
+                    collected: BTreeMap::new(),
+                }
             }
-            View::Derived { node, .. } => node.read().1,
+            View::Derived { node, .. } => node.dependencies().clone(),
         }
     }
 

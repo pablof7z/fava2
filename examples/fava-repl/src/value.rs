@@ -115,15 +115,15 @@ impl LiveView {
         self.live.as_ref()?.downcast_ref::<Live<T>>().cloned()
     }
 
-    /// The view of a value that is not a `Live` but changes through `Live`s of its own, such as
-    /// a `Relay`: it always reads `value`, and wakes on the cursors `watch` returns.
+    /// A presentation read on data wakes, with its wake cursors supplied separately.
+    /// The read may capture a plain frame from a resource held elsewhere.
     pub(crate) fn changing(
-        value: Value,
+        read: impl Fn() -> Value + Send + Sync + 'static,
         watch: impl Fn() -> Vec<Changes> + Send + Sync + 'static,
     ) -> Self {
         Self {
             watch: Arc::new(watch),
-            read: Arc::new(move || value.clone()),
+            read: Arc::new(read),
             live: None,
         }
     }

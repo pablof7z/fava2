@@ -61,7 +61,12 @@ fn relay_row(paging: &RelayPaging, width: usize) -> Line<'static> {
 }
 
 impl FeedCard {
-    fn lines(feed: &FeedObject, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
+    fn lines(
+        feed: &FeedObject,
+        focus: Option<usize>,
+        width: usize,
+        height: usize,
+    ) -> Vec<Line<'static>> {
         let selection = Selection(focus);
         let shown = feed.shown();
         let relays = feed.relays.snapshot();
@@ -99,8 +104,15 @@ impl FeedCard {
         if relays.is_empty() {
             lines.push(row(vec![styled("  none yet", DIM)], Vec::new(), width, BG));
         }
-        lines.extend(relays.iter().map(|paging| relay_row(paging, width)));
+        let visible = height.saturating_sub(lines.len());
+        lines.extend(
+            relays
+                .iter()
+                .take(visible)
+                .map(|paging| relay_row(paging, width)),
+        );
         lines.push(blank(width));
+        lines.truncate(height);
         lines
     }
 }
@@ -128,8 +140,13 @@ impl Widget for FeedCard {
         chip
     }
 
-    fn height(&self, feed: &FeedObject, _: usize, width: u16) -> u16 {
-        u16::try_from(Self::lines(feed, None, usize::from(width)).len()).unwrap_or(u16::MAX)
+    fn height(&self, feed: &FeedObject, _: usize, _: u16) -> u16 {
+        let shown = feed.shown();
+        let events =
+            shown.events.len().min(RECENT).max(1) + usize::from(shown.events.len() > RECENT);
+        let rows =
+            6 + events + feed.relays.snapshot().len().max(1) + usize::from(shown.pending > 0);
+        u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
     fn draw(
@@ -141,7 +158,13 @@ impl Widget for FeedCard {
         area: Rect,
         buffer: &mut Buffer,
     ) {
-        Paragraph::new(Self::lines(feed, focus, usize::from(area.width))).render(area, buffer);
+        Paragraph::new(Self::lines(
+            feed,
+            focus,
+            usize::from(area.width),
+            usize::from(area.height),
+        ))
+        .render(area, buffer);
     }
 
     /// The title bar offers `l load older`, which runs `load_older` for a page from the relays at the boundary, and,

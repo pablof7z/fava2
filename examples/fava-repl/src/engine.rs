@@ -1137,19 +1137,16 @@ Modules:",
     /// does.
     fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
         let drawing = self.widget_type(value)?;
-        let Value::Native(native) = value else {
-            return None;
-        };
-        if let Native::Live(view) = native {
+        let kept = drawing.kept(value).unwrap_or_else(|| value.clone());
+        if let Value::Native(Native::Live(view)) = &kept {
             return Some((view.clone(), drawing));
         }
-        let kept = drawing.kept(value).unwrap_or_else(|| value.clone());
         if drawing.changes(&kept).is_empty() {
             return None;
         }
         let watching = Arc::clone(&drawing);
         let watched = kept.clone();
-        let view = LiveView::changing(kept, move || watching.changes(&watched));
+        let view = LiveView::changing(move || kept.clone(), move || watching.changes(&watched));
         Some((view, drawing))
     }
 
