@@ -299,7 +299,15 @@ impl Feed {
     /// Closes discovery, heads and pages to relay work. Their observations keep following
     /// locally available events. A source that joins later also starts without relay work.
     pub fn close(&self) {
-        self.inner.shared.phase.fetch_max(CLOSED, Ordering::AcqRel);
+        if self
+            .inner
+            .shared
+            .phase
+            .compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
         self.inner.sources.close();
         self.inner.shared.bump_relays();
     }
@@ -307,7 +315,9 @@ impl Feed {
     /// Stops discovery and every head and page, retaining the last list. Later source changes
     /// and paging calls do nothing. Valid after [`close`](Self::close).
     pub fn stop(&self) {
-        self.inner.shared.phase.store(STOPPED, Ordering::Release);
+        if self.inner.shared.phase.swap(STOPPED, Ordering::AcqRel) == STOPPED {
+            return;
+        }
         self.inner.sources.stop();
         self.inner.shared.bump_relays();
     }
@@ -592,6 +602,8 @@ impl OpenSource {
         // they changed: `reconcile` drops the pages whose relay left and closes the ones still
         // waiting for a relay that now has other filters.
         let mut changes = subscription.requests().changes();
+        let mut selected = subscription.filters().changes();
+        let mut requests_open = true;
         let mut _watching = RequestWatch::of(&self.shared, &subscription.requests().snapshot());
         self.heads.lock().expect("feed heads poisoned").push(Head {
             key,
@@ -606,9 +618,10 @@ impl OpenSource {
         let watching = tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    changed = changes.changed() => {
+                    changed = changes.changed(), if requests_open => {
                         if changed.is_err() {
-                            break;
+                            requests_open = false;
+                            continue;
                         }
                         let Some(watcher) = watcher.upgrade() else { break; };
                         if !watcher.active.load(Ordering::Acquire) { break; }
@@ -618,6 +631,14 @@ impl OpenSource {
                                 RequestWatch::of(&watcher.shared, &subscription.requests().snapshot());
                         }
                         watcher.shared.bump_relays();
+                    }
+                    changed = selected.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let Some(watcher) = watcher.upgrade() else { break; };
+                        if !watcher.active.load(Ordering::Acquire) { break; }
+                        watcher.reconcile_closed(key);
                     }
                     _ = ended.changed() => break,
                 }
@@ -1111,7 +1132,23 @@ impl OpenSource {
         }
     }
 
-    /// Swaps the page `stale.key` for an observation over its relay's new request, in the same
+    /// Closed heads still commit live filter changes. Reapply those criteria to every retained
+    /// page at its existing relay and window, independently of the now-empty demand view.
+    fn reconcile_closed(&self, head: Key) {
+        if self.shared.is_open() || self.shared.is_stopped() || !self.active.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let Some(subscription) = self.head_subscription(head) else {
+            return;
+        };
+        let filters = Arc::from(subscription.filters().snapshot().as_slice());
+        for stale in self.pages.take_changed_filters(head, filters) {
+            self.replace(stale);
+        }
+    }
+
+    /// Swaps the page `stale.key` for an observation over the new source criteria, in the same
     /// slot: same `until` and `limit`, no relay work, the held events that still match kept
     /// (A21). The replacement starts before the old page stops, so an event both select never
     /// leaves the list. The old page was marked done: a page still waiting for its answer asked
@@ -1126,7 +1163,7 @@ impl OpenSource {
             .lock()
             .expect("feed state poisoned")
             .held_by(stale.key);
-        let filters = replacement(&stale.request, stale.until, stale.limit, &held);
+        let filters = replacement(&stale.filters, stale.until, stale.limit, &held);
         let key = Key {
             source: self.index,
             id: self.shared.next_key.fetch_add(1, Ordering::Relaxed),
@@ -1136,18 +1173,21 @@ impl OpenSource {
             .lock()
             .expect("feed state poisoned")
             .open(key);
-        let subscription = Arc::new(
-            self.builder
-                .clone()
-                .only_on_relays([stale.lane.relay.clone()])
-                .use_relays(false)
-                .with_filters(handles(&filters))
-                .on_change(collector(&self.shared, key))
-                .start(),
-        );
+        let builder = self
+            .builder
+            .clone()
+            .only_on_relays([stale.lane.relay.clone()])
+            .use_relays(false)
+            .with_filters(handles(&filters))
+            .on_change(collector(&self.shared, key));
+        let subscription = Arc::new(if self.shared.is_open() {
+            builder.start()
+        } else {
+            builder.start_closed()
+        });
         match self
             .pages
-            .swap(stale.key, key, stale.request, Arc::clone(&subscription))
+            .swap(stale.key, key, stale.filters, Arc::clone(&subscription))
         {
             Some((old_key, old)) => {
                 // A page still starting is stopped by `attach` once its slot is set.
@@ -1190,12 +1230,15 @@ impl OpenSource {
             .lock()
             .expect("feed heads poisoned")
             .iter()
-            .map(|head| Arc::clone(&head.subscription))
+            .map(|head| (head.key, Arc::clone(&head.subscription)))
             .collect();
-        for subscription in heads {
+        for (_, subscription) in &heads {
             subscription.close();
         }
         self.pages.close_all();
+        for (head, _) in heads {
+            self.reconcile_closed(head);
+        }
     }
 
     fn stop(&self) {
@@ -1285,8 +1328,9 @@ struct Page {
     /// The observation that holds the page's events; a replacement takes a new one.
     key: Key,
     lane: Lane,
-    /// The filters of the head's request to the relay that the page was built from, set again on
-    /// each replacement.
+    /// The unbounded source criteria this page reads under, updated on replacement. While the
+    /// feed asks relays these are its relay's request filters; after close they follow the head's
+    /// committed observation filters.
     base: Arc<[FilterSnapshot]>,
     /// The window the page reads: up to `until`, the newest `limit`.
     until: Timestamp,
@@ -1299,11 +1343,11 @@ struct Page {
     done: Arc<Done>,
 }
 
-/// A page whose relay's request changed, to be replaced by one over `request`.
+/// A page whose source criteria changed, to be replaced by one over `filters`.
 struct Stale {
     key: Key,
     lane: Lane,
-    request: Arc<[FilterSnapshot]>,
+    filters: Arc<[FilterSnapshot]>,
     until: Timestamp,
     limit: usize,
 }
@@ -1491,7 +1535,7 @@ impl Pages {
                 Some(Stale {
                     key: page.key,
                     lane: page.lane.clone(),
-                    request: Arc::clone(&request.filters),
+                    filters: Arc::clone(&request.filters),
                     until: page.until,
                     limit: page.limit,
                 })
@@ -1499,8 +1543,26 @@ impl Pages {
             .collect()
     }
 
-    /// Puts the replacement `subscription` in the page `old`'s place, under the new `key`, now
-    /// built from `request`. Gives back the old key and slot, or `None` if the page is gone.
+    fn take_changed_filters(&self, head: Key, filters: Arc<[FilterSnapshot]>) -> Vec<Stale> {
+        let set = self.0.lock().expect("feed pages poisoned");
+        set.pages
+            .iter()
+            .filter(|page| page.lane.head == head && page.base != filters)
+            .map(|page| {
+                page.done.flag.store(true, Ordering::Release);
+                Stale {
+                    key: page.key,
+                    lane: page.lane.clone(),
+                    filters: Arc::clone(&filters),
+                    until: page.until,
+                    limit: page.limit,
+                }
+            })
+            .collect()
+    }
+
+    /// Puts the replacement `subscription` in the page `old`'s place, under the new `key` and
+    /// source criteria. Gives back the old key and slot, or `None` if the page is gone.
     fn swap(
         &self,
         old: Key,

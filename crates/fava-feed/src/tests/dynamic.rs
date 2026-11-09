@@ -62,6 +62,162 @@ fn sent_to(harness: &Harness, name: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn closed_feed_refilters_loaded_pages_from_committed_filters_without_relay_work() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    let mut bobs = Vec::new();
+    for at in [109, 107, 105, 103, 101] {
+        bobs.push(bob.note("bob", at).await);
+    }
+    harness.relay("a").store(bobs);
+    let peer = harness
+        .on("a")
+        .subscribe(Filter::new().authors(bob.public_key()))
+        .groupable(false)
+        .start();
+    eventually("bob's rows cached independently", || {
+        harness
+            .on("a")
+            .query(Filter::new().authors(bob.public_key()))
+            .len()
+            == 5
+    })
+    .await;
+    peer.stop();
+
+    let authors = harness.alice_notes().limit(2);
+    let feed = Feed::new([harness.on("a").subscribe(&authors)]);
+    let events = feed.events();
+    eventually("alice head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+    feed.load_older(2);
+    eventually("alice page loaded", || {
+        times(&events) == [110, 108, 106, 104]
+    })
+    .await;
+    eventually("alice page answered", || row(&feed, "a").pages == 1).await;
+    let source = Arc::clone(&feed.inner.sources.snapshot()[0]);
+    let (window, lane, facts) = {
+        let pages = source.pages.0.lock().unwrap();
+        let page = &pages.pages[0];
+        (
+            (page.until, page.limit),
+            page.lane.clone(),
+            pages
+                .lanes
+                .get(&page.lane)
+                .map(|answer| (answer.loaded, answer.oldest)),
+        )
+    };
+    feed.close();
+    eventually("closed head has no requests", || {
+        source.heads.lock().unwrap()[0]
+            .subscription
+            .requests()
+            .snapshot()
+            .is_empty()
+    })
+    .await;
+    let wire_requests = harness.transport.reqs().len();
+    authors.authors(bob.public_key());
+    eventually("closed head and page select only bob", || {
+        times(&events) == [109, 107, 105, 103]
+    })
+    .await;
+    assert_eq!(harness.transport.reqs().len(), wire_requests);
+    {
+        let pages = source.pages.0.lock().unwrap();
+        assert_eq!(pages.pages.len(), 1);
+        assert_eq!((pages.pages[0].until, pages.pages[0].limit), window);
+        assert_eq!(pages.pages[0].lane, lane);
+        assert_eq!(
+            pages
+                .lanes
+                .get(&lane)
+                .map(|answer| (answer.loaded, answer.oldest)),
+            facts
+        );
+    }
+
+    // Both signals still work after demand closure: another live criterion change must also
+    // reach the page, not just the first notification queued by close.
+    authors.authors(harness.alice.public_key());
+    eventually("closed page switches back to alice", || {
+        times(&events) == [110, 108, 106, 104]
+    })
+    .await;
+    assert_eq!(harness.transport.reqs().len(), wire_requests);
+}
+
+#[tokio::test]
+async fn a_new_source_pages_its_distinct_history_after_an_existing_source_is_exhausted() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 100, 90]).await);
+    harness
+        .relay("b")
+        .store(harness.notes(&[130, 115, 105, 95, 85]).await);
+    harness
+        .relay("discovery")
+        .store([selection(&harness, &["a"], 100).await]);
+    let feed = dynamic_feed(&harness);
+    let events = feed.events();
+    let relays = feed.relays();
+    let boundary = feed.boundary();
+    eventually("a head", || times(&events) == [110]).await;
+    head_answered(&feed).await;
+    feed.load_older(10);
+    eventually("a's history loaded", || times(&events) == [110, 100, 90]).await;
+    head_answered(&feed).await;
+    feed.load_older(10);
+    eventually("a exhausted", || {
+        row(&feed, "a").status == RelayStatus::Ended
+    })
+    .await;
+    let original = Arc::clone(&feed.inner.sources.snapshot()[0]);
+    let original_pages = original.pages.keys();
+    let original_row = row(&feed, "a");
+    let a_requests = sent_to(&harness, "a");
+    assert!(boundary.snapshot().is_none());
+
+    harness
+        .relay("discovery")
+        .push(selection(&harness, &["a", "b"], 101).await)
+        .await;
+    eventually("b head joins through existing views", || {
+        times(&events) == [130, 110, 100, 90]
+            && relays.snapshot().len() == 2
+            && *boundary.snapshot() == Some(Timestamp::from_secs(130))
+    })
+    .await;
+    for next in [115, 105, 95, 85] {
+        feed.load_older(1);
+        eventually("new source's next distinct page", || {
+            times(&events).contains(&next)
+                && *boundary.snapshot() == Some(Timestamp::from_secs(next))
+        })
+        .await;
+    }
+    assert_eq!(times(&events), [130, 115, 110, 105, 100, 95, 90, 85]);
+    assert!(Arc::ptr_eq(&original, &feed.inner.sources.snapshot()[0]));
+    assert_eq!(original.pages.keys(), original_pages);
+    assert_eq!(row(&feed, "a"), original_row);
+    assert_eq!(sent_to(&harness, "a"), a_requests);
+    let asked: Vec<_> = harness
+        .transport
+        .page_requests()
+        .into_iter()
+        .filter(|(relay, ..)| relay == &Harness::url("b"))
+        .map(|(_, _, filters)| filters[0].until.unwrap().as_secs())
+        .collect();
+    assert_eq!(asked, [130, 115, 105, 95]);
+}
+
+#[tokio::test]
 async fn cold_source_graph_updates_old_views_preserves_pages_and_releases_only_removed_holders() {
     let harness = Harness::new();
     let notes = harness.notes(&[10, 20, 30, 40]).await;
