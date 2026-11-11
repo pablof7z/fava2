@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fava_live::Changes;
+use ratatui::style::{Color, Style};
+use ratatui::text::Span;
 use tokio::time::Instant;
 
 use crate::commands;
@@ -777,6 +779,36 @@ impl Engine {
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         match call {
+            Macro::Print(parts) => {
+                let mut spans = Vec::new();
+                for part in parts {
+                    let value = self.value_of(&part, line, reader).await?;
+                    let span = match value {
+                        Value::Text(text) => Span::raw(text),
+                        Value::Object(mut fields) if fields.len() == 2 => {
+                            let (Some(Value::Text(text)), Some(Value::Text(color))) =
+                                (fields.remove("text"), fields.remove("color"))
+                            else {
+                                return Err(CommandError::new(
+                                    "`print!` colored text takes {text: \"Alice\", color: \"cyan\"}",
+                                ));
+                            };
+                            let color: Color = color.parse().map_err(|_| {
+                                CommandError::new(format!("`print!` does not know color `{color}`"))
+                            })?;
+                            Span::styled(text, Style::new().fg(color))
+                        }
+                        _ => {
+                            return Err(CommandError::new(
+                                "`print!` takes text or {text: \"Alice\", color: \"cyan\"}",
+                            ));
+                        }
+                    };
+                    spans.push(span);
+                }
+                reader.print(Printed::Text(crate::render::text(spans)));
+                Ok(Reply::Silent)
+            }
             Macro::Cmd { binding, text } => self.cmd(binding, &text, line, reader).await,
             Macro::Hook { event, name, args } => {
                 let event = self.value_of(&event, line, reader).await?;
@@ -826,6 +858,8 @@ impl Engine {
   $e = <call>                            binds { error, message } if the call returns Err
   \"hi ${x.field}\"                        a string interpolates `${name.field}`; `\\$` is a literal `$`
   drop($x)                               ends a value
+  print!(\"hello \", {text: \"Alice\", color: \"cyan\"})
+                                         prints text and colored text, then a newline
   assert_eq!(a, b), assert_ne!(a, b)     fail unless the two values are (not) equal as JSON
   assert!(expr)                          fails unless expr is `true`; `assert!(a == b)` also works
   wait!(a == b)                          waits for the comparison, evaluating it again on each change
@@ -1487,6 +1521,36 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn print_sends_colored_text_through_the_console() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::{Paragraph, Widget};
+
+        let mut engine = Engine::new(Arc::new(Registry::new(Vec::new())), Bindings::default());
+        let (console, mut asks) = Console::new(true);
+        let reply = engine
+            .line(
+                "print!(\"as \", {text: \"Alice\\nBob\", color: \"cyan\"}, \".\")",
+                1,
+                &console,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Silent));
+        let Some(crate::console::Ask::Print(Printed::Text(text))) = asks.recv().await else {
+            panic!("print! did not send narration to the console");
+        };
+        assert_eq!(text.to_string(), "as Alice\nBob.");
+        let area = Rect::new(0, 0, 10, 2);
+        let mut buffer = Buffer::empty(area);
+        Paragraph::new(text).render(area, &mut buffer);
+        assert_eq!(buffer[(0, 0)].fg, Color::Reset);
+        assert_eq!(buffer[(3, 0)].fg, Color::Cyan);
+        assert_eq!(buffer[(0, 1)].fg, Color::Cyan);
+        assert_eq!(buffer[(3, 1)].fg, Color::Reset);
+    }
 
     fn text(value: &str) -> Value {
         Value::Text(value.to_owned())

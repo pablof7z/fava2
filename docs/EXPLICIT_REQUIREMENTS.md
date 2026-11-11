@@ -4352,6 +4352,11 @@ and exact UTC message time unavailable), after the module READMEs had been moved
 This contradicts the part of A113 that moved the module READMEs to `showcase/stories/`. The design
 is A114 in [e2e-apps](specs/e2e-apps.md).
 
+On 2026-11-11, Codex session `01a1caa4-61f8-7211-a585-e2d77603ad76` (exact UTC message time
+unavailable), the user wrote:
+
+> add an `print!` macro that allows a script to print text on the output with colors, that way a showcase can be ran in a much more interactive way explaining what's happening with nice color outputing for like "Here we will start a subscription as Alice and publish as Bob" where Alice and Bob are in a specified color.
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

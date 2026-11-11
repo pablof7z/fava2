@@ -10,6 +10,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ratatui::text::Text;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -17,6 +18,8 @@ use crate::widget::{Presentation, Shown};
 
 /// What the engine has to show.
 pub(crate) enum Printed {
+    /// Explicit script narration, styled at a terminal and plain in script output.
+    Text(Text<'static>),
     /// Help text, printed as it is.
     Help(String),
     /// A result, printed as one JSON value, then `note` if any.
@@ -41,6 +44,7 @@ impl Printed {
     /// The text a server without a screen prints, and where.
     pub(crate) fn plain(&self, interactive: bool) -> (Stream, String) {
         match self {
+            Self::Text(text) => (Stream::Out, text.to_string()),
             Self::Help(help) => (Stream::Out, help.trim_end().to_owned()),
             Self::Json { shown, note } => {
                 let mut text = shown.to_string();

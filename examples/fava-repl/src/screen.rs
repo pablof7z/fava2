@@ -818,6 +818,7 @@ impl Screen {
 
     fn print(&mut self, printed: Printed) {
         let lines = match printed {
+            Printed::Text(text) => text.lines,
             Printed::Json { shown, note } => {
                 let mut lines = render::lines(&shown);
                 lines.extend(note.map(Line::from));

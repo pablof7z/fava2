@@ -142,6 +142,8 @@ pub(crate) enum Kind {
 /// or passed, and only `cmd!` and `run!` are bound.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Macro {
+    /// `print!(parts..)`: prints text with optional foreground colors.
+    Print(Vec<Expr>),
     /// `[ $name = ] cmd!(text)`: runs `text` with `sh -c` and gives its output (A110).
     Cmd { binding: Option<String>, text: Expr },
     /// `hook!("on_exit", name, args..)`: captures a command for session shutdown.
@@ -390,7 +392,7 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     }
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run" | "hook"
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run" | "hook" | "print"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
@@ -458,6 +460,18 @@ fn command_call(
 /// Checks the arguments against the macro's shape.
 fn shape(macro_name: &str, mut args: Vec<MacroArg>, binding: Option<String>) -> ModalResult<Macro> {
     match (macro_name, args.len()) {
+        ("print", _) => {
+            let mut parts = Vec::new();
+            for arg in args {
+                let MacroArg::Expr(expr) = arg else {
+                    return label(
+                        "`print!` takes text or colored text: `print!(\"hello \", {text: \"Alice\", color: \"cyan\"})`",
+                    );
+                };
+                parts.push(expr);
+            }
+            Ok(Macro::Print(parts))
+        }
         ("cmd", 1) => match args.pop() {
             Some(MacroArg::Expr(text)) => Ok(Macro::Cmd { binding, text }),
             _ => label("`cmd!` takes a string: `cmd!(\"nak event ..\")`"),
@@ -1231,6 +1245,8 @@ mod tests {
             "assert!($a, $b)",
             "help!($a, $b)",
             "help!(a == b)",
+            "print!(a == b)",
+            "$x = print!(\"hi\")",
             "assert_eq",
             "assert_eq!",
             "$x = assert!($a == 1)",

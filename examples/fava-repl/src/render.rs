@@ -1,7 +1,7 @@
 //! A JSON value laid out and coloured for a terminal (A14): keys, text, numbers, null.
 
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
@@ -10,6 +10,24 @@ pub(crate) fn lines(value: &Value) -> Vec<Line<'static>> {
     let mut rows = Rows::default();
     write(&mut rows, value, 0);
     rows.finish()
+}
+
+/// Concatenates narration spans, preserving their colors across line breaks.
+pub(crate) fn text(spans: Vec<Span<'static>>) -> Text<'static> {
+    let mut lines = vec![Line::default()];
+    for span in spans {
+        for (index, part) in span.content.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Line::default());
+            }
+            lines
+                .last_mut()
+                .unwrap()
+                .spans
+                .push(Span::styled(part.to_owned(), span.style));
+        }
+    }
+    Text::from(lines)
 }
 
 /// Breaks every line at `width` columns without losing text or span styles.

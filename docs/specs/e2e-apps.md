@@ -1215,7 +1215,30 @@ expires while the session remains healthy, the user authorized implementation:
 2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
 Changes A101's earlier choice to keep the pool chip visible from startup.
 
+### Colored showcase narration
+
+> add an `print!` macro that allows a script to print text on the output with colors, that way a showcase can be ran in a much more interactive way explaining what's happening with nice color outputing for like "Here we will start a subscription as Alice and publish as Bob" where Alice and Bob are in a specified color.
+
+2026-11-11, Codex session `01a1caa4-61f8-7211-a585-e2d77603ad76`; exact UTC message time unavailable.
+Alice and Bob illustrate colored parts of a sentence; the request does not settle a span syntax.
+
 ## Assumptions
+
+- A128. **`print!` narrates through the existing console (2026-11-11, agent design).** A statement
+  takes zero or more text expressions or `{text: <text>, color: <text>}` objects, concatenates their
+  text without added spaces and appends one newline. Ordinary string interpolation applies.
+  `print!()` prints a blank line. Colors reuse ratatui's color parser: names, `#RRGGBB` and indexed
+  colors written as text. A malformed part or unknown color fails the statement before its text is
+  printed. `print!` has no expression value and cannot be bound or chained.
+
+  The engine sends styled text through the same `Console` channel that already owns output (A84),
+  and returns no result. The terminal screen renders those spans, preserving colors across line
+  breaks. Script input without the terminal screen emits the same narration as plain text. Running
+  a showcase file at a terminal shows its colors; stdin-redirection script mode emits plain text.
+  Explicit narration remains visible inside `run!` command files, whose ordinary intermediate
+  expression results stay suppressed. An explicit print is an output effect, including in an init
+  file; the init file still suppresses ordinary statement results. This presentation behavior
+  belongs entirely to `fava-repl`.
 
 - A127. **Commands compose disposable relay ownership with session cleanup (2026-11-09).**
   `run!("relays/ordinary")` starts one ordinary relay and returns `{address, pid}` after the

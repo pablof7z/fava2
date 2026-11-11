@@ -9,7 +9,7 @@ use crate::module::{Function, Registry};
 use crate::value::Value;
 
 /// The macros, which a statement may start with.
-const MACROS: [&str; 8] = [
+const MACROS: [&str; 9] = [
     "assert_eq!(",
     "assert_ne!(",
     "assert!(",
@@ -17,6 +17,7 @@ const MACROS: [&str; 8] = [
     "help!(",
     "hook!(",
     "input!(",
+    "print!(",
     "run!(",
 ];
 
@@ -301,6 +302,7 @@ mod tests {
         assert!(words("$x = fava_nope").is_empty());
         assert_eq!(words("assert_e"), ["assert_eq!("]);
         assert_eq!(words("he"), ["help!("]);
+        assert_eq!(words("pri"), ["print!("]);
         assert!(words("$x = assert_e").is_empty());
     }
 }

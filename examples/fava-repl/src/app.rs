@@ -421,6 +421,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn print_narrates_with_interpolation_and_plain_script_output() {
+        let outcome = script(&[
+            "$person = \"Alice\"",
+            "print!(\"Here: \", {text: \"${person}\\nand Bob\", color: \"cyan\"}, \".\")",
+            "print!()",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> $person = \"Alice\"\n\"Alice\"\n\
+             > print!(\"Here: \", {text: \"${person}\\nand Bob\", color: \"cyan\"}, \".\")\n\
+             Here: Alice\nand Bob.\n\
+             > print!()\n\n"
+        );
+        assert!(outcome.err.is_empty(), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn print_rejects_a_bad_part_before_printing_the_line() {
+        for (line, expected) in [
+            ("print!(\"prefix\", 7)", "takes text"),
+            (
+                "print!({text: \"Alice\", colour: \"cyan\"})",
+                "colored text takes",
+            ),
+            (
+                "print!({text: \"Alice\", color: \"no-such-color\"})",
+                "does not know color `no-such-color`",
+            ),
+        ] {
+            let outcome = script(&[line]).await;
+            assert!(!outcome.passed);
+            assert!(outcome.err.contains(expected), "{}", outcome.err);
+            assert_eq!(outcome.out, format!("> {line}\n"));
+        }
+    }
+
+    #[tokio::test]
     async fn cmd_binds_json_output_and_text_output() {
         let outcome = script(&[
             "$x = cmd!(\"printf '{\\\"a\\\":1}'\")",
@@ -1836,6 +1875,30 @@ pub(crate) mod tests {
     /// Where the file of command `name` in `directory` is, as errors name it.
     fn file_of(directory: &Path, name: &str) -> String {
         directory.join(format!("{name}.fava")).display().to_string()
+    }
+
+    #[tokio::test]
+    async fn print_in_a_command_is_visible_once_and_preserves_its_result() {
+        let directory = commands_dir(&[(
+            "narrate",
+            "print!(\"Hello \", {text: $1, color: \"#00ffff\"})\n7\n",
+        )]);
+        let outcome = play_commands::<Mounts>(
+            &directory,
+            false,
+            &[
+                "$result = run!(\"narrate\", \"Alice\")",
+                "assert_eq!($result, 7)",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> $result = run!(\"narrate\", \"Alice\")\nHello Alice\n7\n\
+             > assert_eq!($result, 7)\n7\n"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]

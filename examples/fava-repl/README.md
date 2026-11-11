@@ -225,6 +225,7 @@ No fava operation is a macro, and no statement starts with `/`.
 
 | Macro | Effect |
 | --- | --- |
+| `print!(parts..)` | Prints text and `{text: "Alice", color: "cyan"}` parts in order, then one newline. It adds no spaces or JSON quotes. Colors use the terminal's named colors (`cyan`, `yellow`, `lightred`), `#RRGGBB`, or an indexed color written as text (`"42"`). Each part evaluates normally, including `${..}` interpolation. `print!()` prints a blank line. A terminal file run shows the colors; stdin-redirection script mode writes plain text. Narration also prints inside `run!` commands. |
 | `cmd!("..")`, `$x = cmd!("..")` | Runs the string with `sh -c` (stdin closed; the REPL's environment and directory) and gives its standard output, trimmed at the end: JSON when the whole output parses as JSON, text otherwise. The string interpolates `${..}` as every string does, without shell quoting. A non-zero exit ends the script, even under `$e = cmd!(..)`, with `` `cmd!` exited with status N: <stderr> ``; the stderr of a run that succeeds is dropped. A statement that runs past the 30 s deadline kills the process. A script that needs an event on a relay writes `$note = cmd!("nak event --sec ${signer} -k 1 -c 'hi' ${relay}")`; nak prints the signed event as JSON, so `$note.id` is its id. nak is the host's, found on `PATH`; it exits 0 when a relay rejects the event, so assert what the relay should now show. |
 | `run!("name", args..)`, `$x = run!("name", args..)` | Runs the command `name.fava` on the current variables: the file in `$XDG_CONFIG_HOME/fava-repl/commands` (`~/.config/fava-repl/commands` without it), else the command of that name that ships in [`commands/`](commands/README.md); `profiles/alice` is `profiles/alice.fava`. Its statements run as typed, ordinary assignments stay, and `$1`, `$2`, ... (`${1}`, `${1.name}` in a string) are its arguments, `null` when left out and put back as the caller had them when it ends. A value that is not `Clone` moves into the call as it would into a function. The command's result is its last statement's value, when that is an expression, `cmd!` or `run!` (else `null`); the caller shows it once. Each statement has the 30 s deadline. A failure reads `<file> line N: ..`, nested calls included. |
 | `hook!("on_exit", "name", args..)` | Captures the command name and positional argument values now, with the same argument and ownership rules as `run!`. Every registration is retained for the whole session. On EOF, a script failure, or Ctrl-C while a statement runs, the REPL attempts the commands once in registration order before closing its services. A command returning or a failed interactive statement leaves them registered. Cleanup errors are printed and the remaining hooks run; the original exit status stays. Ctrl-C at the prompt still clears input. Only `on_exit` is supported. Abrupt process death does not run hooks. |
@@ -236,6 +237,15 @@ No fava operation is a macro, and no statement starts with `/`.
 
 A macro with the wrong number or shape of arguments is a parse error naming its form; a macro never
 asks for a missing argument.
+
+Use `print!` to explain a showcase as it runs:
+
+```text
+print!("Here we will start a subscription as ", {text: "Alice", color: "cyan"}, " and publish as ", {text: "Bob", color: "yellow"}, ".")
+```
+
+The [account publication showcase](showcase/account-publish/account-publish.fava) uses colored narration
+between signing, publishing and reading the event back.
 
 ## Live values and subscriptions
 
