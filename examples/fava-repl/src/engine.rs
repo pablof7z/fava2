@@ -1172,7 +1172,7 @@ Modules:",
 
     /// A screen instruction (A85, A89, A121): `/hide $p` takes the widget `$p`'s value had off the
     /// screen entirely, `/collapse $p` puts it on the status bar as a chip, `/expand $p` as a
-    /// chip with its card. They are the terminal's, not the language's: a script cannot use them.
+    /// chip with its card. Without a terminal, hiding a bound value has nothing to do.
     pub(crate) async fn screen_instruction(
         &self,
         text: &str,
@@ -1191,7 +1191,7 @@ Modules:",
             }
         };
         let instruction = words[0];
-        if !reader.interactive() {
+        if !reader.interactive() && presentation != Presentation::Hidden {
             return Err(CommandError::new(format!(
                 "`{instruction}` is a terminal instruction, not part of the language: a script cannot use it"
             )));
@@ -1210,6 +1210,9 @@ Modules:",
         self.bindings
             .read(name)
             .map_err(|failure| CommandError::new(failure.message()))?;
+        if !reader.interactive() {
+            return Ok(Reply::Silent);
+        }
         let Some(id) = self.widgets.get(name) else {
             return Err(CommandError::new(format!(
                 "{instruction}: ${name} never had a widget"

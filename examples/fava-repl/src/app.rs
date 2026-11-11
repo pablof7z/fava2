@@ -1745,8 +1745,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_script_rejects_the_terminal_s_slash_instructions() {
-        for line in ["/hide $p", "/collapse $p", "/expand $p", "/other"] {
+    async fn a_script_hides_bound_values_but_rejects_other_terminal_instructions() {
+        let mut hidden = PUBLICATION.to_vec();
+        hidden.push("/hide $p");
+        let outcome = script(&hidden).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        for line in ["/collapse $p", "/expand $p", "/other"] {
             let mut lines = PUBLICATION.to_vec();
             lines.push(line);
             let outcome = script(&lines).await;

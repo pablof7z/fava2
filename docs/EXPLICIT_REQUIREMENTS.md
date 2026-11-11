@@ -3651,6 +3651,11 @@ fava-scope).
 
 ## End-to-end apps
 
+- Keep `$pool` off the status bar where it is defined (2026-11-11, Codex session
+  `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
+
+  > whatever defines $pool should `/hide $pool` so it doesn't show up on the status bar
+
 - Self-contained disposable relay commands and session exit cleanup (2026-11-09, Codex session
   `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
 

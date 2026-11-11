@@ -24,5 +24,6 @@ $fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::b
 # $me = LocalSigner::try_from("nsec1...")
 # $fava.log_in($me)
 
-# The relay pool chip on the status bar: connected, connecting, retrying and disconnected relay counts.
+# Keep the relay pool available without showing its chip by default.
 $pool = $fava.pool().relays()
+/hide $pool

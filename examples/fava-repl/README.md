@@ -287,7 +287,7 @@ fava>
 | publication | `⠹ 1/2`, `✓ 2/2`, `◑ 1/2`, `✕ 0/2`, `■ 0/2`, `✎` | spinner while sending with relays answered over targets; delivered, partly delivered, refused, stopped (accepted or answered over targets); awaiting a signature |
 | subscription | `◐ ↓37` | `◐◓◑◒` waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○` no relay requests; events collected |
 | relay | `● damus.io ⇄2` | `●` connected, `◌` connecting, `✕` retrying after a failed attempt, `○` disconnected; host; REQs on the wire |
-| relay pool | `● 3 ◌ 1 ✕ 1 ○ 2` | relays by connection state: connected (green), connecting (amber), retrying (red), disconnected (dim); a state with no relay is left out; `no relays` when the pool is empty. The shipped `init.fava` binds `$pool`, so it is always on the bar |
+| relay pool | `● 3 ◌ 1 ✕ 1 ○ 2` | relays by connection state: connected (green), connecting (amber), retrying (red), disconnected (dim); a state with no relay is left out; `no relays` when the pool is empty. The shipped `init.fava` binds `$pool` and hides its chip; `/collapse $pool` shows it |
 | traffic | `⇅14` | captured observations; open the card to inspect their ordered raw text |
 | started query | `● {12}` | a `ValueSubscription`: `◐◓◑◒` waiting for EOSE, `●` EOSE received, `○` no relay requests; how many values |
 | hashtag ranking | `#170` | a `TagMapWidget`: how many hashtags it ranks |
@@ -319,7 +319,8 @@ When the value is over, its chip leaves the bar and its summary (`$p: delivered 
 relays`) goes into the output at that moment and scrolls with it.
 
 `/hide $p` takes a widget off the status bar entirely; `/collapse $p` puts it on the bar as a chip
-and `/expand $p` as a chip with its card. These three are instructions to the terminal, not statements: a script rejects them. A script
+and `/expand $p` as a chip with its card. Without a terminal, `/hide $p` accepts a bound variable
+and does nothing; `/collapse` and `/expand` remain terminal-only. A script
 draws nothing and prints the value as JSON.
 
 The relay pool's relays (`$pool = $fava.pool().relays()`) are a card with a row per relay:

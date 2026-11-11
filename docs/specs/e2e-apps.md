@@ -1208,6 +1208,13 @@ expires while the session remains healthy, the user authorized implementation:
 
 2026-11-09, same conversation.
 
+### Hide the pool where it is defined
+
+> whatever defines $pool should `/hide $pool` so it doesn't show up on the status bar
+
+2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
+Changes A101's earlier choice to keep the pool chip visible from startup.
+
 ## Assumptions
 
 - A127. **Commands compose disposable relay ownership with session cleanup (2026-11-09).**
@@ -1433,7 +1440,8 @@ expires while the session remains healthy, the user authorized implementation:
     stays on the bar even once its value is over, until it is hidden. On a widget already on the
     bar they change only the card, and do not pin it, so it still leaves when its value is over.
   - There is no `/show`. `` `/show` `` is an unknown instruction and the unknown-instruction error
-    lists the three. A script rejects all three as terminal instructions.
+    lists the three. Without a terminal, `/hide $x` accepts a bound variable and does nothing;
+    `/collapse` and `/expand` remain terminal-only.
   - The cards' `x hide` action runs `/hide $x`, so it removes the widget and no longer collapses
     the card; collapsing a card is Down to its chip, then Enter. This supersedes the statements
     in A85, A86, A89 and A105 that `/show` expands and `/hide` or `x hide` collapses.
@@ -2634,8 +2642,7 @@ expires while the session remains healthy, the user authorized implementation:
     `/show` and `/hide`): `/hide $p` takes the widget of `$p`'s value off the screen, `/collapse
     $p` puts it on the bar as a chip and `/expand $p` as a chip with its card. `$p` must be bound
     and hold the value a line showed a widget for (`/hide: $p never had a widget` otherwise). A
-    script rejects any: `` `/hide` is a terminal
-    instruction, not part of the language: a script cannot use it``.
+    script rejects `/collapse` and `/expand`; `/hide` is harmless headlessly (A121).
   - The publication card is `fava_publications`' widget for `PublicationState` (proposal A): a
     title bar with a status badge (awaiting signature, sending, delivered, partly delivered,
     refused, stopped, signing failed), a spinner and the seconds shown, the content, the
@@ -2659,7 +2666,7 @@ expires while the session remains healthy, the user authorized implementation:
   - The pty tests of the card (the live redraw, the summary's place and scroll, selection and
     stop by key, the retry line, `/show` and `/hide` (since replaced by A121), the last rows and a resize) are deleted
     (A117). The engine's tests check the card's lines run as ordinary lines, that only a bound value has a
-    widget and that a script rejects slash lines.
+    widget and that a script rejects terminal-only slash lines.
 - A86. **Relay pool and relay cards (2026-10-28; the user's words are under "Live widgets",
   Requested).** Two more widgets in the publication card's visual language (A85), sharing its
   palette and row drawing.
@@ -3211,9 +3218,9 @@ expires while the session remains healthy, the user authorized implementation:
     (on the pool's relays and on a `RelayRequest`); `Relay::connection()` is bound in place of
     `connected()` and reads the same string. The subscription card still says `not connected`
     for any state but `Connected`.
-  - **Always on the bar.** The shipped `init.fava` ends with `$pool = $fava.pool().relays()`
-    under a `#` comment line, so the pool chip is on the bar from the start (A100). A person's
-    own init file is theirs.
+  - **Hidden by default (2026-11-11 correction).** The shipped `init.fava` binds
+    `$pool = $fava.pool().relays()` then runs `/hide $pool`, so the value remains available
+    and its chip stays off the status bar. A person's own init file is theirs.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
