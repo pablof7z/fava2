@@ -3651,6 +3651,11 @@ fava-scope).
 
 ## End-to-end apps
 
+- The close-on-EOSE showcase explains its actions and pauses for observation (2026-11-11,
+  Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
+
+  > let's use print!() to make this script more explanatory; use `input!("Press enter to continue")` as a way to add interruptions so the user running the showcase sees what's going on; the idea is that we will be able to run the showcase in a way that the shwocase explains what's happening and what the user should pay attention to that demonstrates what we're trying to demonstrate
+
 - Keep `$pool` off the status bar where it is defined (2026-11-11, Codex session
   `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
 

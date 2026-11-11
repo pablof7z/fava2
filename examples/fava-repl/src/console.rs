@@ -103,7 +103,7 @@ pub(crate) enum Ask {
     Finish { reply: oneshot::Sender<()> },
 }
 
-/// Time spent waiting for passwords, which no command deadline counts.
+/// Time spent waiting for human answers, which no command deadline counts.
 #[derive(Default)]
 struct Waited {
     completed: Duration,
@@ -193,6 +193,8 @@ impl Console {
 
     /// One answer to a prompt for `name`, or `None` when the person gives none.
     pub(crate) async fn answer(&self, name: &str) -> Option<String> {
+        self.waited.lock().unwrap().since = Some(Instant::now());
+        let _waiting = Waiting(&self.waited);
         self.request(|reply| Ask::Answer {
             name: name.to_owned(),
             reply,
@@ -207,7 +209,7 @@ impl Console {
         self.request(|reply| Ask::Password { reply }).await
     }
 
-    /// Password waiting so far, finished and in progress.
+    /// Human-answer waiting so far, finished and in progress.
     pub(crate) fn waited(&self) -> Duration {
         let waited = self.waited.lock().unwrap();
         waited.completed + waited.since.map_or(Duration::ZERO, |since| since.elapsed())

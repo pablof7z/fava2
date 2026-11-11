@@ -150,7 +150,7 @@ impl Drop for Positionals {
     }
 }
 
-/// Runs `work`, one statement, within the command deadline (A16). Password waiting is not
+/// Runs `work`, one statement, within the command deadline (A16). Human-answer waiting is not
 /// statement time: the deadline moves by what this statement waited.
 async fn within<T>(
     passwords: Option<Console>,
@@ -512,6 +512,7 @@ impl Engine {
         let Value::Text(question) = question else {
             return Err(Failure::repl(SHAPE));
         };
+        let prompt_only = options.is_none();
         let mut choices: Vec<(String, Value)> = Vec::new();
         match options {
             None => {}
@@ -547,7 +548,7 @@ impl Engine {
         let cancelled = || Failure::repl(format!("`input!(\"{question}\")` was not answered"));
         let answer = env.reader.answer(&question).await.ok_or_else(cancelled)?;
         let answer = answer.trim();
-        if answer.is_empty() {
+        if answer.is_empty() && !prompt_only {
             return Err(cancelled());
         }
         let picked = answer

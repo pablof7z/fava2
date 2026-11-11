@@ -1222,7 +1222,30 @@ Changes A101's earlier choice to keep the pool chip visible from startup.
 2026-11-11, Codex session `01a1caa4-61f8-7211-a585-e2d77603ad76`; exact UTC message time unavailable.
 Alice and Bob illustrate colored parts of a sentence; the request does not settle a span syntax.
 
+### Guided close-on-EOSE showcase
+
+> let's use print!() to make this script more explanatory; use `input!("Press enter to continue")` as a way to add interruptions so the user running the showcase sees what's going on; the idea is that we will be able to run the showcase in a way that the shwocase explains what's happening and what the user should pay attention to that demonstrates what we're trying to demonstrate
+
+2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
+
 ## Assumptions
+
+- A129. **Close-on-EOSE is a guided showcase (2026-11-11, agent design).** `print!` introduces
+  each meaningful action and explains the existing traffic cards. `input!` pauses before
+  setup, before Bob's subscription starts, on each relay's completed Bob traffic, and
+  after Alice's later live event. Only the card being discussed is expanded, so its traffic
+  and the prompt fit in an ordinary terminal. `$keeper` is Alice's ordinary subscription, whose requests
+  stay open; `$once` is Bob's `close_on_eose` subscription, which retains its received notes
+  after its requests end. Each card-observation prompt repeats its cue so it stays visible
+  when the cards leave little output space. The first pause precedes relay startup; the relay owners retain
+  their existing absolute TTL. Headless wire regression omits the interactive pauses and
+  card instructions, and retains narration and all wire assertions. Real terminal execution
+  proves the pauses themselves. Prompt-only `input!` accepts a submitted empty line as empty
+  text; cancellation/EOF still fails, and input with options still rejects an empty answer.
+  `print!(input!("Press enter to continue"))` uses existing expression composition to print a
+  blank line after Enter. Waiting for a human answer uses the console's existing password-wait
+  accounting, so it does not consume the statement's 30 seconds of execution time. Fixture
+  owners still expire at their independent absolute TTL.
 
 - A128. **`print!` narrates through the existing console (2026-11-11, agent design).** A statement
   takes zero or more text expressions or `{text: <text>, color: <text>}` objects, concatenates their
@@ -1314,7 +1337,8 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
   - At a terminal it prints the question and the numbered labels (values are not shown), then asks
     one line with the question as the prompt, through the same prompt a missing function argument
     uses (A13). A number in the list picks that option, an exact label picks it, anything else
-    is the answer as text. With no options it asks for text. An empty or cancelled answer fails
+    is the answer as text. With no options it asks for text and accepts an empty submitted line
+    (A129). With options, an empty answer fails; cancellation always fails
     the statement. In a script with nobody to ask it fails and names `--var`.
   - A typed value that is a number in range or equals a label cannot be typed as free text; a
     relay URL never is.
@@ -1982,7 +2006,8 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
 - A15. A script checks results with `assert_eq!`, `assert_ne!` and `assert!` (A48); a must-fail command is captured by a binding
   (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
-- A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A60).
+- A16. Every command fails after 30 seconds of execution, not counting time spent waiting for a
+  human answer or password (A60, A129).
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
   is derived from `Fava::defaults()`' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its

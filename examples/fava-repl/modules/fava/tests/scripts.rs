@@ -33,10 +33,11 @@ fn staleness_script_runs_against_the_ordinary_fixture() {
 
 #[test]
 fn close_on_eose_script_starts_its_own_relays() {
-    // `/expand` is a terminal instruction; a piped run keeps the script's own wire assertions.
+    // Headless regression retains narration and wire assertions. Real terminal runs verify
+    // the Enter pauses and traffic-card presentation separately.
     let script: String = support::script("subscriptions-close-on-eose")
         .lines()
-        .filter(|line| !line.starts_with('/'))
+        .filter(|line| !line.starts_with('/') && !line.starts_with("print!(input!("))
         .map(|line| format!("{line}\n"))
         .collect();
     let run = support::run(&script);
