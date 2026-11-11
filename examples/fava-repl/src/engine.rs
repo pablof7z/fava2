@@ -6,12 +6,10 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use fava_live::Changes;
-use ratatui::style::{Color, Style};
-use ratatui::text::Span;
 use tokio::time::Instant;
 
 use crate::commands;
@@ -20,7 +18,7 @@ use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
 use crate::run::{Reply, StatementFile, statements};
 use crate::syntax::{
-    self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Statement, Template,
+    self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Path, Statement, Template,
 };
 use crate::value::{LiveView, Native, Value};
 use crate::widget::{Drawing, Presentation, Shown};
@@ -43,20 +41,85 @@ fn is_positional(name: &str) -> bool {
 
 /// The session's variables. Clones share one set: the engine binds and reads, the terminal's
 /// completer reads.
-#[derive(Clone, Default)]
-pub(crate) struct Bindings(Arc<Mutex<BTreeMap<String, Slot>>>);
+#[derive(Clone)]
+pub(crate) struct Bindings(Arc<BindingStore>);
+
+struct BindingStore {
+    slots: Mutex<BTreeMap<String, Slot>>,
+    revision: fava_live::Value<()>,
+}
+
+impl Default for Bindings {
+    fn default() -> Self {
+        Self(Arc::new(BindingStore {
+            slots: Mutex::new(BTreeMap::new()),
+            revision: fava_live::Value::new(()),
+        }))
+    }
+}
+
+/// An explicit binding path. The binding store continues to own its values.
+#[derive(Clone)]
+pub struct BindingReference {
+    bindings: Weak<BindingStore>,
+    path: Path,
+}
+
+impl BindingReference {
+    pub(crate) fn expression(&self) -> String {
+        format!("ref!({})", self.path)
+    }
+    pub(crate) fn resolve(&self) -> Result<Value, String> {
+        let bindings = self
+            .bindings
+            .upgrade()
+            .ok_or_else(|| "the binding store is gone".to_owned())?;
+        Bindings(bindings)
+            .read_path(&self.path.name, &self.path.fields)
+            .map_err(|failure| failure.message().to_owned())
+    }
+
+    /// Watches the shared binding revision and native values along this path only.
+    pub(crate) fn changes(&self) -> Vec<Changes> {
+        let Some(bindings) = self.bindings.upgrade() else {
+            return Vec::new();
+        };
+        let mut changes = vec![bindings.revision.live().changes()];
+        let bindings = Bindings(bindings);
+        let Ok(mut value) = bindings.read(&self.path.name) else {
+            return changes;
+        };
+        for field in &self.path.fields {
+            if let Value::Native(native) = &value {
+                changes.extend(native.watch());
+            }
+            let Ok(next) = value.field(field) else {
+                return changes;
+            };
+            value = next;
+        }
+        if let Value::Native(native) = &value {
+            changes.extend(native.watch());
+        }
+        changes
+    }
+}
 
 impl Bindings {
     fn locked(&self) -> MutexGuard<'_, BTreeMap<String, Slot>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn bind(&self, name: &str, value: Value) {
-        self.locked().insert(name.to_owned(), Slot::Value(value));
+        let retired = self.locked().insert(name.to_owned(), Slot::Value(value));
+        let _ = self.0.revision.set(());
+        drop(retired);
     }
 
     fn moved(&self, name: &str, place: String) {
-        self.locked().insert(name.to_owned(), Slot::Moved(place));
+        let retired = self.locked().insert(name.to_owned(), Slot::Moved(place));
+        let _ = self.0.revision.set(());
+        drop(retired);
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<Slot> {
@@ -86,17 +149,30 @@ impl Bindings {
             .filter(|name| is_positional(name))
             .cloned()
             .collect();
-        names
+        let saved = names
             .into_iter()
             .filter_map(|name| slots.remove(&name).map(|slot| (name, slot)))
-            .collect()
+            .collect();
+        drop(slots);
+        let _ = self.0.revision.set(());
+        saved
     }
 
     /// Replaces the command arguments by `saved`.
     fn restore_positionals(&self, saved: Vec<(String, Slot)>) {
         let mut slots = self.locked();
-        slots.retain(|name, _| !is_positional(name));
+        let retired: Vec<_> = slots
+            .keys()
+            .filter(|name| is_positional(name))
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|name| slots.remove(&name))
+            .collect();
         slots.extend(saved);
+        drop(slots);
+        let _ = self.0.revision.set(());
+        drop(retired);
     }
 
     /// `$name.field.N` as interpolation resolves it.
@@ -353,6 +429,16 @@ impl Engine {
                     Evaluated::aggregate(Value::Object(object), parts)
                 }
                 Expr::Var(name) => self.variable(name),
+                Expr::Reference(path) => {
+                    if self.bindings.get(&path.name).is_none() {
+                        return Err(Failure::repl(format!("`${}` is not bound", path.name)));
+                    }
+                    self.bindings.read_path(&path.name, &path.fields)?;
+                    Ok(Evaluated::of(Value::Reference(BindingReference {
+                        bindings: Arc::downgrade(&self.bindings.0),
+                        path: path.clone(),
+                    })))
+                }
                 Expr::Default { name, fallback } => {
                     if self.bindings.get(name).is_some() {
                         self.variable(name)
@@ -592,7 +678,7 @@ impl Engine {
         mut args: Vec<Evaluated>,
         env: &mut Env<'_>,
     ) -> Result<Evaluated, Failure> {
-        if args.len() > function.params.len() {
+        if !function.variadic && args.len() > function.params.len() {
             return Err(Failure::repl(format!(
                 "`{}` takes {} argument(s), got {}",
                 function.name,
@@ -600,7 +686,8 @@ impl Engine {
                 args.len()
             )));
         }
-        while args.len() < function.params.len() {
+        let required = function.params.len() - usize::from(function.variadic);
+        while args.len() < required {
             let param = function.params[args.len()];
             let missing =
                 || Failure::repl(format!("missing argument `{}: {}`", param.name, param.ty));
@@ -621,9 +708,13 @@ impl Engine {
         let moved_this = this
             .as_ref()
             .filter(|_| matches!(function.receiver, Some(Receiver::Value)));
+        let parameters = function
+            .params
+            .iter()
+            .chain(function.params.last().into_iter().cycle());
         let moved_args = args
             .iter()
-            .zip(function.params)
+            .zip(parameters.clone())
             .filter(|(_, param)| !param.by_reference())
             .map(|(arg, _)| arg);
         pending(moved_this.into_iter().chain(moved_args))?;
@@ -640,7 +731,7 @@ impl Engine {
             if let (Some(this), Some(Receiver::Value)) = (&this, function.receiver) {
                 self.consume(this, env.line);
             }
-            for (arg, param) in args.iter().zip(function.params) {
+            for (arg, param) in args.iter().zip(parameters) {
                 if !param.by_reference() {
                     self.consume(arg, env.line);
                 }
@@ -781,33 +872,14 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         match call {
             Macro::Print(parts) => {
-                let mut spans = Vec::new();
+                let mut values = Vec::new();
                 for part in parts {
-                    let value = self.value_of(&part, line, reader).await?;
-                    let span = match value {
-                        Value::Text(text) => Span::raw(text),
-                        Value::Object(mut fields) if fields.len() == 2 => {
-                            let (Some(Value::Text(text)), Some(Value::Text(color))) =
-                                (fields.remove("text"), fields.remove("color"))
-                            else {
-                                return Err(CommandError::new(
-                                    "`print!` colored text takes {text: \"Alice\", color: \"cyan\"}",
-                                ));
-                            };
-                            let color: Color = color.parse().map_err(|_| {
-                                CommandError::new(format!("`print!` does not know color `{color}`"))
-                            })?;
-                            Span::styled(text, Style::new().fg(color))
-                        }
-                        _ => {
-                            return Err(CommandError::new(
-                                "`print!` takes text or {text: \"Alice\", color: \"cyan\"}",
-                            ));
-                        }
-                    };
-                    spans.push(span);
+                    values.push(self.value_of(&part, line, reader).await?);
                 }
-                reader.print(Printed::Text(crate::render::text(spans)));
+                let text = crate::styled_text::Parts::new(&values, "print!")
+                    .and_then(|parts| parts.snapshot())
+                    .map_err(CommandError::new)?;
+                reader.print(Printed::Text(text));
                 Ok(Reply::Silent)
             }
             Macro::Cmd { binding, text } => self.cmd(binding, &text, line, reader).await,
@@ -874,12 +946,13 @@ impl Engine {
   hook!(\"on_exit\", \"name\", args..)      captures a command and argument values to run once when
                                          this session exits; registrations accumulate
   $x ?? expr                             $x when it is bound, else expr
+  ref!($x.field)                         follows an existing binding path in a presentation
   input!(\"Question\", [[\"Label\", value]])  asks at a terminal: pick an option by number or label,
                                          or type a value; without options, asks for text
   help!([path | $x])                 lists modules, an item's functions or a value's methods
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
-  A macro takes its arguments unevaluated and is always available; it is a statement of its own.
+  Macros take unevaluated arguments; `input!` and `ref!` can appear inside expressions.
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
 
 Modules:",
@@ -1120,6 +1193,15 @@ Modules:",
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let mut note = note;
+        if binding.is_none()
+            && reader.output()
+            && let Some(snapshot) = self
+                .widget_type(&value)
+                .and_then(|drawing| drawing.inline_snapshot(&value))
+        {
+            reader.print(Printed::Card(snapshot));
+            return Ok(Reply::Silent);
+        }
         let shown = reader.output().then(|| value.to_json());
         if let Some(name) = &binding {
             // The name no longer holds what its widget was shown for.
@@ -1198,17 +1280,13 @@ Modules:",
         self.registry.widget(native.type_name())
     }
 
-    /// The `Live` of a value whose current value has a widget, and that widget. A value that is
-    /// not a `Live` has one when its type's widget says which changes wake it, as a `Relay`'s
-    /// does.
+    /// The view of a value whose type has a widget. Static values use the same view without
+    /// change cursors; their widget decides when they are done.
     fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
         let drawing = self.widget_type(value)?;
         let kept = drawing.kept(value).unwrap_or_else(|| value.clone());
         if let Value::Native(Native::Live(view)) = &kept {
             return Some((view.clone(), drawing));
-        }
-        if drawing.changes(&kept).is_empty() {
-            return None;
         }
         let watching = Arc::clone(&drawing);
         let watched = kept.clone();
@@ -1576,6 +1654,7 @@ mod tests {
     async fn print_sends_colored_text_through_the_console() {
         use ratatui::buffer::Buffer;
         use ratatui::layout::Rect;
+        use ratatui::style::Color;
         use ratatui::widgets::{Paragraph, Widget};
 
         let mut engine = Engine::new(Arc::new(Registry::new(Vec::new())), Bindings::default());
@@ -1605,6 +1684,103 @@ mod tests {
 
     fn text(value: &str) -> Value {
         Value::Text(value.to_owned())
+    }
+
+    fn reference(bindings: &Bindings, name: &str, fields: &[&str]) -> BindingReference {
+        BindingReference {
+            bindings: Arc::downgrade(&bindings.0),
+            path: Path {
+                name: name.to_owned(),
+                fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn references_follow_rebinding_fields_moves_and_store_lifetime() {
+        let bindings = Bindings::default();
+        bindings.bind("a", Value::from_json(serde_json::json!({"items": [1]})));
+        let reference = reference(&bindings, "a", &["items", "0"]);
+        assert_eq!(reference.resolve().unwrap().to_json(), serde_json::json!(1));
+        let mut changes = reference.changes().pop().unwrap();
+        bindings.bind("a", Value::from_json(serde_json::json!({"items": [2]})));
+        changes.changed().await.unwrap();
+        assert_eq!(reference.resolve().unwrap().to_json(), serde_json::json!(2));
+        bindings.bind("a", Value::Null);
+        assert!(reference.resolve().err().unwrap().contains("no field"));
+        bindings.moved("a", "line 4".to_owned());
+        assert_eq!(
+            reference.resolve().err().as_deref(),
+            Some("$a was moved on line 4")
+        );
+        // A reference stored by its own owner cannot keep the owner alive.
+        bindings.bind("a", Value::Reference(reference.clone()));
+        let store = Arc::downgrade(&bindings.0);
+        drop(bindings);
+        assert!(store.upgrade().is_none());
+        assert_eq!(
+            reference.resolve().err().as_deref(),
+            Some("the binding store is gone")
+        );
+        assert!(reference.changes().is_empty());
+    }
+
+    #[tokio::test]
+    async fn references_reuse_native_changes_only_on_the_referenced_path() {
+        let bindings = Bindings::default();
+        let selected = fava_live::Value::new(1_u64);
+        let unrelated = fava_live::Value::new(9_u64);
+        let live = |producer: &fava_live::Value<u64>| {
+            Value::Native(Native::Live(LiveView::new(producer.live(), |value| {
+                Value::Number((*value).into())
+            })))
+        };
+        bindings.bind(
+            "a",
+            Value::Object(BTreeMap::from([
+                ("selected".to_owned(), live(&selected)),
+                ("unrelated".to_owned(), live(&unrelated)),
+            ])),
+        );
+        let reference = reference(&bindings, "a", &["selected"]);
+        let mut changes = reference.changes();
+        assert_eq!(
+            changes.len(),
+            2,
+            "the revision plus the selected live value"
+        );
+        let mut selected_changes = changes.pop().unwrap();
+        unrelated.set(10).unwrap();
+        tokio::select! {
+            biased;
+            _ = selected_changes.changed() => panic!("unrelated native value woke the reference"),
+            () = std::future::ready(()) => {}
+        }
+        selected.set(2).unwrap();
+        selected_changes.changed().await.unwrap();
+        assert_eq!(reference.resolve().unwrap().to_json(), serde_json::json!(2));
+
+        let replacement = fava_live::Value::new(3_u64);
+        let changes = reference.changes();
+        bindings.bind(
+            "a",
+            Value::Object(BTreeMap::from([(
+                "selected".to_owned(),
+                live(&replacement),
+            )])),
+        );
+        crate::wait::any_changed(changes).await.unwrap();
+        assert_eq!(reference.resolve().unwrap().to_json(), serde_json::json!(3));
+        let mut rebound_changes = reference.changes().pop().unwrap();
+        selected.set(4).unwrap();
+        tokio::select! {
+            biased;
+            _ = rebound_changes.changed() => panic!("the previous native source remains watched"),
+            () = std::future::ready(()) => {}
+        }
+        replacement.set(5).unwrap();
+        rebound_changes.changed().await.unwrap();
+        assert_eq!(reference.resolve().unwrap().to_json(), serde_json::json!(5));
     }
 
     fn read_json(bindings: &Bindings, name: &str) -> Result<serde_json::Value, String> {

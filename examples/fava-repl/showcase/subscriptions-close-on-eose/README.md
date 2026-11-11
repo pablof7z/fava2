@@ -5,6 +5,7 @@ show it: `REQ`, `EVENT`, `EOSE`, then `CLOSE`, on each relay separately, while a
 subscription's `REQ` on the same relays stays open. The module that gives the REPL the
 subscription builder is [`fava`](../../modules/fava/README.md#keep-a-subscription); the traffic
 card is [`fava_relay`](../../modules/fava_relay/README.md#watch-raw-traffic).
+The [presentation module](../../modules/presentation/README.md) supplies the styled guide.
 
 ## How it works
 
@@ -30,8 +31,10 @@ for the cards. From the repository root:
 tools/fava-repl examples/fava-repl/showcase/subscriptions-close-on-eose/subscriptions-close-on-eose.fava
 ```
 
-The script narrates its actions with `print!`, colors Alice cyan and Bob yellow, and pauses at
-five observation points. It opens one traffic card at a time; each card-observation prompt
+The introduction is one inline `PresentationWidget` snapshot in the transcript. The script then
+creates one retained guide: `ref!` parts follow its phase, detail and step bindings, and Alice's
+native live event count. It stays expanded while steps change; it is never rebuilt or re-expanded.
+Alice is cyan and Bob yellow. Five observation points open one traffic card at a time; each prompt
 repeats what to look for, so the card and cue fit in an ordinary terminal and the cue
 stays visible in a short terminal. At each `Press enter to continue` prompt, press Enter to advance:
 
@@ -43,7 +46,9 @@ stays visible in a short terminal. At each `Press enter to continue` prompt, pre
 5. After Alice's live note: relay A's card returns with a `fava-1 EVENT` after Bob's `CLOSE`; relay B stays at
    six rows. Closing Bob's requests did not close Alice's.
 
-The statements run as if typed, the focused card stays expanded, and the final Enter leaves you at the prompt.
+The guide and active traffic card fit at 80×24. The source keeps its statement-local display
+comments: selected cards/narration render, while setup and assertions execute quietly. The final
+Enter leaves you at the prompt.
 Ctrl-D ends the session and cleans up both relay owners, their children and temporary databases.
 Each relay also expires after 180 seconds, including while the REPL is active; set `$relay_ttl`
 before running the command to change that absolute lifetime. Pauses wait for your answer and count
@@ -67,7 +72,7 @@ Traffic log · 127.0.0.1:57757 · 7 frames · 1–7 of 7 · page 1/1
 request; it is never closed, and the last row is a live note it still delivers (relay A only, so
 relay B's card ends at 6 frames). `$once.requests()` is empty and `$once.event_count` is 2: the
 subscription is open but holds no request. Press `/` in a card and type `close` to keep the
-`CLOSE` rows. The script's wire checks and narration also run headlessly in the test harness,
+`CLOSE` rows. The script's wire checks and selected inline text also run headlessly in the test harness,
 with the card instructions and interactive pauses omitted. That regression checks the protocol;
 the Enter pauses require a real terminal run:
 

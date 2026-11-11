@@ -89,6 +89,8 @@ pub struct Function {
     /// `None` for an associated or free function.
     pub(crate) receiver: Option<Receiver>,
     pub(crate) params: &'static [Param],
+    /// The final parameter repeats zero or more times; earlier parameters remain required.
+    pub(crate) variadic: bool,
     /// The Rust signature, as help shows it.
     pub(crate) signature: &'static str,
     pub(crate) doc: &'static str,
@@ -142,6 +144,7 @@ impl Function {
             name,
             receiver,
             params,
+            variadic: false,
             signature,
             doc,
             record: false,
@@ -199,6 +202,13 @@ impl Function {
 
     pub(crate) fn invoke(&self, call: Call) -> BoxFuture<Result<Value, Failure>> {
         (self.forward)(call)
+    }
+
+    /// Repeats the final parameter, including its move/borrow semantics, for remaining arguments.
+    #[must_use]
+    pub fn variadic(mut self) -> Self {
+        self.variadic = true;
+        self
     }
 }
 

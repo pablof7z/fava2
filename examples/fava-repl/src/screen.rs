@@ -251,19 +251,30 @@ struct Wake {
 /// Follows `view` for widget `id` until it closes or the screen is gone: one wake now, then one
 /// per change. Each wait's cursors are taken before the wake that makes the screen read, so no
 /// change between a read and the next wait is missed.
-fn follow(id: u64, view: LiveView, wakes: mpsc::UnboundedSender<Wake>) {
-    tokio::spawn(async move {
+fn follow(
+    id: u64,
+    view: LiveView,
+    wakes: mpsc::UnboundedSender<Wake>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let mut cursors = view.changes();
+    if cursors.is_empty() {
+        return None;
+    }
+    Some(tokio::spawn(async move {
         loop {
-            let cursors = view.changes();
             if wakes.send(Wake { id, closed: false }).is_err() {
+                return;
+            }
+            if cursors.is_empty() {
                 return;
             }
             if crate::wait::any_changed(cursors).await.is_err() {
                 let _ = wakes.send(Wake { id, closed: true });
                 return;
             }
+            cursors = view.changes();
         }
-    });
+    }))
 }
 
 /// A widget the screen holds, on screen or off.
@@ -284,9 +295,23 @@ struct Running {
     expanded: bool,
     /// The card's showing tab, an index into the widget's tabs.
     tab: usize,
+    /// Follows only while this widget is visible; hiding or dropping cancels its pending wait.
+    follower: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop_following();
+    }
 }
 
 impl Running {
+    fn stop_following(&mut self) {
+        if let Some(task) = self.follower.take() {
+            task.abort();
+        }
+    }
+
     fn done(&self) -> bool {
         self.drawing.done(&self.value)
     }
@@ -815,6 +840,7 @@ impl Screen {
                 .map(|line| Line::from(format!("> {line}")))
                 .collect(),
             Printed::Text(text) => text.lines,
+            Printed::Card(card) => card.lines(self.size.width),
             Printed::Json { shown, note } => {
                 let mut lines = render::lines(&shown);
                 lines.extend(note.map(Line::from));
@@ -853,8 +879,8 @@ impl Screen {
     /// A variable's value has a widget: its chip goes on the bar until the value is over,
     /// following the value.
     fn show(&mut self, shown: Shown) {
-        follow(shown.id, shown.view.clone(), self.wakes.clone());
-        let widget = Running {
+        let follower = follow(shown.id, shown.view.clone(), self.wakes.clone());
+        let mut widget = Running {
             id: shown.id,
             name: shown.name,
             value: shown.view.read(),
@@ -864,8 +890,10 @@ impl Screen {
             pinned: false,
             expanded: false,
             tab: 0,
+            follower,
         };
         if widget.done() {
+            widget.stop_following();
             self.end(&widget);
             self.kept.push(widget);
         } else {
@@ -888,6 +916,7 @@ impl Screen {
         }
         if let Some(index) = self.kept.iter().position(|widget| widget.id == id) {
             let mut widget = self.kept.remove(index);
+            widget.follower = follow(widget.id, widget.view.clone(), self.wakes.clone());
             widget.value = widget.view.read();
             widget.pinned = true;
             self.widgets.push(widget);
@@ -904,6 +933,7 @@ impl Screen {
     fn remove_chip(&mut self, id: u64) {
         if let Some(index) = self.widgets.iter().position(|widget| widget.id == id) {
             let mut widget = self.widgets.remove(index);
+            widget.stop_following();
             widget.expanded = false;
             widget.pinned = false;
             self.kept.push(widget);
@@ -918,12 +948,11 @@ impl Screen {
             let widget = &mut self.widgets[index];
             widget.value = widget.view.read();
             if !widget.pinned && (wake.closed || widget.done()) {
-                let widget = self.widgets.remove(index);
+                let mut widget = self.widgets.remove(index);
+                widget.stop_following();
                 self.end(&widget);
                 self.kept.push(widget);
             }
-        } else if let Some(widget) = self.kept.iter_mut().find(|widget| widget.id == wake.id) {
-            widget.value = widget.view.read();
         }
         self.reselect();
     }
@@ -1286,6 +1315,55 @@ pub(crate) async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn static_views_start_no_follower_and_running_owns_its_task() {
+        let (wakes, mut receiver) = mpsc::unbounded_channel();
+        let static_view = LiveView::changing(|| Value::Null, Vec::new);
+        assert!(follow(1, static_view, wakes).is_none());
+        assert!(receiver.recv().await.is_none());
+
+        let native = fava_live::Value::new(1_u64);
+        let view = LiveView::new(native.live(), |value| {
+            Value::Number(serde_json::Number::from(*value))
+        });
+        let (wakes, mut receiver) = mpsc::unbounded_channel();
+        let follower = follow(2, view.clone(), wakes);
+        assert!(!receiver.recv().await.unwrap().closed);
+        let registry = crate::module::Registry::new(crate::bindings::all());
+        let mut running = Running {
+            id: 2,
+            name: "$test".into(),
+            value: view.read(),
+            view,
+            drawing: registry.widget("PresentationWidget").unwrap(),
+            started: Instant::now(),
+            pinned: false,
+            expanded: false,
+            tab: 0,
+            follower,
+        };
+        running.stop_following();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        native.set(2).unwrap();
+        let (wakes, mut receiver) = mpsc::unbounded_channel();
+        running.follower = follow(2, running.view.clone(), wakes);
+        running.value = running.view.read();
+        assert_eq!(running.value.to_json(), serde_json::json!(2));
+        assert!(!receiver.recv().await.unwrap().closed);
+        drop(running);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), receiver.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     fn text(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(Line::to_string).collect()

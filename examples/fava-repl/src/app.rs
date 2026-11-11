@@ -470,6 +470,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn print_and_presentations_share_styled_scalar_text() {
+        let outcome = play_in::<crate::bindings::Repl>(
+            Bindings::default(),
+            false,
+            &[
+                "print!(\"Count: \", {text: 7, color: \"cyan\"}) // output=true",
+                "PresentationWidget::new(\"Count: \", {text: 7, color: \"cyan\"}) // output=true",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.out, "Count: 7\nCount: 7\n");
+    }
+
+    #[tokio::test]
     async fn cmd_binds_json_output_and_text_output() {
         let outcome = script(&[
             "$x = cmd!(\"printf '{\\\"a\\\":1}'\")",
@@ -2169,6 +2186,273 @@ pub(crate) mod tests {
         let (expanded, ()) =
             tokio::join!(engine.screen_instruction("/expand $pool", &console), server);
         assert!(expanded.is_ok());
+    }
+
+    fn presentation_engine(bindings: Bindings) -> Engine {
+        Engine::new(
+            Arc::new(Registry::new(crate::bindings::Repl::modules())),
+            bindings,
+        )
+    }
+
+    fn card_text(shown: &crate::widget::Shown) -> String {
+        let frame = shown.view.read();
+        let card = shown
+            .drawing
+            .inline_snapshot(&frame)
+            .expect("presentation snapshot");
+        crate::console::Printed::Card(card).plain(true).1
+    }
+
+    #[tokio::test]
+    async fn inline_presentations_freeze_output_without_registering_or_following_a_widget() {
+        use crate::console::{Ask, Printed};
+        let bindings = Bindings::default();
+        let mut engine = presentation_engine(bindings.clone());
+        let (console, mut asks) = Console::new(true);
+        engine.line("$a = 1", 1, &console, false).await.unwrap();
+        engine
+            .line(
+                "PresentationWidget::new(\"Value: \", {text: ref!($a), color: \"cyan\"})",
+                2,
+                &console,
+                false,
+            )
+            .await
+            .unwrap();
+        let Ask::Print(Printed::Card(snapshot)) = asks.try_recv().unwrap() else {
+            panic!("inline card")
+        };
+        assert_eq!(Printed::Card(snapshot.clone()).plain(true).1, "Value: 1");
+        engine.line("$a = 2", 3, &console, false).await.unwrap();
+        assert_eq!(Printed::Card(snapshot).plain(true).1, "Value: 1");
+        assert!(
+            asks.try_recv().is_err(),
+            "no retained widget or later transcript replacement"
+        );
+        engine
+            .line("PresentationWidget::new(\"quiet\")", 4, &console, true)
+            .await
+            .unwrap();
+        assert!(
+            asks.try_recv().is_err(),
+            "script selection applies to inline cards"
+        );
+        engine
+            .line(
+                "PresentationWidget::new(\"selected\") // output=true",
+                5,
+                &console,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            asks.try_recv().unwrap(),
+            Ask::Print(Printed::Card(_))
+        ));
+        assert_eq!(bindings.names(), ["a"]);
+    }
+
+    #[tokio::test]
+    async fn retained_presentations_follow_explicit_paths_while_eager_parts_keep_their_value() {
+        use crate::console::Ask;
+        let mut engine = presentation_engine(Bindings::default());
+        let (console, mut asks) = Console::new(true);
+        engine
+            .line("$a = {items: [1]}", 1, &console, false)
+            .await
+            .unwrap();
+        engine.line("$demo = PresentationWidget::new(\"Value: \", {text: ref!($a.items.0), color: \"cyan\"})", 2, &console, false).await.unwrap();
+        let Ask::Show(shown) = asks.try_recv().unwrap() else {
+            panic!("retained presentation")
+        };
+        assert_eq!(card_text(&shown), "Value: 1");
+        let changes = shown.view.changes();
+        engine
+            .line("$a = {items: [2]}", 3, &console, false)
+            .await
+            .unwrap();
+        crate::wait::any_changed(changes).await.unwrap();
+        assert_eq!(card_text(&shown), "Value: 2");
+        engine.line("$snapshot = PresentationWidget::new(\"Value: \", {text: $a.items.0, color: \"cyan\"})", 4, &console, false).await.unwrap();
+        let Ask::Show(snapshot) = asks.try_recv().unwrap() else {
+            panic!("static presentation")
+        };
+        assert!(
+            snapshot.view.changes().is_empty(),
+            "static cards create no change source"
+        );
+        assert!(!snapshot.drawing.done(&snapshot.view.read()));
+        engine
+            .line("$a = {items: [3]}", 5, &console, false)
+            .await
+            .unwrap();
+        assert_eq!(card_text(&snapshot), "Value: 2");
+        assert_eq!(card_text(&shown), "Value: 3");
+        for instruction in [
+            "/expand $snapshot",
+            "/collapse $snapshot",
+            "/hide $snapshot",
+        ] {
+            let respond = async {
+                let Some(Ask::Present { id, reply, .. }) = asks.recv().await else {
+                    panic!("presentation control")
+                };
+                assert_eq!(id, snapshot.id);
+                reply.send(Ok(())).unwrap();
+            };
+            let (result, ()) =
+                tokio::join!(engine.screen_instruction(instruction, &console), respond);
+            result.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retained_presentation_follows_a_numeric_variable_without_reexpansion() {
+        use crate::console::Ask;
+        let mut engine = presentation_engine(Bindings::default());
+        let (console, mut asks) = Console::new(true);
+        engine.line("$a = 1", 1, &console, false).await.unwrap();
+        engine
+            .line(
+                "$demo = PresentationWidget::new(\"Value: \", {text: ref!($a), color: \"cyan\"})",
+                2,
+                &console,
+                false,
+            )
+            .await
+            .unwrap();
+        let Ask::Show(shown) = asks.try_recv().unwrap() else {
+            panic!("retained presentation")
+        };
+        assert_eq!(card_text(&shown), "Value: 1");
+        let changes = shown.view.changes();
+        engine.line("$a = 2", 3, &console, false).await.unwrap();
+        crate::wait::any_changed(changes).await.unwrap();
+        assert_eq!(card_text(&shown), "Value: 2");
+        assert!(
+            asks.try_recv().is_err(),
+            "updates use the already retained widget"
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_presentations_reuse_referenced_native_live_field_wakes() {
+        use crate::console::Ask;
+        use crate::value::{LiveView, Native};
+        let producer = fava_live::Value::new(1_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "source",
+            Value::Object(std::collections::BTreeMap::from([(
+                "count".to_owned(),
+                Value::Native(Native::Live(LiveView::new(producer.live(), |count| {
+                    Value::Number((*count).into())
+                }))),
+            )])),
+        );
+        let mut engine = presentation_engine(bindings);
+        let (console, mut asks) = Console::new(true);
+        engine.line("$demo = PresentationWidget::new(\"Count: \", {text: ref!($source.count), color: \"cyan\"})", 1, &console, false).await.unwrap();
+        let Ask::Show(shown) = asks.try_recv().unwrap() else {
+            panic!("retained presentation")
+        };
+        assert_eq!(card_text(&shown), "Count: 1");
+        let changes = shown.view.changes();
+        producer.set(2).unwrap();
+        crate::wait::any_changed(changes).await.unwrap();
+        assert_eq!(card_text(&shown), "Count: 2");
+        assert!(
+            asks.try_recv().is_err(),
+            "updates reuse the existing widget"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_presentation_reference_draws_an_error_and_recovers_on_rebinding() {
+        use crate::console::Ask;
+        let mut engine = presentation_engine(Bindings::default());
+        let (console, mut asks) = Console::new(true);
+        engine.line("$a = 1", 1, &console, false).await.unwrap();
+        engine
+            .line(
+                "$demo = PresentationWidget::new({text: ref!($a), color: \"cyan\"})",
+                2,
+                &console,
+                false,
+            )
+            .await
+            .unwrap();
+        let Ask::Show(shown) = asks.try_recv().unwrap() else {
+            panic!("retained presentation")
+        };
+        let changes = shown.view.changes();
+        engine.line("drop($a)", 3, &console, false).await.unwrap();
+        crate::wait::any_changed(changes).await.unwrap();
+        let frame = shown.view.read();
+        let error = shown.drawing.inline_snapshot(&frame).unwrap();
+        assert_eq!(error.plain(), "error: $a was moved on line 3");
+        assert!(
+            error
+                .lines(80)
+                .iter()
+                .flat_map(|line| &line.spans)
+                .any(|span| span.style.fg == Some(ratatui::style::Color::Red))
+        );
+        let changes = shown.view.changes();
+        engine.line("$a = 2", 4, &console, false).await.unwrap();
+        crate::wait::any_changed(changes).await.unwrap();
+        assert_eq!(card_text(&shown), "2");
+    }
+
+    #[tokio::test]
+    async fn presentations_reject_references_to_reference_handles_or_other_presentations() {
+        use crate::console::Ask;
+        let mut engine = presentation_engine(Bindings::default());
+        let (console, mut asks) = Console::new(true);
+        engine.line("$a = 1", 1, &console, false).await.unwrap();
+        engine
+            .line("$reference = ref!($a)", 2, &console, false)
+            .await
+            .unwrap();
+        let failure = engine
+            .line(
+                "PresentationWidget::new(ref!($reference))",
+                3,
+                &console,
+                false,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            failure
+                .message()
+                .contains("expected text or a scalar, got a binding reference")
+        );
+        assert!(asks.try_recv().is_err());
+        engine
+            .line(
+                "$demo = PresentationWidget::new(\"card\")",
+                4,
+                &console,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(asks.try_recv().unwrap(), Ask::Show(_)));
+        let failure = engine
+            .line("PresentationWidget::new(ref!($demo))", 5, &console, false)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            failure
+                .message()
+                .contains("expected text or a scalar, got PresentationWidget")
+        );
+        assert!(asks.try_recv().is_err());
     }
 
     #[tokio::test]

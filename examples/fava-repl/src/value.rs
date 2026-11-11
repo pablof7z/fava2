@@ -32,6 +32,8 @@ pub enum Value {
     Text(String),
     List(Vec<Value>),
     Object(BTreeMap<String, Value>),
+    /// An explicit `ref!` path, resolved by presentation consumers.
+    Reference(crate::engine::BindingReference),
     /// A value of a Rust type with bindings.
     Native(Native),
 }
@@ -543,6 +545,7 @@ impl Value {
                     .collect::<Map<_, _>>(),
             ),
             Self::Native(native) => native.render(),
+            Self::Reference(reference) => reference.expression().into(),
         }
     }
 
@@ -567,6 +570,7 @@ impl Value {
             Self::List(_) => "a list",
             Self::Object(_) => "an object",
             Self::Native(native) => native.type_name(),
+            Self::Reference(_) => "a binding reference",
         }
     }
 

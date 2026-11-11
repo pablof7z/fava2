@@ -37,7 +37,7 @@ fn close_on_eose_script_starts_its_own_relays() {
     // the Enter pauses and traffic-card presentation separately.
     let script: String = support::script("subscriptions-close-on-eose")
         .lines()
-        .filter(|line| !line.starts_with('/') && !line.starts_with("print!(input!("))
+        .filter(|line| !line.starts_with('/') && !line.starts_with("input!("))
         .map(|line| format!("{line}\n"))
         .collect();
     let run = support::run(&script);

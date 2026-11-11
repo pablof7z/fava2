@@ -198,6 +198,8 @@ pub(crate) enum Expr {
     Object(Vec<(Template, Expr)>),
     /// `$name`.
     Var(String),
+    /// `ref!($name.field)`: follows this existing binding path explicitly.
+    Reference(Path),
     /// `$name ?? fallback`: `$name` when it is bound, else `fallback` (A119).
     Default {
         name: String,
@@ -406,7 +408,7 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
 fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let binding = opt(binding).parse_next(input)?;
     let macro_name = terminated(name, '!').parse_next(input)?;
-    if macro_name == "input" {
+    if matches!(macro_name, "input" | "ref") {
         // An expression (A119): the statement reads it as one, bound or not.
         return expected("a macro that is a statement");
     }
@@ -708,6 +710,32 @@ fn word(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
         return Ok(literal);
     }
     let path = path(input)?;
+    if path.as_slice() == ["ref"] && input.starts_with('!') && !input.starts_with("!=") {
+        *input = &input[1..];
+        gap_for(input, nested)?;
+        let args = arguments(input)?;
+        fn binding_path(expr: &Expr) -> Option<Path> {
+            match expr {
+                Expr::Var(name) => Some(Path {
+                    name: name.clone(),
+                    fields: Vec::new(),
+                }),
+                Expr::Field { receiver, name } => {
+                    let mut path = binding_path(receiver)?;
+                    path.fields.push(name.clone());
+                    Some(path)
+                }
+                _ => None,
+            }
+        }
+        return match args.as_slice() {
+            [expr] => binding_path(expr).map(Expr::Reference).map_or_else(
+                || label("`ref!` takes one variable or field path: `ref!($x.field)`"),
+                Ok,
+            ),
+            _ => label("`ref!` takes one variable or field path: `ref!($x.field)`"),
+        };
+    }
     if path.as_slice() == ["input"] && input.starts_with('!') && !input.starts_with("!=") {
         *input = &input[1..];
         gap_for(input, nested)?;
@@ -943,6 +971,32 @@ mod tests {
         match kind(text) {
             Kind::Expr { expr, .. } => expr,
             other => panic!("not an expression: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn explicit_references_capture_only_variable_field_paths() {
+        assert_eq!(
+            expression("ref!($a.items.0)"),
+            Expr::Reference(Path {
+                name: "a".to_owned(),
+                fields: vec!["items".to_owned(), "0".to_owned()],
+            })
+        );
+        assert!(matches!(expression("$x = ref!($a)"), Expr::Reference(_)));
+        assert!(matches!(
+            expression("[{text: ref!($a), color: \"cyan\"}]"),
+            Expr::Array(_)
+        ));
+        for text in [
+            "ref!(1)",
+            "ref!($a.bump())",
+            "ref!(counter())",
+            "ref!($a ?? 0)",
+            "ref!($a, $b)",
+            "ref!()",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
         }
     }
 

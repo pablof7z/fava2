@@ -137,9 +137,15 @@ pub trait Widget: Send + Sync + 'static {
     /// is of such a type shows the widget as it would a `Live`. It can name more than the
     /// value's `wait!` cursors when the widget draws more, as the relay card draws the NIP-11
     /// document. Not asked of a value held in a `Live`, which wakes on the `Live`'s own changes.
-    /// None by default: the widget is drawn only for a `Live` that holds its type.
+    /// A static widget returns none and remains until its own `done` says otherwise.
     fn changes(&self, _state: &Self::State) -> Vec<Changes> {
         Vec::new()
+    }
+
+    /// A detached transcript card, with all text and styles already resolved. Returning a
+    /// card creates no retained widget or change cursors.
+    fn inline_snapshot(&self, _state: &Self::State) -> Option<crate::render::Card> {
+        None
     }
 
     /// Handles a navigation key while this expanded widget is selected. Unhandled keys retain
@@ -190,11 +196,15 @@ pub(crate) trait Drawing: Send + Sync {
     fn done(&self, value: &Value) -> bool;
     fn summary(&self, value: &Value) -> Vec<Span<'static>>;
     fn changes(&self, value: &Value) -> Vec<Changes>;
+    fn inline_snapshot(&self, value: &Value) -> Option<crate::render::Card>;
     fn kept(&self, value: &Value) -> Option<Value>;
     fn key(&self, value: &Value, key: crossterm::event::KeyCode) -> bool;
 }
 
 impl<W: Widget> Drawing for W {
+    fn inline_snapshot(&self, value: &Value) -> Option<crate::render::Card> {
+        W::state(value).and_then(|state| Widget::inline_snapshot(self, state))
+    }
     fn key(&self, value: &Value, key: crossterm::event::KeyCode) -> bool {
         W::state(value).is_some_and(|state| Widget::key(self, state, key))
     }

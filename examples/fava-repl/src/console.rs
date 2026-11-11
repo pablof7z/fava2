@@ -22,6 +22,8 @@ pub(crate) enum Printed {
     Input(String),
     /// Explicit script narration, styled at a terminal and plain in script output.
     Text(Text<'static>),
+    /// A detached styled card snapshot; it creates no retained widget.
+    Card(crate::render::Card),
     /// Help text, printed as it is.
     Help(String),
     /// A result, printed as one JSON value, then `note` if any.
@@ -55,6 +57,7 @@ impl Printed {
                     .join("\n"),
             ),
             Self::Text(text) => (Stream::Out, text.to_string()),
+            Self::Card(card) => (Stream::Out, card.plain()),
             Self::Help(help) => (Stream::Out, help.trim_end().to_owned()),
             Self::Json { shown, note } => {
                 let mut text = shown.to_string();

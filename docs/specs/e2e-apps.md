@@ -1240,7 +1240,74 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
 After considering script-local defaults set by a macro, the user chose comments only. This
 changes the earlier always-visible script narration and automatic script echo/results.
 
+### Presentation cards and explicit live references
+
+> looking at this makes me think that we could have a nice text widget that allows a showcase to render a more professional looking, styled card, with background, padding, more visual hierarchy, what do you think? would that be worthwhile having like a PresentationWidget::new(....) kind of thing on fava-repl?
+
+> can we make the widget render just in place if it's not assigned to anything?
+
+The user's unassigned example:
+
+```text
+PresentationWidget::new(.....)
+$a = 1
+$b = 2
+```
+
+The user's assigned example:
+
+```text
+$a = 1
+$demo = PresentationWidget::new("I'm showing here the value of a which is now ", {text: $a, color: "cyan" })
+/show $demo
+$a = 2
+```
+
+The suggested `/show` does not change the existing `/expand` command (A121). Asked whether the
+value should follow its binding, the user answered:
+
+> yeah, follow $a automatically; is that possible without too much machinery?
+
+The agent proposed explicit `ref!($a)` arguments rather than changing eager value semantics.
+The user authorized that direction:
+
+> ok, let's make all this happen
+
+2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message times unavailable.
+
 ## Assumptions
+
+- A131. **Presentation cards are ordinary values with explicit binding references (2026-11-11,
+  reviewed agent design).** `PresentationWidget::new(parts...)` accepts the same text and
+  `{text: value, color: "cyan"}` parts as `print!`. The first line is a bold heading; the
+  shared card palette, padding and wrapping supply the visual hierarchy. No new formatting
+  fields are introduced. The generic function declaration repeats its last borrowed parameter
+  for the constructor's zero or more parts; fixed-arity functions retain their semantics.
+
+  Ordinary parts capture text/scalar values immediately. `ref!($a)` or `ref!($item.field)`
+  captures an existing variable path before eager evaluation and follows later rebindings.
+  It does not reevaluate arbitrary expressions or calls. References keep the binding store
+  weakly; the store owns one shared mutation revision and publishes it after releasing its
+  storage lock. A reference also watches native live values along its own field path, without
+  scanning unrelated bindings. Presentation text resolves supported scalar values explicitly;
+  references to other presentation objects or references are errors, not recursive formatting.
+
+  An unassigned presentation value with selected output renders one detached styled snapshot
+  in the transcript before later statements. The queued snapshot owns only resolved text and
+  styles, with no widget ID, status chip, watcher or reference. Script statements still select
+  their own output through A130; construction has no printing side effect. Assigned values use
+  the existing widget controls and survive when static. Their display view resolves text on
+  data wakes and caches a detached card for drawing, so animation frames do not reread bindings.
+  The inline and retained forms use the same renderer. Unavailable live paths use the ordinary
+  error text and color. Hidden and forgotten widgets cancel their pending follower; showing a
+  hidden widget reads it again and resumes following. A view with no change cursors is static,
+  rather than completed, and starts no background task.
+
+  The close-on-EOSE showcase starts with an inline introduction, then uses one retained guide
+  whose phase/detail bindings and live subscription count update through explicit references.
+  Existing presentation controls keep its explanation and the active traffic card readable at
+  80×24. Relay TTL, exit cleanup, wire assertions, human input gates and per-statement display
+  selection remain in effect.
 
 - A130. **Script display belongs to each statement (2026-11-11, agent design).** Script
   statements default to `input=false output=false`; interactive statements default to
@@ -1261,8 +1328,9 @@ changes the earlier always-visible script narration and automatic script echo/re
   file and reports the existing diagnostic. This replaces the display choices in A12, A14,
   A25, A100, A106, A118 and A128.
 
-- A129. **Close-on-EOSE is a guided showcase (2026-11-11, agent design).** `print!` introduces
-  each meaningful action and explains the existing traffic cards. `input!` pauses before
+- A129. **Close-on-EOSE is a guided showcase (2026-11-11, agent design; presentation updated by
+  A131).** Presentation cards introduce each phase and explain the existing traffic cards.
+  `input!` pauses before
   setup, before Bob's subscription starts, on each relay's completed Bob traffic, and
   after Alice's later live event. Only the card being discussed is expanded, so its traffic
   and the prompt fit in an ordinary terminal. `$keeper` is Alice's ordinary subscription, whose requests
@@ -1273,8 +1341,8 @@ changes the earlier always-visible script narration and automatic script echo/re
   card instructions, and retains narration and all wire assertions. Real terminal execution
   proves the pauses themselves. Prompt-only `input!` accepts a submitted empty line as empty
   text; cancellation/EOF still fails, and input with options still rejects an empty answer.
-  `print!(input!("Press enter to continue"))` uses existing expression composition to print a
-  blank line after Enter. Waiting for a human answer uses the console's existing password-wait
+  Its input statements leave returned text unselected through A130. Waiting for a human answer
+  uses the console's existing password-wait
   accounting, so it does not consume the statement's 30 seconds of execution time. Fixture
   owners still expire at their independent absolute TTL.
 

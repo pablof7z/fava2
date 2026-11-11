@@ -11,7 +11,7 @@
 //! taken offline. A directory's `README.md` shows how an app uses the feature; the showcase scripts
 //! are in `showcase/`.
 
-mod card;
+pub(crate) mod card;
 mod fava;
 mod fava_event_builder;
 mod fava_event_store;
@@ -33,6 +33,7 @@ mod fava_transport_websocket;
 mod live;
 mod network;
 mod objects;
+mod presentation;
 mod primitives;
 mod relay_list;
 
@@ -60,6 +61,7 @@ pub use fava_simple_groups::fava_simple_groups;
 pub use fava_transport_websocket::fava_transport_websocket;
 pub use live::fava_live;
 pub use network::network;
+pub use presentation::presentation;
 pub use primitives::fava_primitives;
 
 use crate::app::App;
@@ -89,6 +91,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_transport_websocket(),
         network(),
         fava_publications_store_memory(),
+        presentation(),
     ]
 }
 

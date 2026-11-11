@@ -5,6 +5,53 @@ use ratatui::text::{Line, Span, Text};
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
+/// A detached styled text card. It contains no bindings, references or change sources.
+#[derive(Clone)]
+pub struct Card {
+    text: Text<'static>,
+}
+
+impl Card {
+    pub(crate) fn new(text: Text<'static>) -> Self {
+        Self { text }
+    }
+
+    pub(crate) fn plain(&self) -> String {
+        self.text.to_string()
+    }
+
+    /// The same themed layout is used in scrollback and by a retained presentation widget.
+    pub(crate) fn lines(&self, width: u16) -> Vec<Line<'static>> {
+        use crate::bindings::card::{BG, BLUE, FG, blank, row};
+
+        let padding = if width > 4 { 2 } else { 0 };
+        let content_width = width.saturating_sub(padding * 2).max(1);
+        let mut text = self.text.lines.clone();
+        if let Some(title) = text.first_mut() {
+            for span in &mut title.spans {
+                span.style = span.style.add_modifier(Modifier::BOLD);
+                if span.style.fg.is_none() {
+                    span.style = span.style.fg(BLUE);
+                }
+            }
+        }
+        let mut lines = vec![blank(usize::from(width))];
+        for line in wrap(text, content_width) {
+            let mut spans = vec![Span::raw(" ".repeat(usize::from(padding)))];
+            spans.extend(line.spans.into_iter().map(|span| {
+                let mut style = span.style.bg(BG);
+                if style.fg.is_none() {
+                    style = style.fg(FG);
+                }
+                Span::styled(span.content, style)
+            }));
+            lines.push(row(spans, Vec::new(), usize::from(width), BG));
+        }
+        lines.push(blank(usize::from(width)));
+        lines
+    }
+}
+
 /// Indented, coloured JSON, one `Line` per row.
 pub(crate) fn lines(value: &Value) -> Vec<Line<'static>> {
     let mut rows = Rows::default();
@@ -132,6 +179,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn presentation_cards_wrap_with_padding_background_and_heading() {
+        let card = Card::new(text(vec![
+            Span::raw("Heading\n"),
+            Span::styled("abcdefghijk", Style::new().fg(Color::Cyan)),
+        ]));
+        let rows = card.lines(14);
+        let plain: Vec<_> = rows.iter().map(Line::to_string).collect();
+        assert_eq!(
+            plain,
+            [
+                "              ",
+                "  Heading     ",
+                "  abcdefghij  ",
+                "  k           ",
+                "              "
+            ]
+        );
+        assert!(rows[1].spans[1].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(rows[2].spans[1].style.fg, Some(Color::Cyan));
+        assert!(
+            rows.iter()
+                .flat_map(|row| &row.spans)
+                .all(|span| { span.style.bg == Some(crate::bindings::card::BG) })
+        );
+        assert_eq!(card.plain(), "Heading\nabcdefghijk");
+    }
 
     #[test]
     fn a_long_line_wraps_at_the_width_without_losing_text() {

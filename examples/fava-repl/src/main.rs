@@ -19,6 +19,7 @@ mod query;
 mod render;
 mod run;
 mod screen;
+mod styled_text;
 mod syntax;
 mod value;
 mod wait;

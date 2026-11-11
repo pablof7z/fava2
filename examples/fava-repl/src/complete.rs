@@ -9,7 +9,7 @@ use crate::module::{Function, Registry};
 use crate::value::Value;
 
 /// The macros, which a statement may start with.
-const MACROS: [&str; 9] = [
+const MACROS: [&str; 10] = [
     "assert_eq!(",
     "assert_ne!(",
     "assert!(",
@@ -18,6 +18,7 @@ const MACROS: [&str; 9] = [
     "hook!(",
     "input!(",
     "print!(",
+    "ref!(",
     "run!(",
 ];
 
@@ -52,11 +53,14 @@ impl LanguageCompleter {
             || word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         {
             let mut found = self.path_words(word);
-            if lead.is_empty() && !word.contains("::") {
+            if !word.contains("::") {
                 found.extend(
                     MACROS
                         .iter()
-                        .filter(|name| name.starts_with(word))
+                        .filter(|name| {
+                            name.starts_with(word)
+                                && (lead.is_empty() || matches!(**name, "input!(" | "ref!("))
+                        })
                         .map(|name| ((*name).to_owned(), false)),
                 );
             }
@@ -303,6 +307,10 @@ mod tests {
         assert_eq!(words("assert_e"), ["assert_eq!("]);
         assert_eq!(words("he"), ["help!("]);
         assert_eq!(words("pri"), ["print!("]);
+        assert_eq!(words("ref"), ["ref!("]);
+        assert_eq!(words("$x = ref"), ["ref!("]);
+        assert_eq!(words("PresentationWidget::new({text: ref"), ["ref!("]);
+        assert_eq!(words("ref!($al"), ["$al2", "$alice"]);
         assert!(words("$x = assert_e").is_empty());
     }
 }

@@ -3651,6 +3651,22 @@ fava-scope).
 
 ## End-to-end apps
 
+- Presentation cards and explicit live references (2026-11-11, Codex session
+  `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
+
+  > looking at this makes me think that we could have a nice text widget that allows a showcase to render a more professional looking, styled card, with background, padding, more visual hierarchy, what do you think? would that be worthwhile having like a PresentationWidget::new(....) kind of thing on fava-repl?
+
+  > can we make the widget render just in place if it's not assigned to anything?
+
+  The user illustrated an unassigned card followed by `$a = 1` and `$b = 2`, then an assigned
+  card containing `$a` and a later `$a = 2`. Asked whether that value should follow the binding:
+
+  > yeah, follow $a automatically; is that possible without too much machinery?
+
+  The user authorized the presentation and live binding updates:
+
+  > ok, let's make all this happen
+
 - The close-on-EOSE showcase explains its actions and pauses for observation (2026-11-11,
   Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
 
