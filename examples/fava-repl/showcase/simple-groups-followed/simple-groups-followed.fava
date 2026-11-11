@@ -3,9 +3,9 @@
 $view_as = $view_as ?? "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
 $group_hosts = ["wss://basspistol.org", "wss://pyramid.fiatjaf.com"]
 $fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(20000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build(["wss://purplepag.es"])])
-$indexer_traffic = TrafficLog::new($fava.pool().relay("wss://purplepag.es"))
-$basspistol_traffic = TrafficLog::new($fava.pool().relay("wss://basspistol.org"))
-$pyramid_traffic = TrafficLog::new($fava.pool().relay("wss://pyramid.fiatjaf.com"))
+$indexer_traffic = TrafficLog::new($fava.pool().relay("wss://purplepag.es")) // output=true
+$basspistol_traffic = TrafficLog::new($fava.pool().relay("wss://basspistol.org")) // output=true
+$pyramid_traffic = TrafficLog::new($fava.pool().relay("wss://pyramid.fiatjaf.com")) // output=true
 run!("simple-groups-followed")
 /hide $list
 /expand $group_list

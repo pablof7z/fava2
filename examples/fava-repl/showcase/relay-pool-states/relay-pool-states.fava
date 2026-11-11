@@ -7,7 +7,7 @@
 run!("plain")
 
 # The chip. It stays on the status bar for the whole run; the pool is empty, so it reads `no relays`.
-$pool = $fava.pool().relays()
+$pool = $fava.pool().relays() // output=true
 
 # Asking a relay for events makes it a member of the pool and opens its connection: the chip shows
 # it connecting (`◌ 1`), then connected (`● 1`) once the socket is open.
@@ -24,7 +24,7 @@ $dead = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["ws://127.0.0.1:
 wait!($fava.pool().relay("ws://127.0.0.1:9").connection() == "Retrying")
 
 # The reason it fails is on the relay.
-$fava.pool().relay("ws://127.0.0.1:9").connect_error()
+$fava.pool().relay("ws://127.0.0.1:9").connect_error() // output=true
 
 # Dropping a subscription ends its work. With no one left wanting events from relay.primal.net the
 # connection closes and the relay rests as `Disconnected`: `○ 1` (dim) joins the chip.
@@ -40,4 +40,4 @@ $primal = $fava.subscribe({ kinds: 1, limit: 5 }).only_on_relays(["wss://relay.p
 wait!($fava.pool().relay("wss://relay.primal.net").connection() == "Connected")
 
 # The pool as data: one entry per relay with its state.
-$fava.pool().relays().snapshot()
+$fava.pool().relays().snapshot() // output=true

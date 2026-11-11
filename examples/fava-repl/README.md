@@ -16,18 +16,32 @@ tools/fava-repl examples/fava-repl/showcase/relay-pool-states/relay-pool-states.
 `tools/fava-repl` builds with `tools/bazelw run //examples/fava-repl:fava-repl` and runs the binary
 in the directory you call it from, so relative paths and redirections mean what they say.
 
-`fava-repl <file>` makes that file the session's input in place of standard input, after the init
-file. At a terminal its statements run as if typed (echoed after the prompt, widgets and chips
-drawn), the first failing one stops the file, and you are left at the prompt. When standard output
-is not a terminal it runs exactly as the file piped on standard input would. The runnable files are in
-[`showcase/`](showcase/).
+`fava-repl <file>` runs that file after the init file. At a terminal it runs before the first
+prompt, with live widgets available; the first failure stops the file and leaves you at the
+prompt. When standard output is not a terminal it runs exactly as the file piped on standard
+input would. The runnable files are in [`showcase/`](showcase/).
+
+Script statements are quiet by default. A trailing comment selects what that statement shows:
+
+```fava
+$time = cmd!("date")
+print!("Starting test at ${time}") // output=true
+$max = 1 // input=true
+```
+
+This prints the message and `> $max = 1`. `input` controls source echo; `output` controls text,
+returned values and widgets. Either may be set to `true` or `false`, independently, and applies
+only to that statement. Init files and files called through `run!` use the same quiet defaults;
+each child statement's markings govern its rendering independently of the calling statement.
+Interactive statements show both by default. Put the comment after the final line of a multiline
+statement. Display comments are omitted from echoed source.
 
 ## The init file
 
 `$fava` is an ordinary variable. The REPL defines none: an init file builds it with fava2's own
 constructors, in the same language as the prompt, and the REPL runs that file before the first
-input, at a terminal and in a script alike. Its statements and their results are not shown; a failure is
-(`<file> line N: ..`). A terminal's prompt is `fava>` until `$fava` holds a `Fava` somebody is logged in on, and then the
+input, at a terminal and in a script alike. It follows the script display rules above; a failure is
+shown as `<file> line N: ..`. A terminal's prompt is `fava>` until `$fava` holds a `Fava` somebody is logged in on, and then the
 shortened key.
 
 The file is `$XDG_CONFIG_HOME/fava-repl/init.fava` (`~/.config/fava-repl/init.fava` without
@@ -105,8 +119,8 @@ what every showcase uses. A script that needs an event on a relay publishes it w
 NIP-29 groups, interactive AUTH and the group-dependent composed feed remain desired capabilities
 whose implementations are absent, so no showcase claims them (`docs/specs/e2e-apps.md`).
 
-A session, with what it prints (a script prints each result as one JSON value on one line; a
-terminal indents and colours it):
+An interactive session, with what it prints (script results selected with `// output=true` use
+one JSON value per line; a terminal indents and colours values):
 
 ```text
 $alice_signer = LocalSigner::generate()
@@ -123,8 +137,10 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
 
 ## The language
 
-- **Statements.** A macro call `name!(..)`, or `[ $name = ] expression`. `#` starts a comment; a blank
-  line does nothing. A `winnow` parser reads each statement; nothing after parsing re-reads text.
+- **Statements.** A macro call `name!(..)`, or `[ $name = ] expression`. `#` starts a comment;
+  a trailing `//` comment may contain `input=true`, `input=false`, `output=true` or `output=false`
+  to choose that statement's display. A blank line does nothing. A `winnow` parser reads each
+  statement; nothing after parsing re-reads text.
 - **Expressions.** `Path::function(args)`, `$value.method(args)`, `$value.field`, `$value.0`,
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
   `{ authors: [$alice] }`). An object key is a name (`kinds`), `#` and a letter (`#e`) or a
@@ -149,7 +165,7 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
 - **`$fava`** is an ordinary variable: the init file binds it to a `Fava` built with
   `Fava::new(..)`, and a statement may bind it again. A session starts with no name but the
   `$names` that `--var` bound. `drop($x)` ends a value.
-- **Printing.** A statement that is an expression prints its value. A call that returns `Ok(x)`
+- **Printing.** With output enabled, an expression statement prints its value. A call that returns `Ok(x)`
   gives `x`, `Err(e)` fails the line, `Some(x)` gives `x`, `None` and `()` give `null`.
 
 ## Values and ownership
@@ -225,9 +241,9 @@ No fava operation is a macro, and no statement starts with `/`.
 
 | Macro | Effect |
 | --- | --- |
-| `print!(parts..)` | Prints text and `{text: "Alice", color: "cyan"}` parts in order, then one newline. It adds no spaces or JSON quotes. Colors use the terminal's named colors (`cyan`, `yellow`, `lightred`), `#RRGGBB`, or an indexed color written as text (`"42"`). Each part evaluates normally, including `${..}` interpolation. `print!()` prints a blank line. A terminal file run shows the colors; stdin-redirection script mode writes plain text. Narration also prints inside `run!` commands. |
+| `print!(parts..)` | Prints text and `{text: "Alice", color: "cyan"}` parts in order, then one newline. It adds no spaces or JSON quotes. Colors use the terminal's named colors (`cyan`, `yellow`, `lightred`), `#RRGGBB`, or an indexed color written as text (`"42"`). Each part evaluates normally, including `${..}` interpolation. `print!()` prints a blank line. A terminal file run shows the colors; stdin-redirection script mode writes plain text. |
 | `cmd!("..")`, `$x = cmd!("..")` | Runs the string with `sh -c` (stdin closed; the REPL's environment and directory) and gives its standard output, trimmed at the end: JSON when the whole output parses as JSON, text otherwise. The string interpolates `${..}` as every string does, without shell quoting. A non-zero exit ends the script, even under `$e = cmd!(..)`, with `` `cmd!` exited with status N: <stderr> ``; the stderr of a run that succeeds is dropped. A statement that runs past the 30 s deadline kills the process. A script that needs an event on a relay writes `$note = cmd!("nak event --sec ${signer} -k 1 -c 'hi' ${relay}")`; nak prints the signed event as JSON, so `$note.id` is its id. nak is the host's, found on `PATH`; it exits 0 when a relay rejects the event, so assert what the relay should now show. |
-| `run!("name", args..)`, `$x = run!("name", args..)` | Runs the command `name.fava` on the current variables: the file in `$XDG_CONFIG_HOME/fava-repl/commands` (`~/.config/fava-repl/commands` without it), else the command of that name that ships in [`commands/`](commands/README.md); `profiles/alice` is `profiles/alice.fava`. Its statements run as typed, ordinary assignments stay, and `$1`, `$2`, ... (`${1}`, `${1.name}` in a string) are its arguments, `null` when left out and put back as the caller had them when it ends. A value that is not `Clone` moves into the call as it would into a function. The command's result is its last statement's value, when that is an expression, `cmd!` or `run!` (else `null`); the caller shows it once. Each statement has the 30 s deadline. A failure reads `<file> line N: ..`, nested calls included. |
+| `run!("name", args..)`, `$x = run!("name", args..)` | Runs the command `name.fava` on the current variables: the file in `$XDG_CONFIG_HOME/fava-repl/commands` (`~/.config/fava-repl/commands` without it), else the command of that name that ships in [`commands/`](commands/README.md); `profiles/alice` is `profiles/alice.fava`. Ordinary assignments stay, and `$1`, `$2`, ... (`${1}`, `${1.name}` in a string) are its arguments, `null` when left out and put back as the caller had them when it ends. A value that is not `Clone` moves into the call as it would into a function. The command's result is its last statement's value, when that is an expression, `cmd!` or `run!` (else `null`); its caller controls display of that returned value. Each statement has the 30 s deadline. A failure reads `<file> line N: ..`, nested calls included. |
 | `hook!("on_exit", "name", args..)` | Captures the command name and positional argument values now, with the same argument and ownership rules as `run!`. Every registration is retained for the whole session. On EOF, a script failure, or Ctrl-C while a statement runs, the REPL attempts the commands once in registration order before closing its services. A command returning or a failed interactive statement leaves them registered. Cleanup errors are printed and the remaining hooks run; the original exit status stays. Ctrl-C at the prompt still clears input. Only `on_exit` is supported. Abrupt process death does not run hooks. |
 | `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
 | `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
@@ -274,8 +290,8 @@ alive while that variable is bound.
 
 ## Live widgets
 
-At a terminal, a line that binds a variable to a value with a widget (a `Live` holding a type
-with one, or a `Relay`) puts a chip for it on a status bar under the prompt, in place of the
+At a terminal, a line with output enabled that binds a variable to a value with a widget
+(a `Live` holding a type with one, or a `Relay`) puts a chip for it on a status bar under the prompt, in place of the
 value's JSON. A line that binds nothing registers no widget. The chip is one line of glyphs and
 numbers that follows the value while you type other lines; the variable's name shows only while
 the chip is focused:
@@ -329,9 +345,10 @@ When the value is over, its chip leaves the bar and its summary (`$p: delivered 
 relays`) goes into the output at that moment and scrolls with it.
 
 `/hide $p` takes a widget off the status bar entirely; `/collapse $p` puts it on the bar as a chip
-and `/expand $p` as a chip with its card. Without a terminal, `/hide $p` accepts a bound variable
-and does nothing; `/collapse` and `/expand` remain terminal-only. A script
-draws nothing and prints the value as JSON.
+and `/expand $p` as a chip with its card. A value bound quietly gets its widget when first shown
+with `/collapse` or `/expand`. Without a terminal, `/hide $p` accepts a bound variable and does
+nothing; `/collapse` and `/expand` remain terminal-only. Results selected for output print as JSON
+without the terminal screen.
 
 The relay pool's relays (`$pool = $fava.pool().relays()`) are a card with a row per relay:
 connected, connecting, retrying with the connection error, or disconnected, and its REQ count. `o` on a row
@@ -471,7 +488,6 @@ emacs-style line editing (`ratatui-textarea`), multi-line statements, session hi
 Down, bracketed paste, and Tab, which completes and cycles a list of choices. Echoed commands,
 results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while
 a command runs wait for the next prompt; Ctrl-C then ends the program. The viewport follows window
-resizes and its own height changes. Any other
-input runs as a script: each statement is echoed as `> line`, results print on standard output, the
-run stops at the first failing statement. No pty is involved. Every statement fails after 30
-seconds.
+resizes and its own height changes. Other input runs as a script, with display selected by each
+statement's comments and execution stopping at the first failure. No pty is involved. Every
+statement fails after 30 seconds of execution.

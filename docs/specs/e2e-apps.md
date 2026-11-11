@@ -1228,7 +1228,38 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
 
 2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
 
+### Script display
+
+> no, the // output=true or // input=true or whatever changes exactly and only that one line!
+
+> why does print!() require any special handling? it should behave exactly as any other statement; it just happens to print something to stdout and return an empty value
+>
+> but yeah, I'm fine with going with everything-off-by-default and comments only to change what's rendered
+
+2026-11-11, current Codex conversation; exact UTC message time and session id unavailable.
+After considering script-local defaults set by a macro, the user chose comments only. This
+changes the earlier always-visible script narration and automatic script echo/results.
+
 ## Assumptions
+
+- A130. **Script display belongs to each statement (2026-11-11, agent design).** Script
+  statements default to `input=false output=false`; interactive statements default to
+  `input=true output=true`. A trailing `// input=true output=true` comment overrides the
+  named flags for that statement alone; either flag may be omitted or set to `false`.
+  Flags are exact whitespace-separated tokens and may appear beside ordinary comment text.
+  The comment follows the final line of a multiline statement and is omitted from source echo.
+  `input` controls echoing its source as `> source`, and `output` controls its text, value
+  and widget rendering. Evaluation, variable ownership and returned values are unchanged.
+  The parser stores the flags beside the statement, and execution resolves them against its
+  input origin before rendering. There is no mutable display setting.
+
+  The same rule applies to init files, direct files, standard-input scripts and command files.
+  Each statement inside `run!` uses its own flags independently of the caller's flags; the
+  caller's flags govern its call's source and returned-value display. Terminal startup files
+  run through the script runner before the first interactive prompt, with live rendering
+  available, and do not enter interactive recall history. A failing statement still stops the
+  file and reports the existing diagnostic. This replaces the display choices in A12, A14,
+  A25, A100, A106, A118 and A128.
 
 - A129. **Close-on-EOSE is a guided showcase (2026-11-11, agent design).** `print!` introduces
   each meaningful action and explains the existing traffic cards. `input!` pauses before
@@ -1258,10 +1289,7 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
   and returns no result. The terminal screen renders those spans, preserving colors across line
   breaks. Script input without the terminal screen emits the same narration as plain text. Running
   a showcase file at a terminal shows its colors; stdin-redirection script mode emits plain text.
-  Explicit narration remains visible inside `run!` command files, whose ordinary intermediate
-  expression results stay suppressed. An explicit print is an output effect, including in an init
-  file; the init file still suppresses ordinary statement results. This presentation behavior
-  belongs entirely to `fava-repl`.
+  Statement display follows A130. This presentation behavior belongs entirely to `fava-repl`.
 
 - A127. **Commands compose disposable relay ownership with session cleanup (2026-11-09).**
   `run!("relays/ordinary")` starts one ordinary relay and returns `{address, pid}` after the
@@ -1374,10 +1402,10 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
     is the same value in the command and out of it.
   - **Result.** The value of the last statement, when it is a bare expression, `cmd!` or `run!`;
     any other last statement (an assignment, `assert_eq!`, `help!`) gives `null`, and so does an
-    empty file. The caller shows it once, as it shows any statement's value, and binds it under
-    `$x = run!(..)`. The other statements of a command show no value, whatever they are;
-    `help!` text is printed, an assertion fails the call, and widgets and password prompts work as at
-    the prompt. The command's own `$1`, `$2`, ... go with its frame. The caller's variables
+    empty file. The caller displays it under its statement's output flag (A130), and binds it
+    under `$x = run!(..)`. Each statement inside the command follows its own display flags;
+    an assertion fails the call, and password prompts work as at the prompt. The command's own
+    `$1`, `$2`, ... go with its frame. The caller's variables
     the value carries are not moved by the command: they move as in inlining, under
     `$x = run!(..)` (on the caller's line) and not under a bare `run!(..)`, which only shows the
     value. So a returned `$__sub` is a moved variable in the caller once the result is bound.
@@ -1476,7 +1504,7 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
 - A121. **`/hide` removes a widget; `/collapse` and `/expand` show it; `/show` is deleted
   (2026-11-06; built).** The user's words are under "Hiding a widget", Requested, and change the
   earlier "go with /show and /hide". The terminal has three instructions, each naming a bound
-  variable that holds a value a line showed a widget for:
+  variable that holds a widget-capable value:
   - `/hide $x` takes the widget off the status bar and out of the body. It is what `x` does on a
     focused chip. It prints nothing, and neither does anything that later happens to the value
     while the widget is hidden: a widget hidden while live prints no summary when its value ends,
@@ -1486,6 +1514,9 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
     bar as a chip with its card. Either brings back a widget that is off, and that widget then
     stays on the bar even once its value is over, until it is hidden. On a widget already on the
     bar they change only the card, and do not pin it, so it still leaves when its value is over.
+    If the value was bound with output disabled (A130), the same widget owner creates its widget
+    on this first request to show it. A quiet binding creates no widget or rendering watcher;
+    `/hide` before it has been shown does nothing.
   - There is no `/show`. `` `/show` `` is an unknown instruction and the unknown-instruction error
     lists the three. Without a terminal, `/hide $x` accepts a bound variable and does nothing;
     `/collapse` and `/expand` remain terminal-only.
@@ -1733,11 +1764,11 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
   `showcase/README.md` listing them, and "ideally" `cargo run -p fava-repl <path>`.
   - **The file.** One positional argument, after the init file has run (A98). At a terminal
     (standard input and standard output both terminals) its statements, split as a script splits
-    them (a statement may span lines; blank lines and comments are skipped), answer the prompt one
-    after another as typed lines: echoed after the prompt, kept in the history, widgets and chips
-    drawn. The first failing statement stops the rest, and the session stays at the prompt.
+    them (a statement may span lines; blank lines and comments are skipped), run through the
+    script runner before the first prompt, with display governed by A130 and live widgets
+    available. The first failing statement stops the rest, and the session stays at the prompt.
     When standard output is not a terminal, the file runs exactly as the same text piped on
-    standard input would (echo `> line`, JSON results, exit 1 at the first failure), and standard
+    standard input would (A130 display, exit 1 at the first failure), and standard
     input is not read. A file that cannot be read is a usage error (exit 2). A second file is a
     usage error. No flag (agent decision: the user named none).
   - **Invocation.** `tools/fava-repl <path>` passes the file to the REPL (A112, A116).
@@ -1907,8 +1938,9 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / [ binding ] macro / [ binding ] expr   ; only cmd! and run! take a binding, A110, A118
+  statement  = comment / [ binding ] ( macro / expr ) [ display ]   ; only cmd! and run! take a binding, A110, A118
   comment    = "#" { any character up to the end of the line }
+  display    = "//" { any character up to the end of the line }   ; input/output flags, A130
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71, A110
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
@@ -1988,15 +2020,15 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
   `bobPubkey = /command` (2026-09-09) as ideas; the grammar takes `$name = `. The field edits
   `$x.field = v` and `$x.field << v` of the 2026-10-27 grammar are deleted ("yes, remove field
   edits", 2026-10-28); see A76 for their replacements.
-- A12. Terminal input runs interactively; any other input runs as a script, echoing each line as
-  `> line`, stopping at the first failing statement with `line N: message` (N its first line) on
-  standard error and exit status 1, else exit 0. No pty is involved.
+- A12. Terminal input runs interactively; any other input runs as a script, with statement
+  display governed by A130, stopping at the first failing statement with `line N: message`
+  (N its first line) on standard error and exit status 1, else exit 0. No pty is involved.
 - A13. A call with fewer arguments than its function has parameters asks, at a terminal, for
   each missing one by its Rust name and type (`kind: u16`), and fails the line in a
   script. The reply is one expression (A11), converted like a typed argument (A70). This keeps
   the 2026-08-27 and 2026-08-28 rule that an omitted argument is asked for interactively and fails
   in a replay.
-- A14. In a script each result prints to standard output as one JSON value on one line (keys
+- A14. A script result selected for output (A130) prints to standard output as one JSON value on one line (keys
   and event ids as hex; the Bech32 encodings come from `fava_nip19`, A123); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
   Tab completes the macro names at the start of a statement, `$` names from the bound variables, after `$x.` the methods and fields of `$x`'s
@@ -2037,8 +2069,9 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
   session state (A100 deleted `Session`, `State` and `Call::state`).
 - A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
   the REPL with `tools/fava-repl`; a showcase's script drives the same binary, piped
-  into the launcher's fixture profile, and its test (`modules/<crate>/tests/scripts.rs`, A113) asserts the script exits 0, that every statement was echoed, so a
-  script that stops early fails, and that nothing was printed on standard error.
+  into the launcher's fixture profile, and its test (`modules/<crate>/tests/scripts.rs`, A113)
+  asserts the script completes with exit status 0 and nothing on standard error. Statement
+  echo is chosen by the script under A130.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
   same-second ID ordering. `/scope apply
   --relay <url>...` is `Fava::apply` with `on_relays`, so an app whose subscriptions have no
@@ -2658,11 +2691,12 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
     engine and the screen know nothing about what a widget draws. A widget says its height,
     draws into the area it is given, lists the rows a person can select with each row's key
     actions, says when the value is over, and gives a one-line summary.
-  - A line at a terminal that binds a variable to a `Live` currently holding a type with a widget
-    shows the widget in place of the value's JSON (A89 says where: a chip on the status bar,
+  - A line at a terminal with output enabled (A130) that binds a variable to a `Live` currently
+    holding a type with a widget shows the widget in place of the value's JSON
+    (A89 says where: a chip on the status bar,
     expanded into the card on request), and the widget follows the `Live`'s changes while the
     person types other lines. A line that only reads a variable (`$p`) prints it; `/expand` brings
-    its widget back. In a script nothing is drawn and the value prints as JSON, as before.
+    its widget back. Without the terminal screen, a result selected for output prints as JSON.
   - A widget's actions are ordinary lines, which it writes on the value's variable. A key runs
     the line as if typed: echoed, answered to the prompt and kept in the history, so an action
     has no second path into fava (one door). What was half typed comes back at the next prompt.
@@ -3196,9 +3230,8 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
     init file"); the cache's size of 1000 is the earlier default. It runs before the first input, at a
     terminal and in a script, through the same `statement` path as a typed line (`run_init` in
     `src/run.rs`, over the same `Script` statement splitting): there is no second evaluator. It
-    shows nothing, no echoed statement and no result (2026-11-03; it first echoed each statement
-    as an input line). The user: "I don't want the commands to be seen nor their output". Only a
-    failure is shown (below). There is no control flow: you
+    follows the quiet script defaults and per-statement overrides of A130. The user: "I don't
+    want the commands to be seen nor their output". A failure is shown (below). There is no control flow: you
     choose by commenting whole statements in and out (`#` comments a whole statement, not a line
     inside brackets, so each choice is a statement of its own; `$routers = $routers.with($a)` is one
     per router).
@@ -3267,8 +3300,8 @@ Alice and Bob illustrate colored parts of a sentence; the request does not settl
     `connected()` and reads the same string. The subscription card still says `not connected`
     for any state but `Connected`.
   - **Hidden by default (2026-11-11 correction).** The shipped `init.fava` binds
-    `$pool = $fava.pool().relays()` then runs `/hide $pool`, so the value remains available
-    and its chip stays off the status bar. A person's own init file is theirs.
+    `$pool = $fava.pool().relays()` under the quiet script defaults (A130), so the value remains
+    available and its chip stays off the status bar. A person's own init file is theirs.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
@@ -3371,6 +3404,9 @@ The grammar (A11) adds Rust's calls and paths to JSON literals and `${name.field
 interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
 statement. The engine owns parsing, evaluation, prompting, JSON output and the macros; the
 bindings of fava's crates forward each call to fava (A72). Every module is mounted (A87).
+Scripts are quiet by default. A trailing `// input=true output=true` selects a statement's
+source echo and output independently; omitted flags keep the script's quiet defaults. The
+same statement-local rule governs text, values and widgets (A130).
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::new` over the
 event cache, publication store and transport it names, installs its routers and binds it as
 `$fava` (A100).

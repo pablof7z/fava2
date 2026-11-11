@@ -1,12 +1,12 @@
 # Each relay's REQ ends at that relay's EOSE, in the live traffic widget. The two disposable
 # relays are cleaned up on session exit, or after $relay_ttl ?? 180 seconds. `nak` must be on PATH.
-print!({text: "Close each relay request at EOSE", color: "cyan"})
-print!("We will compare ", {text: "Alice's", color: "cyan"}, " ordinary subscription with ", {text: "Bob's", color: "yellow"}, " close_on_eose subscription on two local relays.")
-print!("Watch the two traffic cards: Bob's requests will close, while Alice will still receive a live note.")
-print!("After setup, each disposable relay expires after 180 seconds by default, even while this walkthrough is paused.")
-print!(input!("Press enter to continue"))
+print!({text: "Close each relay request at EOSE", color: "cyan"}) // output=true
+print!("We will compare ", {text: "Alice's", color: "cyan"}, " ordinary subscription with ", {text: "Bob's", color: "yellow"}, " close_on_eose subscription on two local relays.") // output=true
+print!("Watch the two traffic cards: Bob's requests will close, while Alice will still receive a live note.") // output=true
+print!("After setup, each disposable relay expires after 180 seconds by default, even while this walkthrough is paused.") // output=true
+print!(input!("Press enter to continue")) // output=true
 
-print!("Starting two fresh relays and creating Alice and Bob.")
+print!("Starting two fresh relays and creating Alice and Bob.") // output=true
 $relay_a = run!("relays/ordinary")
 $relay_b = run!("relays/ordinary")
 $relay = $relay_a.address
@@ -16,34 +16,34 @@ run!("alice")
 run!("bob")
 
 # Bob has one note on each relay; Alice's note is only on relay A.
-print!("Storing one ", {text: "Bob", color: "yellow"}, " note on each relay, and one ", {text: "Alice", color: "cyan"}, " note on relay A.")
+print!("Storing one ", {text: "Bob", color: "yellow"}, " note on each relay, and one ", {text: "Alice", color: "cyan"}, " note on relay A.") // output=true
 $bob_a = cmd!("nak event --sec ${bob_signer} -k 1 -c 'Bob on relay A' --ts 1700000011 ${relay}")
 $bob_b = cmd!("nak event --sec ${bob_signer} -k 1 -c 'Bob on relay B' --ts 1700000012 ${fallback}")
 $alice_note = cmd!("nak event --sec ${alice_signer} -k 1 -c 'Alice on relay A' --ts 1700000010 ${relay}")
 
 # An ordinary subscription for Alice stays open on both relays: its REQs are the control, and also
 # connect both sockets (a connection's first frames are written before a traffic log can attach).
-print!({text: "$keeper", color: "cyan"}, " is Alice's ordinary subscription. It asks both relays and keeps both requests open for live notes after EOSE.")
-$keeper = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$relay, $fallback]).start()
+print!({text: "$keeper", color: "cyan"}, " is Alice's ordinary subscription. It asks both relays and keeps both requests open for live notes after EOSE.") // output=true
+$keeper = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$relay, $fallback]).start() // output=true
 wait!($keeper.heard.eose.count == 2)
 
 # One traffic log per relay, each drawn as its own card.
-print!("Alice has heard EOSE from both relays. We will now capture each relay's traffic in its own card.")
+print!("Alice has heard EOSE from both relays. We will now capture each relay's traffic in its own card.") // output=true
 $a = $fava.pool().relay($relay)
 $b = $fava.pool().relay($fallback)
-$traffic_a = TrafficLog::new($a)
-$traffic_b = TrafficLog::new($b)
+$traffic_a = TrafficLog::new($a) // output=true
+$traffic_b = TrafficLog::new($b) // output=true
 /expand $traffic_a
-print!("Both logs start empty: Alice's existing request is fava-1 on each relay, and traffic capture starts now.")
-print!("Relay A is ${relay}; relay B is ${fallback}. We will inspect one card at a time.")
-print!("Relay A's card is open first. Next we will start Bob's subscription: look for a separate fava-2 request.")
-print!(input!("Empty cards; Bob's request is next. Press enter to continue"))
+print!("Both logs start empty: Alice's existing request is fava-1 on each relay, and traffic capture starts now.") // output=true
+print!("Relay A is ${relay}; relay B is ${fallback}. We will inspect one card at a time.") // output=true
+print!("Relay A's card is open first. Next we will start Bob's subscription: look for a separate fava-2 request.") // output=true
+print!(input!("Empty cards; Bob's request is next. Press enter to continue")) // output=true
 
 # Bob's subscription asks both relays and ends each relay's REQ at that relay's EOSE. Watch each
 # card: REQ, EVENT, EOSE, then CLOSE for Bob's request id, on that relay alone. Alice's REQ is never
 # closed.
-print!({text: "$once", color: "yellow"}, " is Bob's close_on_eose subscription. Each relay's EOSE releases only Bob's request on that relay.")
-$once = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay, $fallback]).close_on_eose().start()
+print!({text: "$once", color: "yellow"}, " is Bob's close_on_eose subscription. Each relay's EOSE releases only Bob's request on that relay.") // output=true
+$once = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay, $fallback]).close_on_eose().start() // output=true
 wait!($once.heard.eose.count == 2)
 wait!($once.requests().count == 0)
 wait!($once.event_count == 2)
@@ -64,27 +64,27 @@ assert_eq!($traffic_a.entries.3.raw, "[\"EOSE\",\"fava-2\"]")
 assert_eq!($traffic_b.entries.3.raw, "[\"EOSE\",\"fava-2\"]")
 assert_eq!($traffic_a.entries.4.raw, "[\"CLOSE\",\"fava-2\"]")
 assert_eq!($traffic_b.entries.4.raw, "[\"CLOSE\",\"fava-2\"]")
-print!("On relay A: REQ asks for Bob's notes; EVENT delivers one; EOSE ends its backfill; CLOSE releases fava-2.")
-print!("The checkmarks only confirm writes. Bob's subscription still retains two notes, but holds zero relay requests.")
-print!(input!("Relay A: find REQ, EVENT, EOSE, CLOSE. Press enter to continue"))
+print!("On relay A: REQ asks for Bob's notes; EVENT delivers one; EOSE ends its backfill; CLOSE releases fava-2.") // output=true
+print!("The checkmarks only confirm writes. Bob's subscription still retains two notes, but holds zero relay requests.") // output=true
+print!(input!("Relay A: find REQ, EVENT, EOSE, CLOSE. Press enter to continue")) // output=true
 
 /collapse $traffic_a
 /expand $traffic_b
-print!("Relay B has its own REQ, EVENT, EOSE and CLOSE for fava-2. Each relay releases its request at its own EOSE.")
-print!("Alice's fava-1 request is still open on each relay. Next we will publish another Alice note to prove it.")
-print!(input!("Relay B: find REQ, EVENT, EOSE, CLOSE. Press enter to continue"))
+print!("Relay B has its own REQ, EVENT, EOSE and CLOSE for fava-2. Each relay releases its request at its own EOSE.") // output=true
+print!("Alice's fava-1 request is still open on each relay. Next we will publish another Alice note to prove it.") // output=true
+print!(input!("Relay B: find REQ, EVENT, EOSE, CLOSE. Press enter to continue")) // output=true
 
 # Bob's subscription stays open but holds no REQ. Alice's ordinary subscription keeps its REQ on both
 # relays and still receives a live note.
 /collapse $traffic_b
 /expand $traffic_a
 assert_eq!($keeper.requests().count, 2)
-print!("Publishing a new ", {text: "Alice", color: "cyan"}, " note to relay A. Watch for an EVENT on fava-1 after Bob's CLOSE.")
+print!("Publishing a new ", {text: "Alice", color: "cyan"}, " note to relay A. Watch for an EVENT on fava-1 after Bob's CLOSE.") // output=true
 $live = cmd!("nak event --sec ${alice_signer} -k 1 -c 'Alice live on relay A' --ts 1700000013 ${relay}")
 wait!($keeper.event_count == 2)
 assert_eq!($once.event_count, 2)
-print!("Relay A now has a seventh row: fava-1 EVENT, Alice live on relay A. Relay B stays at six rows.")
-print!("Alice's $keeper now has two notes and still holds both requests. Bob's $once still has its two notes and no requests.")
-print!("That is the distinction: close_on_eose ends each completed request without closing other subscriptions.")
-print!(input!("Alice's live fava-1 EVENT follows Bob's CLOSE. Press enter to continue"))
-print!("Walkthrough complete. You are at the prompt; Ctrl-D ends the session and cleans up both disposable relays.")
+print!("Relay A now has a seventh row: fava-1 EVENT, Alice live on relay A. Relay B stays at six rows.") // output=true
+print!("Alice's $keeper now has two notes and still holds both requests. Bob's $once still has its two notes and no requests.") // output=true
+print!("That is the distinction: close_on_eose ends each completed request without closing other subscriptions.") // output=true
+print!(input!("Alice's live fava-1 EVENT follows Bob's CLOSE. Press enter to continue")) // output=true
+print!("Walkthrough complete. You are at the prompt; Ctrl-D ends the session and cleans up both disposable relays.") // output=true

@@ -15,10 +15,10 @@ $follows = $fava.follows($pubkey)
 $tags = $fava.subscribe({ kinds: 10015, authors: $follows }).flat_map(hashtags)
 
 # The hashtags ranked by how many follows list each, drawn as they arrive.
-$tags_widget = TagMapWidget::new($tags)
+$tags_widget = TagMapWidget::new($tags) // output=true
 
 # Kind 1 notes under those hashtags. A hashtag a follow adds or drops changes the feed's REQ.
-$feed = Feed::new([$fava.subscribe({ kinds: 1, "#t": $tags, limit: 50 })])
+$feed = Feed::new([$fava.subscribe({ kinds: 1, "#t": $tags, limit: 50 })]) // output=true
 
 /expand $tags_widget
 /expand $feed

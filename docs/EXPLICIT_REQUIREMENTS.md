@@ -4362,6 +4362,18 @@ unavailable), the user wrote:
 
 > add an `print!` macro that allows a script to print text on the output with colors, that way a showcase can be ran in a much more interactive way explaining what's happening with nice color outputing for like "Here we will start a subscription as Alice and publish as Bob" where Alice and Bob are in a specified color.
 
+On script display (2026-11-11, current Codex conversation; exact UTC message time and session
+id unavailable), the user clarified:
+
+> no, the // output=true or // input=true or whatever changes exactly and only that one line!
+
+After considering a `display!` macro for script-local defaults, the user chose quiet defaults
+with comment overrides only:
+
+> why does print!() require any special handling? it should behave exactly as any other statement; it just happens to print something to stdout and return an empty value
+>
+> but yeah, I'm fine with going with everything-off-by-default and comments only to change what's rendered
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

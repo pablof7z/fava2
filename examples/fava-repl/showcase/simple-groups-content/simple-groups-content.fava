@@ -11,7 +11,7 @@ $thread_file = $thread_file ?? "examples/fava-repl/showcase/simple-groups-conten
 $bootstrap = $reader.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
 wait!($bootstrap.heard.eose == [$relay])
 $r = $reader.pool().relay($relay)
-$traffic = TrafficLog::new($r)
+$traffic = TrafficLog::new($r) // output=true
 # At an interactive prompt, /expand $traffic opens its normal traffic card.
 
 # The metadata and two content events retain their original ids, signatures, authors and tags.

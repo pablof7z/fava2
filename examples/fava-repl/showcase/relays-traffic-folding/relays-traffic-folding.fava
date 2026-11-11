@@ -22,14 +22,14 @@ $carol_note = cmd!("nak event --sec ${carol_signer} -k 1 -c 'Carol: backfill me 
 $bootstrap = $fava.subscribe({ kinds: 0 }).only_on_relays([$relay]).start()
 wait!($bootstrap.heard.eose == [$relay])
 $r = $fava.pool().relay($relay)
-$traffic = TrafficLog::new($r)
+$traffic = TrafficLog::new($r) // output=true
 /expand $traffic
 
 # 3. Two independent subscriptions start inside the same debounce window.
 # One wire REQ asks for Alice AND Bob. Each subscription receives only its own note.
 $filter = Filter::new().kinds(1).authors([$alice])
-$main = $fava.subscribe($filter).only_on_relays([$relay]).start()
-$peer = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay]).start()
+$main = $fava.subscribe($filter).only_on_relays([$relay]).start() // output=true
+$peer = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$relay]).start() // output=true
 wait!($main.heard.eose == [$relay])
 wait!($peer.heard.eose == [$relay])
 assert_eq!($main.events, [$alice_note])
