@@ -71,12 +71,12 @@ impl Transcript {
     fn record(&self, activity: Traffic<'_>) {
         let (direction, raw, error) = match activity {
             Traffic::Sending(raw) => ("sending", Some(raw), None),
-            Traffic::Sent => ("sent", None, None),
+            Traffic::Sent => return,
             Traffic::SendFailed(error) => ("send_failed", None, Some(error.to_string())),
             Traffic::Received(raw) => ("received", Some(raw), None),
         };
-        // Retain every callback before waking the view. Redraws may combine notifications;
-        // the append-only history, not the wakeup, carries the observations.
+        // Retain message attempts, received text and failures before notifying.
+        // Redraws may combine notifications; the history preserves their order.
         let mut entries = self.entries.lock().expect("REPL traffic poisoned");
         let sequence = entries.len() + 1;
         let label = label(sequence, direction, raw, error.as_deref());
@@ -174,7 +174,6 @@ fn label(sequence: usize, direction: &str, raw: Option<&str>, error: Option<&str
     let mark = match direction {
         "sending" => "→",
         "received" => "←",
-        "sent" => "✓",
         _ => "✕",
     };
     let body = match (direction, raw) {
@@ -182,10 +181,10 @@ fn label(sequence: usize, direction: &str, raw: Option<&str>, error: Option<&str
         ("sending", Some(raw)) => sent_body(raw),
         _ => None,
     }
-    .unwrap_or_else(|| match (raw, error) {
-        (Some(raw), _) => flat(raw),
-        (None, Some(error)) => format!("send failed: {}", flat(error)),
-        (None, None) => "write completed".to_owned(),
+    .unwrap_or_else(|| {
+        raw.map(flat)
+            .or_else(|| error.map(|error| format!("send failed: {}", flat(error))))
+            .unwrap_or_default()
     });
     Label {
         prefix: format!("{sequence:04} {mark}"),
@@ -407,7 +406,6 @@ impl Widget for TrafficWidget {
             {
                 "sending" => Color::Cyan,
                 "received" => Color::Green,
-                "sent" => Color::DarkGray,
                 _ => Color::Red,
             };
             let prefix = truncate(&label.prefix, width);
@@ -667,7 +665,7 @@ pub(super) fn monitor_binding() -> TypeBinding {
                 None,
                 params![("relay", "&Relay")],
                 "pub async fn new(relay: &Relay) -> TrafficLog",
-                "Starts capturing the raw messages this relay sends and receives, on its current connection and on every reconnect, and draws them as a live card. A relay that connects after this call loses the frames written before the callback is installed.",
+                "Captures outgoing message attempts, received text and send failures across this relay's connections. Successful local write notifications are omitted. A relay that connects after this call loses the frames written before the callback is installed.",
                 |call| async move {
                     let relay = match call.arg(0) {
                         Value::Native(Native::Relay(relay)) => relay.clone(),
@@ -776,8 +774,11 @@ mod tests {
         ] {
             transcript.record(activity);
         }
+        let revision = transcript.revision.live().revision();
+        transcript.record(Traffic::Sent);
+        assert_eq!(transcript.revision.live().revision(), revision);
         let entries = transcript.entries.lock().unwrap();
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 4);
         assert_eq!(entries[1]["raw"], "this is not JSON");
         assert_eq!(entries[2]["raw"], raw);
         assert_eq!(entries[3]["raw"], raw);
@@ -1071,7 +1072,7 @@ mod tests {
         monitor.capture.transcript.record(Traffic::Sent);
         draw(&monitor, 60, PAGE + 2);
         let rows = TrafficWidget.rows(&monitor, "$traffic");
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].actions[0].line, "$traffic.entries.1.raw");
         let bindings = crate::engine::Bindings::default();
         bindings.bind("traffic", Value::Native(Native::App(Arc::new(monitor))));
@@ -1086,9 +1087,5 @@ mod tests {
         .await;
         assert!(outcome.passed, "{}", outcome.err);
         assert_eq!(outcome.out, "\"message 1\"\n");
-        assert!(
-            rows[3].actions.is_empty(),
-            "a completed write has no frame text"
-        );
     }
 }

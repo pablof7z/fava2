@@ -3651,6 +3651,13 @@ fava-scope).
 
 ## End-to-end apps
 
+- Remove successful-write notifications from the traffic display (2026-11-11, Codex session
+  `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable). The user
+  questioned why `✓ write completed` appeared despite not being socket traffic, then rejected
+  that display:
+
+  > that's retarded
+
 - Presentation cards and explicit live references (2026-11-11, Codex session
   `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable):
 

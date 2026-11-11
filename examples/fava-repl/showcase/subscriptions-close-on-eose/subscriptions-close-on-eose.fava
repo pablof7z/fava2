@@ -56,15 +56,15 @@ assert_eq!($a.subscriptions().0.id, "fava-1")
 assert_eq!($b.subscriptions().0.id, "fava-1")
 
 # The wire says the same, per relay, in the captured traffic: Bob's REQ written, his EVENT and
-# EOSE received, his CLOSE written. Each write is followed by a "sent" record.
-wait!($traffic_a.entries.count == 6)
-wait!($traffic_b.entries.count == 6)
+# EOSE received, his CLOSE written.
+wait!($traffic_a.entries.count == 4)
+wait!($traffic_b.entries.count == 4)
 assert_eq!($traffic_a.entries.0.raw, "[\"REQ\",\"fava-2\",{\"authors\":[\"${bob}\"],\"kinds\":[1]}]")
 assert_eq!($traffic_b.entries.0.raw, "[\"REQ\",\"fava-2\",{\"authors\":[\"${bob}\"],\"kinds\":[1]}]")
-assert_eq!($traffic_a.entries.3.raw, "[\"EOSE\",\"fava-2\"]")
-assert_eq!($traffic_b.entries.3.raw, "[\"EOSE\",\"fava-2\"]")
-assert_eq!($traffic_a.entries.4.raw, "[\"CLOSE\",\"fava-2\"]")
-assert_eq!($traffic_b.entries.4.raw, "[\"CLOSE\",\"fava-2\"]")
+assert_eq!($traffic_a.entries.2.raw, "[\"EOSE\",\"fava-2\"]")
+assert_eq!($traffic_b.entries.2.raw, "[\"EOSE\",\"fava-2\"]")
+assert_eq!($traffic_a.entries.3.raw, "[\"CLOSE\",\"fava-2\"]")
+assert_eq!($traffic_b.entries.3.raw, "[\"CLOSE\",\"fava-2\"]")
 $step = 2
 $phase = "Relay A"
 $detail = "REQ asks; EVENT delivers; EOSE ends backfill; CLOSE releases Bob's REQ."
@@ -88,6 +88,8 @@ $phase = "Alice stays live"
 $detail = "Publishing Alice's live note on A; watch fava-1 after Bob's CLOSE."
 $live = cmd!("nak event --sec ${alice_signer} -k 1 -c 'Alice live on relay A' --ts 1700000013 ${relay}")
 wait!($keeper.event_count == 2)
+wait!($traffic_a.entries.count == 5)
+assert_eq!($traffic_b.entries.count, 4)
 assert_eq!($once.event_count, 2)
 $detail = "Alice's later EVENT arrived. Her live count updates this same guide."
 input!("Alice's fava-1 EVENT follows CLOSE. Press enter to continue")

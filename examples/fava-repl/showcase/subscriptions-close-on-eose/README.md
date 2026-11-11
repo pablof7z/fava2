@@ -44,7 +44,7 @@ stays visible in a short terminal. At each `Press enter to continue` prompt, pre
    requests; Alice still holds one per relay.
 4. The script switches to relay B's card for the same four frames on that relay.
 5. After Alice's live note: relay A's card returns with a `fava-1 EVENT` after Bob's `CLOSE`; relay B stays at
-   six rows. Closing Bob's requests did not close Alice's.
+   four rows. Closing Bob's requests did not close Alice's.
 
 The guide and active traffic card fit at 80×24. The source keeps its statement-local display
 comments: selected cards/narration render, while setup and assertions execute quietly. The final
@@ -58,19 +58,17 @@ waiting on a fast one. Select a card chip with Option+Down and Left/Right. Each 
 once in its header, and its rows read (ports vary; the two cards' order does not matter):
 
 ```text
-Traffic log · 127.0.0.1:57757 · 7 frames · 1–7 of 7 · page 1/1
+Traffic log · 127.0.0.1:57757 · 5 frames · 1–5 of 5 · page 1/1
 0001 → REQ fava-2 {"authors":["36b8…"],"kinds":[1]}
-0002 ✓ write completed
-0003 ← fava-2 EVENT kind:1 a6c88d36 "Bob on relay A"
-0004 ← fava-2 EOSE
-0005 → CLOSE fava-2
-0006 ✓ write completed
-0007 ← fava-1 EVENT kind:1 9970ad3e "Alice live on relay A"
+0002 ← fava-2 EVENT kind:1 a6c88d36 "Bob on relay A"
+0003 ← fava-2 EOSE
+0004 → CLOSE fava-2
+0005 ← fava-1 EVENT kind:1 9970ad3e "Alice live on relay A"
 ```
 
 `fava-2` is Bob's one-shot request: `REQ`, `EVENT`, `EOSE`, `CLOSE`. `fava-1` is Alice's ordinary
 request; it is never closed, and the last row is a live note it still delivers (relay A only, so
-relay B's card ends at 6 frames). `$once.requests()` is empty and `$once.event_count` is 2: the
+relay B's card ends at 4 frames). `$once.requests()` is empty and `$once.event_count` is 2: the
 subscription is open but holds no request. Press `/` in a card and type `close` to keep the
 `CLOSE` rows. The script's wire checks and selected inline text also run headlessly in the test harness,
 with the card instructions and interactive pauses omitted. That regression checks the protocol;

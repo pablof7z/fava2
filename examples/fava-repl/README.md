@@ -374,7 +374,9 @@ stays on the bar until you remove it; `x hide` on a card removes it from the bar
 
 Raw traffic uses the same widget controls. `$traffic = TrafficLog::new($relay)` starts capturing
 that relay's raw messages, on its current connection and on every reconnect, and creates a chip
-with its captured count. `/expand $traffic`
+with its captured count.
+Successful local write notifications add no row or count; send-failure diagnostics remain.
+`/expand $traffic`
 expands the live traffic card; `/collapse $traffic` collapses it to its chip and `/hide $traffic` removes it. The card is a fixed 12 frames tall, one line per frame, parsed for display
 (`0004 ← fava-2 EVENT kind:1 3f9a1c07 "gm"`, `→ REQ fava-2 {…}`, `← NOTICE …`) under a header that names the relay once; a
 frame that does not parse shows raw. Select the expanded widget to change page with

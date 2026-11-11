@@ -77,6 +77,9 @@ callback carries only text; the card parses each frame itself for display (recei
 `fava_relay::decode`, sent REQ/CLOSE/EVENT as JSON), and `$traffic.entries` keeps the exact raw
 text.
 
+The log retains outgoing attempts, received messages and send-failure diagnostics. Successful
+local write notifications add no history entry, capture number, row or count.
+
 ```text
 $r = $fava.pool().relay($relay)
 $traffic = TrafficLog::new($r)
@@ -91,7 +94,7 @@ use fava_relay::{Traffic, TrafficCallback};
 if let Some(connection) = fava.pool().relay(url).transport() {
     let callback: TrafficCallback = Arc::new(|relay, traffic| match traffic {
         Traffic::Sending(text) => println!("{relay} sending {text}"),
-        Traffic::Sent => println!("{relay} write completed"),            // not relay acceptance
+        Traffic::Sent => {},                                          // local completion, no message
         Traffic::SendFailed(error) => println!("{relay} write failed: {error}"),
         Traffic::Received(text) => println!("{relay} received {text}"),  // before decoding
     });
@@ -113,7 +116,8 @@ cut to the card's width with `…`. The relay is the same for every row, so the 
 0009 ← relay.primal.net fava-2 CLOSED auth-required
 ```
 
-`✓` is a completed write and `✕` a failed one. A frame that does not parse shows its raw text.
+`✕` marks a local send failure. A frame that does not parse shows its raw text. The transport
+callback still reports local write completion; `TrafficLog` omits that notification.
 
 The expanded card is always 12 frames tall plus a header with the count, the range on screen and
 the page. Select the card and use PageUp/PageDown to change page, Home for the first frame and

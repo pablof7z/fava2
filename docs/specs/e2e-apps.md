@@ -1275,7 +1275,23 @@ The user authorized that direction:
 
 2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message times unavailable.
 
+### Traffic rows describe messages
+
+The user questioned why `✓ write completed` appeared despite not being socket traffic, then
+rejected the successful-write rows:
+
+> that's retarded
+
+2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
+
 ## Assumptions
+
+- A132. **Traffic capture omits successful-write notifications (2026-11-11, reviewed agent
+  design).** `TrafficLog` records sending attempts, received message text and send-failure
+  diagnostics. `Traffic::Sent` is ignored before history insertion, sequence allocation or
+  change notification, so it contributes no row or count. The transport's completion callback
+  contract is unchanged. The close-on-EOSE showcase has four Bob rows per relay—`REQ`, `EVENT`,
+  `EOSE`, `CLOSE`—and a fifth row on relay A for Alice's later live event.
 
 - A131. **Presentation cards are ordinary values with explicit binding references (2026-11-11,
   reviewed agent design).** `PresentationWidget::new(parts...)` accepts the same text and
@@ -1864,7 +1880,8 @@ The user authorized that direction:
   a reader of `TrafficLog::new($relay)` expects the relay captured, not one socket. The frames
   a connection writes before the callback attaches are missed, so the showcase still connects
   first. `stop()` removes the callback and ends following. As with `SubscribeBuilder::start`,
-  the REPL supplies its own collector where Rust takes a callback. The collector appends complete raw observations in callback order, assigns their
+  the REPL supplies its own collector where Rust takes a callback. The collector appends
+  sending/received text and send-failure diagnostics in callback order (A132), assigns their
   capture numbers and notifies its change signal. `TrafficLog` supplies its own `Widget`
   and change notifications through the existing type binding. Binding it creates a status-bar
   chip; normal chip selection or `/expand $traffic` expands its card, `/collapse $traffic`
@@ -1872,7 +1889,7 @@ The user authorized that direction:
   reaches the beginning, and End resumes following new observations. Its browsing state belongs
   to the traffic widget. A generic widget key hook routes input only to the selected expanded
   widget through `Widget::key`, whose default leaves a key unhandled. Each widget handles its
-  own view state. Every observation remains in the REPL's retained history when redraws
+  own view state. Every captured entry remains in the REPL's retained history when redraws
   coalesce, and `$traffic.entries` exposes that history to assertions. Rendering uses the
   existing widget lifecycle; the callback only appends and notifies.
   Capture starts when `TrafficLog::new` returns on an open connection;
