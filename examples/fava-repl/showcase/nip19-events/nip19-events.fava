@@ -2,11 +2,11 @@
 # decodes back to the fields it came from.
 
 $bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
+$bob = $bob_signer.public_key() // input=true output=true
 
 # His profile: an npub alone, or an nprofile with the relays his notes are on.
 $npub = encode(Nip19::Npub($bob))
-$nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"])
+$nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"]) // input=true output=true
 assert_eq!(decode($nprofile).Nprofile.public_key, $bob)
 assert_eq!(decode($nprofile).Nprofile.relays, ["wss://nos.lol", "wss://relay.damus.io"])
 assert_eq!(Nip19::encode_pubkey($bob, []), $npub)
@@ -18,8 +18,8 @@ $nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
 assert_eq!(decode($nsec).Nsec, $bob_signer.private_key_bytes())
 
 # A note: nevent1 carries the id, the author, the kind and where to find it; note1 is the bare id.
-$note = $bob_signer.sign(EventBuilder::new().kind(1).set_content("Slides from today's talk are up"))
-$nevent = Nip19::encode_event($note, ["wss://nos.lol", "wss://relay.damus.io"])
+$note = $bob_signer.sign(EventBuilder::new().kind(1).set_content("Slides from today's talk are up")) // input=true output=true
+$nevent = Nip19::encode_event($note, ["wss://nos.lol", "wss://relay.damus.io"]) // input=true output=true
 $link = decode($nevent)
 assert_eq!($link.Nevent.id, $note.id)
 assert_eq!($link.Nevent.author, $bob)
@@ -30,8 +30,8 @@ assert_eq!(decode($note1).Note, $note.id)
 
 # An article (kind 3xxxx) becomes naddr1 from its address, author, kind and d tag, so the link
 # still opens the article after Bob edits it; its id is not in it.
-$article = $bob_signer.sign(EventBuilder::new().kind(30023).set_content("How the talk went").tag(["d", "talk-recap"]))
-$naddr = Nip19::encode_event($article, ["wss://nos.lol"])
+$article = $bob_signer.sign(EventBuilder::new().kind(30023).set_content("How the talk went").tag(["d", "talk-recap"])) // input=true output=true
+$naddr = Nip19::encode_event($article, ["wss://nos.lol"]) // input=true output=true
 $address = decode($naddr)
 assert_eq!($address.Naddr.identifier, "talk-recap")
 assert_eq!($address.Naddr.public_key, $bob)
@@ -51,7 +51,7 @@ assert_eq!(decode(Nip19::encode_event($metadata, [])).Nevent.kind, 0)
 # literals are written as Rust writes them; a field converts by its Rust type, and `Option`
 # fields take `null`.
 $reply = $bob_signer.sign(EventBuilder::reply($note).set_content("The video is up too"))
-$parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null })
+$parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null }) // input=true output=true
 assert_eq!(decode($parent).Nevent.id, $note.id)
 assert_eq!(decode($parent).Nevent.author, $bob)
 $loose_nevent = encode(Nip19::Nevent {
@@ -61,7 +61,7 @@ $loose_nevent = encode(Nip19::Nevent {
   kind: 1
 })
 assert_eq!(decode($loose_nevent).Nevent.kind, 1)
-$bare_nevent = encode(Nip19::Nevent { id: $note.id, relays: [], author: null, kind: null })
+$bare_nevent = encode(Nip19::Nevent { id: $note.id, relays: [], author: null, kind: null }) // input=true output=true
 assert_eq!(decode($bare_nevent).Nevent.author, null)
 assert_eq!(decode($bare_nevent).Nevent.kind, null)
 $literal_nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://nos.lol", "wss://relay.damus.io"] })

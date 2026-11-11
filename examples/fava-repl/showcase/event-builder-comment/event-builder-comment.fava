@@ -4,14 +4,14 @@
 # new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
 run!("plain")
-run!("alice")
-run!("bob")
+run!("alice") // input=true output=true
+run!("bob") // input=true output=true
 run!("carol")
 
-$article = $alice_signer.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
+$article = $alice_signer.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"])) // input=true output=true
 
 # Bob comments on the article: its coordinate is the root and the parent, then its id.
-$comment = $bob_signer.sign(EventBuilder::reply($article).set_content("Great read, bookmarked"))
+$comment = $bob_signer.sign(EventBuilder::reply($article).set_content("Great read, bookmarked")) // input=true output=true
 $comment.tags
 assert_eq!($comment.kind, 1111)
 assert_eq!($comment.tags.count, 7)
@@ -22,7 +22,7 @@ assert_eq!($comment.tags.4.1, $article.id)
 assert_eq!($comment.tags.5.1, "30023")
 
 # Carol answers Bob's comment: the article stays the root, Bob's comment is the parent.
-$answer = $carol_signer.sign(EventBuilder::reply($comment).set_content("Same, the part on outbox routing especially"))
+$answer = $carol_signer.sign(EventBuilder::reply($comment).set_content("Same, the part on outbox routing especially")) // input=true output=true
 $answer.tags
 assert_eq!($answer.kind, 1111)
 assert_eq!($answer.tags.count, 6)

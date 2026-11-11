@@ -21,7 +21,7 @@ assert_eq!($e.message, "MissingKind")
 assert_eq!($draft.kind, null)
 
 # A method takes the draft by value: it prints the new draft and leaves the variable as it was.
-$draft.kind(7)
+$draft.kind(7) // output=true
 assert_eq!($draft.kind, null)
 $before = $draft
 $draft = $draft.kind(1).set_content("Notes from the meetup, part 1")
@@ -57,7 +57,7 @@ assert_eq!($draft.tags.count, 5)
 $unsigned = $draft.finalize($alice)
 $v = $unsigned.verify()
 assert_eq!($v.message, "Unsigned")
-$signed = $alice_signer.sign($draft)
+$signed = $alice_signer.sign($draft) // input=true output=true
 assert_eq!($signed.pubkey, $alice)
 assert_eq!($signed.created_at, 10000)
 $signed.verify()

@@ -1120,7 +1120,7 @@ Modules:",
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let mut note = note;
-        let shown = value.to_json();
+        let shown = reader.output().then(|| value.to_json());
         if let Some(name) = &binding {
             // The name no longer holds what its widget was shown for.
             if let Some(id) = self.widgets.remove(name) {
@@ -1129,7 +1129,7 @@ Modules:",
         }
         // A value held by a variable gets a chip on the status bar (A89); a value held by none
         // gets no widget. A bare variable prints its value; `/expand` brings its widget back.
-        let interactive = reader.interactive() && !named;
+        let interactive = reader.interactive() && reader.output() && !named;
         if interactive
             && binding.is_none()
             && self
@@ -1151,14 +1151,7 @@ Modules:",
         if let Some((view, drawing)) = widget
             && let Some(name) = &binding
         {
-            self.shown += 1;
-            self.widgets.insert(name.clone(), self.shown);
-            reader.show(Shown {
-                id: self.shown,
-                name: format!("${name}"),
-                view,
-                drawing,
-            });
+            self.show_widget(name, view, drawing, reader);
         }
         if let Some(name) = binding {
             // `$y = $x` and `$y = [$x]` move what is not `Clone`.
@@ -1167,10 +1160,28 @@ Modules:",
             }
             self.bindings.bind(&name, value);
         }
-        if drawn {
-            return Ok(Reply::Silent);
+        match shown {
+            Some(shown) if !drawn => Ok(Reply::Json { shown, note }),
+            _ => Ok(Reply::Silent),
         }
-        Ok(Reply::Json { shown, note })
+    }
+
+    fn show_widget(
+        &mut self,
+        name: &str,
+        view: LiveView,
+        drawing: Arc<dyn Drawing>,
+        reader: &Console,
+    ) -> u64 {
+        self.shown += 1;
+        self.widgets.insert(name.to_owned(), self.shown);
+        reader.show(Shown {
+            id: self.shown,
+            name: format!("${name}"),
+            view,
+            drawing,
+        });
+        self.shown
     }
 
     /// The widget of the type a value holds: a `Live`'s current value, or the value itself.
@@ -1209,7 +1220,7 @@ Modules:",
     /// screen entirely, `/collapse $p` puts it on the status bar as a chip, `/expand $p` as a
     /// chip with its card. Without a terminal, hiding a bound value has nothing to do.
     pub(crate) async fn screen_instruction(
-        &self,
+        &mut self,
         text: &str,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
@@ -1242,19 +1253,29 @@ Modules:",
                 "`{instruction}` takes one variable, such as `{instruction} $p`"
             ))
         })?;
-        self.bindings
+        let value = self
+            .bindings
             .read(name)
             .map_err(|failure| CommandError::new(failure.message()))?;
         if !reader.interactive() {
             return Ok(Reply::Silent);
         }
-        let Some(id) = self.widgets.get(name) else {
-            return Err(CommandError::new(format!(
-                "{instruction}: ${name} never had a widget"
-            )));
+        let id = match self.widgets.get(name).copied() {
+            Some(id) => id,
+            None => {
+                let Some((view, drawing)) = self.widget_of(&value) else {
+                    return Err(CommandError::new(format!(
+                        "{instruction}: ${name} never had a widget"
+                    )));
+                };
+                if presentation == Presentation::Hidden {
+                    return Ok(Reply::Silent);
+                }
+                self.show_widget(name, view, drawing, reader)
+            }
         };
         reader
-            .present(*id, presentation)
+            .present(id, presentation)
             .await
             .map_err(|message| CommandError::new(format!("{instruction}: {message}")))?;
         Ok(Reply::Silent)
@@ -1268,7 +1289,7 @@ Modules:",
         number: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
-        let Statement { kind, source } = statement;
+        let Statement { kind, source, .. } = statement;
         match kind {
             Kind::Run {
                 binding,
@@ -1415,9 +1436,8 @@ Modules:",
         Ok(result)
     }
 
-    /// One statement of a command. It runs as at the prompt, but shows no result: the value of
-    /// the last one is the command's, which the caller shows. That is a bare expression, `cmd!`
-    /// or `run!`; any other last statement gives `null`.
+    /// One script statement. Its presentation is independent of its caller, and a final bare
+    /// expression, `cmd!` or `run!` also gives the command's native return value.
     async fn command_statement(
         &mut self,
         text: &str,
@@ -1428,7 +1448,8 @@ Modules:",
         let Some(statement) = read(text)? else {
             return Ok((Value::Null, Vec::new()));
         };
-        match statement.kind {
+        let reader = Self::rendering(&statement, true, reader);
+        let result = match statement.kind {
             Kind::Expr {
                 binding: None,
                 expr,
@@ -1436,7 +1457,7 @@ Modules:",
                 within(
                     self.passwords.clone(),
                     Arc::clone(&self.last_wait),
-                    self.final_expression(&expr, start, reader),
+                    self.final_expression(&expr, start, &reader),
                 )
                 .await
             }
@@ -1447,7 +1468,7 @@ Modules:",
                 let value = within(
                     self.passwords.clone(),
                     Arc::clone(&self.last_wait),
-                    self.cmd_value(&command, start, reader),
+                    self.cmd_value(&command, start, &reader),
                 )
                 .await?;
                 Ok((value, Vec::new()))
@@ -1456,18 +1477,28 @@ Modules:",
                 binding: None,
                 name,
                 args,
-            } if last => self.call_command(&name, &args, start, reader).await,
+            } if last => self.call_command(&name, &args, start, &reader).await,
             kind => {
                 let statement = Statement {
                     kind,
                     source: statement.source,
+                    input: statement.input,
+                    output: statement.output,
                 };
-                if let Reply::Help(help) = self.statement(statement, start, reader).await? {
-                    reader.print(Printed::Help(help));
-                }
-                Ok((Value::Null, Vec::new()))
+                self.statement(statement, start, &reader)
+                    .await?
+                    .print(&reader);
+                return Ok((Value::Null, Vec::new()));
             }
+        }?;
+        if reader.output() {
+            Reply::Json {
+                shown: result.0.to_json(),
+                note: None,
+            }
+            .print(&reader);
         }
+        Ok(result)
     }
 
     /// The value of a command's last statement, when that is a bare expression, and the caller's
@@ -1500,6 +1531,15 @@ pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
 }
 
 impl Engine {
+    fn rendering(statement: &Statement, script: bool, reader: &Console) -> Console {
+        if script && statement.input.unwrap_or(false) {
+            reader
+                .with_output(true)
+                .print(Printed::Input(statement.source.clone()));
+        }
+        reader.with_output(statement.output.unwrap_or(!script))
+    }
+
     /// Gives the engine the handle it asks passwords through.
     pub(crate) fn attach(&mut self, console: Console) {
         self.passwords = Some(console);
@@ -1511,10 +1551,19 @@ impl Engine {
         text: &str,
         number: usize,
         reader: &Console,
+        script: bool,
     ) -> Result<Reply, CommandError> {
         match read(text)? {
             None => Ok(Reply::Silent),
-            Some(statement) => self.statement(statement, number, reader).await,
+            Some(statement) => {
+                let reader = Self::rendering(&statement, script, reader);
+                let reply = self.statement(statement, number, &reader).await?;
+                Ok(if reader.output() {
+                    reply
+                } else {
+                    Reply::Silent
+                })
+            }
         }
     }
 }
@@ -1536,6 +1585,7 @@ mod tests {
                 "print!(\"as \", {text: \"Alice\\nBob\", color: \"cyan\"}, \".\")",
                 1,
                 &console,
+                false,
             )
             .await
             .unwrap();

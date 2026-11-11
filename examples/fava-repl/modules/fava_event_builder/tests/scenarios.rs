@@ -34,7 +34,7 @@ pub fn run(binary: &Path, script: &str) -> Run {
     }
 }
 
-/// Runs the script and requires success, every statement echoed and nothing on stderr.
+/// Runs the script and requires successful completion without diagnostics.
 pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
     let run = run(binary, script);
     assert_eq!(
@@ -44,16 +44,6 @@ pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
         run.stdout,
         run.stderr
     );
-    for line in script
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    {
-        assert!(
-            run.stdout.contains(&format!("> {line}\n")),
-            "{name}: statement did not run: {line}"
-        );
-    }
     assert!(!run.stdout.contains("> #"));
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     run
@@ -341,7 +331,7 @@ pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
 
 /// `help!()` shows the forms and the mounted modules; `help!` of a path lists its signatures.
 pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
-    let top = run(binary, "help!()\n");
+    let top = run(binary, "help!() // output=true\n");
     assert_eq!(top.status, Some(0), "{}", top.stderr);
     for text in [
         "Forms:",
@@ -351,7 +341,10 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
     ] {
         assert!(top.stdout.contains(text), "{text}: {}", top.stdout);
     }
-    let builder = run(binary, "help!(fava_event_builder::EventBuilder)\n");
+    let builder = run(
+        binary,
+        "help!(fava_event_builder::EventBuilder) // output=true\n",
+    );
     assert_eq!(builder.status, Some(0), "{}", builder.stderr);
     for text in [
         "fn kind(self, kind: u16) -> Self",
@@ -362,7 +355,10 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
     }
     let value = run(
         binary,
-        &format!("{}\nhelp!($fava)\n", super::support::ASSEMBLE_FAVA),
+        &format!(
+            "{}\nhelp!($fava) // output=true\n",
+            super::support::ASSEMBLE_FAVA
+        ),
     );
     assert!(value.stdout.contains("pub fn publish("), "{}", value.stdout);
     // The slash built-ins and the old `/sign` are gone from the language.

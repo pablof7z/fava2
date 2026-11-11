@@ -121,6 +121,8 @@ pub(crate) enum Parsed {
 pub(crate) struct Statement {
     pub(crate) kind: Kind,
     pub(crate) source: String,
+    pub(crate) input: Option<bool>,
+    pub(crate) output: Option<bool>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -237,10 +239,7 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, CommandError> {
     let mut rest = text;
     match statement(&mut rest) {
         Ok(None) => Ok(Parsed::Nothing),
-        Ok(Some(kind)) => Ok(Parsed::Statement(Statement {
-            kind,
-            source: text.trim().to_owned(),
-        })),
+        Ok(Some(statement)) => Ok(Parsed::Statement(statement)),
         Err(ErrMode::Incomplete(_)) => Ok(Parsed::Unfinished),
         Err(ErrMode::Backtrack(error) | ErrMode::Cut(error)) => {
             Err(CommandError::new(message(&error, rest)))
@@ -356,16 +355,37 @@ fn path(input: &mut Input<'_>) -> ModalResult<Vec<String>> {
         .collect())
 }
 
-fn statement(input: &mut Input<'_>) -> ModalResult<Option<Kind>> {
+fn statement(input: &mut Input<'_>) -> ModalResult<Option<Statement>> {
     gap(input)?;
-    if input.is_empty() || input.starts_with('#') {
+    if input.is_empty() || input.starts_with('#') || input.starts_with("//") {
         *input = "";
         return Ok(None);
     }
+    let source = *input;
     let kind = alt((bound_macro_call, expression_statement)).parse_next(input)?;
     gap(input)?;
+    let source = source[..source.len() - input.len()].trim_end().to_owned();
+    let mut echoed = None;
+    let mut output = None;
+    if let Some(comment) = input.strip_prefix("//") {
+        for word in comment.split_whitespace() {
+            match word {
+                "input=true" => echoed = Some(true),
+                "input=false" => echoed = Some(false),
+                "output=true" => output = Some(true),
+                "output=false" => output = Some(false),
+                _ => {}
+            }
+        }
+        *input = "";
+    }
     terminated_by_end(input, "the end of the statement")?;
-    Ok(Some(kind))
+    Ok(Some(Statement {
+        kind,
+        source,
+        input: echoed,
+        output,
+    }))
 }
 
 /// `[ binding ] expr`

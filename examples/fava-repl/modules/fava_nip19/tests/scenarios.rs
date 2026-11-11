@@ -35,7 +35,7 @@ pub fn run(binary: &Path, script: &str) -> Run {
     }
 }
 
-/// Runs the script and requires success, every statement echoed and nothing on stderr.
+/// Runs the script and requires successful completion without diagnostics.
 pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
     let run = run(binary, script);
     assert_eq!(
@@ -45,16 +45,6 @@ pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
         run.stdout,
         run.stderr
     );
-    for line in script
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    {
-        assert!(
-            run.stdout.contains(&format!("> {line}\n")),
-            "{name}: statement did not run: {line}"
-        );
-    }
     assert!(run.stderr.is_empty(), "{}", run.stderr);
     run
 }
@@ -194,10 +184,10 @@ pub fn published_text_decodes_and_bad_text_fails(binary: &Path, script: &str) {
 
 /// `help!` lists the module's signatures.
 pub fn help_shows_the_bindings(binary: &Path) {
-    let module = run(binary, "help!()\n");
+    let module = run(binary, "help!() // output=true\n");
     assert_eq!(module.status, Some(0), "{}", module.stderr);
     assert!(module.stdout.contains("fava_nip19"), "{}", module.stdout);
-    let item = run(binary, "help!(fava_nip19::Nip19)\n");
+    let item = run(binary, "help!(fava_nip19::Nip19) // output=true\n");
     assert_eq!(item.status, Some(0), "{}", item.stderr);
     for text in [
         "pub fn encode_event<R: Into<String>>(event: &Event, relays: impl IntoIterator<Item = R>) -> Result<String, Error>",
@@ -206,7 +196,7 @@ pub fn help_shows_the_bindings(binary: &Path) {
     ] {
         assert!(item.stdout.contains(text), "{text}: {}", item.stdout);
     }
-    let functions = run(binary, "help!(fava_nip19)\n");
+    let functions = run(binary, "help!(fava_nip19) // output=true\n");
     assert!(
         functions
             .stdout

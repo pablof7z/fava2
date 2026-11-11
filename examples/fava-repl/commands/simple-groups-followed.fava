@@ -6,6 +6,6 @@ $saved = simple_groups_saved_by($fava, $people)
 $admined = simple_groups_admined_by($fava, $people, $group_hosts)
 $membered = simple_groups_membered_by($fava, $people, $group_hosts)
 $groups = $saved.union($admined)
-$list = $groups.with_metadata($fava).start()
-$feed = Feed::new($groups.union($membered).content_subscriptions($fava, { kinds: [9, 11], limit: 50 }))
-$group_list = SimpleGroupListWidget::new($list)
+$list = $groups.with_metadata($fava).start() // output=true
+$feed = Feed::new($groups.union($membered).content_subscriptions($fava, { kinds: [9, 11], limit: 50 })) // output=true
+$group_list = SimpleGroupListWidget::new($list) // output=true

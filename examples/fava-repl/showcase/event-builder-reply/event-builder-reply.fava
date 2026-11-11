@@ -4,14 +4,14 @@
 # new LocalSigner as `$<name>_signer` and its public key as `$<name>`.
 
 run!("plain")
-run!("alice")
-run!("bob")
-run!("carol")
+run!("alice") // input=true output=true
+run!("bob") // input=true output=true
+run!("carol") // input=true output=true
 
-$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
+$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol)) // input=true output=true
 
 # Bob's reply: the root e row with its author, then the p rows of everyone in the thread.
-$reply = $bob_signer.sign(EventBuilder::reply($note).set_content("I'll be there"))
+$reply = $bob_signer.sign(EventBuilder::reply($note).set_content("I'll be there")) // input=true output=true
 $reply.tags
 assert_eq!($reply.kind, 1)
 assert_eq!($reply.tags.count, 3)
@@ -22,7 +22,7 @@ assert_eq!($reply.tags.1.1, $alice)
 assert_eq!($reply.tags.2.1, $carol)
 
 # Carol answers Bob: the root row again, then Bob's reply as the reply row.
-$answer = $carol_signer.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
+$answer = $carol_signer.sign(EventBuilder::reply($reply).set_content("Me too, see you both")) // input=true output=true
 $answer.tags
 assert_eq!($answer.tags.count, 5)
 assert_eq!($answer.tags.0.1, $note.id)

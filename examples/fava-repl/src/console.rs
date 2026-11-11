@@ -18,6 +18,8 @@ use crate::widget::{Presentation, Shown};
 
 /// What the engine has to show.
 pub(crate) enum Printed {
+    /// A script statement explicitly selected for echo.
+    Input(String),
     /// Explicit script narration, styled at a terminal and plain in script output.
     Text(Text<'static>),
     /// Help text, printed as it is.
@@ -44,6 +46,14 @@ impl Printed {
     /// The text a server without a screen prints, and where.
     pub(crate) fn plain(&self, interactive: bool) -> (Stream, String) {
         match self {
+            Self::Input(source) => (
+                Stream::Out,
+                source
+                    .lines()
+                    .map(|line| format!("> {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
             Self::Text(text) => (Stream::Out, text.to_string()),
             Self::Help(help) => (Stream::Out, help.trim_end().to_owned()),
             Self::Json { shown, note } => {
@@ -67,7 +77,7 @@ impl Printed {
 /// Whether `text` is a statement a script echoes: not blank and not a comment.
 pub(crate) fn is_statement(text: &str) -> bool {
     let trimmed = text.trim_start();
-    !trimmed.is_empty() && !trimmed.starts_with('#')
+    !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("//")
 }
 
 /// One request to a console's server. Each question carries its own reply, so a question the
@@ -125,6 +135,7 @@ impl Drop for Waiting<'_> {
 #[derive(Clone)]
 pub(crate) struct Console {
     interactive: bool,
+    output: bool,
     asks: mpsc::UnboundedSender<Ask>,
     waited: Arc<Mutex<Waited>>,
     stopped: watch::Sender<Option<u8>>,
@@ -137,6 +148,7 @@ impl Console {
         let (asks, requests) = mpsc::unbounded_channel();
         let console = Self {
             interactive,
+            output: true,
             asks,
             waited: Arc::default(),
             stopped: watch::channel(None).0,
@@ -146,6 +158,18 @@ impl Console {
 
     pub(crate) fn interactive(&self) -> bool {
         self.interactive
+    }
+
+    /// A handle for this statement's output; other statements keep their own setting.
+    pub(crate) fn with_output(&self, output: bool) -> Self {
+        Self {
+            output,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn output(&self) -> bool {
+        self.output
     }
 
     /// Requests orderly session cancellation while a statement is running.
@@ -216,11 +240,15 @@ impl Console {
     }
 
     pub(crate) fn print(&self, printed: Printed) {
-        let _ = self.asks.send(Ask::Print(printed));
+        if self.output {
+            let _ = self.asks.send(Ask::Print(printed));
+        }
     }
 
     pub(crate) fn show(&self, shown: Shown) {
-        let _ = self.asks.send(Ask::Show(shown));
+        if self.output {
+            let _ = self.asks.send(Ask::Show(shown));
+        }
     }
 
     /// Takes widget `id` off the screen for good: its variable holds another value now.
@@ -310,14 +338,8 @@ impl<R: BufRead + Send + 'static> Input for Script<R> {
     }
 }
 
-/// How a script echoes a statement it reads: each line after `> `. Blank lines and comments are
-/// not echoed.
-fn script_echo(text: &str) -> Option<String> {
-    is_statement(text).then(|| text.split('\n').map(|line| format!("> {line}\n")).collect())
-}
-
 /// Serves `asks` from `input` until `Finish` or until every sender is gone, writing results to
-/// `out` and failures to `err`; a script's statements are echoed to `out`. Blocks its thread.
+/// `out` and failures to `err`. Blocks its thread.
 pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
     mut input: I,
     mut out: O,
@@ -332,9 +354,6 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
         match ask {
             Ask::Line { reply, .. } => {
                 let line = stranded.take().or_else(|| input.line());
-                if let (false, Some(echo)) = (interactive, line.as_deref().and_then(script_echo)) {
-                    let _ = out.write_all(echo.as_bytes());
-                }
                 if let Err(Some(line)) = reply.send(line) {
                     stranded = Some(line);
                 }
@@ -404,12 +423,10 @@ mod tests {
     }
 
     #[test]
-    fn only_statements_are_echoed() {
-        assert_eq!(script_echo("# c"), None);
-        assert_eq!(script_echo("  "), None);
+    fn selected_input_echoes_each_source_line() {
         assert_eq!(
-            script_echo("$a = f({\n  1})").as_deref(),
-            Some("> $a = f({\n>   1})\n")
+            Printed::Input("$a = f({\n  1})".to_owned()).plain(false),
+            (Stream::Out, "> $a = f({\n>   1})".to_owned())
         );
     }
 

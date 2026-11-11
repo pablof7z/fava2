@@ -106,8 +106,8 @@ pub fn run_file(path: &std::path::Path, stdin: &str) -> Run {
     finish(command, stdin)
 }
 
-/// Requires success, every statement echoed, no comment echoed and nothing on stderr.
-pub fn assert_script(run: &Run, name: &str, script: &str) {
+/// Requires the complete script to succeed without diagnostics.
+pub fn assert_script(run: &Run, name: &str, _script: &str) {
     assert_eq!(
         run.status,
         Some(0),
@@ -115,16 +115,6 @@ pub fn assert_script(run: &Run, name: &str, script: &str) {
         run.stdout,
         run.stderr
     );
-    for line in script
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-    {
-        assert!(
-            run.stdout.contains(&format!("> {line}\n")),
-            "{name}: statement did not run: {line}"
-        );
-    }
     assert!(!run.stdout.contains("> #"));
     assert!(run.stderr.is_empty(), "{}", run.stderr);
 }

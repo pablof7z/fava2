@@ -11,7 +11,7 @@ use crate::complete::LanguageCompleter;
 use crate::console::{Console, Script, serve_input};
 use crate::engine::Bindings;
 use crate::module::{Module, Registry};
-use crate::run::{StatementFile, drive, execute, statements};
+use crate::run::{StatementFile, drive, execute};
 use crate::value::Value;
 use crate::{screen, syntax};
 
@@ -28,8 +28,9 @@ const DEFAULT_INIT: &str = include_str!("../init.fava");
 const USAGE: &str = "usage: fava-repl [-c <init>] [--var <name>=<text>]... [<file>]
 
 Reads fava calls from a terminal, or runs standard input as a script. With a <file>, that file is
-the session's input: at a terminal its statements run as if typed (echoed, widgets drawn) and
-leave you at the prompt; with output that is not a terminal it runs as a script, as if piped.
+the session's input: at a terminal it runs before leaving you at the prompt; otherwise it runs
+as if piped. Scripts hide input and output by default. Append // input=true and/or output=true
+to select what one statement renders, including printed text and widgets.
 
 Before the first input it runs an init file, which builds $fava (and anything else the session
 starts with) in the same language: $XDG_CONFIG_HOME/fava-repl/init.fava, else
@@ -133,10 +134,10 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
 
 /// Runs the REPL on standard input and returns the exit status.
 ///
-/// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
+/// A terminal runs interactively. Any other input runs as a script: presentation is opt-in, and
 /// the run stops at the first failure. The init file runs first and shows nothing unless it fails.
 /// A file named on the command line is the input in place of standard input (A106): at a terminal
-/// its statements run as typed lines and the session stays at the prompt; otherwise it is a script.
+/// its statements run before the session stays at the prompt; otherwise it is a script.
 pub fn run<A: App>() -> ExitCode {
     let Launch {
         init,
@@ -161,20 +162,13 @@ pub fn run<A: App>() -> ExitCode {
     let interactive = io::stdin().is_terminal() && (file.is_none() || io::stdout().is_terminal());
     execute(async {
         let (console, asks) = Console::new(interactive);
+        let startup = if interactive { file.clone() } else { None };
         let screen = if interactive {
             let registry = Arc::new(Registry::new(A::modules()));
             let completer = LanguageCompleter::new(registry, bindings.clone());
-            let queued: Vec<String> = file
-                .map(|file| {
-                    statements(&file.text)
-                        .into_iter()
-                        .map(|(_, text)| text)
-                        .collect()
-                })
-                .unwrap_or_default();
             let screen_console = console.clone();
             Some(tokio::spawn(async move {
-                let result = screen::serve(asks, completer, queued, screen_console.clone()).await;
+                let result = screen::serve(asks, completer, screen_console.clone()).await;
                 if result.is_err() {
                     screen_console.stop(1);
                 }
@@ -190,7 +184,7 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so the init file runs on the runtime.
-        let mut passed = drive::<A>(Some(init), bindings, commands, console.clone()).await;
+        let mut passed = drive::<A>(Some(init), startup, bindings, commands, console.clone()).await;
         if let Some(screen) = screen {
             match screen.await {
                 Ok(Ok(())) => {}
@@ -221,6 +215,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::console::Input;
+    use crate::engine::Engine;
+    use crate::run::statements;
 
     pub(crate) struct Mounts;
 
@@ -388,7 +384,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let passed = drive::<A>(init, bindings, commands, console).await;
+        let passed = drive::<A>(init, None, bindings, commands, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
             passed,
@@ -403,7 +399,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_passing_script_echoes_each_statement_and_prints_each_result() {
+    async fn a_passing_script_is_quiet_unless_a_statement_selects_its_rendering() {
         let outcome = script(&[
             "# a comment",
             "",
@@ -412,20 +408,33 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
-        assert_eq!(
-            outcome.out,
-            "> $d = EventBuilder::new().kind(1).set_content(\"hi\")\n\
-             {\"content\":\"hi\",\"created_at\":null,\"id\":null,\"kind\":1,\"pubkey\":null,\"sig\":null,\"tags\":[]}\n\
-             > assert_eq!($d.kind, 1)\n1\n"
-        );
+        assert!(outcome.out.is_empty(), "{}", outcome.out);
+    }
+
+    #[tokio::test]
+    async fn rendering_comments_apply_only_to_their_statement_and_named_channel() {
+        let outcome = script(&[
+            "$a = \"hidden\"",
+            "print!(\"hidden too\")",
+            "$a = 1 // input=true",
+            "$a = 2 // output=true",
+            "$a = 3 // input=true output=true",
+            "$a = 4 // input=false output=false",
+            "print!(\"visible\") // output=true",
+            "$a = 5",
+            "assert_eq!($a, 5)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.out, "> $a = 1\n2\n> $a = 3\n3\nvisible\n");
     }
 
     #[tokio::test]
     async fn print_narrates_with_interpolation_and_plain_script_output() {
         let outcome = script(&[
-            "$person = \"Alice\"",
-            "print!(\"Here: \", {text: \"${person}\\nand Bob\", color: \"cyan\"}, \".\")",
-            "print!()",
+            "$person = \"Alice\" // input=true output=true",
+            "print!(\"Here: \", {text: \"${person}\\nand Bob\", color: \"cyan\"}, \".\") // input=true output=true",
+            "print!() // input=true output=true",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -452,7 +461,8 @@ pub(crate) mod tests {
                 "does not know color `no-such-color`",
             ),
         ] {
-            let outcome = script(&[line]).await;
+            let visible = format!("{line} // input=true");
+            let outcome = script(&[&visible]).await;
             assert!(!outcome.passed);
             assert!(outcome.err.contains(expected), "{}", outcome.err);
             assert_eq!(outcome.out, format!("> {line}\n"));
@@ -490,7 +500,7 @@ pub(crate) mod tests {
     async fn a_by_value_method_prints_the_new_value_and_leaves_the_variable() {
         let outcome = script(&[
             "$d = EventBuilder::new()",
-            "$d.kind(1)",
+            "$d.kind(1) // output=true",
             "assert_eq!($d.kind, null)",
             "$d = $d.kind(1).set_content(\"x\")",
             "assert_eq!($d.content, \"x\")",
@@ -742,7 +752,7 @@ pub(crate) mod tests {
     async fn a_multi_line_statement_is_one_statement_and_errors_point_at_its_first_line() {
         let outcome = script(&[
             "# c",
-            "$d = {\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n}",
+            "$d = {\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n} // input=true",
             "assert_eq!($d.b.0, 2)",
             "$x = {\n \"k\": $nobody\n}",
         ])
@@ -852,10 +862,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn help_lists_forms_modules_and_items() {
         let outcome = script(&[
-            "help!()",
-            "help!(fava::SubscribeBuilder)",
-            "help!($fava)",
-            "help!(PublishBuilder)",
+            "help!() // output=true",
+            "help!(fava::SubscribeBuilder) // output=true",
+            "help!($fava) // output=true",
+            "help!(PublishBuilder) // output=true",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -1039,8 +1049,8 @@ pub(crate) mod tests {
                 "assert_eq!($c.live, 2)",
                 "assert_eq!($c.live.snapshot(), 2)",
                 "wait!($c.live == 2)",
-                "help!(counting)",
-                "help!($c)",
+                "help!(counting) // output=true",
+                "help!($c) // output=true",
             ],
             &[],
             &[],
@@ -1155,7 +1165,10 @@ pub(crate) mod tests {
         let outcome = play_in::<Mounts>(
             bindings,
             false,
-            &["wait!($count == 3)", "assert_eq!($count, 3)"],
+            &[
+                "wait!($count == 3) // input=true output=true",
+                "assert_eq!($count, 3)",
+            ],
             &[],
             &[],
         )
@@ -1316,17 +1329,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_key_prints_as_one_hex_scalar_and_stays_typed() {
         let outcome = script(&[
-            "$signer = LocalSigner::generate()",
-            "$signer",
-            "$pk = $signer.public_key()",
-            "$signer.public_key()",
-            "[$pk]",
-            "$fava.current_pubkey()",
-            "\"${pk}|${signer}\"",
-            "$pk.to_hex()",
-            "assert_eq!($pk, $signer.public_key())",
-            "assert_eq!($signer, $signer.private_key_bytes())",
-            "help!($signer)",
+            "$signer = LocalSigner::generate() // output=true",
+            "$signer // output=true",
+            "$pk = $signer.public_key() // output=true",
+            "$signer.public_key() // output=true",
+            "[$pk] // output=true",
+            "$fava.current_pubkey() // output=true",
+            "\"${pk}|${signer}\" // output=true",
+            "$pk.to_hex() // output=true",
+            "assert_eq!($pk, $signer.public_key()) // output=true",
+            "assert_eq!($signer, $signer.private_key_bytes()) // output=true",
+            "help!($signer) // output=true",
             "$pk.npub",
         ])
         .await;
@@ -1691,8 +1704,8 @@ pub(crate) mod tests {
             Bindings::default(),
             false,
             &[
-                "assert_eq!($fava.current_pubkey(), null)",
-                "assert_eq!($x, [1])",
+                "assert_eq!($fava.current_pubkey(), null) // input=true output=true",
+                "assert_eq!($x, [1]) // input=true output=true",
             ],
             &[],
             &[],
@@ -1897,7 +1910,6 @@ pub(crate) mod tests {
             "error: /collapse: $k never had a widget",
             "error: `$nobody` is not bound",
             "error: `/hide` takes one variable, such as `/hide $p`",
-            "error: /hide: $q never had a widget",
             "error: /hide: $w never had a widget",
         ] {
             assert!(
@@ -1935,14 +1947,14 @@ pub(crate) mod tests {
     async fn print_in_a_command_is_visible_once_and_preserves_its_result() {
         let directory = commands_dir(&[(
             "narrate",
-            "print!(\"Hello \", {text: $1, color: \"#00ffff\"})\n7\n",
+            "print!(\"Hello \", {text: $1, color: \"#00ffff\"}) // output=true\n7\n",
         )]);
         let outcome = play_commands::<Mounts>(
             &directory,
             false,
             &[
-                "$result = run!(\"narrate\", \"Alice\")",
-                "assert_eq!($result, 7)",
+                "$result = run!(\"narrate\", \"Alice\") // input=true output=true",
+                "assert_eq!($result, 7) // input=true output=true",
             ],
         )
         .await;
@@ -2109,6 +2121,86 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_quiet_script_binding_mounts_its_widget_only_when_explicitly_requested() {
+        use crate::console::Ask;
+        let bindings = Bindings::default();
+        bindings.bind("fava", fresh_fava());
+        let mut engine = Engine::new(
+            Arc::new(Registry::new(crate::bindings::Repl::modules())),
+            bindings,
+        );
+        let (console, mut asks) = Console::new(true);
+        assert!(matches!(
+            engine
+                .line("$pool = $fava.pool().relays()", 1, &console, true)
+                .await
+                .unwrap(),
+            crate::run::Reply::Silent
+        ));
+        assert!(
+            asks.try_recv().is_err(),
+            "quiet binding must not mount a widget"
+        );
+        engine
+            .screen_instruction("/hide $pool", &console)
+            .await
+            .unwrap();
+        assert!(
+            asks.try_recv().is_err(),
+            "hiding an unmounted widget has nothing to draw"
+        );
+        let server = async {
+            let Some(Ask::Show(shown)) = asks.recv().await else {
+                panic!("explicit expansion mounts the widget")
+            };
+            assert_eq!(shown.name, "$pool");
+            let Some(Ask::Present {
+                id,
+                presentation,
+                reply,
+            }) = asks.recv().await
+            else {
+                panic!("explicit expansion presents the mounted widget")
+            };
+            assert_eq!(id, shown.id);
+            assert_eq!(presentation, crate::widget::Presentation::Expanded);
+            reply.send(Ok(())).unwrap();
+        };
+        let (expanded, ()) =
+            tokio::join!(engine.screen_instruction("/expand $pool", &console), server);
+        assert!(expanded.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_failed_init_skips_the_startup_script_before_returning_to_the_terminal() {
+        let bindings = Bindings::default();
+        let (console, asks) = Console::new(true);
+        let input = Script::new(std::io::Cursor::new(""), syntax::unfinished);
+        let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
+        let passed = drive::<Mounts>(
+            init("$nobody"),
+            Some(StatementFile {
+                file: "startup.fava".to_owned(),
+                text: "$ran = true".to_owned(),
+            }),
+            bindings.clone(),
+            None,
+            console,
+        )
+        .await;
+        let (_, errors) = server.join().unwrap();
+        assert!(
+            passed,
+            "a terminal returns to its prompt after init failure"
+        );
+        assert!(
+            bindings.read("ran").is_err(),
+            "the startup file must not run after failed initialization"
+        );
+        assert!(String::from_utf8(errors).unwrap().contains("$nobody"));
+    }
+
+    #[tokio::test]
     async fn interactive_statement_failure_keeps_exit_hooks_until_eof() {
         let directory = commands_dir(&[("clean", "$cleaned = true\n")]);
         let bindings = Bindings::default();
@@ -2136,7 +2228,7 @@ pub(crate) mod tests {
     async fn cancelling_a_running_command_runs_exit_hooks_after_its_frame_is_dropped() {
         use crate::console::Ask;
         let directory = commands_dir(&[
-            ("blocked", "help!()\nhang::forever()\n"),
+            ("blocked", "help!() // output=true\nhang::forever()\n"),
             ("clean", "$cleaned = $1\n"),
         ]);
         let bindings = Bindings::default();
@@ -2164,7 +2256,13 @@ pub(crate) mod tests {
         };
         let (passed, ()) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             tokio::join!(
-                drive::<Mounts>(None, bindings.clone(), Some(directory), console.clone()),
+                drive::<Mounts>(
+                    None,
+                    None,
+                    bindings.clone(),
+                    Some(directory),
+                    console.clone()
+                ),
                 server
             )
         })
@@ -2184,7 +2282,7 @@ pub(crate) mod tests {
             false,
             &[
                 "$hello = \"world\"",
-                "run!(\"greet\", \"bob\")",
+                "run!(\"greet\", \"bob\") // input=true output=true",
                 "$hello = \"nicer bob\"",
                 "$full = run!(\"greet\", \"sam\")",
                 "assert_eq!($full, \"hello nicer bob, sam\")",
@@ -2386,12 +2484,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_shows_only_its_last_value_and_explicit_operations_keep_their_meaning() {
+    async fn a_command_returns_its_last_value_and_renders_only_selected_statements() {
         let directory = commands_dir(&[
             ("multi", "\"first\"\n$x = \"second\"\n$x\n"),
             (
                 "ops",
-                "assert_eq!(1, 1)\nhelp!(fava::SubscribeBuilder)\n\"ok\"\n",
+                "assert_eq!(1, 1)\nhelp!(fava::SubscribeBuilder) // output=true\n\"ok\"\n",
             ),
             ("bad", "assert_eq!(1, 2)\n\"unreached\"\n"),
             ("ends_bound", "$y = \"bound\"\n"),
@@ -2399,7 +2497,10 @@ pub(crate) mod tests {
         let outcome = play_commands::<Mounts>(
             &directory,
             false,
-            &["run!(\"multi\")", "assert_eq!($x, \"second\")"],
+            &[
+                "run!(\"multi\") // input=true output=true",
+                "assert_eq!($x, \"second\") // input=true output=true",
+            ],
         )
         .await;
         assert!(outcome.passed, "{}", outcome.err);

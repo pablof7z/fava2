@@ -9,46 +9,46 @@ run!("plain")
 run!("alice")
 run!("bob")
 
-$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
+$note = $alice_signer.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000)) // input=true output=true
 $note.verify()
 
 # `EventBuilder::from` copies kind, tags and content; the rest is set one field at a time.
 $copy = EventBuilder::from($note).created_at($note.created_at)
 
 # An id that is not the hash of the fields fails with Id.
-$wrong_id = $copy.id("0000000000000000000000000000000000000000000000000000000000000000").finalize($alice)
+$wrong_id = $copy.id("0000000000000000000000000000000000000000000000000000000000000000").finalize($alice) // input=true output=true
 $v = $wrong_id.verify()
-assert_eq!($v.message, "Id")
+assert_eq!($v.message, "Id") // input=true output=true
 assert_eq!($wrong_id.id, "0000000000000000000000000000000000000000000000000000000000000000")
 
 # Signing a draft with an explicit id signs the id as it stands, so the event still fails with Id.
-$signed_wrong = $alice_signer.sign($copy.id("0000000000000000000000000000000000000000000000000000000000000000"))
+$signed_wrong = $alice_signer.sign($copy.id("0000000000000000000000000000000000000000000000000000000000000000")) // input=true output=true
 $v = $signed_wrong.verify()
-assert_eq!($v.message, "Id")
+assert_eq!($v.message, "Id") // input=true output=true
 
 # Alice's note with its text changed, keeping her id and signature, fails with Id.
-$edited = EventBuilder::from($note).set_content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
+$edited = EventBuilder::from($note).set_content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice) // input=true output=true
 assert_eq!($edited.id, $note.id)
 assert_eq!($edited.sig, $note.sig)
 $v = $edited.verify()
-assert_eq!($v.message, "Id")
+assert_eq!($v.message, "Id") // input=true output=true
 
 # An event never signed fails with Unsigned.
-$unsigned = $copy.finalize($alice)
+$unsigned = $copy.finalize($alice) // input=true output=true
 $v = $unsigned.verify()
-assert_eq!($v.message, "Unsigned")
+assert_eq!($v.message, "Unsigned") // input=true output=true
 
 # The right id with another event's signature fails with Signature.
 $other = $bob_signer.sign(EventBuilder::new().kind(1))
-$forged = $copy.sig($other.sig).finalize($alice)
+$forged = $copy.sig($other.sig).finalize($alice) // input=true output=true
 $v = $forged.verify()
-assert_eq!($v.message, "Signature")
+assert_eq!($v.message, "Signature") // input=true output=true
 
 # A preset author is kept over the one finalize is given.
 $authored = $copy.pubkey($bob).finalize($alice)
 assert_eq!($authored.pubkey, $bob)
 
 # Setting every field back makes the original event valid again.
-$restored = $copy.id($note.id).sig($note.sig).finalize($alice)
+$restored = $copy.id($note.id).sig($note.sig).finalize($alice) // input=true output=true
 $restored.verify()
 assert_eq!($restored, $note)

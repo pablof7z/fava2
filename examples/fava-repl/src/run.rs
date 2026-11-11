@@ -25,6 +25,16 @@ pub(crate) enum Reply {
     },
 }
 
+impl Reply {
+    pub(crate) fn print(self, console: &Console) {
+        match self {
+            Self::Silent => {}
+            Self::Help(help) => console.print(Printed::Help(help)),
+            Self::Json { shown, note } => console.print(Printed::Json { shown, note }),
+        }
+    }
+}
+
 /// A file of statements: the init file a session runs before its first input (A98), or a command
 /// `run!` runs (A118). Its name, as errors give it, and its text.
 #[derive(Clone, Debug)]
@@ -70,12 +80,13 @@ async fn statement(
     text: &str,
     start: usize,
     console: &Console,
+    script: bool,
 ) -> Result<Reply, CommandError> {
     // A line starting with `/` is an instruction to the terminal, never the language (A85).
     if text.trim_start().starts_with('/') {
         engine.screen_instruction(text, console).await
     } else {
-        engine.line(text, start, console).await
+        engine.line(text, start, console, script).await
     }
 }
 
@@ -86,9 +97,7 @@ fn print_reply(
     error: impl FnOnce(String) -> Printed,
 ) -> bool {
     match result {
-        Ok(Reply::Silent) => {}
-        Ok(Reply::Help(help)) => console.print(Printed::Help(help)),
-        Ok(Reply::Json { shown, note }) => console.print(Printed::Json { shown, note }),
+        Ok(reply) => reply.print(console),
         Err(failure) => {
             console.print(error(failure.to_string()));
             return false;
@@ -98,14 +107,16 @@ fn print_reply(
 }
 
 /// Runs the init file's statements as if they had been typed: the same statement splitting as a
-/// script's, the same evaluation. Neither a statement nor its result is shown (A100). The first
+/// script's, the same evaluation and per-statement presentation. The first
 /// failure ends the file, prints `<file> line N: ..` and returns `false`.
 async fn run_init(engine: &mut Engine, init: &StatementFile, console: &Console) -> bool {
     for (start, text) in statements(&init.text) {
         // An error points at the line the statement starts on.
-        if let Err(failure) = statement(engine, &text, start, console).await {
-            let message = format!("{} line {start}: {failure}", init.file);
-            console.print(Printed::InitError(message));
+        if !print_reply(
+            console,
+            statement(engine, &text, start, console, true).await,
+            |message| Printed::InitError(format!("{} line {start}: {message}", init.file)),
+        ) {
             return false;
         }
     }
@@ -116,6 +127,7 @@ async fn run_init(engine: &mut Engine, init: &StatementFile, console: &Console) 
 /// fails. An init file that fails ends a script and leaves a terminal at its prompt.
 pub(crate) async fn drive<A: App>(
     init: Option<StatementFile>,
+    file: Option<StatementFile>,
     bindings: Bindings,
     commands: Option<PathBuf>,
     console: Console,
@@ -124,7 +136,7 @@ pub(crate) async fn drive<A: App>(
         Engine::new(Arc::new(Registry::new(A::modules())), bindings).with_commands(commands);
     engine.attach(console.clone());
     let passed = tokio::select! {
-        passed = session(&mut engine, init.as_ref(), &console) => passed,
+        passed = session(&mut engine, init.as_ref(), file.as_ref(), &console) => passed,
         () = console.interrupted() => false,
     };
     engine.exit(&console).await;
@@ -132,13 +144,20 @@ pub(crate) async fn drive<A: App>(
     passed
 }
 
-async fn session(engine: &mut Engine, init: Option<&StatementFile>, console: &Console) -> bool {
+async fn session(
+    engine: &mut Engine,
+    init: Option<&StatementFile>,
+    file: Option<&StatementFile>,
+    console: &Console,
+) -> bool {
     let interactive = console.interactive();
-    let mut passed = true;
-    if let Some(init) = init
-        && !run_init(engine, init, console).await
-    {
-        passed = interactive;
+    let initialized = match init {
+        Some(init) => run_init(engine, init, console).await,
+        None => true,
+    };
+    let mut passed = initialized || interactive;
+    if initialized && let Some(file) = file {
+        passed = run_init(engine, file, console).await || interactive;
     }
     let mut number = 0;
     while passed {
@@ -148,7 +167,7 @@ async fn session(engine: &mut Engine, init: Option<&StatementFile>, console: &Co
         // A statement may span lines; an error points at the line it starts on.
         let start = number + 1;
         number += text.split('\n').count();
-        let result = statement(engine, &text, start, console).await;
+        let result = statement(engine, &text, start, console, !interactive).await;
         // A script stops at its first failure; a person goes on.
         if !print_reply(console, result, |message| Printed::Error {
             line: start,

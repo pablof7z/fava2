@@ -26,4 +26,3 @@ $fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::b
 
 # Keep the relay pool available without showing its chip by default.
 $pool = $fava.pool().relays()
-/hide $pool
