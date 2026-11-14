@@ -1284,7 +1284,19 @@ rejected the successful-write rows:
 
 2026-11-11, Codex session `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable.
 
+### Widget borders
+
+> it's impossible to differentiate which widget is which; add borders around these widgets to make it more visually clear
+
+2026-11-14, current Codex conversation; exact UTC message time and session id unavailable.
+The screenshot shows adjacent expanded traffic and presentation widgets blending together.
+
 ## Assumptions
+
+- A133. **The screen frames expanded widgets (2026-11-14, agent design).** Each expanded
+  widget has a visible border titled with its bound variable name; the focused widget's border
+  is brighter. The screen owns the frame and includes its two rows and columns in layout;
+  widget renderers receive the inner area. Existing clipping and newest-first allocation remain.
 
 - A132. **Traffic capture omits successful-write notifications (2026-11-11, reviewed agent
   design).** `TrafficLog` records sending attempts, received message text and send-failure

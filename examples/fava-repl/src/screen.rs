@@ -47,7 +47,7 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::layout::{Constraint, Layout, Position, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
@@ -63,6 +63,7 @@ type Term = Terminal<CrosstermBackend<Stdout>>;
 // The status bar's own 256-colour palette, the same greys the cards use.
 /// The ground of every expanded card, so a card reads apart from the scrollback text.
 const CARD: Color = Color::Indexed(236);
+const BORDER: Color = Color::Indexed(245);
 const BAR: Color = Color::Indexed(238);
 const SELECTED: Color = Color::Indexed(240);
 const FG: Color = Color::Indexed(253);
@@ -668,7 +669,10 @@ impl Screen {
             .iter()
             .map(|widget| {
                 if widget.expanded {
-                    widget.drawing.height(&widget.value, widget.tab, width)
+                    widget
+                        .drawing
+                        .height(&widget.value, widget.tab, width.saturating_sub(2))
+                        .saturating_add(2)
                 } else {
                     0
                 }
@@ -733,13 +737,18 @@ impl Screen {
                     Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
                     _ => None,
                 };
-                paint_card(frame.buffer_mut(), *area);
+                let inner = paint_card(
+                    frame.buffer_mut(),
+                    *area,
+                    &widget.name,
+                    focus.is_some_and(|focus| focus.widget() == widget.id),
+                );
                 widget.drawing.draw(
                     &widget.value,
                     Pulse::new(widget.started.elapsed()),
                     widget.tab,
                     row,
-                    *area,
+                    inner,
                     frame.buffer_mut(),
                 );
             }
@@ -1243,10 +1252,21 @@ impl Screen {
     }
 }
 
-/// The ground every card is drawn on: cells the card leaves unstyled keep it, so each card,
-/// whatever it draws, shows on a background apart from the scrollback text.
-fn paint_card(buffer: &mut ratatui::buffer::Buffer, area: ratatui::layout::Rect) {
-    buffer.set_style(area, Style::new().fg(FG).bg(CARD));
+/// The screen owns each card's frame; the widget draws only inside it.
+fn paint_card(
+    buffer: &mut ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    name: &str,
+    focused: bool,
+) -> ratatui::layout::Rect {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {name} "))
+        .style(Style::new().fg(FG).bg(CARD))
+        .border_style(Style::new().fg(if focused { FG } else { BORDER }));
+    let inner = block.inner(area);
+    block.render(area, buffer);
+    inner
 }
 
 /// A terminal with an inline viewport `height` rows tall at the cursor.
@@ -1370,17 +1390,33 @@ mod tests {
     }
 
     #[test]
-    fn a_card_that_draws_plain_text_still_sits_on_the_card_ground() {
+    fn stacked_cards_keep_their_frames_and_names_around_their_content() {
         use ratatui::buffer::Buffer;
         use ratatui::layout::Rect;
-        let area = Rect::new(0, 0, 12, 2);
-        let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 3));
-        paint_card(&mut buffer, area);
-        Paragraph::new("Traffic log").render(area, &mut buffer);
-        assert_eq!(buffer[(0, 0)].bg, CARD);
-        assert_eq!(buffer[(0, 0)].symbol(), "T");
-        assert_eq!(buffer[(11, 1)].bg, CARD);
-        assert_eq!(buffer[(0, 2)].bg, Color::Reset);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 16, 7));
+        for (y, name, focused) in [(0, "$wireA", false), (3, "$wireB", true)] {
+            let inner = paint_card(&mut buffer, Rect::new(0, y, 16, 3), name, focused);
+            Paragraph::new("Traffic log that is clipped").render(inner, &mut buffer);
+        }
+        let rows: Vec<String> = (0..7)
+            .map(|y| (0..16).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "┌ $wireA ──────┐",
+                "│Traffic log th│",
+                "└──────────────┘",
+                "┌ $wireB ──────┐",
+                "│Traffic log th│",
+                "└──────────────┘",
+                "                ",
+            ]
+        );
+        assert_eq!(buffer[(0, 0)].fg, BORDER);
+        assert_eq!(buffer[(0, 3)].fg, FG);
+        assert_eq!(buffer[(1, 1)].bg, CARD);
+        assert_eq!(buffer[(0, 6)].bg, Color::Reset);
     }
 
     #[test]

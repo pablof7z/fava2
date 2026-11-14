@@ -4397,6 +4397,11 @@ with comment overrides only:
 >
 > but yeah, I'm fine with going with everything-off-by-default and comments only to change what's rendered
 
+On widget separation (2026-11-14, current Codex conversation; exact UTC message time and
+session id unavailable), with a screenshot of stacked traffic and presentation widgets:
+
+> it's impossible to differentiate which widget is which; add borders around these widgets to make it more visually clear
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like
