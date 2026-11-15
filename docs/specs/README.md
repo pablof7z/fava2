@@ -28,6 +28,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava-profile](profile.md): reading and editing a kind 0 profile.
 - [Protocols](protocols.md): crates that give a NIP its builders, decoders, and live values.
 - [Swift bindings](swift-bindings.md): each crate's UniFFI projection, the Swift package build, and the iOS showcase app.
+- [Native contract experiment](native-contract-experiment.md): independent Swift and Rust request sharing governed by shared scenarios.
 - [End-to-end apps](e2e-apps.md): the example apps that prove the library, and the REPL engine.
 - [Verification](verification.md): the gates, fixtures, benchmarks, and how the build is checked.
 - [Boundaries](boundaries.md): who owns what, the single-responsibility rules, and how agents kept breaking them.

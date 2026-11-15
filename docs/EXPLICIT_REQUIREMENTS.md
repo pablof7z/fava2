@@ -95,6 +95,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   (2026-08-19), and on the same day: "I still want all the stuff, cross platform, delta based
   publishing" — the deletions were because the code was broken, "not because I dont want the
   features". On 2026-11-06 the user asked for Swift bindings and an iOS app (see Swift bindings).
+- On 2026-11-11, Codex session `01a1cc37-4ddc-70a2-947f-43b1176405ba`, the user floated an
+  alternative to a shared Rust core: "native code that has the same architectural concepts and
+  mechanics", with shared BDD scenarios and contracts, where implementations "behave relatively
+  similarly and only differ where a native approach is more idiomatic". This was an idea to
+  research, not a decision to replace the current implementation. On 2026-11-15, in the same
+  conversation, the user set the goal "perform the experiment", accepting the proposed bounded
+  experiment: run the existing request-sharing scenarios in Rust and one additional native
+  language, then carry a meaningful contract change through both implementations.
 - Architecture: "favour state machines or some thing that makes state transition very explicit" and
   "favour signals over cross-domain knowledge"; the user asked, as a question, for local state with
   clear transitions and single ownership, strong primitives, "possibly state machines … with derived
