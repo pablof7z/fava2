@@ -85,6 +85,7 @@ final class World {
     var relay: RelayRequests?
     var requests: [String: Request] = [:]
     var sharedID: String?
+    var separateIDs: Set<String> = []
     var origin = 0
 
     func reqs() async -> [(String, Filter)] {
@@ -108,10 +109,10 @@ final class World {
         await advance(to: now + 5)
     }
 
-    func request(_ name: String, author: String, at instant: Int, limit: Int? = nil) async throws {
+    func request(_ name: String, author: String, at instant: Int, limit: Int? = nil, groupable: Bool = true) async throws {
         await advance(to: origin + instant)
         try require(await reqs().isEmpty, "REQ was sent before the debounce deadline")
-        requests[name] = await relay!.request(Filter(kinds: [1], authors: [author], limit: limit))
+        requests[name] = await relay!.request(Filter(kinds: [1], authors: [author], limit: limit), groupable: groupable)
     }
 
     func run(_ step: Step) async throws {
@@ -127,6 +128,8 @@ final class World {
         case "1 millisecond later Bob requests kinds [1] and authors [bob] from relay1",
              "Bob holds a request for kinds [1] and authors [bob]":
             try await request("Bob", author: "bob", at: 1)
+        case "Bob holds a non-groupable request for kinds [1] and authors [alice]":
+            try await request("Bob", author: "alice", at: 1, groupable: false)
         case "Alice requests kinds [1], authors [alice], and limit 10 from relay1":
             try await request("Alice", author: "alice", at: 0, limit: 10)
         case "1 millisecond later Bob requests kinds [1], authors [bob], and limit 10 from relay1":
@@ -138,6 +141,13 @@ final class World {
             let messages = await reqs()
             try require(messages.count == 1, "expected shared REQ; got \(messages)")
             sharedID = messages[0].0
+        case "relay1 has received their separate REQs":
+            await advance(to: origin + 5)
+            let messages = await reqs()
+            separateIDs = Set(messages.map { $0.0 })
+            try require(messages.count == 2 && separateIDs.count == 2, "expected two independent REQs; got \(messages.count)")
+            let expected = Filter(kinds: [1], authors: ["alice"])
+            try require(messages.allSatisfy { $0.1 == expected }, "independent REQs changed the requested filter")
         case "relay1 receives exactly one REQ for these requests":
             try require(await reqs().count == 1, "expected one REQ; got \(await reqs())")
         case "its filter is kinds [1] and authors [alice, bob]":
@@ -158,6 +168,25 @@ final class World {
         case "relay1 receives exactly one CLOSE for \"shared\"":
             await advanceWindow()
             try require(await closeCount(sharedID!) == 1, "expected one CLOSE after final release")
+        case "relay1 receives exactly one CLOSE for these requests":
+            await advanceWindow()
+            let closes = await transport.messages.filter {
+                if case .close(let id) = $0 { return separateIDs.contains(id) }
+                return false
+            }
+            try require(closes.count == 1, "expected one CLOSE after Alice's release; got \(closes.count)")
+        case "relay1 still has one of these requests open":
+            let messages = await transport.messages
+            let closed = Set(messages.compactMap { message -> String? in
+                if case .close(let id) = message { return id }
+                return nil
+            })
+            try require(separateIDs.subtracting(closed).count == 1, "expected one remaining relay request")
+        case "relay1 receives exactly one CLOSE for each request":
+            await advanceWindow()
+            for id in separateIDs {
+                try require(await closeCount(id) == 1, "expected exactly one CLOSE for \(id)")
+            }
         case "relay1 receives exactly two REQs for these requests":
             let messages = await reqs()
             try require(messages.count == 2 && messages[0].0 != messages[1].0, "expected two distinct REQs; got \(messages)")

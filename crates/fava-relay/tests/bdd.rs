@@ -15,9 +15,10 @@ const PROBE_KIND: u16 = u16::MAX;
 #[derive(Default, World)]
 struct W {
     fixture: Option<Fixture>,
-    staged: Vec<(Duration, FilterSnapshot)>,
+    staged: Vec<(Duration, FilterSnapshot, bool)>,
     requests: Vec<Option<Req>>,
     shared: Option<String>,
+    separate: Vec<String>,
 }
 
 impl std::fmt::Debug for W {
@@ -110,7 +111,7 @@ impl W {
 
     fn stage(&mut self, name: &str, at: u64, limit: Option<usize>) {
         self.staged
-            .push((Duration::from_millis(at), notes(&[name], limit)));
+            .push((Duration::from_millis(at), notes(&[name], limit), true));
     }
 
     async fn flush_requests(&mut self) {
@@ -118,16 +119,19 @@ impl W {
         let origin = Instant::now();
         // Gherkin's request steps stage this sequence so Cucumber cannot leave the runtime
         // idle between them and auto-advance its paused clock past the debounce.
-        for (at, filter) in std::mem::take(&mut self.staged) {
+        for (at, filter, groupable) in std::mem::take(&mut self.staged) {
             let elapsed = origin.elapsed();
             assert!(at >= elapsed);
             advance(at - elapsed).await;
             assert_eq!(origin.elapsed(), at);
             assert!(self.fixture().scenario_reqs().is_empty(), "REQ sent early");
-            let request = self
-                .fixture()
-                .relay
-                .request(vec![filter], Default::default());
+            let request = self.fixture().relay.request(
+                vec![filter],
+                ReqOptions {
+                    groupable,
+                    ..Default::default()
+                },
+            );
             self.requests.push(Some(request));
         }
         advance(DEBOUNCE - origin.elapsed()).await;
@@ -143,12 +147,15 @@ impl W {
     }
 
     fn close_count(&self) -> usize {
-        let shared = self.shared.as_ref().unwrap();
+        self.close_count_for(self.shared.as_ref().unwrap())
+    }
+
+    fn close_count_for(&self, request_id: &str) -> usize {
         self.fixture()
             .transport
             .sent()
             .iter()
-            .filter(|sent| matches!(sent, Sent::Close { id, .. } if id == shared))
+            .filter(|sent| matches!(sent, Sent::Close { id, .. } if id == request_id))
             .count()
     }
 }
@@ -195,6 +202,12 @@ fn bob(w: &mut W) {
     w.stage("bob", 1, None);
 }
 
+#[given("Bob holds a non-groupable request for kinds [1] and authors [alice]")]
+fn non_groupable_bob(w: &mut W) {
+    w.staged
+        .push((Duration::from_millis(1), notes(&["alice"], None), false));
+}
+
 #[when("Alice requests kinds [1], authors [alice], and limit 10 from relay1")]
 fn limited_alice(w: &mut W) {
     w.stage("alice", 0, Some(10));
@@ -216,6 +229,18 @@ async fn shared(w: &mut W) {
     let requests = w.fixture().scenario_reqs();
     assert_eq!(requests.len(), 1);
     w.shared = Some(requests[0].0.clone());
+}
+
+#[given("relay1 has received their separate REQs")]
+async fn separate(w: &mut W) {
+    w.flush_requests().await;
+    let requests = w.fixture().scenario_reqs();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0].0, requests[1].0);
+    for (_, filters) in &requests {
+        assert_eq!(*filters, [notes(&["alice"], None)]);
+    }
+    w.separate = requests.into_iter().map(|(id, _)| id).collect();
 }
 
 #[then("relay1 receives exactly one REQ for these requests")]
@@ -265,6 +290,45 @@ fn release_bob(w: &mut W) {
 async fn last_close(w: &mut W) {
     w.fixture.as_mut().unwrap().flush_barrier().await;
     assert_eq!(w.close_count(), 1);
+}
+
+#[then("relay1 receives exactly one CLOSE for these requests")]
+async fn one_separate_close(w: &mut W) {
+    w.fixture.as_mut().unwrap().flush_barrier().await;
+    assert_eq!(
+        w.separate
+            .iter()
+            .map(|id| w.close_count_for(id))
+            .sum::<usize>(),
+        1
+    );
+}
+
+#[then("relay1 still has one of these requests open")]
+fn one_separate_open(w: &mut W) {
+    let subscriptions = w.fixture().relay.subscriptions().snapshot();
+    let open: Vec<_> = subscriptions
+        .iter()
+        .filter(|request| w.separate.contains(&request.id))
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].holders, 1);
+    assert_eq!(w.close_count_for(&open[0].id), 0);
+}
+
+#[then("relay1 receives exactly one CLOSE for each request")]
+async fn each_separate_closed(w: &mut W) {
+    w.fixture.as_mut().unwrap().flush_barrier().await;
+    for id in &w.separate {
+        assert_eq!(w.close_count_for(id), 1);
+    }
+    assert_eq!(w.fixture().scenario_reqs().len(), 2);
+    let subscriptions = w.fixture().relay.subscriptions().snapshot();
+    assert!(
+        subscriptions
+            .iter()
+            .all(|request| !w.separate.contains(&request.id))
+    );
 }
 
 #[then("relay1 receives exactly two REQs for these requests")]

@@ -56,6 +56,7 @@ public actor RelayRequests {
     private struct Subscription {
         var filter: Filter
         var holders: Set<Int>
+        let groupable: Bool
         var sent = false
     }
 
@@ -75,12 +76,13 @@ public actor RelayRequests {
         self.debounce = debounce
     }
 
-    public func request(_ filter: Filter) async -> Request {
+    public func request(_ filter: Filter, groupable: Bool = true) async -> Request {
         let now = await clock.milliseconds
         nextHolder += 1
         let holder = nextHolder
         for id in subscriptions.keys.sorted() {
-            guard var subscription = subscriptions[id], !subscription.holders.isEmpty else { continue }
+            guard groupable, var subscription = subscriptions[id], subscription.groupable,
+                  !subscription.holders.isEmpty else { continue }
             if subscription.filter.covers(filter) {
                 subscription.holders.insert(holder)
                 subscriptions[id] = subscription
@@ -94,7 +96,7 @@ public actor RelayRequests {
             }
         }
         nextSubscription += 1
-        subscriptions[nextSubscription] = Subscription(filter: filter, holders: [holder])
+        subscriptions[nextSubscription] = Subscription(filter: filter, holders: [holder], groupable: groupable)
         schedule(at: now)
         return Request { await self.release(holder) }
     }

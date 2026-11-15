@@ -30,3 +30,13 @@ Feature: Relay request sharing
       | kinds | authors | limit |
       | [1]   | [alice] | 10    |
       | [1]   | [bob]   | 10    |
+
+  Scenario: A request opting out of sharing keeps an independent lifetime
+    Given Alice holds a request for kinds [1] and authors [alice]
+    And Bob holds a non-groupable request for kinds [1] and authors [alice]
+    And relay1 has received their separate REQs
+    When Alice releases her request
+    Then relay1 receives exactly one CLOSE for these requests
+    And relay1 still has one of these requests open
+    When Bob releases his request
+    Then relay1 receives exactly one CLOSE for each request
