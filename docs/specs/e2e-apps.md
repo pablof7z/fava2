@@ -937,6 +937,15 @@ design. Answered by [routing](routing.md) A29 and, in the REPL, `$outbox_router.
 
 ### One REPL, with showcases
 
+On 2026-11-24, Pablo asked about client-authored commands in a showcase:
+
+> can a fava-repl showcase or something provide/implement its own "commands"
+
+> /chat < -- this command would start a chat such that the prompt becomes `groupid> ` and whatever I type there is sent as a chat message to the group, whenever someone else writes it shows me what was said -- kinda like a mIRC interface basically. I could do /chat stop when I want to stop that thing and I go back to the normal fava repl mode
+
+[Full example](../../.specify/assessments/fava-repl-client-commands/intake.md) and
+[proposed design](../../specs/001-fava-repl-client-commands/plan.md).
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:

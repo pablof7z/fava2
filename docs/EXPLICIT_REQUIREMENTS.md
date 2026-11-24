@@ -3659,6 +3659,11 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-24, Pablo asked how a `fava-repl` showcase could provide its own interactive
+  commands. He illustrated it with a barebones NIP-29 client and a chat prompt that sends typed
+  messages, shows incoming messages, and returns to normal REPL mode on exit. He asked for
+  an implementation proposal. [Original request](../.specify/assessments/fava-repl-client-commands/intake.md)
+
 - Remove successful-write notifications from the traffic display (2026-11-11, Codex session
   `01a1b12a-ba9f-7aa2-824b-3905e6213c85`; exact UTC message time unavailable). The user
   questioned why `✓ write completed` appeared despite not being socket traffic, then rejected

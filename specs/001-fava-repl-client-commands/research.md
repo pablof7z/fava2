@@ -1,0 +1,6 @@
+# Design trade-offs
+
+- Explicit registration ties the slash vocabulary to the loaded showcase and its files. Scanning user and bundled command folders would silently redefine the terminal vocabulary as files are installed. Direct Rust command registration would require editing the executable for each client. Existing named files still provide the evaluator, positional arguments and typed values. [Existing research](../../.specify/assessments/fava-repl-client-commands/research.md)
+- A single prompt mode gives the terminal owner a concrete lifetime for the raw handler, live display and cleanup. Repeated `input!` calls are one-answer requests inside an executing script. General script callbacks would add reentrant evaluation to handle live notifications. The existing terminal can already redraw retained live values on wake.
+- A live transcript renders the subscription's current collection. Append-only scrollback would require defining replay, expiry, deletion and deduplication semantics beyond the initial chat example.
+- Names are local to an explicitly loaded client. Shared terminal names stay reserved. If the earlier one-meaning ruling also applies to every local alias across clients, use qualified slash names in ordinary REPL mode. This is the proposal's main product decision.
