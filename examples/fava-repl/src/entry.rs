@@ -27,6 +27,8 @@ pub(crate) enum Kind {
     /// A command line: continues while the parser reports unfinished input, recalls history and
     /// completes.
     Line,
+    /// A line for a client mode. It keeps editing keys and submits the text literally.
+    Literal,
     /// An answer to a prompt: one line, taken verbatim.
     Answer,
     /// A secret: one line shown as `*`, taken verbatim.
@@ -153,7 +155,7 @@ impl Entry {
     pub(crate) fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = match self.kind {
-            Kind::Line => text,
+            Kind::Line | Kind::Literal => text,
             Kind::Answer | Kind::Password => text.replace('\n', ""),
         };
         self.area.insert_str(text);
@@ -202,10 +204,11 @@ impl Entry {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let line = self.kind == Kind::Line;
+        let prompt = line || self.kind == Kind::Literal;
         let row = self.area.cursor().0;
         match key.code {
             KeyCode::Char('c') if control => {
-                if line {
+                if prompt {
                     self.set_text("");
                     self.menu = None;
                     self.recall = None;
@@ -213,8 +216,8 @@ impl Entry {
                 }
                 return Step::Cancel;
             }
-            KeyCode::Char('d') if control && (!line || self.text().is_empty()) => {
-                return if line { Step::Eof } else { Step::Cancel };
+            KeyCode::Char('d') if control && (!prompt || self.text().is_empty()) => {
+                return if prompt { Step::Eof } else { Step::Cancel };
             }
             KeyCode::Enter if alt && line => {
                 self.area.insert_newline();
@@ -440,6 +443,27 @@ mod tests {
 
     fn enter(entry: &mut Entry) -> Step {
         press(entry, &[], KeyCode::Enter, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn literal_mode_submits_unfinished_syntax_and_ignores_repl_history() {
+        let (mut entry, _) = entry(Kind::Literal);
+        let message = "  print!(\"# $alice";
+        type_text(&mut entry, message);
+        let history = vec!["$fava = null".to_owned()];
+        press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);
+        press(&mut entry, &history, KeyCode::Tab, KeyModifiers::NONE);
+        assert!(matches!(enter(&mut entry), Step::Submit(text) if text == message));
+
+        assert!(matches!(
+            press(&mut entry, &[], KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Step::Stay
+        ));
+        assert_eq!(entry.text(), "");
+        assert!(matches!(
+            press(&mut entry, &[], KeyCode::Char('d'), KeyModifiers::CONTROL),
+            Step::Eof
+        ));
     }
 
     #[test]

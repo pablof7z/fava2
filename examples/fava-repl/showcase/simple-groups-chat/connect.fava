@@ -1,0 +1,4 @@
+$hosted = simple_groups_on($fava, $1).start()
+$relay = $1
+$group = null
+print!("Using ", $relay) // output=true

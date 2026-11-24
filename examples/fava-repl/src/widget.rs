@@ -153,6 +153,9 @@ pub trait Widget: Send + Sync + 'static {
     fn key(&self, _state: &Self::State, _key: crossterm::event::KeyCode) -> bool {
         false
     }
+
+    /// Releases a resource the widget owns when its prompt mode ends.
+    fn detach(&self, _state: &Self::State) {}
 }
 
 /// How a widget is presented on the screen: `/hide`, `/collapse` and `/expand` name one.
@@ -199,9 +202,16 @@ pub(crate) trait Drawing: Send + Sync {
     fn inline_snapshot(&self, value: &Value) -> Option<crate::render::Card>;
     fn kept(&self, value: &Value) -> Option<Value>;
     fn key(&self, value: &Value, key: crossterm::event::KeyCode) -> bool;
+    fn detach(&self, value: &Value);
 }
 
 impl<W: Widget> Drawing for W {
+    fn detach(&self, value: &Value) {
+        if let Some(state) = W::state(value) {
+            Widget::detach(self, state);
+        }
+    }
+
     fn inline_snapshot(&self, value: &Value) -> Option<crate::render::Card> {
         W::state(value).and_then(|state| Widget::inline_snapshot(self, state))
     }

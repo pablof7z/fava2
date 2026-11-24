@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path as FilePath, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use crate::commands;
 use crate::console::{Console, Printed};
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
-use crate::run::{Reply, StatementFile, statements};
+use crate::run::{Reply, Source, StatementFile, statements};
 use crate::syntax::{
     self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Path, Statement, Template,
 };
@@ -332,6 +332,22 @@ type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
 type CommandRun<'a> =
     Pin<Box<dyn Future<Output = Result<(Value, Vec<String>), CommandError>> + 'a>>;
 
+struct Mode {
+    prompt: String,
+    handler: PathBuf,
+    args: Vec<Value>,
+    exit: String,
+}
+
+fn screen_presentation(alias: &str) -> Option<Presentation> {
+    match alias {
+        "hide" => Some(Presentation::Hidden),
+        "collapse" => Some(Presentation::Collapsed),
+        "expand" => Some(Presentation::Expanded),
+        _ => None,
+    }
+}
+
 pub(crate) struct Engine {
     registry: Arc<Registry>,
     bindings: Bindings,
@@ -345,7 +361,11 @@ pub(crate) struct Engine {
     /// The user's commands directory; a file in it overrides a bundled command of its name.
     commands: Option<PathBuf>,
     /// The command file being run, as its errors name it; `None` at the prompt and in the init file.
-    file: Option<String>,
+    source: Option<Source>,
+    /// Only the explicitly loaded startup file (and commands it calls) can declare client aliases.
+    loading_client: bool,
+    aliases: BTreeMap<String, PathBuf>,
+    mode: Option<Mode>,
     /// Commands captured for this session's orderly shutdown, in registration order.
     exit_hooks: Vec<(String, Vec<Value>)>,
 }
@@ -361,7 +381,10 @@ impl Engine {
             widgets: BTreeMap::new(),
             shown: 0,
             commands: None,
-            file: None,
+            source: None,
+            loading_client: false,
+            aliases: BTreeMap::new(),
+            mode: None,
             exit_hooks: Vec::new(),
         }
     }
@@ -372,10 +395,35 @@ impl Engine {
         self
     }
 
+    pub(crate) fn begin_file(&mut self, source: Source, startup: bool) {
+        self.source = Some(source);
+        self.loading_client = startup;
+    }
+
+    pub(crate) async fn finish_file(&mut self, passed: bool, reader: &Console) {
+        self.source = None;
+        if !passed {
+            self.leave_mode(reader).await;
+        }
+        if std::mem::take(&mut self.loading_client) {
+            if !passed {
+                self.aliases.clear();
+            }
+            if !self.aliases.is_empty() {
+                reader.commands(
+                    self.aliases
+                        .keys()
+                        .map(|alias| format!("/{alias}"))
+                        .collect(),
+                );
+            }
+        }
+    }
+
     /// Where a move on `line` happened, as `$x was moved on ..` tells it.
     fn place(&self, line: usize) -> String {
-        match &self.file {
-            Some(file) => format!("{file} line {line}"),
+        match &self.source {
+            Some(source) => format!("{} line {line}", source.label),
             None => format!("line {line}"),
         }
     }
@@ -898,6 +946,10 @@ impl Engine {
                     .push((name, args.into_iter().map(|arg| arg.value).collect()));
                 Ok(Reply::Silent)
             }
+            Macro::Command { alias, handler } => {
+                self.register_alias(&alias, &handler, line, reader).await
+            }
+            Macro::Mode(options) => self.enter_mode(&options, line, reader).await,
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
@@ -945,6 +997,9 @@ impl Engine {
                                          its last statement's value
   hook!(\"on_exit\", \"name\", args..)      captures a command and argument values to run once when
                                          this session exits; registrations accumulate
+  command!(\"name\", \"handler.fava\")     registers /name in the explicitly loaded startup client
+  mode!({prompt, on_line, args, view, exit})
+                                         takes literal lines in a custom prompt until its exit line
   $x ?? expr                             $x when it is bound, else expr
   ref!($x.field)                         follows an existing binding path in a presentation
   input!(\"Question\", [[\"Label\", value]])  asks at a terminal: pick an option by number or label,
@@ -953,10 +1008,15 @@ impl Engine {
   Every mounted module's types and functions are in scope by their bare name; a name two modules
   export is written `module::Item`.
   Macros take unevaluated arguments; `input!` and `ref!` can appear inside expressions.
-  An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
-
-Modules:",
+  An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.",
         );
+        if !self.aliases.is_empty() {
+            text.push_str("\n\nClient commands:");
+            for alias in self.aliases.keys() {
+                text.push_str(&format!("\n  /{alias}"));
+            }
+        }
+        text.push_str("\n\nModules:");
         for module in self.registry.modules() {
             text.push_str(&format!("\n  {}", module.name));
         }
@@ -1294,6 +1354,216 @@ Modules:",
         Some((view, drawing))
     }
 
+    fn handler_path(&self, name: &str) -> Result<PathBuf, CommandError> {
+        let name = FilePath::new(name);
+        if !name.is_relative() || name.extension().is_none_or(|extension| extension != "fava") {
+            return Err(CommandError::new(
+                "expected a relative path to a .fava file",
+            ));
+        }
+        let directory = self
+            .source
+            .as_ref()
+            .and_then(|source| source.path.as_deref())
+            .and_then(FilePath::parent)
+            .ok_or_else(|| CommandError::new("a handler path must be declared in a .fava file"))?;
+        Ok(directory.join(name))
+    }
+
+    async fn register_alias(
+        &mut self,
+        alias: &Expr,
+        handler: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        if !reader.interactive() {
+            return Err(CommandError::new("`command!` requires a terminal"));
+        }
+        if !self.loading_client {
+            return Err(CommandError::new(
+                "`command!` is used when loading a startup client",
+            ));
+        }
+        let (Value::Text(alias), Value::Text(handler)) = (
+            self.value_of(alias, line, reader).await?,
+            self.value_of(handler, line, reader).await?,
+        ) else {
+            return Err(CommandError::new(
+                "`command!` takes an alias and a script path as text",
+            ));
+        };
+        if alias.is_empty()
+            || !alias
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err(CommandError::new(
+                "a command alias uses letters, digits, `-` and `_`",
+            ));
+        }
+        if alias == "event" || screen_presentation(&alias).is_some() {
+            return Err(CommandError::new(format!(
+                "`/{alias}` is a reserved command"
+            )));
+        }
+        if self.aliases.contains_key(&alias) {
+            return Err(CommandError::new(format!(
+                "`/{alias}` is already registered"
+            )));
+        }
+        let handler = self.handler_path(&handler)?;
+        self.aliases.insert(alias, handler);
+        Ok(Reply::Silent)
+    }
+
+    async fn enter_mode(
+        &mut self,
+        options: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        if !reader.interactive() {
+            return Err(CommandError::new("`mode!` requires a terminal"));
+        }
+        if self.mode.is_some() {
+            return Err(CommandError::new("a terminal mode is already active"));
+        }
+        let mut env = Env {
+            reader,
+            line,
+            by_value_chain: false,
+            watching: None,
+        };
+        let options = self
+            .eval(options, &mut env, false)
+            .await
+            .map_err(command_error)?;
+        let shape = || {
+            CommandError::new(
+                "`mode!` takes an object with text prompt, on_line and exit, a list of args, and a view",
+            )
+        };
+        let Value::Object(fields) = &options.value else {
+            return Err(shape());
+        };
+        let (
+            Some(Value::Text(prompt)),
+            Some(Value::Text(handler)),
+            Some(Value::List(args)),
+            Some(value),
+            Some(Value::Text(exit)),
+        ) = (
+            fields.get("prompt"),
+            fields.get("on_line"),
+            fields.get("args"),
+            fields.get("view"),
+            fields.get("exit"),
+        )
+        else {
+            return Err(shape());
+        };
+        if fields.len() != 5 {
+            return Err(shape());
+        }
+        if !exit.starts_with('/') || exit.len() == 1 || exit.contains(['\r', '\n']) {
+            return Err(CommandError::new(
+                "a mode's exit must be a slash command on one line",
+            ));
+        }
+        if !args.iter().all(Value::is_clone) {
+            return Err(CommandError::new(
+                "a mode's line handler arguments must be cloneable",
+            ));
+        }
+        let handler = self.handler_path(handler)?;
+        let (view, drawing) = self
+            .widget_of(value)
+            .ok_or_else(|| CommandError::new("a mode's view must have a terminal widget"))?;
+        self.consume(&options, line);
+        self.mode = Some(Mode {
+            prompt: prompt.clone(),
+            handler,
+            args: args.clone(),
+            exit: exit.clone(),
+        });
+        self.shown += 1;
+        reader.show_mode(Shown {
+            id: self.shown,
+            name: String::new(),
+            view,
+            drawing,
+        });
+        Ok(Reply::Silent)
+    }
+
+    pub(crate) fn mode_prompt(&self) -> Option<&str> {
+        self.mode.as_ref().map(|mode| mode.prompt.as_str())
+    }
+
+    async fn leave_mode(&mut self, reader: &Console) {
+        if self.mode.take().is_some() {
+            reader.clear_mode().await;
+        }
+    }
+
+    /// A line from the editor. A mode takes literal text before ordinary slash or language parsing.
+    pub(crate) async fn terminal_line(
+        &mut self,
+        text: &str,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        if let Some(mode) = &self.mode {
+            if text == mode.exit {
+                self.leave_mode(reader).await;
+            } else if !text.is_empty() {
+                let command = Self::read_handler(&mode.handler)?;
+                let args = std::iter::once(Value::Text(text.to_owned()))
+                    .chain(mode.args.iter().cloned())
+                    .collect();
+                self.run_command(command, args, reader).await?;
+            }
+            return Ok(Reply::Silent);
+        }
+
+        let Some(words) = text.trim_start().strip_prefix('/') else {
+            return self.line(text, line, reader, false).await;
+        };
+        let (alias, tail) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
+        let Some(path) = self.aliases.get(alias) else {
+            return self.screen_instruction(text, reader).await;
+        };
+        let command = Self::read_handler(path)?;
+        let args = syntax::slash_arguments(tail)?;
+        let mut env = Env {
+            reader,
+            line,
+            by_value_chain: false,
+            watching: None,
+        };
+        let args = self
+            .eval_args(&args, &mut env)
+            .await
+            .map_err(command_error)?;
+        pending(args.iter()).map_err(command_error)?;
+        for arg in &args {
+            self.consume(arg, line);
+        }
+        self.run_command(
+            command,
+            args.into_iter().map(|arg| arg.value).collect(),
+            reader,
+        )
+        .await?;
+        Ok(Reply::Silent)
+    }
+
+    fn read_handler(path: &FilePath) -> Result<StatementFile, CommandError> {
+        StatementFile::read(path)
+            .map_err(|error| CommandError::new(format!("{}: {error}", path.display())))
+    }
+
     /// A screen instruction (A85, A89, A121): `/hide $p` takes the widget `$p`'s value had off the
     /// screen entirely, `/collapse $p` puts it on the status bar as a chip, `/expand $p` as a
     /// chip with its card. Without a terminal, hiding a bound value has nothing to do.
@@ -1303,18 +1573,11 @@ Modules:",
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let words: Vec<&str> = text.split_whitespace().collect();
-        let presentation = match words.first().copied() {
-            Some("/hide") => Presentation::Hidden,
-            Some("/collapse") => Presentation::Collapsed,
-            Some("/expand") => Presentation::Expanded,
-            _ => {
-                return Err(CommandError::new(format!(
-                    "`{}` is not a terminal instruction; the terminal has `/hide $x`, `/collapse $x` and `/expand $x`",
-                    words.first().copied().unwrap_or("/")
-                )));
-            }
-        };
-        let instruction = words[0];
+        let instruction = words.first().copied().unwrap_or("/");
+        let presentation = instruction.strip_prefix('/').and_then(screen_presentation)
+            .ok_or_else(|| CommandError::new(format!(
+                "`{instruction}` is not a terminal instruction; the terminal has `/hide $x`, `/collapse $x` and `/expand $x`"
+            )))?;
         if !reader.interactive() && presentation != Presentation::Hidden {
             return Err(CommandError::new(format!(
                 "`{instruction}` is a terminal instruction, not part of the language: a script cannot use it"
@@ -1472,18 +1735,20 @@ Modules:",
     ) -> CommandRun<'a> {
         Box::pin(async move {
             let _arguments = Positionals::bind(&self.bindings, args);
-            let caller = self.file.replace(command.file.clone());
+            let caller = self.source.replace(command.source.clone());
             let result = self
-                .command_statements(&command.file, &command.text, reader)
+                .command_statements(&command.source.label, &command.text, reader)
                 .await;
-            self.file = caller;
+            self.source = caller;
             result
         })
     }
 
     /// Attempts every registered cleanup once, keeping the session's original outcome.
     pub(crate) async fn exit(&mut self, reader: &Console) {
-        self.file = None;
+        self.source = None;
+        self.loading_client = false;
+        self.leave_mode(reader).await;
         for (name, args) in std::mem::take(&mut self.exit_hooks) {
             let result = match commands::find(self.commands.as_deref(), &name) {
                 Ok(command) => self.run_command(command, args, reader).await.map(|_| ()),

@@ -91,6 +91,17 @@ pub(crate) enum Ask {
         label: String,
         reply: oneshot::Sender<Option<String>>,
     },
+    /// A literal input line with the client's full prompt.
+    ModeLine {
+        prompt: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    /// The view attached for the lifetime of the current prompt mode.
+    ShowMode(Shown),
+    /// Detaches the current mode's view before the ordinary prompt resumes.
+    ClearMode { reply: oneshot::Sender<()> },
+    /// Slash commands available at the ordinary prompt, with their leading slash.
+    Commands(Vec<String>),
     /// One answer to a prompt for `name`.
     Answer {
         name: String,
@@ -216,6 +227,29 @@ impl Console {
             reply,
         })
         .await
+    }
+
+    pub(crate) async fn mode_line(&self, prompt: &str) -> Option<String> {
+        self.request(|reply| Ask::ModeLine {
+            prompt: prompt.to_owned(),
+            reply,
+        })
+        .await
+    }
+
+    pub(crate) fn show_mode(&self, view: Shown) {
+        let _ = self.asks.send(Ask::ShowMode(view));
+    }
+
+    pub(crate) async fn clear_mode(&self) {
+        let (reply, cleared) = oneshot::channel();
+        if self.asks.send(Ask::ClearMode { reply }).is_ok() {
+            let _ = cleared.await;
+        }
+    }
+
+    pub(crate) fn commands(&self, commands: Vec<String>) {
+        let _ = self.asks.send(Ask::Commands(commands));
     }
 
     /// One answer to a prompt for `name`, or `None` when the person gives none.
@@ -355,7 +389,7 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
     let mut stranded: Option<String> = None;
     while let Some(ask) = asks.blocking_recv() {
         match ask {
-            Ask::Line { reply, .. } => {
+            Ask::Line { reply, .. } | Ask::ModeLine { reply, .. } => {
                 let line = stranded.take().or_else(|| input.line());
                 if let Err(Some(line)) = reply.send(line) {
                     stranded = Some(line);
@@ -379,7 +413,10 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
                 let _ = err.flush();
             }
             // Without a screen nothing is drawn; the engine asks neither here (A85).
-            Ask::Show(_) | Ask::Forget { .. } => {}
+            Ask::Show(_) | Ask::ShowMode(_) | Ask::Forget { .. } | Ask::Commands(_) => {}
+            Ask::ClearMode { reply } => {
+                let _ = reply.send(());
+            }
             Ask::Present { reply, .. } => {
                 let _ = reply.send(Err("there is no terminal screen".to_owned()));
             }

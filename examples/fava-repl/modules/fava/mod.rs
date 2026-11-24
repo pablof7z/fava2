@@ -10,6 +10,7 @@ use fava_router_outbox::OutboxRouter;
 
 mod subscription_card;
 mod tag_map;
+mod transcript;
 mod value_subscription_card;
 
 use super::fava_event_store::EventCacheObject;
@@ -41,6 +42,7 @@ pub fn fava() -> Module {
             sorted_query_type(),
             by_type(),
             tag_map::binding(),
+            transcript::binding(),
         ],
         functions: Vec::new(),
     }

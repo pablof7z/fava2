@@ -1,0 +1,10 @@
+# The client uses its own cache and sends only to the relay selected with /connect.
+run!("plain")
+$chat_signer = $chat_signer ?? LocalSigner::generate()
+$fava.log_in($chat_signer)
+command!("connect", "connect.fava")
+command!("list-groups", "list-groups.fava")
+command!("create", "create.fava")
+command!("join", "join.fava")
+command!("invite", "invite.fava")
+command!("chat", "chat.fava")

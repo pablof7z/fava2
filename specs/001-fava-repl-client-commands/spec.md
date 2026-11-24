@@ -1,6 +1,6 @@
 # Feature Specification: Interactive clients in fava-repl
 
-- **Status**: Draft for review
+- **Status**: Approved for implementation
 - **Source**: [Pablo's example](../../.specify/assessments/fava-repl-client-commands/intake.md)
 
 ## User scenarios
@@ -24,4 +24,4 @@
 
 ## Assumptions
 
-The NIP-29 workflow and spellings are the example the proposal uses. The showcase maps `/invite $alice` to membership assignment as a proposed interpretation. Invite-code creation and delivery are a different workflow.
+The NIP-29 workflow and spellings belong to the example. The showcase maps `/invite $alice` to membership assignment. Invite-code creation and delivery are a different workflow.

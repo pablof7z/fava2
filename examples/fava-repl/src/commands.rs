@@ -16,22 +16,17 @@ const BUNDLED: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/bundled_com
 pub(crate) fn find(directory: Option<&Path>, name: &str) -> Result<StatementFile, String> {
     let user = directory.map(|directory| directory.join(format!("{name}.fava")));
     if let Some(path) = &user {
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                return Ok(StatementFile {
-                    file: path.display().to_string(),
-                    text,
-                });
-            }
+        match StatementFile::read(path) {
+            Ok(command) => return Ok(command),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }
     match BUNDLED.iter().find(|(bundled, _)| *bundled == name) {
-        Some((_, text)) => Ok(StatementFile {
-            file: format!("{name}.fava (bundled)"),
-            text: (*text).to_owned(),
-        }),
+        Some((_, text)) => Ok(StatementFile::embedded(
+            format!("{name}.fava (bundled)"),
+            *text,
+        )),
         None => Err(format!(
             "no command `{name}`: there is no {} and no bundled command of that name; the bundled ones are {}",
             user.as_ref().map_or_else(

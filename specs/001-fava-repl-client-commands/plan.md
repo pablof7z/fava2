@@ -1,6 +1,6 @@
 # Implementation Plan: Interactive clients in fava-repl
 
-- **Status**: Proposed design
+- **Status**: Approved for implementation
 - **Date**: 2026-11-24
 - **Spec**: [Interactive clients in fava-repl](spec.md)
 
@@ -8,7 +8,7 @@ Add explicit slash commands backed by ordinary `.fava` files, and one terminal m
 
 ## Technical context and constitution check
 
-Use Rust 2024, the existing `fava-repl` executable, its terminal frontend and Bazel targets. Keep the change within `examples/fava-repl`. Registration and mode state live in the REPL session. Group scope is resolved by `fava-simple-groups`, and signing and publication use their existing paths. A single shared evaluator runs all command files. Script syntax and local alias scope are numbered proposals below. The historical [one-meaning ruling](../../docs/specs/e2e-apps.md#L2245-L2261) applies to shared commands.
+Use Rust 2024, the existing `fava-repl` executable, its terminal frontend and Bazel targets. Keep the change within `examples/fava-repl`. Registration and mode state live in the REPL session. Group scope is resolved by `fava-simple-groups`, and signing and publication use their existing paths. A single shared evaluator runs all command files. The historical one-meaning ruling (A52) applies to shared commands. [Product specification](../../docs/specs/e2e-apps.md)
 
 ## Implementation order
 
@@ -17,10 +17,10 @@ Use Rust 2024, the existing `fava-repl` executable, its terminal frontend and Ba
 3. **Display one live transcript.** Add a transcript view to the existing event subscription binding in `modules/fava`. The view owns its subscription and presents readable author and content rows from the current collection, ordered by event time with recent rows in view and older retained rows accessible using the screen's viewport. Draw through the existing [screen wake path](../../examples/fava-repl/src/screen.rs#L1280). Several events can arrive in one wake. The screen renders the collection and keeps the active draft and cursor. A publication contributes a line when the same observation path shows it.
 4. **Build one NIP-29 showcase.** Its startup file registers the commands. The selected relay goes into real scoped operations. Create, join and invite call [group bindings](../../examples/fava-repl/modules/fava_simple_groups/README.md). The chat handlers use the public subscription and publication operations and choose kind 9 in the example. [Terminal validation guide](quickstart.md)
 
-## Decisions proposed for review
+## Decisions
 
 1. The explicitly launched client supplies local aliases. The REPL owns reserved shared commands, including the user’s `/event` example. An ordinary session has the ordinary REPL vocabulary.
 2. One mode may be active. Its handler and transcript use a group captured on entry. Other client commands resume after exit.
 3. Chat uses a live view of events. The existing screen continues to own the editor and redraws.
 
-The [authoring contract](contracts/client.md) includes the script sketch. [Design trade-offs](research.md) records the alternatives. Reconcile the terminal section of the product spec with the agreed contract before implementing.
+The [authoring contract](contracts/client.md) shows the script interface. [Design trade-offs](research.md) records the alternatives. A134 records the terminal contract in the [product specification](../../docs/specs/e2e-apps.md).

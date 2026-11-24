@@ -9,14 +9,16 @@ use crate::module::{Function, Registry};
 use crate::value::Value;
 
 /// The macros, which a statement may start with.
-const MACROS: [&str; 10] = [
+const MACROS: [&str; 12] = [
     "assert_eq!(",
     "assert_ne!(",
     "assert!(",
     "cmd!(",
+    "command!(",
     "help!(",
     "hook!(",
     "input!(",
+    "mode!(",
     "print!(",
     "ref!(",
     "run!(",
@@ -26,11 +28,20 @@ const MACROS: [&str; 10] = [
 pub(crate) struct LanguageCompleter {
     registry: Arc<Registry>,
     bindings: Bindings,
+    commands: Vec<String>,
 }
 
 impl LanguageCompleter {
     pub(crate) fn new(registry: Arc<Registry>, bindings: Bindings) -> Self {
-        Self { registry, bindings }
+        Self {
+            registry,
+            bindings,
+            commands: Vec::new(),
+        }
+    }
+
+    pub(crate) fn commands(&mut self, commands: Vec<String>) {
+        self.commands = commands;
     }
 
     fn is_word(c: char) -> bool {
@@ -40,6 +51,16 @@ impl LanguageCompleter {
     /// The completions of the word that ends at `pos`, each the whole replacement word.
     pub(crate) fn words(&self, line: &str, pos: usize) -> (usize, Vec<(String, bool)>) {
         let before = line.get(..pos).unwrap_or(line);
+        let command = before.trim_start();
+        if command.starts_with('/') && !command.contains(char::is_whitespace) {
+            let choices = self
+                .commands
+                .iter()
+                .filter(|name| name.starts_with(command))
+                .map(|name| (name.clone(), true))
+                .collect();
+            return (before.len() - command.len(), choices);
+        }
         let start = before
             .char_indices()
             .rev()
@@ -293,7 +314,8 @@ mod tests {
                 "fava::ValueSubscription::",
                 "fava::SortedQuery::",
                 "fava::By::",
-                "fava::TagMapWidget::"
+                "fava::TagMapWidget::",
+                "fava::Transcript::"
             ]
         );
         assert_eq!(
@@ -312,5 +334,19 @@ mod tests {
         assert_eq!(words("PresentationWidget::new({text: ref"), ["ref!("]);
         assert_eq!(words("ref!($al"), ["$al2", "$alice"]);
         assert!(words("$x = assert_e").is_empty());
+    }
+
+    #[test]
+    fn slash_aliases_complete_as_whole_words() {
+        let mut completer = completer();
+        completer.commands(vec!["/list-groups".into(), "/join".into()]);
+        assert_eq!(
+            completer.words("  /list-g", 9),
+            (2, vec![("/list-groups".to_owned(), true)])
+        );
+        assert_eq!(
+            completer.words("/join $al", 9).1,
+            vec![("$al2".to_owned(), false), ("$alice".to_owned(), false)]
+        );
     }
 }

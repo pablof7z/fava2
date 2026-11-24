@@ -1,0 +1,7 @@
+$target = SimpleGroup::new($1, [$relay])
+$request = $target.publish($fava, $target.join_request($2)).start()
+$progress = $fava.publication($request)
+wait!($progress.record.is_terminal() == true)
+assert_eq!($progress.record.accepted_relays().count, 1)
+$group = $target
+print!("Joined ", $group.id()) // output=true

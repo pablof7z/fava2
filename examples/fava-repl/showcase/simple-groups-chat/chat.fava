@@ -1,0 +1,9 @@
+$group_id = $group.id()
+$messages = $group.content_subscribe($fava, { kinds: [9], limit: 50 }).start()
+mode!({
+    prompt: "${group_id}> ",
+    on_line: "chat-send.fava",
+    args: [$group],
+    view: Transcript::new($messages),
+    exit: "/chat stop"
+})

@@ -1,0 +1,2 @@
+$group_to_send = $2
+$chat_publication = $group_to_send.publish($fava, EventBuilder::new().kind(9).set_content($1)).start()

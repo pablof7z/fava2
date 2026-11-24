@@ -307,6 +307,22 @@ impl Drop for Running {
 }
 
 impl Running {
+    fn new(shown: Shown, wakes: mpsc::UnboundedSender<Wake>) -> Self {
+        let follower = follow(shown.id, shown.view.clone(), wakes);
+        Self {
+            id: shown.id,
+            name: shown.name,
+            value: shown.view.read(),
+            view: shown.view,
+            drawing: shown.drawing,
+            started: Instant::now(),
+            pinned: false,
+            expanded: false,
+            tab: 0,
+            follower,
+        }
+    }
+
     fn stop_following(&mut self) {
         if let Some(task) = self.follower.take() {
             task.abort();
@@ -373,6 +389,16 @@ impl Running {
                 })
                 .collect::<Vec<_>>(),
         )
+    }
+}
+
+/// The mode has one live view, independently of the ordinary widgets.
+struct ModeDisplay(Running);
+
+impl Drop for ModeDisplay {
+    fn drop(&mut self) {
+        self.0.stop_following();
+        self.0.drawing.detach(&self.0.value);
     }
 }
 
@@ -562,6 +588,7 @@ struct Screen {
     widgets: Vec<Running>,
     /// Widgets off the screen, for `/collapse` and `/expand` to bring back.
     kept: Vec<Running>,
+    mode: Option<ModeDisplay>,
     /// Where widgets' values send their wakes.
     wakes: mpsc::UnboundedSender<Wake>,
     /// The row a person selected, while one is.
@@ -601,6 +628,7 @@ impl Screen {
             history: Vec::new(),
             widgets: Vec::new(),
             kept: Vec::new(),
+            mode: None,
             wakes,
             focus: None,
             draft: None,
@@ -664,15 +692,17 @@ impl Screen {
                 })?;
             }
         }
+        let mode = self.mode.is_some();
+        let frame_size = if mode { 0 } else { 2 };
         let heights: Vec<u16> = self
-            .widgets
+            .visible_widgets()
             .iter()
             .map(|widget| {
-                if widget.expanded {
+                if mode || widget.expanded {
                     widget
                         .drawing
-                        .height(&widget.value, widget.tab, width.saturating_sub(2))
-                        .saturating_add(2)
+                        .height(&widget.value, widget.tab, width.saturating_sub(frame_size))
+                        .saturating_add(frame_size)
                 } else {
                     0
                 }
@@ -680,8 +710,9 @@ impl Screen {
             .collect();
         let focus = self.focus;
         let chips: Vec<Line<'static>> = self
-            .widgets
+            .visible_widgets()
             .iter()
+            .filter(|_| !mode)
             .map(|widget| widget.chip(focus.is_some_and(|focus| focus.widget() == widget.id)))
             .collect();
         let bar = bar_lines(chips, width);
@@ -716,7 +747,10 @@ impl Screen {
                 .any(|w| w.id == focus.widget() && w.tabbed())
         });
         let entry = self.entry.as_ref();
-        let widgets = &self.widgets;
+        let widgets = match &self.mode {
+            Some(mode) => std::slice::from_ref(&mode.0),
+            None => self.widgets.as_slice(),
+        };
         self.terminal.draw(|frame| {
             let mut constraints = vec![Constraint::Length(plan.lead)];
             constraints.extend(
@@ -737,12 +771,16 @@ impl Screen {
                     Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
                     _ => None,
                 };
-                let inner = paint_card(
-                    frame.buffer_mut(),
-                    *area,
-                    &widget.name,
-                    focus.is_some_and(|focus| focus.widget() == widget.id),
-                );
+                let inner = if mode {
+                    *area
+                } else {
+                    paint_card(
+                        frame.buffer_mut(),
+                        *area,
+                        &widget.name,
+                        focus.is_some_and(|focus| focus.widget() == widget.id),
+                    )
+                };
                 widget.drawing.draw(
                     &widget.value,
                     Pulse::new(widget.started.elapsed()),
@@ -788,6 +826,13 @@ impl Screen {
         Ok(())
     }
 
+    fn visible_widgets(&self) -> &[Running] {
+        match &self.mode {
+            Some(mode) => std::slice::from_ref(&mode.0),
+            None => &self.widgets,
+        }
+    }
+
     /// Takes the viewport away and leaves the cursor where it was, for the shell.
     fn close(&mut self) -> io::Result<()> {
         self.clear_viewport()
@@ -799,7 +844,7 @@ impl Screen {
             && let Some(entry) = self
                 .entry
                 .take()
-                .filter(|entry| entry.kind() != Kind::Password)
+                .filter(|entry| matches!(entry.kind(), Kind::Line | Kind::Answer))
         {
             let text = entry.text();
             self.draft = (!text.is_empty()).then_some(text);
@@ -817,6 +862,19 @@ impl Screen {
                     });
                 }
             }
+            Ask::ModeLine { prompt, reply } => {
+                self.flush_ended();
+                self.entry = Some(Entry::new(Kind::Literal, prompt, reply));
+            }
+            Ask::ShowMode(view) => {
+                self.focus = None;
+                self.mode = Some(ModeDisplay(Running::new(view, self.wakes.clone())));
+            }
+            Ask::ClearMode { reply } => {
+                self.mode = None;
+                let _ = reply.send(());
+            }
+            Ask::Commands(commands) => self.completer.commands(commands),
             Ask::Answer { name, reply } => {
                 self.entry = Some(Entry::new(Kind::Answer, format!("{name}> "), reply));
             }
@@ -888,19 +946,7 @@ impl Screen {
     /// A variable's value has a widget: its chip goes on the bar until the value is over,
     /// following the value.
     fn show(&mut self, shown: Shown) {
-        let follower = follow(shown.id, shown.view.clone(), self.wakes.clone());
-        let mut widget = Running {
-            id: shown.id,
-            name: shown.name,
-            value: shown.view.read(),
-            view: shown.view,
-            drawing: shown.drawing,
-            started: Instant::now(),
-            pinned: false,
-            expanded: false,
-            tab: 0,
-            follower,
-        };
+        let mut widget = Running::new(shown, self.wakes.clone());
         if widget.done() {
             widget.stop_following();
             self.end(&widget);
@@ -953,6 +999,12 @@ impl Screen {
     /// Widget `id`'s value woke: read it, once, and take the widget off the bar when it is over
     /// or can change no more. A widget `/collapse` or `/expand` put back after it was over stays.
     fn woke(&mut self, wake: &Wake) {
+        if let Some(ModeDisplay(widget)) = &mut self.mode
+            && widget.id == wake.id
+        {
+            widget.value = widget.view.read();
+            return;
+        }
         if let Some(index) = self.widgets.iter().position(|widget| widget.id == wake.id) {
             let widget = &mut self.widgets[index];
             widget.value = widget.view.read();
@@ -1132,6 +1184,9 @@ impl Screen {
     /// Runs a line a widget's action gave, as if it were typed: it is echoed, kept in the history
     /// and answered to the engine's question. What was being typed waits for the next line.
     fn run(&mut self, line: &str) {
+        if self.mode.is_some() {
+            return;
+        }
         self.focus = None;
         if let Some(entry) = self.entry.as_ref() {
             let draft = entry.text();
@@ -1189,6 +1244,15 @@ impl Screen {
         let Some(entry) = &mut self.entry else {
             return;
         };
+        if entry.kind() == Kind::Literal
+            && key.modifiers.is_empty()
+            && key.kind != KeyEventKind::Release
+            && let Some(ModeDisplay(widget)) = &self.mode
+            && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+            && widget.drawing.key(&widget.value, key.code)
+        {
+            return;
+        }
         // Option+Down at a line's prompt, with no menu open, moves into the status bar.
         if key.code == KeyCode::Down
             && key.modifiers == KeyModifiers::ALT
@@ -1216,11 +1280,14 @@ impl Screen {
             return;
         };
         let kind = entry.kind();
-        let input = kind != Kind::Line
-            || !matches!(
+        let input = match kind {
+            Kind::Literal => false,
+            Kind::Line => !matches!(
                 crate::syntax::parse(text),
                 Ok(crate::syntax::Parsed::Statement(statement)) if statement.input == Some(false)
-            );
+            ),
+            Kind::Answer | Kind::Password => true,
+        };
         if input {
             self.push(entry.echo(text));
         }
@@ -1231,7 +1298,7 @@ impl Screen {
             self.history.push(text.to_owned());
         }
         let unread = entry.finish(Some(text.to_owned()));
-        if kind != Kind::Password {
+        if matches!(kind, Kind::Line | Kind::Answer) {
             self.stranded = unread;
         }
     }
@@ -1239,7 +1306,7 @@ impl Screen {
     /// The person gave up on the question: it gets no answer.
     fn abandon(&mut self) {
         if let Some(entry) = self.entry.take() {
-            if entry.kind() != Kind::Line {
+            if matches!(entry.kind(), Kind::Answer | Kind::Password) {
                 self.push(vec![Line::from(format!("{}^C", entry.prompt()))]);
             }
             entry.finish(None);
@@ -1318,6 +1385,7 @@ pub(crate) async fn serve(
             _ = tick.tick(), if !screen.widgets.is_empty() => {}
         }
     }
+    screen.mode = None;
     // Widgets still on screen go to the scrollback as they stand.
     screen.flush_ended();
     for widget in std::mem::take(&mut screen.widgets) {

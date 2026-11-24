@@ -154,6 +154,10 @@ pub(crate) enum Macro {
         name: Expr,
         args: Vec<Expr>,
     },
+    /// A slash alias backed by a script beside the declaring file.
+    Command { alias: Expr, handler: Expr },
+    /// Enters a terminal mode with a literal line handler and a live view.
+    Mode(Expr),
     /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
     Assert(Comparison),
     /// `assert!(expr)`: the value is `true`.
@@ -268,6 +272,66 @@ pub(crate) fn parse_expression(text: &str) -> Result<Expr, CommandError> {
             Err(CommandError::new(message(&error, rest)))
         }
     }
+}
+
+/// Slash command arguments: literal words, literal quoted strings, or whole variable names.
+pub(crate) fn slash_arguments(mut text: &str) -> Result<Vec<Expr>, CommandError> {
+    let mut args = Vec::new();
+    while {
+        text = text.trim_start();
+        !text.is_empty()
+    } {
+        if let Some(rest) = text.strip_prefix('"') {
+            text = rest;
+            let value = slash_quoted(&mut text)?;
+            if text.starts_with(|c: char| !c.is_whitespace()) {
+                return Err(CommandError::new(
+                    "a quoted argument must end before the next word",
+                ));
+            }
+            args.push(Expr::String(Template(vec![Part::Text(value)])));
+        } else {
+            let end = text.find(char::is_whitespace).unwrap_or(text.len());
+            let word = &text[..end];
+            text = &text[end..];
+            if word.contains('"') {
+                return Err(CommandError::new(
+                    "a quoted argument must start with a double quote",
+                ));
+            }
+            let variable = word.strip_prefix('$').filter(|name| {
+                let mut input = *name;
+                variable_name(&mut input).is_ok() && input.is_empty()
+            });
+            args.push(match variable {
+                Some(variable) => Expr::Var(variable.to_owned()),
+                None => Expr::String(Template(vec![Part::Text(word.to_owned())])),
+            });
+        }
+    }
+    Ok(args)
+}
+
+fn slash_quoted(input: &mut Input<'_>) -> Result<String, CommandError> {
+    let mut result = String::new();
+    while let Some(c) = input.chars().next() {
+        *input = &input[c.len_utf8()..];
+        match c {
+            '"' => return Ok(result),
+            '\\' => result.push(escape(input).map_err(|error| match error {
+                ErrMode::Incomplete(_) => {
+                    CommandError::new("an incomplete escape in a quoted argument")
+                }
+                ErrMode::Backtrack(error) | ErrMode::Cut(error) => {
+                    CommandError::new(message(&error, input))
+                }
+            })?),
+            _ => result.push(c),
+        }
+    }
+    Err(CommandError::new(
+        "a quoted argument is missing its closing double quote",
+    ))
 }
 
 /// Whether the text ends inside a construct the next line finishes.
@@ -414,7 +478,17 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     }
     if !matches!(
         macro_name,
-        "assert_eq" | "assert_ne" | "assert" | "wait" | "help" | "cmd" | "run" | "hook" | "print"
+        "assert_eq"
+            | "assert_ne"
+            | "assert"
+            | "wait"
+            | "help"
+            | "cmd"
+            | "run"
+            | "hook"
+            | "print"
+            | "command"
+            | "mode"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
@@ -499,6 +573,24 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>, binding: Option<String>) -> 
             _ => label("`cmd!` takes a string: `cmd!(\"nak event ..\")`"),
         },
         ("cmd", _) => label("`cmd!` takes one string: `cmd!(\"nak event ..\")`"),
+        ("command", _) => {
+            let message =
+                "`command!` takes an alias and a script file: `command!(\"chat\", \"chat.fava\")`";
+            if args.len() != 2 {
+                return label(message);
+            }
+            match (args.pop(), args.pop()) {
+                (Some(MacroArg::Expr(handler)), Some(MacroArg::Expr(alias))) => {
+                    Ok(Macro::Command { alias, handler })
+                }
+                _ => label(message),
+            }
+        }
+        ("mode", 1) => match args.pop() {
+            Some(MacroArg::Expr(options)) => Ok(Macro::Mode(options)),
+            _ => label("`mode!` takes an object with prompt, on_line, args, view and exit"),
+        },
+        ("mode", _) => label("`mode!` takes an object with prompt, on_line, args, view and exit"),
         ("assert_eq" | "assert_ne", 2) => {
             let (Some(MacroArg::Expr(right)), Some(MacroArg::Expr(left))) =
                 (args.pop(), args.pop())

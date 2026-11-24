@@ -2,6 +2,7 @@ load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 LOCAL_DEPS = [
     "//crates/publications-store/memory:lib",
@@ -154,6 +155,25 @@ rust_test(
     env_inherit = ["PATH"],
     rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
     timeout = "long",
+)
+
+sh_test(
+    name = "simple_groups_chat_terminal",
+    srcs = ["tests/simple-groups-chat.py"],
+    args = [
+        "$(rootpath :fava-repl)",
+        "$(rootpath showcase/simple-groups-chat/simple-groups-chat.fava)",
+        "--ordinary-relay",
+        "$(rootpath //:nostr-rs-relay)",
+        "--supervisor",
+        "$(rootpath //examples/crates/e2e-support/live:run-supervised.py)",
+    ],
+    data = [
+        ":fava-repl",
+        "//examples/crates/e2e-support/live:run-supervised.py",
+    ] + glob(["showcase/simple-groups-chat/*.fava"]) + FIXTURE,
+    env_inherit = ["PATH"],
+    timeout = "moderate",
 )
 
 rust_test(

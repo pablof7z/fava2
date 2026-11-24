@@ -1,7 +1,7 @@
 //! Driving a session: the runtime, the init file and the loop that reads statements.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -35,12 +35,41 @@ impl Reply {
     }
 }
 
-/// A file of statements: the init file a session runs before its first input (A98), or a command
-/// `run!` runs (A118). Its name, as errors give it, and its text.
+/// Where a statement came from, separately from its diagnostic spelling.
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
+    pub(crate) label: String,
+    pub(crate) path: Option<PathBuf>,
+}
+
+/// An init file, startup showcase, or command file.
 #[derive(Clone, Debug)]
 pub(crate) struct StatementFile {
-    pub(crate) file: String,
+    pub(crate) source: Source,
     pub(crate) text: String,
+}
+
+impl StatementFile {
+    pub(crate) fn read(path: &Path) -> std::io::Result<Self> {
+        let text = std::fs::read_to_string(path)?;
+        Ok(Self {
+            source: Source {
+                label: path.display().to_string(),
+                path: Some(std::path::absolute(path)?),
+            },
+            text,
+        })
+    }
+
+    pub(crate) fn embedded(label: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            source: Source {
+                label: label.into(),
+                path: None,
+            },
+            text: text.into(),
+        }
+    }
 }
 
 /// The statements of a file, as a script splits them (a statement may span lines), each with the
@@ -109,18 +138,27 @@ fn print_reply(
 /// Runs the init file's statements as if they had been typed: the same statement splitting as a
 /// script's, the same evaluation and per-statement presentation. The first
 /// failure ends the file, prints `<file> line N: ..` and returns `false`.
-async fn run_init(engine: &mut Engine, init: &StatementFile, console: &Console) -> bool {
+async fn run_init(
+    engine: &mut Engine,
+    init: &StatementFile,
+    console: &Console,
+    startup: bool,
+) -> bool {
+    engine.begin_file(init.source.clone(), startup);
+    let mut passed = true;
     for (start, text) in statements(&init.text) {
         // An error points at the line the statement starts on.
         if !print_reply(
             console,
             statement(engine, &text, start, console, true).await,
-            |message| Printed::InitError(format!("{} line {start}: {message}", init.file)),
+            |message| Printed::InitError(format!("{} line {start}: {message}", init.source.label)),
         ) {
-            return false;
+            passed = false;
+            break;
         }
     }
-    true
+    engine.finish_file(passed, console).await;
+    passed
 }
 
 /// Runs the init file, then reads statements until the input ends or, in a script, a statement
@@ -152,22 +190,30 @@ async fn session(
 ) -> bool {
     let interactive = console.interactive();
     let initialized = match init {
-        Some(init) => run_init(engine, init, console).await,
+        Some(init) => run_init(engine, init, console, false).await,
         None => true,
     };
     let mut passed = initialized || interactive;
     if initialized && let Some(file) = file {
-        passed = run_init(engine, file, console).await || interactive;
+        passed = run_init(engine, file, console, true).await || interactive;
     }
     let mut number = 0;
     while passed {
-        let Some(text) = console.line(&engine.prompt_text()).await else {
+        let input = match engine.mode_prompt() {
+            Some(prompt) => console.mode_line(prompt).await,
+            None => console.line(&engine.prompt_text()).await,
+        };
+        let Some(text) = input else {
             break;
         };
         // A statement may span lines; an error points at the line it starts on.
         let start = number + 1;
         number += text.split('\n').count();
-        let result = statement(engine, &text, start, console, !interactive).await;
+        let result = if interactive {
+            engine.terminal_line(&text, start, console).await
+        } else {
+            statement(engine, &text, start, console, true).await
+        };
         // A script stops at its first failure; a person goes on.
         if !print_reply(console, result, |message| Printed::Error {
             line: start,

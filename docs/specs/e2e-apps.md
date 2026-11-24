@@ -1311,6 +1311,20 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
 
+- A134. **A startup showcase can define a terminal client (2026-11-24, approved design).**
+  `command!("name", "handler.fava")` registers a terminal verb with a handler relative to
+  its declaring script. The alias belongs to that client session. Shared names, including
+  `event`, stay reserved (A52). A slash invocation passes literal words and typed variables
+  through the same script executor as `run!`, with the same positional values and ownership.
+  Slash input remains a terminal operation.
+
+  A handler can enter one `mode!` with a prompt, a script that receives literal lines, captured
+  arguments, an attached live view and an exit line. The screen redraws the view while retaining
+  draft and cursor. Raw input excludes ordinary expression continuation, history, completion
+  and widget actions. Leaving the mode restores the normal prompt and disposes its view.
+  `Transcript::new` takes an event subscription, displays its live events and stops it when the
+  view is disposed. The showcase applies group protocol behavior through `fava-simple-groups`.
+
 - A133. **The screen frames expanded widgets (2026-11-14, agent design).** Each expanded
   widget has a visible border titled with its bound variable name; the focused widget's border
   is brighter. The screen owns the frame and includes its two rows and columns in layout;
@@ -2834,8 +2848,8 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
     they arrive together, into Alt+Down (and `ESC ESC [ A` into Alt+Up). Terminal.app with
     defaults sends a plain `ESC [ B`, the same as Down, so there "Use Option as Meta key" must be
     on.
-  - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
-    grammar and never part of the language. There are three, which A121 defined (A89 had two,
+  - Slash lines at the normal prompt go to the terminal before the grammar. A134 adds the
+    loaded client's aliases. A121 defines three shared widget instructions (A89 had two,
     `/show` and `/hide`): `/hide $p` takes the widget of `$p`'s value off the screen, `/collapse
     $p` puts it on the bar as a chip and `/expand $p` as a chip with its card. `$p` must be bound
     and hold the value a line showed a widget for (`/hide: $p never had a widget` otherwise). A

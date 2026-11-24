@@ -70,12 +70,7 @@ struct Launch {
 
 /// Reads the init file at `path`.
 fn read_init(path: &Path) -> Result<StatementFile, String> {
-    std::fs::read_to_string(path)
-        .map(|text| StatementFile {
-            file: path.display().to_string(),
-            text,
-        })
-        .map_err(|error| format!("{}: {error}", path.display()))
+    StatementFile::read(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Reads the command line. An empty error is a request for the usage.
@@ -118,10 +113,7 @@ fn launch(mut args: impl Iterator<Item = String>) -> Result<Launch, String> {
         Some(path) => read_init(&path)?,
         None => match default_init_path() {
             Some(path) if path.exists() => read_init(&path)?,
-            _ => StatementFile {
-                file: "init.fava (the default)".to_owned(),
-                text: DEFAULT_INIT.to_owned(),
-            },
+            _ => StatementFile::embedded("init.fava (the default)", DEFAULT_INIT),
         },
     };
     Ok(Launch {
@@ -1649,7 +1641,7 @@ pub(crate) mod tests {
             "d=",
         ])
         .unwrap();
-        assert_eq!(launched.init.file, file.display().to_string());
+        assert_eq!(launched.init.source.label, file.display().to_string());
         assert_eq!(launched.init.text, "$a = 1\n");
         assert_eq!(
             launched.vars,
@@ -1669,7 +1661,7 @@ pub(crate) mod tests {
         assert!(error.contains("is given twice"), "{error}");
         // A path is the file the session runs; it has to exist, and there is one.
         let launched = command_line(&["-c", "/dev/null", "/dev/null"]).unwrap();
-        assert_eq!(launched.file.unwrap().file, "/dev/null");
+        assert_eq!(launched.file.unwrap().source.label, "/dev/null");
         let error = command_line(&["/nowhere/session.fava"]).unwrap_err();
         assert!(error.starts_with("/nowhere/session.fava: "), "{error}");
         let error = command_line(&["/dev/null", "/dev/null"]).unwrap_err();
@@ -1704,10 +1696,7 @@ pub(crate) mod tests {
     }
 
     fn init(text: &str) -> Option<StatementFile> {
-        Some(StatementFile {
-            file: "init.fava".to_owned(),
-            text: text.to_owned(),
-        })
+        Some(StatementFile::embedded("init.fava", text))
     }
 
     #[tokio::test]
@@ -2107,13 +2096,13 @@ pub(crate) mod tests {
         ]);
         for fail in [false, true] {
             let bindings = Bindings::default();
-            let init = StatementFile {
-                file: "init.fava".into(),
-                text: format!(
+            let init = StatementFile::embedded(
+                "init.fava",
+                format!(
                     "hook!(\"on_exit\", \"missing\")\nhook!(\"on_exit\", \"bad\")\nhook!(\"on_exit\", \"clean\")\n{}",
                     if fail { "assert_eq!(1, 2)\n" } else { "" },
                 ),
-            };
+            );
             let outcome = play_full::<Mounts>(
                 Some(init),
                 Some(directory.clone()),
@@ -2463,10 +2452,7 @@ pub(crate) mod tests {
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
         let passed = drive::<Mounts>(
             init("$nobody"),
-            Some(StatementFile {
-                file: "startup.fava".to_owned(),
-                text: "$ran = true".to_owned(),
-            }),
+            Some(StatementFile::embedded("startup.fava", "$ran = true")),
             bindings.clone(),
             None,
             console,
@@ -2482,6 +2468,193 @@ pub(crate) mod tests {
             "the startup file must not run after failed initialization"
         );
         assert!(String::from_utf8(errors).unwrap().contains("$nobody"));
+    }
+
+    async fn play_startup(path: &Path, interactive: bool, lines: &[&str]) -> Outcome {
+        let bindings = Bindings::default();
+        let (console, asks) = Console::new(interactive);
+        let input = Lines {
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            answers: Default::default(),
+            passwords: Default::default(),
+            interactive,
+            asked: Arc::default(),
+        };
+        let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
+        let passed = drive::<crate::bindings::Repl>(
+            None,
+            Some(StatementFile::read(path).unwrap()),
+            bindings,
+            None,
+            console,
+        )
+        .await;
+        let (out, err) = server.join().unwrap();
+        Outcome {
+            passed,
+            out: String::from_utf8(out).unwrap(),
+            err: String::from_utf8(err).unwrap(),
+            asked: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_aliases_run_relative_handlers_with_typed_arguments() {
+        let directory = commands_dir(&[
+            ("startup", r#"command!("change", "handlers/change.fava")"#),
+            (
+                "handlers/change",
+                "$changed = $1.set_content($2)\nassert_eq!($3, \"\\$name\")",
+            ),
+        ]);
+        let outcome = play_startup(
+            &directory.join("startup.fava"),
+            true,
+            &[
+                "$draft = EventBuilder::new().kind(9)",
+                r#"/change $draft "hello world" "$name""#,
+                r#"assert_eq!($changed.content, "hello world")"#,
+                "assert_eq!($changed.kind, 9)",
+                "assert_eq!($1, null)",
+                "help!()",
+            ],
+        )
+        .await;
+        assert!(outcome.passed && outcome.err.is_empty(), "{}", outcome.err);
+        assert!(
+            outcome.out.contains("Client commands:\n  /change"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_startup_aliases_leave_no_partial_client() {
+        for (alias, cause) in [
+            ("open", "already registered"),
+            ("expand", "reserved command"),
+            ("event", "reserved command"),
+        ] {
+            let directory = commands_dir(&[(
+                "startup",
+                &format!("command!(\"open\", \"open.fava\")\ncommand!(\"{alias}\", \"open.fava\")"),
+            )]);
+            let startup = directory.join("startup.fava");
+            let terminal = play_startup(&startup, true, &["/open"]).await;
+            assert!(
+                terminal.passed && terminal.err.contains(cause),
+                "{}",
+                terminal.err
+            );
+            assert!(
+                terminal.err.contains("is not a terminal instruction"),
+                "{}",
+                terminal.err
+            );
+            let script = play_startup(&startup, false, &[]).await;
+            assert!(
+                !script.passed && script.err.contains("requires a terminal"),
+                "{}",
+                script.err
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mode_runs_literal_lines_with_captured_arguments_and_resumes_the_repl() {
+        let directory = commands_dir(&[
+            ("startup", r#"command!("chat", "modes/chat.fava")"#),
+            (
+                "modes/chat",
+                r#"mode!({
+                    prompt: "room> ",
+                    on_line: $handler,
+                    args: [$target],
+                    view: PresentationWidget::new("live"),
+                    exit: "/chat stop"
+                })"#,
+            ),
+            (
+                "modes/send",
+                "$received = [$1, $2]\n$target = \"other room\"\nprint!(\"sent\") // output=true\n\"quiet result\"",
+            ),
+            ("modes/annotated", "\"annotated result\" // output=true"),
+            ("modes/fail", "assert!(false)"),
+        ]);
+        let outcome = play_startup(
+            &directory.join("startup.fava"),
+            true,
+            &[
+                "$target = \"first room\"",
+                "$handler = \"send.fava\"",
+                "/chat",
+                "first line",
+                "  /raw # $name  ",
+                "/chat stop",
+                r#"assert_eq!($received, ["  /raw # $name  ", "first room"])"#,
+                "assert_eq!($1, null)",
+                "$handler = \"annotated.fava\"",
+                "/chat",
+                "test annotated result",
+                "/chat stop",
+                "$handler = \"fail.fava\"",
+                "/chat",
+                "test handler failure",
+                "/chat stop",
+                "assert_eq!($1, null)",
+            ],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.err.contains("fail.fava line 1: assertion failed"),
+            "{}",
+            outcome.err
+        );
+        assert_eq!(outcome.err.lines().count(), 1, "{}", outcome.err);
+        assert!(outcome.out.contains("sent"), "{}", outcome.out);
+        assert!(!outcome.out.contains("quiet result"), "{}", outcome.out);
+        assert!(
+            outcome.out.contains("\"annotated result\""),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_eof_waits_for_mode_teardown_before_finishing() {
+        use crate::console::Ask;
+
+        let directory = commands_dir(&[(
+            "startup",
+            r#"mode!({prompt: "room> ", on_line: "send.fava", args: [],
+                view: PresentationWidget::new("live"), exit: "/stop"})"#,
+        )]);
+        let startup = StatementFile::read(&directory.join("startup.fava")).unwrap();
+        let (console, mut asks) = Console::new(true);
+        let screen = async {
+            let Some(Ask::ShowMode(_)) = asks.recv().await else {
+                panic!("startup must attach a mode view");
+            };
+            let Some(Ask::ModeLine { prompt, reply }) = asks.recv().await else {
+                panic!("mode must ask for literal input");
+            };
+            assert_eq!(prompt, "room> ");
+            reply.send(None).unwrap();
+            let Some(Ask::ClearMode { reply }) = asks.recv().await else {
+                panic!("EOF must detach the mode view");
+            };
+            reply.send(()).unwrap();
+            let Some(Ask::Finish { reply }) = asks.recv().await else {
+                panic!("terminal must finish after detaching the mode");
+            };
+            reply.send(()).unwrap();
+        };
+        let (passed, ()) = tokio::join!(
+            drive::<crate::bindings::Repl>(None, Some(startup), Bindings::default(), None, console),
+            screen,
+        );
+        assert!(passed);
     }
 
     #[tokio::test]
