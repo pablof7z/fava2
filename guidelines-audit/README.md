@@ -1,4 +1,8 @@
-# fava2 guidelines audit
+# fava2 guidelines review
+
+This first pass records issues found through targeted source and document inspection. Use the
+[architecture audit](architecture/README.md) for the separate record of which components were
+examined, how deeply they were examined, and where the result is still open.
 
 This review compares the rules people are asked to follow, the work the project plans to do, and
 the behavior its code currently provides. The code and tracked documents were inspected at
