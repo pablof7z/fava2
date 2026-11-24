@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::engine::{Bindings, Slot};
+use crate::engine::{Bindings, HELP_COMMAND, Slot};
 use crate::module::{Function, Registry};
 use crate::value::Value;
 
@@ -53,9 +53,9 @@ impl LanguageCompleter {
         let before = line.get(..pos).unwrap_or(line);
         let command = before.trim_start();
         if command.starts_with('/') && !command.contains(char::is_whitespace) {
-            let choices = self
-                .commands
-                .iter()
+            let help = format!("/{HELP_COMMAND}");
+            let choices = std::iter::once(&help)
+                .chain(&self.commands)
                 .filter(|name| name.starts_with(command))
                 .map(|name| (name.clone(), true))
                 .collect();
@@ -339,7 +339,9 @@ mod tests {
     #[test]
     fn slash_aliases_complete_as_whole_words() {
         let mut completer = completer();
+        assert_eq!(completer.words("/he", 3), (0, vec![("/help".into(), true)]));
         completer.commands(vec!["/list-groups".into(), "/join".into()]);
+        assert_eq!(completer.words("/he", 3), (0, vec![("/help".into(), true)]));
         assert_eq!(
             completer.words("  /list-g", 9),
             (2, vec![("/list-groups".to_owned(), true)])

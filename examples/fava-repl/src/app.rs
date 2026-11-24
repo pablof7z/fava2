@@ -2529,11 +2529,46 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn slash_help_lists_only_the_startup_client_aliases_in_order() {
+        let directory = commands_dir(&[
+            (
+                "startup",
+                "command!(\"zebra\", \"handler.fava\")\ncommand!(\"add-item\", \"handler.fava\")",
+            ),
+            ("handler", "assert!(false)"),
+        ]);
+        let outcome = play_startup(&directory.join("startup.fava"), true, &["/help"]).await;
+        assert!(outcome.passed && outcome.err.is_empty(), "{}", outcome.err);
+        assert_eq!(outcome.out, "Client commands:\n  /add-item\n  /zebra\n");
+    }
+
+    #[tokio::test]
+    async fn slash_help_without_a_client_reports_no_commands_at_the_terminal() {
+        let directory = commands_dir(&[("startup", "")]);
+        let startup = directory.join("startup.fava");
+        let terminal = play_startup(&startup, true, &["/help"]).await;
+        assert!(
+            terminal.passed && terminal.err.is_empty(),
+            "{}",
+            terminal.err
+        );
+        assert_eq!(terminal.out, "No client commands registered.\n");
+        let script = play_startup(&startup, false, &["/help"]).await;
+        assert!(!script.passed);
+        assert!(
+            script.err.contains("a script cannot use it"),
+            "{}",
+            script.err
+        );
+    }
+
+    #[tokio::test]
     async fn invalid_startup_aliases_leave_no_partial_client() {
         for (alias, cause) in [
             ("open", "already registered"),
             ("expand", "reserved command"),
             ("event", "reserved command"),
+            ("help", "reserved command"),
         ] {
             let directory = commands_dir(&[(
                 "startup",
@@ -2592,6 +2627,11 @@ pub(crate) mod tests {
                 "  /raw # $name  ",
                 "/chat stop",
                 r#"assert_eq!($received, ["  /raw # $name  ", "first room"])"#,
+                "$target = \"first room\"",
+                "/chat",
+                "/help",
+                "/chat stop",
+                r#"assert_eq!($received, ["/help", "first room"])"#,
                 "assert_eq!($1, null)",
                 "$handler = \"annotated.fava\"",
                 "/chat",

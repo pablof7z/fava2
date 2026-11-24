@@ -501,8 +501,8 @@ hexadecimal public key) or `fava`.
 
 A startup showcase can register its own slash commands. Put `command!("name", "handler.fava")`
 in the startup script. Its handler path is relative to the declaring file. The alias is available
-in that terminal session. Shared names remain reserved. Tab completes client commands and
-`help!()` lists them.
+in that terminal session. Shared names remain reserved. At the normal prompt, `/help` lists
+the loaded client's commands and Tab completes them.
 
 At the normal prompt, `/invite $alice` passes the typed value of `$alice` as `$1` to the
 handler. Bare or double-quoted words pass text. Handlers use the same evaluator and scope as

@@ -3659,6 +3659,8 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-24, Pablo asked for `/help` to show all commands registered by the script.
+
 - On 2026-11-24, Pablo asked how a `fava-repl` showcase could provide its own interactive
   commands. He illustrated it with a barebones NIP-29 client and a chat prompt that sends typed
   messages, shows incoming messages, and returns to normal REPL mode on exit. He asked for

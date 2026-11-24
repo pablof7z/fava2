@@ -25,6 +25,7 @@ use crate::widget::{Drawing, Presentation, Shown};
 
 /// No statement runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const HELP_COMMAND: &str = "help";
 
 /// What a name holds: a value, or the place it was moved: `line N`, or `<file> line N` inside a
 /// command.
@@ -1010,17 +1011,26 @@ impl Engine {
   Macros take unevaluated arguments; `input!` and `ref!` can appear inside expressions.
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.",
         );
-        if !self.aliases.is_empty() {
-            text.push_str("\n\nClient commands:");
-            for alias in self.aliases.keys() {
-                text.push_str(&format!("\n  /{alias}"));
-            }
+        if let Some(commands) = self.client_help() {
+            text.push_str("\n\n");
+            text.push_str(&commands);
         }
         text.push_str("\n\nModules:");
         for module in self.registry.modules() {
             text.push_str(&format!("\n  {}", module.name));
         }
         text
+    }
+
+    fn client_help(&self) -> Option<String> {
+        if self.aliases.is_empty() {
+            return None;
+        }
+        let mut text = String::from("Client commands:");
+        for alias in self.aliases.keys() {
+            text.push_str(&format!("\n  /{alias}"));
+        }
+        Some(text)
     }
 
     fn function_lines(functions: &[Function]) -> String {
@@ -1402,7 +1412,7 @@ impl Engine {
                 "a command alias uses letters, digits, `-` and `_`",
             ));
         }
-        if alias == "event" || screen_presentation(&alias).is_some() {
+        if alias == HELP_COMMAND || alias == "event" || screen_presentation(&alias).is_some() {
             return Err(CommandError::new(format!(
                 "`/{alias}` is a reserved command"
             )));
@@ -1564,9 +1574,8 @@ impl Engine {
             .map_err(|error| CommandError::new(format!("{}: {error}", path.display())))
     }
 
-    /// A screen instruction (A85, A89, A121): `/hide $p` takes the widget `$p`'s value had off the
-    /// screen entirely, `/collapse $p` puts it on the status bar as a chip, `/expand $p` as a
-    /// chip with its card. Without a terminal, hiding a bound value has nothing to do.
+    /// A shared terminal instruction. `/help` lists the client's commands. The widget instructions
+    /// control presentation (A85, A89, A121). Without a terminal, hiding a bound value does nothing.
     pub(crate) async fn screen_instruction(
         &mut self,
         text: &str,
@@ -1574,9 +1583,26 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         let words: Vec<&str> = text.split_whitespace().collect();
         let instruction = words.first().copied().unwrap_or("/");
-        let presentation = instruction.strip_prefix('/').and_then(screen_presentation)
+        let alias = instruction.strip_prefix('/');
+        if alias == Some(HELP_COMMAND) {
+            if !reader.interactive() {
+                return Err(CommandError::new(format!(
+                    "`{instruction}` is a terminal instruction, not part of the language: a script cannot use it"
+                )));
+            }
+            if words.len() != 1 {
+                return Err(CommandError::new(format!(
+                    "`{instruction}` takes no arguments"
+                )));
+            }
+            return Ok(Reply::Help(
+                self.client_help()
+                    .unwrap_or_else(|| "No client commands registered.".to_owned()),
+            ));
+        }
+        let presentation = alias.and_then(screen_presentation)
             .ok_or_else(|| CommandError::new(format!(
-                "`{instruction}` is not a terminal instruction; the terminal has `/hide $x`, `/collapse $x` and `/expand $x`"
+                "`{instruction}` is not a terminal instruction; the terminal has `/{HELP_COMMAND}`, `/hide $x`, `/collapse $x` and `/expand $x`"
             )))?;
         if !reader.interactive() && presentation != Presentation::Hidden {
             return Err(CommandError::new(format!(

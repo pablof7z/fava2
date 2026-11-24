@@ -946,6 +946,12 @@ On 2026-11-24, Pablo asked about client-authored commands in a showcase:
 [Full example](../../.specify/assessments/fava-repl-client-commands/intake.md) and
 [proposed design](../../specs/001-fava-repl-client-commands/plan.md).
 
+Pablo added on 2026-11-24:
+
+> let's add a `/help` that shows all registered commands that whatever script has defined
+
+Current Codex conversation. Exact UTC message time unavailable.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1310,6 +1316,11 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
+
+- A135. **Client command help (2026-11-24, agent design).** At the normal terminal prompt,
+  `/help` lists every alias the loaded client registered, alphabetically, and says when there
+  are none. The REPL reserves the name. Literal mode still uses its declared exit line to
+  return to the normal prompt and its commands.
 
 - A134. **A startup showcase can define a terminal client (2026-11-24, approved design).**
   `command!("name", "handler.fava")` registers a terminal verb with a handler relative to

@@ -144,6 +144,7 @@ def exercise(binary, showcase, relay, enforcing):
             peer = terminals.enter_context(Terminal(binary, showcase, directory, PEER, "peer"))
             owner.expect(f"{OWNER_KEY}> ")
             peer.expect(f"{PEER_KEY}> ")
+            owner.line("/help", "Client commands:")
             owner.line(f"/connect {relay}", "Using ")
             peer.line(f"/connect {relay}", "Using ")
             owner.line(f"/create {GROUP}", f"Created {GROUP}")

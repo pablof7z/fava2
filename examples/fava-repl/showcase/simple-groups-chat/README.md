@@ -12,6 +12,7 @@ existing identity, pass your own REPL init file with `-c` and bind `$chat_signer
 group operations you intend to perform.
 
 ```text
+/help
 /connect ws://127.0.0.1:9888
 /create my-group
 /list-groups
