@@ -957,6 +957,10 @@ Current Codex conversation. Exact UTC message time unavailable.
 2026-11-24, current Codex conversation. Pablo then shared a screenshot showing a closed group
 and a join failure reported as `expected 1, got 0`.
 
+> all commands should show proper correct ouputs instead of json dumps
+
+2026-11-24, current Codex conversation. This followed the NIP-29 showcase's list and join fixes.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1321,6 +1325,12 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
+
+- A137. **NIP-29 client command output (2026-11-24, agent design).** Each showcase command
+  presents its result, state change, or actionable error as terminal text, a card, or a prompt.
+  A management command confirms success after the relay accepts the request. The showcase's
+  handlers own their output. Explicit evaluation of standalone REPL expressions still shows
+  the corresponding values.
 
 - A136. **Hosted group discovery output (2026-11-24, agent design).** The showcase's
   `/list-groups` presents a colored snapshot of the discovery started by `/connect`, with

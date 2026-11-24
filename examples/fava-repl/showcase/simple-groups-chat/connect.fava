@@ -1,4 +1,5 @@
+command::usage("/connect <relay-url>", [$1], $2)
 $hosted = simple_groups_on($fava, $1).start()
 $relay = $1
 $group = null
-print!("Using ", $relay) // output=true
+print!("Finding groups on ", {text: $relay, color: "cyan"}) // output=true

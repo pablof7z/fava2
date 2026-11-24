@@ -3,16 +3,55 @@
 
 pub(crate) mod publication_card;
 
-use fava_publications::RelayAnswer;
+use fava_publications::{PublicationState, RelayAnswer};
 
 use super::{params, this};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::Value;
 use publication_card::Card;
 
+/// Whether this publication attempt has finished, including failure to sign.
+fn finished(state: &PublicationState) -> bool {
+    state.record.is_terminal() || state.signing_error.is_some()
+}
+
 pub fn fava_publications() -> Module {
     Module::new("fava_publications")
-        .with_type(TypeBinding::new("PublicationState", Vec::new()).with_widget(Card))
+        .with_type(
+            TypeBinding::new(
+                "PublicationState",
+                vec![
+                    Function::sync(
+                        "finished",
+                        Some(Receiver::Ref),
+                        params![],
+                        "REPL only: fn finished(&self) -> bool",
+                        "Whether the publication attempt finished or could not sign.",
+                        |call| Ok(Value::Bool(finished(this!(call, PublicationState)))),
+                    ),
+                    Function::sync(
+                        "require_accepted",
+                        Some(Receiver::Ref),
+                        params![("relay", "&RelayUrl")],
+                        "REPL only: fn require_accepted(&self, relay: &RelayUrl)",
+                        "Reports a signing failure, the selected relay's refusal or that it has not answered.",
+                        |call| {
+                            let relay = call.relay_url(0)?;
+                            let state = this!(call, PublicationState);
+                            if let Some(error) = &state.signing_error {
+                                return Err(Failure::repl(format!("Signing failed: {error}")));
+                            }
+                            match state.record.answers.get(&relay) {
+                                Some(RelayAnswer::Accepted { .. }) => Ok(Value::Null),
+                                Some(answer) => Err(Failure::repl(format!("{relay}: {answer}"))),
+                                None => Err(Failure::repl(format!("{relay}: no answer recorded"))),
+                            }
+                        },
+                    ),
+                ],
+            )
+            .with_widget(Card),
+        )
         .with_type(TypeBinding::new(
             "PublicationRecord",
             vec![
@@ -38,22 +77,6 @@ pub fn fava_publications() -> Module {
                                 .map(|relay| Value::Text(relay.to_string()))
                                 .collect(),
                         ))
-                    },
-                ),
-                Function::sync(
-                    "require_accepted",
-                    Some(Receiver::Ref),
-                    params![("relay", "&RelayUrl")],
-                    "REPL only: fn require_accepted(&self, relay: &RelayUrl)",
-                    "Fails with the relay's recorded refusal or reports that it has not answered.",
-                    |call| {
-                        let relay = call.relay_url(0)?;
-                        let record = this!(call, PublicationRecord);
-                        match record.answers.get(&relay) {
-                            Some(RelayAnswer::Accepted { .. }) => Ok(Value::Null),
-                            Some(answer) => Err(Failure::repl(format!("{relay}: {answer}"))),
-                            None => Err(Failure::repl(format!("{relay}: no answer recorded"))),
-                        }
                     },
                 ),
             ],

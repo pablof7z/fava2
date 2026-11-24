@@ -10,6 +10,7 @@ use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
 
+use super::finished;
 use crate::bindings::card::{
     AMBER, BAR, BG, BLUE, DIM, FAINT, FG, GREEN, RED, Selection, badge, blank, bold, host, pad,
     row, short_id, styled,
@@ -32,11 +33,6 @@ fn spinner(pulse: Pulse) -> char {
 
 /// Draws a publication's progress.
 pub(crate) struct Card;
-
-/// Whether the publication needs nothing more from anyone.
-fn finished(state: &PublicationState) -> bool {
-    state.record.is_terminal() || state.signing_error.is_some()
-}
 
 /// How many target relays answered, and how many of those accepted, as fava-publications
 /// counts them.

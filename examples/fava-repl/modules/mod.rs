@@ -12,6 +12,7 @@
 //! are in `showcase/`.
 
 pub(crate) mod card;
+mod command;
 mod fava;
 mod fava_event_builder;
 mod fava_event_store;
@@ -92,6 +93,7 @@ pub(crate) fn all() -> Vec<Module> {
         network(),
         fava_publications_store_memory(),
         presentation(),
+        command::command(),
     ]
 }
 

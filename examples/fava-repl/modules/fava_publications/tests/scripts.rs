@@ -18,9 +18,9 @@ fn requiring_acceptance_reports_the_relay_refusal() {
 run!("alice")
 $post = EventBuilder::new().kind(1).set_content("Relay acceptance")
 $progress = $fava.publication($fava.publish($post).only_on_relays([$accept, $refuse]).start())
-wait!($progress.record.is_terminal() == true)
-$progress.record.require_accepted($accept)
-$progress.record.require_accepted($refuse)
+wait!($progress.snapshot().finished() == true)
+$progress.snapshot().require_accepted($accept)
+$progress.snapshot().require_accepted($refuse)
 "#,
         &["accept={accept}", "refuse={refuse}"],
         None,

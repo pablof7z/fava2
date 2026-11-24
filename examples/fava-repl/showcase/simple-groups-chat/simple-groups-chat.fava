@@ -2,6 +2,9 @@
 run!("plain")
 $chat_signer = $chat_signer ?? LocalSigner::generate()
 $fava.log_in($chat_signer)
+$relay = null
+$hosted = null
+$group = null
 command!("connect", "connect.fava")
 command!("list-groups", "list-groups.fava")
 command!("create", "create.fava")

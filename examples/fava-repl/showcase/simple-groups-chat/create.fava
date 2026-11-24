@@ -1,7 +1,10 @@
+command::usage("/create <group-id>", [$1], $2)
+command::required($relay, "Select a relay with /connect <relay-url> first.")
 $target = SimpleGroup::new($1, [$relay])
 $request = $target.publish($fava, $target.create_group()).start()
 $progress = $fava.publication($request)
-wait!($progress.record.is_terminal() == true)
-$progress.record.require_accepted($relay)
+print!("Creating ", {text: $target.id(), color: "cyan"}, "…") // output=true
+wait!($progress.snapshot().finished() == true)
+$progress.snapshot().require_accepted($relay)
 $group = $target
-print!("Created ", $group.id()) // output=true
+print!("Created ", {text: $group.id(), color: "green"}) // output=true

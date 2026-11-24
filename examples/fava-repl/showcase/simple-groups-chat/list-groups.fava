@@ -1,1 +1,3 @@
+command::usage("/list-groups", [], $1)
+command::required($hosted, "Select a relay with /connect <relay-url> first.")
 hosted_groups_card($hosted) // output=true

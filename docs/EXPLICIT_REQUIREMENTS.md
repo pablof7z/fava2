@@ -3659,6 +3659,9 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-24, Pablo asked for proper output from all commands in the
+  NIP-29 showcase instead of JSON dumps.
+
 - On 2026-11-24, Pablo asked for readable colored output from the NIP-29 showcase's
   `/list-groups` command. He shared a screenshot of the JSON list and a closed-group join
   that ended with `expected 1, got 0`.

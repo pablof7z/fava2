@@ -508,6 +508,11 @@ At the normal prompt, `/invite $alice` passes the typed value of `$alice` as `$1
 handler. Bare or double-quoted words pass text. Handlers use the same evaluator and scope as
 `run!`. Use `// output=true` to show an intentional result from a handler statement.
 
+Handlers can use `command::usage("/join <group-id> [invite-code]", [$1], $3)` to show
+usage when a required argument is missing or an extra argument is present.
+`command::required($relay, "Select a relay with /connect first.")` reports a missing
+prerequisite.
+
 A handler can call `mode!` with a prompt, a handler file, captured arguments, an attached view
 and an exit line. In the mode, Enter submits the current line as text. The line handler receives
 that text as `$1`, followed by the captured arguments. An attached live transcript updates

@@ -29,7 +29,9 @@ second argument supplies an invite code for a relay that requires one. In this e
 `/invite $alice` asks the relay to add Alice directly as a member.
 
 `/list-groups` shows the names, IDs, and access status of the groups discovered so far.
-If a management request is refused, the command shows the relay's reply.
+`/connect` starts discovery. `/create`, `/join`, and `/invite` report the request
+in progress and confirm success when the relay accepts it. If the relay refuses, the
+command shows its reply. Running a command with missing arguments shows its usage.
 
 While chatting, ordinary lines send text and incoming events appear above the input. Page Up
 and Page Down browse the retained transcript. `/chat stop` returns to the same REPL session.

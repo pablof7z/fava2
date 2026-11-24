@@ -26,6 +26,7 @@ PEER = f"{2:064x}"
 INVITEE = f"{3:064x}"
 OWNER_KEY = "79be667ef9dc…"
 PEER_KEY = "c6047f9441ed…"
+INVITEE_KEY = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
 CONTROL = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 WHITESPACE = re.compile(rb"\s+")
 
@@ -54,11 +55,17 @@ class Terminal:
         os.write(self.fd, keys.encode())
         return offset
 
-    def expect(self, text, offset=0):
+    def rendered(self, offset):
         # The inline terminal draws a diff, moving the cursor past already-blank cells.
-        expected = WHITESPACE.sub(b"", text.encode())
+        return WHITESPACE.sub(b"", CONTROL.sub(b"", self.output[offset:]))
+
+    def expect(self, text, offset=0):
+        parts = (text,) if isinstance(text, str) else text
+        expected = re.compile(
+            b".*?".join(re.escape(WHITESPACE.sub(b"", part.encode())) for part in parts)
+        )
         deadline = time.monotonic() + 12
-        while expected not in WHITESPACE.sub(b"", CONTROL.sub(b"", self.output[offset:])):
+        while not expected.search(self.rendered(offset)):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or self.fd not in self.readers:
                 break
@@ -92,6 +99,13 @@ class Terminal:
 
     def line(self, line, expected):
         self.expect(expected, self.send(line + "\r"))
+
+    def command(self, line, *expected):
+        offset = self.send(line + "\r")
+        self.expect(expected, offset)
+        output = self.rendered(offset)
+        json_starts = (b'{"', b'["', b"[{", b"[]", b"{}")
+        assert not any(start in output for start in json_starts), (line, output)
 
     def close(self):
         # Closing the master first lets the OS finish tearing down the controlling terminal.
@@ -142,12 +156,39 @@ def exercise(binary, showcase, relay, enforcing):
         with contextlib.ExitStack() as terminals:
             owner = terminals.enter_context(Terminal(binary, showcase, directory, OWNER, "owner"))
             peer = terminals.enter_context(Terminal(binary, showcase, directory, PEER, "peer"))
-            owner.expect(f"{OWNER_KEY}> ")
-            peer.expect(f"{PEER_KEY}> ")
-            owner.line("/help", "Client commands:")
-            owner.line(f"/connect {relay}", "Using ")
-            peer.line(f"/connect {relay}", "Using ")
-            owner.line(f"/create {GROUP}", f"Created {GROUP}")
+            owner_prompt = f"{OWNER_KEY}> "
+            peer_prompt = f"{PEER_KEY}> "
+            owner.expect(owner_prompt)
+            peer.expect(peer_prompt)
+            owner.command(
+                "/help", "Client commands:", "/chat", "/connect", "/create", "/invite", "/join",
+                "/list-groups", owner_prompt,
+            )
+            owner.command("/help extra", "takes no arguments", owner_prompt)
+            owner.command("/connect", "Usage: /connect <relay-url>", owner_prompt)
+            owner.command(f"/connect {relay} extra", "Usage: /connect <relay-url>", owner_prompt)
+            owner.command(
+                "/list-groups", "Select a relay with /connect <relay-url> first.", owner_prompt,
+            )
+            owner.command("/list-groups extra", "Usage: /list-groups", owner_prompt)
+            owner.command("/create", "Usage: /create <group-id>", owner_prompt)
+            owner.command("/join", "Usage: /join <group-id> [invite-code]", owner_prompt)
+            for action in ("/create", "/join"):
+                owner.command(
+                    f"{action} {GROUP}", "Select a relay with /connect <relay-url> first.",
+                    owner_prompt,
+                )
+            owner.command(f"/connect {relay}", f"Finding groups on {relay}", owner_prompt)
+            peer.command(f"/connect {relay}", f"Finding groups on {relay}", peer_prompt)
+            owner.command(
+                "/list-groups", "Hosted groups · 0 groups", "No groups discovered yet", owner_prompt,
+            )
+            owner.send(f'$alice = LocalSigner::try_from("{INVITEE}").public_key()\r')
+            owner.command(
+                "/invite $alice", "Select a group with /create or /join first.", owner_prompt,
+            )
+            owner.command("/chat", "Select a group with /create or /join first.", owner_prompt)
+            owner.command(f"/create {GROUP}", f"Creating {GROUP}", f"Created {GROUP}", owner_prompt)
             if enforcing:
                 batch(
                     binary, directory, relay,
@@ -179,24 +220,27 @@ def exercise(binary, showcase, relay, enforcing):
                 'print!("Discovered groups: ${hosted.live.count}")',
                 "Discovered groups: 2",
             )
-            listed = owner.send("/list-groups\r")
-            owner.expect(f"{GROUP}  Open", listed)
+            rows = [f"{GROUP}  Open"]
             if not enforcing:
-                owner.expect("Closed Room  closed-room  Closed", listed)
-            assert b'"metadata"' not in owner.output[listed:]
-            peer.line(f"/join {GROUP}", f"Joined {GROUP}")
+                rows.insert(0, "Closed Room  closed-room  Closed")
+            owner.command("/list-groups", "Hosted groups · 2 groups", *rows, owner_prompt)
+            peer.command(f"/join {GROUP}", f"Joining {GROUP}", f"Joined {GROUP}", peer_prompt)
             if enforcing:
-                peer.line("/join closed-room", "group is closed, you need an invite code")
+                peer.command("/join closed-room", "group is closed, you need an invite code", peer_prompt)
                 peer.line(
                     '$current_group = $group.id()\rprint!("Selected group is ${current_group}")',
                     f"Selected group is {GROUP}",
                 )
-            owner.send(f'$alice = LocalSigner::try_from("{INVITEE}").public_key()\r')
-            owner.line("/invite $alice", "Added member ")
+            owner.command("/invite", "Usage: /invite <public-key>", owner_prompt)
+            owner.command(
+                "/invite $alice", f"Adding member to {GROUP}",
+                f"Added member {INVITEE_KEY} to {GROUP}", owner_prompt,
+            )
+            owner.command("/chat stop", "Usage: /chat", owner_prompt)
 
             # Both sides observe the group over independent sessions.
-            owner.line("/chat", f"{GROUP}> ")
-            peer.line("/chat", f"{GROUP}> ")
+            owner.command("/chat", f"{GROUP}> ")
+            peer.command("/chat", f"{GROUP}> ")
             draft = owner.send("draft#$alice\x1b[D\x1b[D")
             owner.expect("draft#$alice", draft)
             peer.send("first incoming message\rsecond incoming message\r")
@@ -206,13 +250,14 @@ def exercise(binary, showcase, relay, enforcing):
             owner.send("!\r")
             peer.expect(sent)
 
-            owner.line("/chat stop", f"{OWNER_KEY}> ")
+            owner.command("/chat stop", owner_prompt)
             owner.line(
+                'wait!($fava.pool().relay($relay).subscriptions().count == 1)\r'
                 '$reads = $fava.pool().relay($relay).subscriptions().count\r'
                 'print!("Reads after chat: ${reads}")',
                 "Reads after chat: 1",
             )
-            peer.line("/chat stop", f"{PEER_KEY}> ")
+            peer.command("/chat stop", peer_prompt)
             owner.line(
                 '$current_group = $group.id()\rprint!("Selected group is ${current_group}")',
                 f"Selected group is {GROUP}",

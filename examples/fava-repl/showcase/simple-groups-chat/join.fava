@@ -1,7 +1,10 @@
+command::usage("/join <group-id> [invite-code]", [$1], $3)
+command::required($relay, "Select a relay with /connect <relay-url> first.")
 $target = SimpleGroup::new($1, [$relay])
 $request = $target.publish($fava, $target.join_request($2)).start()
 $progress = $fava.publication($request)
-wait!($progress.record.is_terminal() == true)
-$progress.record.require_accepted($relay)
+print!("Joining ", {text: $target.id(), color: "cyan"}, "…") // output=true
+wait!($progress.snapshot().finished() == true)
+$progress.snapshot().require_accepted($relay)
 $group = $target
-print!("Joined ", $group.id()) // output=true
+print!("Joined ", {text: $group.id(), color: "green"}) // output=true

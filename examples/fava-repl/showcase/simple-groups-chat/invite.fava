@@ -1,5 +1,8 @@
+command::usage("/invite <public-key>", [$1], $2)
+command::required($group, "Select a group with /create or /join first.")
 $request = $group.publish($fava, $group.put_user($1, [])).start()
 $progress = $fava.publication($request)
-wait!($progress.record.is_terminal() == true)
-$progress.record.require_accepted($relay)
-print!("Added member ${1}") // output=true
+print!("Adding member to ", {text: $group.id(), color: "cyan"}, "…") // output=true
+wait!($progress.snapshot().finished() == true)
+$progress.snapshot().require_accepted($relay)
+print!("Added member ", {text: "${1}", color: "green"}, " to ", {text: $group.id(), color: "cyan"}) // output=true

@@ -1,3 +1,5 @@
+command::usage("/chat", [], $1)
+command::required($group, "Select a group with /create or /join first.")
 $group_id = $group.id()
 $messages = $group.content_subscribe($fava, { kinds: [9], limit: 50 }).start()
 mode!({
