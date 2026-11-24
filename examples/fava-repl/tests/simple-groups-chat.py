@@ -148,7 +148,18 @@ def exercise(binary, showcase, relay, enforcing):
             owner.line(f"/connect {relay}", "Using ")
             peer.line(f"/connect {relay}", "Using ")
             owner.line(f"/create {GROUP}", f"Created {GROUP}")
-            if not enforcing:
+            if enforcing:
+                batch(
+                    binary, directory, relay,
+                    f'$fava.log_in(LocalSigner::try_from("{OWNER}"))\n'
+                    '$closed = SimpleGroup::new("closed-room", [$relay])\n'
+                    '$sent = $closed.publish($fava, $closed.create_group()).start()\n'
+                    'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n'
+                    '$edit = $closed.edit_metadata(null).name("Closed Room").closed(true)\n'
+                    '$sent = $closed.publish($fava, $edit).start()\n'
+                    'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n',
+                )
+            else:
                 # An ordinary relay stores the request. Seed the metadata an enforcing relay
                 # derives from it, then use the same UI and wire checks on both relays.
                 batch(
@@ -157,14 +168,29 @@ def exercise(binary, showcase, relay, enforcing):
                     '$metadata = EventBuilder::new().kind(39000).tag(["d", $group_id])\n'
                     '$sent = $fava.publish($metadata).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.is_terminal() == true)\n'
+                    'assert_eq!($fava.publication($sent).record.accepted_relays().count, 1)\n'
+                    '$closed = EventBuilder::new().kind(39000).tag(["d", "closed-room"]).tag(["name", "Closed Room"]).tag(["closed"])\n'
+                    '$sent = $fava.publish($closed).only_on_relays([$relay]).start()\n'
+                    'wait!($fava.publication($sent).record.is_terminal() == true)\n'
                     'assert_eq!($fava.publication($sent).record.accepted_relays().count, 1)\n',
                 )
             owner.line(
-                'wait!($hosted.live.count == 1)\rprint!("Discovered groups: ${hosted.live.count}")',
-                "Discovered groups: 1",
+                'wait!($hosted.live.count == 2)\r'
+                'print!("Discovered groups: ${hosted.live.count}")',
+                "Discovered groups: 2",
             )
-            owner.line("/list-groups", '"id":"terminal-chat"')
+            listed = owner.send("/list-groups\r")
+            owner.expect(f"{GROUP}  Open", listed)
+            if not enforcing:
+                owner.expect("Closed Room  closed-room  Closed", listed)
+            assert b'"metadata"' not in owner.output[listed:]
             peer.line(f"/join {GROUP}", f"Joined {GROUP}")
+            if enforcing:
+                peer.line("/join closed-room", "group is closed, you need an invite code")
+                peer.line(
+                    '$current_group = $group.id()\rprint!("Selected group is ${current_group}")',
+                    f"Selected group is {GROUP}",
+                )
             owner.send(f'$alice = LocalSigner::try_from("{INVITEE}").public_key()\r')
             owner.line("/invite $alice", "Added member ")
 

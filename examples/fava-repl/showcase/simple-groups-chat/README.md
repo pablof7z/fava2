@@ -28,10 +28,12 @@ session, `/connect` to the same relay, then `/join my-group` on an open group. A
 second argument supplies an invite code for a relay that requires one. In this example
 `/invite $alice` asks the relay to add Alice directly as a member.
 
+`/list-groups` shows the names, IDs, and access status of the groups discovered so far.
+If a management request is refused, the command shows the relay's reply.
+
 While chatting, ordinary lines send text and incoming events appear above the input. Page Up
 and Page Down browse the retained transcript. `/chat stop` returns to the same REPL session.
 The last outgoing publication is available there as `$fava.publication($chat_publication)`.
-If a management request was refused, inspect `$progress.record.answers` for the relay's reply.
 
 The startup file registers commands through [`command!`](../../README.md). Each handler is an
 ordinary script using the [group bindings](../../modules/fava_simple_groups/README.md). The

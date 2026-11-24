@@ -45,6 +45,10 @@ fn app(value: Presentation) -> Value {
     Value::Native(Native::App(Arc::new(value)))
 }
 
+pub(super) fn snapshot(card: Card) -> Value {
+    app(Presentation::Snapshot(card))
+}
+
 enum Presentation {
     Source(Arc<Parts>),
     Snapshot(Card),

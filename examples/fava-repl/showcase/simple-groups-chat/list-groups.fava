@@ -1,1 +1,1 @@
-$hosted.live // output=true
+hosted_groups_card($hosted) // output=true

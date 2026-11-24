@@ -952,6 +952,11 @@ Pablo added on 2026-11-24:
 
 Current Codex conversation. Exact UTC message time unavailable.
 
+> the list-group commands simply shows a json dump? it would be nice if it showed some proper nice colored output, right?
+
+2026-11-24, current Codex conversation. Pablo then shared a screenshot showing a closed group
+and a join failure reported as `expected 1, got 0`.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1316,6 +1321,11 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
+
+- A136. **Hosted group discovery output (2026-11-24, agent design).** The showcase's
+  `/list-groups` presents a colored snapshot of the discovery started by `/connect`, with
+  names, IDs and access status. A refused management request surfaces the relay's reply and
+  leaves the selected group as it was.
 
 - A135. **Client command help (2026-11-24, agent design).** At the normal terminal prompt,
   `/help` lists every alias the loaded client registered, alphabetically, and says when there

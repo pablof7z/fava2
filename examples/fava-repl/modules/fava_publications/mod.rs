@@ -3,8 +3,10 @@
 
 pub(crate) mod publication_card;
 
+use fava_publications::RelayAnswer;
+
 use super::{params, this};
-use crate::module::{Function, Module, Receiver, TypeBinding};
+use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::Value;
 use publication_card::Card;
 
@@ -36,6 +38,22 @@ pub fn fava_publications() -> Module {
                                 .map(|relay| Value::Text(relay.to_string()))
                                 .collect(),
                         ))
+                    },
+                ),
+                Function::sync(
+                    "require_accepted",
+                    Some(Receiver::Ref),
+                    params![("relay", "&RelayUrl")],
+                    "REPL only: fn require_accepted(&self, relay: &RelayUrl)",
+                    "Fails with the relay's recorded refusal or reports that it has not answered.",
+                    |call| {
+                        let relay = call.relay_url(0)?;
+                        let record = this!(call, PublicationRecord);
+                        match record.answers.get(&relay) {
+                            Some(RelayAnswer::Accepted { .. }) => Ok(Value::Null),
+                            Some(answer) => Err(Failure::repl(format!("{relay}: {answer}"))),
+                            None => Err(Failure::repl(format!("{relay}: no answer recorded"))),
+                        }
                     },
                 ),
             ],

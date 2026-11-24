@@ -9,3 +9,30 @@ fn progress_script_runs_against_the_publication_progress_fixture() {
         &["accept={accept}", "refuse={refuse}", "indexer={indexer}"],
     );
 }
+
+#[test]
+fn requiring_acceptance_reports_the_relay_refusal() {
+    let run = support::fixture_run(
+        "publication-progress",
+        r#"run!("plain")
+run!("alice")
+$post = EventBuilder::new().kind(1).set_content("Relay acceptance")
+$progress = $fava.publication($fava.publish($post).only_on_relays([$accept, $refuse]).start())
+wait!($progress.record.is_terminal() == true)
+$progress.record.require_accepted($accept)
+$progress.record.require_accepted($refuse)
+"#,
+        &["accept={accept}", "refuse={refuse}"],
+        None,
+    );
+    assert_eq!(run.status, Some(1), "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(
+        run.stderr
+            .lines()
+            .any(|line| line.starts_with("line 7: ws://127.0.0.1:")
+                && line.ends_with(": refused: refused by owned fixture")),
+        "{}",
+        run.stderr,
+    );
+}

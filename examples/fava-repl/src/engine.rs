@@ -1263,13 +1263,7 @@ impl Engine {
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         let mut note = note;
-        if binding.is_none()
-            && reader.output()
-            && let Some(snapshot) = self
-                .widget_type(&value)
-                .and_then(|drawing| drawing.inline_snapshot(&value))
-        {
-            reader.print(Printed::Card(snapshot));
+        if binding.is_none() && reader.output() && self.print_snapshot(&value, reader) {
             return Ok(Reply::Silent);
         }
         let shown = reader.output().then(|| value.to_json());
@@ -1334,6 +1328,17 @@ impl Engine {
             drawing,
         });
         self.shown
+    }
+
+    fn print_snapshot(&self, value: &Value, reader: &Console) -> bool {
+        let Some(snapshot) = self
+            .widget_type(value)
+            .and_then(|drawing| drawing.inline_snapshot(value))
+        else {
+            return false;
+        };
+        reader.print(Printed::Card(snapshot));
+        true
     }
 
     /// The widget of the type a value holds: a `Live`'s current value, or the value itself.
@@ -1860,7 +1865,7 @@ impl Engine {
                 return Ok((Value::Null, Vec::new()));
             }
         }?;
-        if reader.output() {
+        if reader.output() && !self.print_snapshot(&result.0, &reader) {
             Reply::Json {
                 shown: result.0.to_json(),
                 note: None,

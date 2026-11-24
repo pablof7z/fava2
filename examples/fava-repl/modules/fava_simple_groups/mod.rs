@@ -14,6 +14,7 @@ use crate::value::{AppObject, LiveView, Value};
 
 mod drafts;
 mod group_list;
+mod hosted_groups;
 mod lists;
 mod management;
 mod queries;
@@ -24,6 +25,7 @@ pub fn fava_simple_groups() -> Module {
     queries::register(Module::new("fava_simple_groups"))
         .with_type(group_type())
         .with_type(group_list::binding())
+        .function(hosted_groups::function())
         .with_type(lists::binding())
         .with_type(management::metadata_edit_type())
         .with_extension(TypeBinding::new("Vec", vec![Function::sync(

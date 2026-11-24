@@ -1,5 +1,5 @@
 $request = $group.publish($fava, $group.put_user($1, [])).start()
 $progress = $fava.publication($request)
 wait!($progress.record.is_terminal() == true)
-assert_eq!($progress.record.accepted_relays().count, 1)
+$progress.record.require_accepted($relay)
 print!("Added member ${1}") // output=true
