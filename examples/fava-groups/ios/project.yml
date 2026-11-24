@@ -1,0 +1,44 @@
+name: FavaGroups
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  Fava:
+    path: build
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  FavaGroups:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: Fava
+        product: Fava
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: 1
+        PRODUCT_BUNDLE_IDENTIFIER: fava2.groups
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Fava Groups
+  FavaGroupsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: FavaGroups
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: 1
+        PRODUCT_BUNDLE_IDENTIFIER: fava2.groups.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  FavaGroups:
+    build:
+      targets:
+        FavaGroups: all
+    test:
+      targets: [FavaGroupsUITests]

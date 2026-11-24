@@ -1,0 +1,25 @@
+[package]
+name = "fava-groups-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Native library for the fava2 NIP-29 iPhone proof"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+fava = { workspace = true, features = ["uniffi"] }
+fava-event-builder = { workspace = true, features = ["uniffi"] }
+fava-event-store-sqlite = { workspace = true, features = ["uniffi"] }
+fava-feed = { workspace = true, features = ["uniffi"] }
+fava-nip19 = { workspace = true, features = ["uniffi"] }
+fava-primitives = { workspace = true, features = ["uniffi"] }
+fava-publications-store-json = { workspace = true, features = ["uniffi"] }
+fava-relay-pools = { workspace = true, features = ["uniffi"] }
+fava-signer-local = { workspace = true, features = ["uniffi"] }
+fava-simple-groups = { workspace = true, features = ["uniffi"] }
+fava-transport-websocket = { workspace = true, features = ["uniffi"] }
+uniffi.workspace = true

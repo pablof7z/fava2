@@ -48,6 +48,7 @@ members = [
     "fixtures/swift-pipeline",
     "fixtures/swift-fava",
     "examples/fava-showcase/crates/fava-showcase-native",
+    "examples/fava-groups/crates/fava-groups-native",
 ]
 
 [workspace.package]

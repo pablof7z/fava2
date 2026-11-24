@@ -5,6 +5,7 @@ use crate::{KIND_SIMPLE_GROUP_EDIT_METADATA, KIND_SIMPLE_GROUP_METADATA, SimpleG
 
 /// A simple group's display metadata and every original row, including unknown rows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct SimpleGroupMetadata {
     pub id: String,
     pub name: Option<String>,

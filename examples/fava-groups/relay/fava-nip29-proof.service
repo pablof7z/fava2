@@ -1,0 +1,20 @@
+[Unit]
+Description=Isolated NIP-29 relay for the fava-groups iPhone proof
+After=network.target
+
+[Service]
+Type=simple
+User=pablo
+WorkingDirectory=/opt/fava-nip29-proof
+Environment=PORT=3339
+Environment=HOST=127.0.0.1
+Environment=DOMAIN=nip29.f7z.io
+Environment=DATAPATH=/opt/fava-nip29-proof/data
+ExecStart=/opt/fava-nip29-proof/croissant
+Restart=always
+RestartSec=5s
+MemoryMax=1G
+MemorySwapMax=0
+
+[Install]
+WantedBy=multi-user.target

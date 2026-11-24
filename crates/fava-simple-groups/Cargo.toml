@@ -13,6 +13,17 @@ fava-live.workspace = true
 fava-event-builder.workspace = true
 fava-primitives.workspace = true
 fava-nip51.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+uniffi = [
+    "dep:fava-uniffi",
+    "dep:uniffi",
+    "fava/uniffi",
+    "fava-event-builder/uniffi",
+    "fava-primitives/uniffi",
+]
 
 [dev-dependencies]
 cucumber.workspace = true

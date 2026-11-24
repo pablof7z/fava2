@@ -12,6 +12,12 @@ mod list;
 mod metadata;
 mod reads;
 
+#[cfg(feature = "uniffi")]
+mod uniffi;
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
+
 pub use composition::{SimpleGroupQueries, simple_groups_admined_by, simple_groups_membered_by};
 pub use list::List;
 pub use metadata::{SimpleGroupMetadata, SimpleGroupMetadataEdit};
@@ -54,6 +60,7 @@ pub const KIND_SIMPLE_GROUP_PINS: u16 = 39005;
 
 /// A simple group's id and the fixed relays chosen for it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct SimpleGroup {
     id: String,
     relays: Vec<RelayUrl>,

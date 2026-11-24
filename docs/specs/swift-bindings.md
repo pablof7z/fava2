@@ -21,6 +21,13 @@ code, which the 2026-08-19 15:05 message below held back ("Until I greenlight th
 that follow were found with digdig in the NMP and fava v1 sessions, as the request asks; they are
 about predecessor code, and each says how it carries.
 
+> build and run and debug an iphone app that proves this works, run it in the simulator, test it, interact with it via nak. Provision a test relay in like my kind2 server for example. No excuses. $impeccable
+>
+> I want a full report of everthing that was tested, results of the test, etc.
+
+2026-11-24, current Codex conversation (session identifier unavailable). This follows the
+discussion of a SwiftUI app using `fava-simple-groups` to read and publish in a single NIP-29 group.
+
 ### Before fava2: what the user said about NMP's Swift side
 
 **Binding technology.** Later statements hold.
@@ -968,6 +975,13 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   gains `init(_ source)` for a source the view already holds (a `LivePublication` a screen was
   given), keyed by the object's identity; the closure form stays for a source made from `Fava`.
   Both are one door each: the old `Live(ObjectIdentifier(x)) { _ in x }` is deleted.
+
+- A32. **NIP-29 iPhone proof.** `fava-simple-groups` exposes the group operations the app needs
+  through UniFFI. The group owns its NIP-29 tags and relay selection. Swift uses the ordinary
+  reactive feed and publication APIs for the resulting reads and writes. A separate SwiftUI
+  consumer opens a group on an isolated relay. A simulator run uses `nak` as a second client:
+  it reads an app post from the relay and publishes an event the running app displays. The
+  test report records the relay policy and the result of each exercised operation.
 
 ## Design
 

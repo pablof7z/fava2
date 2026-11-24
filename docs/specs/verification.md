@@ -704,6 +704,15 @@ release means dropping the request handle. The user approved those scenarios:
 implementation: "implement". The corresponding relay behavior is specified in
 [fava-relay](relays.md#crate-level-bdd-for-request-sharing).
 
+### NIP-29 simulator and relay verification
+
+> build and run and debug an iphone app that proves this works, run it in the simulator, test it, interact with it via nak. Provision a test relay in like my kind2 server for example. No excuses. $impeccable
+>
+> I want a full report of everthing that was tested, results of the test, etc.
+
+2026-11-24, current Codex conversation (session identifier unavailable). The request follows the
+description of an iPhone app using `fava-simple-groups`.
+
 ## Assumptions
 
 - A30. **`fava-transport-mock` is the one controllable in-memory transport (2026-11-06, agent

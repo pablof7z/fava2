@@ -1,0 +1,11 @@
+# Insert this handler before the root reverse_proxy in the existing nip29.f7z.io site.
+# The path is stripped before Croissant receives the WebSocket upgrade.
+@fava_proof {
+	path /fava-proof /fava-proof/*
+}
+handle @fava_proof {
+	uri strip_prefix /fava-proof
+	reverse_proxy 127.0.0.1:3339 {
+		header_up x-real-ip {remote_host}
+	}
+}

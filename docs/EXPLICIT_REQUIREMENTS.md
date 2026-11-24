@@ -4540,6 +4540,11 @@ session id unavailable), with a screenshot of stacked traffic and presentation w
 
 ## Swift bindings
 
+- On 2026-11-24, after discussing a NIP-29 app, the user asked: "build and run and debug an iphone
+  app that proves this works, run it in the simulator, test it, interact with it via nak. Provision a
+  test relay in like my kind2 server for example. No excuses. $impeccable" and "I want a full report
+  of everthing that was tested, results of the test, etc."
+
 Entries dated before 2026-09-03 were said about NMP or fava v1; they apply to fava2's Swift side
 because the 2026-11-06 request asks for them to be read and followed.
 

@@ -1291,6 +1291,15 @@ rejected the successful-write rows:
 2026-11-14, current Codex conversation; exact UTC message time and session id unavailable.
 The screenshot shows adjacent expanded traffic and presentation widgets blending together.
 
+### NIP-29 iPhone example
+
+> build and run and debug an iphone app that proves this works, run it in the simulator, test it, interact with it via nak. Provision a test relay in like my kind2 server for example. No excuses. $impeccable
+>
+> I want a full report of everthing that was tested, results of the test, etc.
+
+2026-11-24, current Codex conversation (session identifier unavailable). The example proves
+group reads and writes using [Swift bindings](swift-bindings.md) A32.
+
 ## Assumptions
 
 - A133. **The screen frames expanded widgets (2026-11-14, agent design).** Each expanded

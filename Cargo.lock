@@ -1111,6 +1111,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-groups-native"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-event-store-sqlite",
+ "fava-feed",
+ "fava-nip19",
+ "fava-primitives",
+ "fava-publications-store-json",
+ "fava-relay-pools",
+ "fava-signer-local",
+ "fava-simple-groups",
+ "fava-transport-websocket",
+ "uniffi",
+]
+
+[[package]]
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
@@ -1484,8 +1502,10 @@ dependencies = [
  "fava-relay-pools",
  "fava-test-support",
  "fava-transport-mock",
+ "fava-uniffi",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
