@@ -22,6 +22,7 @@ use crate::widget::{Action, Pulse, Row, Widget};
 const HEAD: usize = 5;
 /// Rows below the relays: a gap, the progress bar and a gap.
 const FOOT: usize = 3;
+const NO_RELAY_SELECTED: &str = "no relay selected";
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -51,6 +52,13 @@ fn answered(record: &PublicationRecord) -> (usize, usize) {
     (answered, accepted)
 }
 
+fn no_relay_selected(state: &PublicationState) -> bool {
+    state.signing_error.is_none()
+        && !state.record.stopped
+        && state.record.routing_finished
+        && state.record.targets.is_empty()
+}
+
 /// How the publication stands, in words and a colour.
 fn status(state: &PublicationState) -> (&'static str, Color) {
     let record = &state.record;
@@ -59,6 +67,8 @@ fn status(state: &PublicationState) -> (&'static str, Color) {
         ("signing failed", RED)
     } else if record.stopped {
         ("stopped", AMBER)
+    } else if no_relay_selected(state) {
+        (NO_RELAY_SELECTED, RED)
     } else if record.event.sig.is_none() {
         ("awaiting signature", AMBER)
     } else if !record.is_terminal() {
@@ -117,7 +127,10 @@ impl Card {
         let selection = Selection(focus);
         let background = |index: usize, plain| selection.background(index, plain);
         let margin = |index: usize, plain| selection.margin(index, plain);
-        let mark = if finished(state) {
+        let missing_destination = no_relay_selected(state);
+        let mark = if missing_destination {
+            bold("✕", RED)
+        } else if finished(state) {
             bold("✓", GREEN)
         } else {
             styled(spinner(pulse).to_string(), BLUE)
@@ -189,6 +202,10 @@ impl Card {
             ));
         }
         lines.push(blank(width));
+        if missing_destination {
+            lines.extend([blank(width), blank(width)]);
+            return lines;
+        }
         let total = record.targets.len().max(1);
         let bar = 24;
         let (answered_relays, accepted_relays) = answered(record);
@@ -236,7 +253,7 @@ impl Widget for Card {
         let record = &state.record;
         let total = record.targets.len();
         let (answered, accepted) = answered(record);
-        let (glyph, colour, count) = if state.signing_error.is_some() {
+        let (glyph, colour, count) = if state.signing_error.is_some() || no_relay_selected(state) {
             ("✕".to_owned(), RED, None)
         } else if record.event.sig.is_none() {
             ("✎".to_owned(), AMBER, None)
@@ -307,6 +324,8 @@ impl Widget for Card {
             format!("signing failed ({error})")
         } else if record.stopped {
             format!("stopped after {answered} of {total} relays answered")
+        } else if no_relay_selected(state) {
+            NO_RELAY_SELECTED.to_owned()
         } else if record.event.sig.is_none() {
             "awaiting a signature".to_owned()
         } else if !record.is_terminal() {
@@ -339,6 +358,66 @@ impl Widget for Card {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_test_support::TestAccount;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_publication_without_any_routed_relays_shows_a_failure() {
+        let account = TestAccount::new("publication-without-relays");
+        let mut state = PublicationState {
+            record: PublicationRecord {
+                id: serde_json::from_str("\"00000000000000000000000000000001\"").unwrap(),
+                event: Arc::new(account.note("Profile update", 1).await),
+                session: Some(account.public_key()),
+                targets: Default::default(),
+                answers: Default::default(),
+                routing_finished: false,
+                stopped: false,
+            },
+            signing_error: None,
+        };
+        let pulse = Pulse::new(Duration::ZERO);
+        assert_eq!(status(&state), ("sending", BLUE));
+
+        state.record.routing_finished = true;
+        assert_eq!(status(&state), ("no relay selected", RED));
+        assert_eq!(Card.chip(&state, pulse), vec![bold("✕", RED)]);
+        assert_eq!(Card.summary(&state), vec![Span::raw("no relay selected")]);
+        let lines = Card::lines(&state, pulse, None, 90);
+        assert!(
+            lines[0].spans.iter().any(|span| {
+                span.content == " NO RELAY SELECTED " && span.style.bg == Some(RED)
+            })
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.to_string().contains("0 of 0"))
+        );
+
+        state.record.stopped = true;
+        assert_eq!(status(&state), ("stopped", AMBER));
+
+        state.record.stopped = false;
+        let relay = "ws://127.0.0.1:9".parse::<RelayUrl>().unwrap();
+        state.record.targets.insert(relay.clone());
+        assert_eq!(status(&state), ("sending", BLUE));
+        state.record.answers.insert(
+            relay.clone(),
+            RelayAnswer::Refused {
+                message: "no".into(),
+            },
+        );
+        assert_eq!(status(&state), ("refused", RED));
+        state.record.answers.insert(
+            relay,
+            RelayAnswer::Accepted {
+                message: String::new(),
+            },
+        );
+        assert_eq!(status(&state), ("delivered", GREEN));
+    }
 
     #[test]
     fn a_stopped_destination_without_an_answer_is_not_sent_and_a_late_answer_still_counts() {

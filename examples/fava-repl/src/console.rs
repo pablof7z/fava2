@@ -6,6 +6,7 @@
 //! an answer never lands in the next command line, and fava2's own tasks keep running while a
 //! request waits.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -83,6 +84,14 @@ pub(crate) fn is_statement(text: &str) -> bool {
     !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with("//")
 }
 
+pub(crate) struct FormField {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+}
+
+pub(crate) type FormPatch = BTreeMap<String, String>;
+
 /// One request to a console's server. Each question carries its own reply, so a question the
 /// engine abandons leaves the server running.
 pub(crate) enum Ask {
@@ -106,6 +115,11 @@ pub(crate) enum Ask {
     Answer {
         name: String,
         reply: oneshot::Sender<Option<String>>,
+    },
+    /// Edits several fields together. The answer contains only fields that changed.
+    Form {
+        fields: Vec<FormField>,
+        reply: oneshot::Sender<Option<FormPatch>>,
     },
     /// One secret answer, typed without echo.
     Password {
@@ -211,13 +225,19 @@ impl Console {
         let _ = stopped.wait_for(Option::is_some).await;
     }
 
-    async fn request(
-        &self,
-        ask: impl FnOnce(oneshot::Sender<Option<String>>) -> Ask,
-    ) -> Option<String> {
+    async fn request<T>(&self, ask: impl FnOnce(oneshot::Sender<Option<T>>) -> Ask) -> Option<T> {
         let (reply, answer) = oneshot::channel();
         self.asks.send(ask(reply)).ok()?;
         answer.await.ok().flatten()
+    }
+
+    async fn human_answer<T>(
+        &self,
+        ask: impl FnOnce(oneshot::Sender<Option<T>>) -> Ask,
+    ) -> Option<T> {
+        self.waited.lock().unwrap().since = Some(Instant::now());
+        let _waiting = Waiting(&self.waited);
+        self.request(ask).await
     }
 
     /// The next command line, or `None` at the end of input.
@@ -254,20 +274,21 @@ impl Console {
 
     /// One answer to a prompt for `name`, or `None` when the person gives none.
     pub(crate) async fn answer(&self, name: &str) -> Option<String> {
-        self.waited.lock().unwrap().since = Some(Instant::now());
-        let _waiting = Waiting(&self.waited);
-        self.request(|reply| Ask::Answer {
+        self.human_answer(|reply| Ask::Answer {
             name: name.to_owned(),
             reply,
         })
         .await
     }
 
+    /// A form's changed fields, or `None` when cancelled or when input ends.
+    pub(crate) async fn form(&self, fields: Vec<FormField>) -> Option<FormPatch> {
+        self.human_answer(|reply| Ask::Form { fields, reply }).await
+    }
+
     /// One password, or `None` when the person cancels or the input ends.
     pub(crate) async fn password(&self) -> Option<String> {
-        self.waited.lock().unwrap().since = Some(Instant::now());
-        let _waiting = Waiting(&self.waited);
-        self.request(|reply| Ask::Password { reply }).await
+        self.human_answer(|reply| Ask::Password { reply }).await
     }
 
     /// Human-answer waiting so far, finished and in progress.
@@ -399,6 +420,9 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
                 if let Err(Some(answer)) = reply.send(input.answer(&name)) {
                     stranded = Some(answer);
                 }
+            }
+            Ask::Form { reply, .. } => {
+                let _ = reply.send(None);
             }
             Ask::Password { reply } => {
                 let _ = reply.send(input.password());

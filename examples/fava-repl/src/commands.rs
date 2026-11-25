@@ -3,9 +3,9 @@
 //! such as `profiles/alice` is the file `profiles/alice.fava`.
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Component, Path};
 
-use crate::run::StatementFile;
+use crate::run::{ScriptLocation, StatementFile};
 
 /// The commands the REPL ships, by name: every `commands/**/*.fava` of the crate. `build.rs` writes
 /// the table, for Cargo and Bazel alike.
@@ -22,12 +22,7 @@ pub(crate) fn find(directory: Option<&Path>, name: &str) -> Result<StatementFile
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }
-    match BUNDLED.iter().find(|(bundled, _)| *bundled == name) {
-        Some((_, text)) => Ok(StatementFile::embedded(
-            format!("{name}.fava (bundled)"),
-            *text,
-        )),
-        None => Err(format!(
+    bundled(name).ok_or_else(|| format!(
             "no command `{name}`: there is no {} and no bundled command of that name; the bundled ones are {}",
             user.as_ref().map_or_else(
                 || format!("{name}.fava in a commands directory"),
@@ -38,7 +33,48 @@ pub(crate) fn find(directory: Option<&Path>, name: &str) -> Result<StatementFile
                 .map(|(bundled, _)| *bundled)
                 .collect::<Vec<_>>()
                 .join(", ")
-        )),
+        ))
+}
+
+fn bundled(name: &str) -> Option<StatementFile> {
+    BUNDLED
+        .iter()
+        .find_map(|(key, text)| (*key == name).then(|| StatementFile::bundled(key, text)))
+}
+
+impl ScriptLocation {
+    pub(crate) fn sibling(&self, name: &Path) -> Result<Self, String> {
+        match self {
+            Self::File(path) => Ok(Self::File(path.with_file_name(name))),
+            Self::Bundled(key) => {
+                let mut parts = key.split('/').collect::<Vec<_>>();
+                parts.pop();
+                let name = name.with_extension("");
+                for component in name.components() {
+                    match component {
+                        Component::Normal(part) => parts.push(
+                            part.to_str()
+                                .ok_or("expected a text path to a bundled .fava file")?,
+                        ),
+                        Component::CurDir => {}
+                        Component::ParentDir if parts.pop().is_some() => {}
+                        _ => return Err("expected a path inside the bundled commands".to_owned()),
+                    }
+                }
+                Ok(Self::Bundled(parts.join("/")))
+            }
+        }
+    }
+
+    pub(crate) fn read(&self) -> Result<StatementFile, String> {
+        match self {
+            Self::File(path) => {
+                StatementFile::read(path).map_err(|error| format!("{}: {error}", path.display()))
+            }
+            Self::Bundled(key) => {
+                bundled(key).ok_or_else(|| format!("no bundled command `{key}.fava`"))
+            }
+        }
     }
 }
 
@@ -68,5 +104,22 @@ mod tests {
         let user = directory(&[("greet.fava/inside", "1")]);
         let error = find(Some(&user), "greet").unwrap_err();
         assert!(error.contains("greet.fava"), "{error}");
+    }
+
+    #[test]
+    fn a_bundled_sibling_stays_in_the_bundle() {
+        let user = directory(&[("net/online.fava", "false")]);
+        assert_eq!(find(Some(&user), "net/online").unwrap().text, "false");
+
+        let source = find(Some(&user), "net/offline").unwrap().source;
+        let sibling = source
+            .location
+            .unwrap()
+            .sibling(Path::new("online.fava"))
+            .unwrap()
+            .read()
+            .unwrap();
+        assert!(sibling.text.contains("$net.online()"));
+        assert_eq!(sibling.source.label, "net/online.fava (bundled)");
     }
 }

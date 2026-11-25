@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 
-use fava::{Fava, Filter};
+use fava::{Backfill, Fava, Filter, Subscription};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::Live;
-use fava_primitives::{Event, KIND_METADATA, PublicKey, Tag};
+use fava_primitives::{Event, KIND_METADATA, PublicKey, RelayUrl, Tag};
+use fava_relay::ReqState;
 use serde_json::{Map, Value};
 
 #[cfg(test)]
@@ -39,13 +40,99 @@ pub trait FavaProfile {
 
 impl FavaProfile for Fava {
     fn profile(&self, key: PublicKey) -> Live<Option<Profile>> {
-        newest_profile(self, key)
+        let (profile, subscription) = read_profile(self, key, false);
+        profile.keep_alive(Arc::new(subscription))
     }
 }
 
-fn newest_profile(fava: &Fava, key: PublicKey) -> Live<Option<Profile>> {
+/// A profile read could not establish a base for editing.
+#[derive(Debug)]
+pub enum ProfileReadError {
+    NoRelays,
+    Relay { url: RelayUrl, message: String },
+    Closed,
+}
+
+impl std::fmt::Display for ProfileReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoRelays => formatter.write_str("No relay is available to read your profile."),
+            Self::Relay { url, message } => write!(
+                formatter,
+                "Could not read your profile from {url}: {message}"
+            ),
+            Self::Closed => {
+                formatter.write_str("The profile read ended before receiving a result.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProfileReadError {}
+
+/// Gets the best known profile for editing, or a fresh draft once a finished route's initial
+/// reads have all answered without an event. Never treats pending routing as an empty profile.
+/// As with other profile drafts, author and signing fields remain unset.
+pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, ProfileReadError> {
+    let (profile, subscription) = read_profile(fava, key, true);
+    let failures = subscription
+        .requests()
+        .map(|requests| {
+            requests
+                .iter()
+                .map(|request| {
+                    let url = request.relay.url().clone();
+                    request.progress.zip(&request.relay.connect_error()).map(
+                        move |(progress, error)| {
+                            let message = match &progress.state {
+                                ReqState::Closed(message) => message.clone(),
+                                _ => error.as_ref().as_ref()?.to_string(),
+                            };
+                            Some((url.clone(), message))
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .all();
+    // Sample the profile after backfill. The EOSE hook is delivered after prior observations,
+    // so an event that completes the read cannot be hidden by an earlier empty snapshot.
+    let result = subscription.backfill().zip(&failures).zip(&profile);
+    let mut changes = result.changes();
+    loop {
+        let snapshot = result.snapshot();
+        let ((backfill, failures), profile) = (&*snapshot.0, &*snapshot.1);
+        if let Some(profile) = profile {
+            return Ok(profile.clone());
+        }
+        match **backfill {
+            Backfill::NoRelays => return Err(ProfileReadError::NoRelays),
+            Backfill::Complete => return Ok(Profile::new()),
+            Backfill::Pending => {}
+        }
+        if let Some((url, message)) = failures
+            .iter()
+            .find_map(|failure| failure.as_ref().as_ref())
+        {
+            return Err(ProfileReadError::Relay {
+                url: url.clone(),
+                message: message.clone(),
+            });
+        }
+        changes
+            .changed()
+            .await
+            .map_err(|_| ProfileReadError::Closed)?;
+    }
+}
+
+fn read_profile(
+    fava: &Fava,
+    key: PublicKey,
+    finite: bool,
+) -> (Live<Option<Profile>>, Subscription) {
     let newest = fava_live::Value::new(None::<Arc<Event>>);
-    let subscription = fava
+    let read = fava
         .subscribe(Filter::new().kinds(KIND_METADATA).authors(key))
         .on_change({
             let newest = newest.clone();
@@ -66,12 +153,12 @@ fn newest_profile(fava: &Fava, key: PublicKey) -> Live<Option<Profile>> {
                 }
                 let _ = newest.set(best);
             }
-        })
-        .start();
-    newest
+        });
+    let subscription = if finite { read.close_on_eose() } else { read }.start();
+    let profile = newest
         .live()
-        .map(|event| event.as_deref().map(Profile::from))
-        .keep_alive(Arc::new(subscription))
+        .map(|event| event.as_deref().map(Profile::from));
+    (profile, subscription)
 }
 
 /// A kind 0 profile being edited: an [`EventBuilder`] whose content is the profile's JSON object.

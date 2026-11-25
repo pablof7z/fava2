@@ -2,7 +2,7 @@
 //! evaluates statements against the session's variables and the mounted modules, with Rust's
 //! ownership (A69) and the 30 s command deadline (A16).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path as FilePath, PathBuf};
 use std::pin::Pin;
@@ -14,10 +14,10 @@ use ratatui::text::{Line, Text};
 use tokio::time::Instant;
 
 use crate::commands;
-use crate::console::{Console, Printed};
+use crate::console::{Console, FormField, Printed};
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
-use crate::run::{Reply, Source, StatementFile, statements};
+use crate::run::{Reply, ScriptLocation, Source, StatementFile, statements};
 use crate::syntax::{
     self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Path, Statement, Template,
 };
@@ -336,14 +336,15 @@ type CommandRun<'a> =
 
 struct Mode {
     prompt: String,
-    handler: PathBuf,
+    handler: ScriptLocation,
     args: Vec<Value>,
     exit: String,
 }
 
 struct ClientCommand {
-    handler: PathBuf,
+    handler: ScriptLocation,
     description: Option<String>,
+    named_fields: bool,
 }
 
 fn screen_presentation(alias: &str) -> Option<Presentation> {
@@ -961,6 +962,11 @@ impl Engine {
                 self.register_alias(&alias, &handler, description.as_ref(), line, reader)
                     .await
             }
+            Macro::Form {
+                binding,
+                fields,
+                supplied,
+            } => self.form(binding, &fields, &supplied, line, reader).await,
             Macro::Mode(options) => self.enter_mode(&options, line, reader).await,
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
@@ -1011,6 +1017,9 @@ impl Engine {
                                          this session exits; registrations accumulate
   command!(\"name\", \"handler.fava\", \"Description\")
                                          registers /name in the loaded client; description is optional
+  command!(\"name\", \"handler.fava\", {description, arguments: \"fields\"})
+                                         passes key=value arguments to the handler as one object
+  $patch = form!(fields, supplied)       uses a supplied patch or edits fields in the terminal
   /help                                  lists the loaded client's commands and descriptions
   mode!({prompt, on_line, args, view, exit})
                                          takes literal lines in a custom prompt until its exit line
@@ -1380,20 +1389,81 @@ impl Engine {
         Some((view, drawing))
     }
 
-    fn handler_path(&self, name: &str) -> Result<PathBuf, CommandError> {
+    fn handler_path(&self, name: &str) -> Result<ScriptLocation, CommandError> {
         let name = FilePath::new(name);
         if !name.is_relative() || name.extension().is_none_or(|extension| extension != "fava") {
             return Err(CommandError::new(
                 "expected a relative path to a .fava file",
             ));
         }
-        let directory = self
+        let source = self
             .source
             .as_ref()
-            .and_then(|source| source.path.as_deref())
-            .and_then(FilePath::parent)
+            .and_then(|source| source.location.as_ref())
             .ok_or_else(|| CommandError::new("a handler path must be declared in a .fava file"))?;
-        Ok(directory.join(name))
+        source.sibling(name).map_err(CommandError::new)
+    }
+
+    async fn form(
+        &mut self,
+        binding: Option<String>,
+        fields: &Expr,
+        supplied: &Expr,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        let patch = match self.value_of(supplied, line, reader).await? {
+            Value::Object(fields)
+                if fields
+                    .iter()
+                    .all(|(key, value)| !key.is_empty() && matches!(value, Value::Text(_))) =>
+            {
+                fields
+            }
+            Value::Null => {
+                if !reader.interactive() {
+                    return Err(CommandError::new(
+                        "`form!` needs a terminal or a supplied field patch",
+                    ));
+                }
+                let fields = form_fields(self.value_of(fields, line, reader).await?)?;
+                let edited = match reader.form(fields).await {
+                    Some(edited) if !edited.is_empty() => edited,
+                    answer => {
+                        let message = if answer.is_none() {
+                            "Canceled."
+                        } else {
+                            "No changes."
+                        };
+                        reader
+                            .with_output(true)
+                            .print(Printed::Text(Text::from(message)));
+                        return Ok(Reply::EndCommand);
+                    }
+                };
+                edited
+                    .into_iter()
+                    .map(|(key, text)| (key, Value::Text(text)))
+                    .collect()
+            }
+            _ => {
+                return Err(CommandError::new(
+                    "`form!` expects a field patch with text values",
+                ));
+            }
+        };
+        if patch.is_empty() {
+            return Ok(Reply::EndCommand);
+        }
+        self.settle(
+            binding,
+            Value::Object(patch),
+            Vec::new(),
+            None,
+            false,
+            line,
+            reader,
+        )
     }
 
     async fn register_alias(
@@ -1440,19 +1510,16 @@ impl Engine {
             )));
         }
         let handler = self.handler_path(&handler)?;
-        let description = if let Some(description) = description {
-            let Value::Text(description) = self.value_of(description, line, reader).await? else {
-                return Err(CommandError::new("`command!` takes a description as text"));
-            };
-            Some(description)
-        } else {
-            None
+        let (description, named_fields) = match description {
+            Some(description) => command_options(self.value_of(description, line, reader).await?)?,
+            None => (None, false),
         };
         self.aliases.insert(
             alias,
             ClientCommand {
                 handler,
                 description,
+                named_fields,
             },
         );
         Ok(Reply::Silent)
@@ -1559,7 +1626,7 @@ impl Engine {
             if text == mode.exit {
                 self.leave_mode(reader).await;
             } else if !text.is_empty() {
-                let command = Self::read_handler(&mode.handler)?;
+                let command = mode.handler.read().map_err(CommandError::new)?;
                 let args = std::iter::once(Value::Text(text.to_owned()))
                     .chain(mode.args.iter().cloned())
                     .collect();
@@ -1575,7 +1642,32 @@ impl Engine {
         let Some(command) = self.aliases.get(alias) else {
             return self.screen_instruction(text, reader).await;
         };
-        let command = Self::read_handler(&command.handler)?;
+        let handler = command.handler.read().map_err(CommandError::new)?;
+        let args = if command.named_fields {
+            let fields = syntax::slash_fields(tail)?;
+            if fields.is_empty() {
+                Vec::new()
+            } else {
+                vec![Value::Object(
+                    fields
+                        .into_iter()
+                        .map(|(key, text)| (key, Value::Text(text)))
+                        .collect(),
+                )]
+            }
+        } else {
+            self.terminal_arguments(tail, line, reader).await?
+        };
+        self.run_command(handler, args, reader).await?;
+        Ok(Reply::Silent)
+    }
+
+    async fn terminal_arguments(
+        &self,
+        tail: &str,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Vec<Value>, CommandError> {
         let args = syntax::slash_arguments(tail)?;
         let mut env = Env {
             reader,
@@ -1591,18 +1683,7 @@ impl Engine {
         for arg in &args {
             self.consume(arg, line);
         }
-        self.run_command(
-            command,
-            args.into_iter().map(|arg| arg.value).collect(),
-            reader,
-        )
-        .await?;
-        Ok(Reply::Silent)
-    }
-
-    fn read_handler(path: &FilePath) -> Result<StatementFile, CommandError> {
-        StatementFile::read(path)
-            .map_err(|error| CommandError::new(format!("{}: {error}", path.display())))
+        Ok(args.into_iter().map(|arg| arg.value).collect())
     }
 
     /// A shared terminal instruction. `/help` lists the client's commands. The widget instructions
@@ -1828,10 +1909,14 @@ impl Engine {
         let body = statements(text);
         let mut result = (Value::Null, Vec::new());
         for (index, (start, text)) in body.iter().enumerate() {
-            result = self
+            let statement = self
                 .command_statement(text, *start, index + 1 == body.len(), reader)
                 .await
                 .map_err(|error| CommandError::new(format!("{file} line {start}: {error}")))?;
+            let Some(statement) = statement else {
+                return Ok((Value::Null, Vec::new()));
+            };
+            result = statement;
         }
         Ok(result)
     }
@@ -1844,9 +1929,9 @@ impl Engine {
         start: usize,
         last: bool,
         reader: &Console,
-    ) -> Result<(Value, Vec<String>), CommandError> {
+    ) -> Result<Option<(Value, Vec<String>)>, CommandError> {
         let Some(statement) = read(text)? else {
-            return Ok((Value::Null, Vec::new()));
+            return Ok(Some((Value::Null, Vec::new())));
         };
         let reader = Self::rendering(&statement, true, reader);
         let result = match statement.kind {
@@ -1885,10 +1970,12 @@ impl Engine {
                     input: statement.input,
                     output: statement.output,
                 };
-                self.statement(statement, start, &reader)
-                    .await?
-                    .print(&reader);
-                return Ok((Value::Null, Vec::new()));
+                let reply = self.statement(statement, start, &reader).await?;
+                if matches!(reply, Reply::EndCommand) {
+                    return Ok(None);
+                }
+                reply.print(&reader);
+                return Ok(Some((Value::Null, Vec::new())));
             }
         }?;
         if reader.output() && !self.print_snapshot(&result.0, &reader) {
@@ -1898,7 +1985,7 @@ impl Engine {
             }
             .print(&reader);
         }
-        Ok(result)
+        Ok(Some(result))
     }
 
     /// The value of a command's last statement, when that is a bare expression, and the caller's
@@ -1920,6 +2007,78 @@ impl Engine {
             .collect();
         Ok((done.value, carried))
     }
+}
+
+fn command_options(value: Value) -> Result<(Option<String>, bool), CommandError> {
+    if let Value::Text(description) = value {
+        return Ok((Some(description), false));
+    }
+    let shape = || {
+        CommandError::new(
+            "`command!` takes description text or {description, arguments: \"fields\"}",
+        )
+    };
+    let Value::Object(mut options) = value else {
+        return Err(shape());
+    };
+    let description = match options.remove("description") {
+        None => None,
+        Some(Value::Text(text)) => Some(text),
+        _ => return Err(shape()),
+    };
+    let named_fields = match options.remove("arguments") {
+        None => false,
+        Some(Value::Text(mode)) if mode == "fields" => true,
+        _ => return Err(shape()),
+    };
+    if !options.is_empty() {
+        return Err(shape());
+    }
+    Ok((description, named_fields))
+}
+
+fn form_fields(value: Value) -> Result<Vec<FormField>, CommandError> {
+    let shape = || {
+        CommandError::new(
+            "`form!` needs a nonempty list of {key, label, value} fields with text or null values",
+        )
+    };
+    let Value::List(fields) = value else {
+        return Err(shape());
+    };
+    if fields.is_empty() {
+        return Err(shape());
+    }
+    let mut keys = BTreeSet::new();
+    fields
+        .into_iter()
+        .map(|field| {
+            let Value::Object(mut field) = field else {
+                return Err(shape());
+            };
+            let (Some(Value::Text(key)), Some(Value::Text(label)), Some(value)) = (
+                field.remove("key"),
+                field.remove("label"),
+                field.remove("value"),
+            ) else {
+                return Err(shape());
+            };
+            if !field.is_empty() || key.is_empty() || label.is_empty() {
+                return Err(shape());
+            }
+            if !keys.insert(key.clone()) {
+                return Err(CommandError::new(format!(
+                    "form field `{key}` is defined more than once"
+                )));
+            }
+            let value = match value {
+                Value::Null => String::new(),
+                Value::Text(text) => text,
+                _ => return Err(shape()),
+            };
+            Ok(FormField { key, label, value })
+        })
+        .collect()
 }
 
 /// The fields `.name` reads on a native value, for help and completion.

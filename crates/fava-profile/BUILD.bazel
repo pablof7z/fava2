@@ -14,6 +14,7 @@ rust_library(
         "//crates/fava-event-builder:lib",
         "//crates/fava-live:lib",
         "//crates/fava-primitives:lib",
+        "//crates/fava-relay:lib",
     ] + uniffi_deps(["//crates/fava-uniffi:lib"]),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],

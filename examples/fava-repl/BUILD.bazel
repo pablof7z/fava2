@@ -11,6 +11,7 @@ LOCAL_DEPS = [
     "//crates/fava-event-model:lib",
     "//crates/fava-feed:lib",
     "//crates/fava-follows:lib",
+    "//crates/fava-profile:lib",
     "//crates/fava-simple-groups:lib",
     "//crates/fava-primitives:lib",
     "//crates/fava-nip19:lib",
@@ -170,8 +171,30 @@ sh_test(
     ],
     data = [
         ":fava-repl",
+        "tests/terminal_pty.py",
         "//examples/crates/e2e-support/live:run-supervised.py",
     ] + glob(["showcase/simple-groups-chat/*.fava"]) + FIXTURE,
+    env_inherit = ["PATH"],
+    timeout = "moderate",
+)
+
+sh_test(
+    name = "profile_terminal",
+    srcs = ["tests/profile-terminal.py"],
+    args = [
+        "$(rootpath :fava-repl)",
+        "$(rootpath showcase/profile/profile.fava)",
+        "--ordinary-relay",
+        "$(rootpath //:nostr-rs-relay)",
+        "--supervisor",
+        "$(rootpath //examples/crates/e2e-support/live:run-supervised.py)",
+    ],
+    data = [
+        ":fava-repl",
+        "showcase/profile/profile.fava",
+        "tests/terminal_pty.py",
+        "//examples/crates/e2e-support/live:run-supervised.py",
+    ] + FIXTURE,
     env_inherit = ["PATH"],
     timeout = "moderate",
 )

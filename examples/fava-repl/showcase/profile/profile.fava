@@ -1,0 +1,11 @@
+run!("relay")
+$profile_router = AppRouter::build([$relay])
+$fava = Fava::new(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+    [$profile_router],
+)
+$profile_signer = $profile_signer ?? LocalSigner::generate()
+$fava.log_in($profile_signer)
+run!("profile/register")

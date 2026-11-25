@@ -54,6 +54,7 @@ use tokio::sync::mpsc;
 use crate::complete::LanguageCompleter;
 use crate::console::{Ask, Console, Printed};
 use crate::entry::{Entry, Kind, Step};
+use crate::form::{Form, FormStep};
 use crate::render;
 use crate::value::{LiveView, Value};
 use crate::widget::{Action, Drawing, Presentation, Pulse, Row, SWITCH_TAB, Shown};
@@ -576,12 +577,47 @@ fn hint(hint: &Hint<'_>) -> Line<'static> {
     Line::from(spans)
 }
 
+enum Question {
+    Entry(Entry),
+    Form(Form),
+}
+
+impl Question {
+    fn abandoned(&self) -> bool {
+        match self {
+            Self::Entry(entry) => entry.abandoned(),
+            Self::Form(form) => form.abandoned(),
+        }
+    }
+
+    fn rows(&self) -> u16 {
+        match self {
+            Self::Entry(entry) => entry.rows(),
+            Self::Form(form) => form.rows(),
+        }
+    }
+
+    fn menu_rows(&self) -> u16 {
+        match self {
+            Self::Entry(entry) => entry.menu_rows(),
+            Self::Form(_) => 0,
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        match self {
+            Self::Entry(entry) => entry.paste(text),
+            Self::Form(form) => form.paste(text),
+        }
+    }
+}
+
 struct Screen {
     terminal: Term,
     size: Size,
     completer: LanguageCompleter,
     /// The question being asked, while one is.
-    entry: Option<Entry>,
+    question: Option<Question>,
     /// The lines entered, oldest first.
     history: Vec<String>,
     /// The widgets on screen, oldest first.
@@ -624,7 +660,7 @@ impl Screen {
             terminal,
             size,
             completer,
-            entry: None,
+            question: None,
             history: Vec::new(),
             widgets: Vec::new(),
             kept: Vec::new(),
@@ -722,8 +758,8 @@ impl Screen {
             &heights,
             u16::try_from(bar.len()).unwrap_or(u16::MAX),
             rows,
-            self.entry.as_ref().map_or(0, Entry::rows),
-            self.entry.as_ref().map_or(0, Entry::menu_rows),
+            self.question.as_ref().map_or(0, Question::rows),
+            self.question.as_ref().map_or(0, Question::menu_rows),
             self.ends_blank,
         );
         let shown: u16 = plan.widgets.iter().map(|(_, height)| height).sum();
@@ -746,7 +782,7 @@ impl Screen {
                 .iter()
                 .any(|w| w.id == focus.widget() && w.tabbed())
         });
-        let entry = self.entry.as_ref();
+        let question = self.question.as_ref();
         let widgets = match &self.mode {
             Some(mode) => std::slice::from_ref(&mode.0),
             None => self.widgets.as_slice(),
@@ -791,8 +827,11 @@ impl Screen {
                 );
             }
             let at = areas.len() - 4;
-            if let Some(entry) = entry {
-                let cursor = entry.render(frame, areas[at], areas[at + 1]);
+            if let Some(question) = question {
+                let cursor = match question {
+                    Question::Entry(entry) => entry.render(frame, areas[at], areas[at + 1]),
+                    Question::Form(form) => form.render(frame, areas[at]),
+                };
                 if focus.is_none() {
                     frame.set_cursor_position(cursor);
                 }
@@ -840,11 +879,9 @@ impl Screen {
 
     fn ask(&mut self, ask: Ask) {
         // A question the engine gave up on leaves its text for the next line.
-        if self.entry.as_ref().is_some_and(Entry::abandoned)
-            && let Some(entry) = self
-                .entry
-                .take()
-                .filter(|entry| matches!(entry.kind(), Kind::Line | Kind::Answer))
+        if self.question.as_ref().is_some_and(Question::abandoned)
+            && let Some(Question::Entry(entry)) = self.question.take()
+            && matches!(entry.kind(), Kind::Line | Kind::Answer)
         {
             let text = entry.text();
             self.draft = (!text.is_empty()).then_some(text);
@@ -856,15 +893,16 @@ impl Screen {
                     let _ = reply.send(Some(typed));
                 } else {
                     let entry = Entry::new(Kind::Line, format!("{label}> "), reply);
-                    self.entry = Some(match self.draft.take() {
+                    let entry = match self.draft.take() {
                         Some(draft) => entry.with_text(&draft),
                         None => entry,
-                    });
+                    };
+                    self.question = Some(Question::Entry(entry));
                 }
             }
             Ask::ModeLine { prompt, reply } => {
                 self.flush_ended();
-                self.entry = Some(Entry::new(Kind::Literal, prompt, reply));
+                self.question = Some(Question::Entry(Entry::new(Kind::Literal, prompt, reply)));
             }
             Ask::ShowMode(view) => {
                 self.focus = None;
@@ -876,10 +914,16 @@ impl Screen {
             }
             Ask::Commands(commands) => self.completer.commands(commands),
             Ask::Answer { name, reply } => {
-                self.entry = Some(Entry::new(Kind::Answer, format!("{name}> "), reply));
+                let entry = Entry::new(Kind::Answer, format!("{name}> "), reply);
+                self.question = Some(Question::Entry(entry));
+            }
+            Ask::Form { fields, reply } => {
+                self.focus = None;
+                self.question = Some(Question::Form(Form::new(fields, reply)));
             }
             Ask::Password { reply } => {
-                self.entry = Some(Entry::new(Kind::Password, "Password: ".to_owned(), reply));
+                let entry = Entry::new(Kind::Password, "Password: ".to_owned(), reply);
+                self.question = Some(Question::Entry(entry));
             }
             Ask::Print(printed) => self.print(printed),
             Ask::Show(shown) => self.show(shown),
@@ -1016,7 +1060,7 @@ impl Screen {
     /// A widget left the screen: its summary goes into the scrollback, where it scrolls with the
     /// lines around it. While a line runs it waits for that line's output.
     fn end(&mut self, widget: &Running) {
-        if self.entry.is_none() {
+        if self.question.is_none() {
             self.ended.push(widget.summary());
         } else {
             self.print_ended(widget.summary());
@@ -1179,11 +1223,11 @@ impl Screen {
     /// Runs a line a widget's action gave, as if it were typed: it is echoed, kept in the history
     /// and answered to the engine's question. What was being typed waits for the next line.
     fn run(&mut self, line: &str) {
-        if self.mode.is_some() {
+        if self.mode.is_some() || matches!(self.question, Some(Question::Form(_))) {
             return;
         }
         self.focus = None;
-        if let Some(entry) = self.entry.as_ref() {
+        if let Some(Question::Entry(entry)) = self.question.as_ref() {
             let draft = entry.text();
             self.draft = (!draft.is_empty()).then_some(draft);
         }
@@ -1191,7 +1235,7 @@ impl Screen {
     }
 
     fn event(&mut self, event: Event) {
-        if self.entry.is_none() {
+        if self.question.is_none() {
             // Nothing is asked while a line runs: Ctrl-C ends the program, and anything else
             // typed is kept for the next question.
             match event {
@@ -1211,8 +1255,8 @@ impl Screen {
         match event {
             Event::Key(key) => self.key(key),
             Event::Paste(text) => {
-                if let Some(entry) = &mut self.entry {
-                    entry.paste(&text);
+                if let Some(question) = &mut self.question {
+                    question.paste(&text);
                 }
             }
             _ => {}
@@ -1221,7 +1265,7 @@ impl Screen {
 
     /// Feeds what was typed ahead to the question just asked, until one is answered.
     fn replay(&mut self) {
-        while self.entry.is_some() {
+        while self.question.is_some() {
             let Some(event) = self.typeahead.pop_front() else {
                 break;
             };
@@ -1230,13 +1274,24 @@ impl Screen {
     }
 
     fn key(&mut self, key: KeyEvent) {
+        if let Some(Question::Form(form)) = &mut self.question {
+            let submitted = match form.key(key) {
+                FormStep::Stay => return,
+                FormStep::Submit => true,
+                FormStep::Cancel => false,
+            };
+            if let Some(Question::Form(form)) = self.question.take() {
+                form.finish(submitted);
+            }
+            return;
+        }
         if self.focus.is_some() {
             if key.kind != KeyEventKind::Release {
                 self.select_key(key);
             }
             return;
         }
-        let Some(entry) = &mut self.entry else {
+        let Some(Question::Entry(entry)) = &mut self.question else {
             return;
         };
         if entry.kind() == Kind::Literal
@@ -1260,7 +1315,7 @@ impl Screen {
                 return;
             }
         }
-        let Some(entry) = &mut self.entry else {
+        let Some(Question::Entry(entry)) = &mut self.question else {
             return;
         };
         match entry.key(key, &self.history, &self.completer) {
@@ -1271,7 +1326,7 @@ impl Screen {
     }
 
     fn submit(&mut self, text: &str) {
-        let Some(entry) = self.entry.take() else {
+        let Some(Question::Entry(entry)) = self.question.take() else {
             return;
         };
         let kind = entry.kind();
@@ -1300,7 +1355,7 @@ impl Screen {
 
     /// The person gave up on the question: it gets no answer.
     fn abandon(&mut self) {
-        if let Some(entry) = self.entry.take() {
+        if let Some(Question::Entry(entry)) = self.question.take() {
             if matches!(entry.kind(), Kind::Answer | Kind::Password) {
                 self.push(vec![Line::from(format!("{}^C", entry.prompt()))]);
             }

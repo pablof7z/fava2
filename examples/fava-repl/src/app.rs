@@ -2529,6 +2529,95 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn only_opted_in_aliases_receive_named_fields() {
+        let directory = commands_dir(&[
+            (
+                "startup",
+                r#"command!("fields", "fields.fava", {description: "Edit fields", arguments: "fields"})
+command!("literal", "literal.fava")"#,
+            ),
+            ("fields", "$patch = form!(null, $1)\n$received = $patch"),
+            ("literal", "$ordinary = $1"),
+        ]);
+        let outcome = play_startup(
+            &directory.join("startup.fava"),
+            true,
+            &[
+                r#"/fields name="My Name" some-field=value=with=equals blank="""#,
+                r#"assert_eq!($received, {name: "My Name", "some-field": "value=with=equals", blank: ""})"#,
+                "/fields name=First name=Second",
+                r#"assert_eq!($received.name, "My Name")"#,
+                "/literal name=value",
+                r#"assert_eq!($ordinary, "name=value")"#,
+                "/help",
+            ],
+        )
+        .await;
+        assert!(outcome.passed);
+        assert_eq!(outcome.err.lines().count(), 1, "{}", outcome.err);
+        assert!(
+            outcome
+                .err
+                .contains("field `name` was supplied more than once")
+        );
+        assert!(outcome.out.contains("/fields   Edit fields"));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_or_unchanged_form_ends_its_handler_without_a_failure() {
+        use crate::console::Ask;
+
+        let directory = commands_dir(&[
+            ("startup", r#"command!("edit", "edit.fava")"#),
+            (
+                "edit",
+                r#"$patch = form!([{key: "name", label: "Name", value: "Alice"}], null)
+$published = $patch.name"#,
+            ),
+        ]);
+        let startup = StatementFile::read(&directory.join("startup.fava")).unwrap();
+        let bindings = Bindings::default();
+        let (console, mut asks) = Console::new(true);
+        let screen = async {
+            assert!(matches!(asks.recv().await, Some(Ask::Commands(_))));
+            for (answer, expected) in [
+                (None, "Canceled."),
+                (Some(Default::default()), "No changes."),
+            ] {
+                assert!(bindings.read("published").is_err());
+                let Some(Ask::Line { reply, .. }) = asks.recv().await else {
+                    panic!("expected the REPL prompt before editing");
+                };
+                reply.send(Some("/edit".into())).unwrap();
+                let Some(Ask::Form { fields, reply }) = asks.recv().await else {
+                    panic!("expected the form request");
+                };
+                assert_eq!(fields[0].value, "Alice");
+                reply.send(answer).unwrap();
+                let Some(Ask::Print(crate::console::Printed::Text(text))) = asks.recv().await
+                else {
+                    panic!("expected a readable form outcome");
+                };
+                assert_eq!(text.to_string(), expected);
+            }
+            let Some(Ask::Line { reply, .. }) = asks.recv().await else {
+                panic!("the REPL must return to its prompt after the form ends");
+            };
+            assert!(bindings.read("published").is_err());
+            reply.send(None).unwrap();
+            let Some(Ask::Finish { reply }) = asks.recv().await else {
+                panic!("terminal must finish cleanly");
+            };
+            reply.send(()).unwrap();
+        };
+        let (passed, ()) = tokio::join!(
+            drive::<crate::bindings::Repl>(None, Some(startup), bindings.clone(), None, console),
+            screen,
+        );
+        assert!(passed);
+    }
+
+    #[tokio::test]
     async fn slash_help_lists_only_the_startup_client_aliases_in_order() {
         let directory = commands_dir(&[
             (

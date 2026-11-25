@@ -258,6 +258,18 @@ pub struct RelayRequest {
     /// This relay's own `fava_relay::Req` progress.
     pub progress: Live<ReqProgress>,
 }
+
+/// Initial relay-read completion for a subscription started with `close_on_eose`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backfill {
+    /// Routing is unresolved or an initial relay response is still outstanding.
+    #[default]
+    Pending,
+    /// Routing finished without selecting a relay.
+    NoRelays,
+    /// Every selected relay sent EOSE or its filters were covered by an accepted recent check.
+    Complete,
+}
 type RelayFor = dyn Fn(&RelayUrl) -> Relay + Send + Sync;
 struct HeldRequest {
     relay: Relay,
@@ -282,6 +294,13 @@ struct Done {
     revision: Vec<FilterSnapshot>,
     /// Each finished relay and what was wanted from it then.
     relays: BTreeMap<RelayUrl, Arc<[FilterSnapshot]>>,
+    /// What the finished route requires after accepted recent checks are applied.
+    expected: Option<ExpectedBackfill>,
+}
+
+struct ExpectedBackfill {
+    has_relays: bool,
+    relays_requiring_eose: BTreeSet<RelayUrl>,
 }
 /// What a subscription holds, under one lock.
 #[derive(Default)]
@@ -293,18 +312,19 @@ struct Requests {
     /// `None` once closed.
     held: Mutex<Option<Held>>,
     live: Value<Arc<[RelayRequest]>>,
+    backfill: Option<Value<Backfill>>,
     checks: Arc<Checks>,
     callbacks: Arc<Callbacks>,
     settled: EventSettledCallback,
     groupable: bool,
-    close_on_eose: bool,
 }
 
 impl Requests {
     /// Publishes the relays now held, under the lock held by the caller, so a close cannot
     /// interleave between the check and this.
-    fn publish(&self, held: &BTreeMap<RelayUrl, HeldRequest>) {
+    fn publish(&self, held: &Held) {
         let current = held
+            .requests
             .values()
             .map(|held| RelayRequest {
                 relay: held.relay.clone(),
@@ -313,6 +333,24 @@ impl Requests {
             })
             .collect::<Arc<[RelayRequest]>>();
         let _ = self.live.set(current);
+        let Some(backfill) = &self.backfill else {
+            return;
+        };
+        let status = match &held.done.expected {
+            Some(expected) if !expected.has_relays => Backfill::NoRelays,
+            Some(expected)
+                if expected
+                    .relays_requiring_eose
+                    .iter()
+                    .all(|relay| held.done.relays.contains_key(relay)) =>
+            {
+                Backfill::Complete
+            }
+            _ => Backfill::Pending,
+        };
+        if *backfill.snapshot() != status {
+            let _ = backfill.set(status);
+        }
     }
 
     /// Takes `relay`'s request out of `held` when it is the one `heard` belongs to, the user heard
@@ -354,7 +392,7 @@ impl Requests {
                 .expect("subscription demands lock poisoned");
             guard.as_mut().and_then(|held| {
                 let released = self.finish(held, relay, heard)?;
-                self.publish(&held.requests);
+                self.publish(held);
                 Some(released)
             })
         };
@@ -567,6 +605,7 @@ impl FavaSubscriptions {
             demands: Arc::new(Requests {
                 held: Mutex::new(Some(Held::default())),
                 live: Value::new(Arc::from([])),
+                backfill: close_on_eose.then(|| Value::new(Backfill::Pending)),
                 checks: Arc::clone(&self.checks),
                 callbacks: Arc::new(Callbacks {
                     hooks,
@@ -575,7 +614,6 @@ impl FavaSubscriptions {
                 }),
                 settled: Arc::clone(&self.settled),
                 groupable,
-                close_on_eose,
             }),
             task: Mutex::new(None),
         });
@@ -634,15 +672,16 @@ fn refresh(
     demand_set: &Requests,
     staleness: Option<Duration>,
 ) {
+    let route = route.map(Route::snapshot);
     let mut wanted = BTreeMap::<RelayUrl, Vec<FilterSnapshot>>::new();
     if scope.uses_relays() && !filters.is_empty() {
         for relay in scope.work_relays() {
             add_filters(&mut wanted, relay.clone(), filters.to_vec());
         }
         if scope.uses_routers()
-            && let Some(route) = route
+            && let Some(route) = &route
         {
-            for destination in route.snapshot().destinations() {
+            for destination in route.destinations() {
                 add_filters(
                     &mut wanted,
                     destination.relay().clone(),
@@ -662,13 +701,19 @@ fn refresh(
     // With `close_on_eose`: what each relay is wanted for, before `accepted_staleness` narrows
     // what is sent.
     let routed: Option<BTreeMap<RelayUrl, Arc<[FilterSnapshot]>>> =
-        demand_set.close_on_eose.then(|| {
+        demand_set.backfill.is_some().then(|| {
             wanted
                 .iter()
                 .map(|(relay, filters)| (relay.clone(), Arc::from(filters.as_slice())))
                 .collect()
         });
+    let expected = routed
+        .as_ref()
+        .filter(|_| route.as_ref().is_none_or(|route| route.finished()))
+        .map(|routed| routed.keys().cloned().collect::<BTreeSet<_>>());
     if let Some(routed) = &routed {
+        // A late EOSE during an unlocked refresh cannot complete the previous route.
+        state.done.expected = None;
         // Answers belong to the filters they answered: other filters start over, so A, B, A asks
         // for A both times. A route-only refresh keeps them. Within one set of filters a relay
         // wanted for other filters than it finished is asked again, and one the route dropped
@@ -730,7 +775,7 @@ fn refresh(
             if moved {
                 release(&demand_set.checks, &relay, existing, now);
             }
-            if moved && demand_set.close_on_eose {
+            if moved && demand_set.backfill.is_some() {
                 replaced.extend(held.remove(&relay));
                 opens.push((relay, filters, wanted_from));
             } else {
@@ -807,7 +852,17 @@ fn refresh(
         };
         finished.extend(demand_set.finish(state, relay, &heard));
     }
-    demand_set.publish(&state.requests);
+    state.done.expected = expected.map(|mut relays| {
+        let has_relays = !relays.is_empty();
+        for relay in &skipped {
+            relays.remove(relay);
+        }
+        ExpectedBackfill {
+            has_relays,
+            relays_requiring_eose: relays,
+        }
+    });
+    demand_set.publish(state);
     drop(guard);
     drop(finished);
     drop(replaced);
@@ -867,6 +922,9 @@ impl Owner {
         }
         let _ = self.demands.live.set(Arc::from([]));
         self.demands.live.close();
+        if let Some(backfill) = &self.demands.backfill {
+            backfill.close();
+        }
     }
 }
 impl Drop for Owner {
@@ -911,6 +969,16 @@ impl RelayRequests {
             .live
             .live()
             .keep_alive(Arc::clone(&self.owner))
+    }
+
+    /// The initial read across all selected relays, live. Completion requires a finished route
+    /// and EOSE or accepted recent coverage for every selected relay. Ongoing subscriptions
+    /// return a fixed pending value.
+    pub fn backfill(&self) -> Live<Backfill> {
+        self.owner.demands.backfill.as_ref().map_or_else(
+            || Live::fixed(Backfill::Pending),
+            |backfill| backfill.live().keep_alive(Arc::clone(&self.owner)),
+        )
     }
 }
 
@@ -1469,6 +1537,11 @@ mod tests {
             "no relay left to ask"
         );
         assert_eq!(*heard.lock().unwrap(), [format!("skipped {relay}")]);
+        let finite = owner.subscribe(SubscribeInput {
+            close_on_eose: true,
+            ..accepting(Hooks::default())
+        });
+        assert_eq!(*finite.backfill().snapshot(), Backfill::Complete);
         // Aged past the accepted staleness, the relay is asked again.
         tokio::time::advance(Duration::from_secs(3601)).await;
         let (heard, hooks) = listening();

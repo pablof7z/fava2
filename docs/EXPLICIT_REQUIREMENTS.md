@@ -3659,6 +3659,11 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-25, Pablo asked where reusable showcase commands should live and proposed
+  `/profile` to publish a kind-0 profile. He wanted Name and Bio fields with Up/Down or
+  Tab/Shift+Tab navigation and Enter to submit, plus inline field arguments that publish
+  without opening the form. He approved implementation with “make it so”.
+
 - On 2026-11-25, Pablo asked for `/help` to describe the commands. He pointed to DigDig's
   help output as an example and suggested bright command names with muted descriptions.
 

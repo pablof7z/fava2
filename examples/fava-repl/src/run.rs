@@ -18,6 +18,8 @@ use crate::syntax;
 pub(crate) enum Reply {
     /// No result to print.
     Silent,
+    /// An input was cancelled or unchanged. Stop its command without reporting a failure.
+    EndCommand,
     /// Help text, or a note about a line whose value a widget draws, printed as it is.
     Help(Text<'static>),
     /// A result, printed as one JSON value, then `note` if any.
@@ -30,7 +32,7 @@ pub(crate) enum Reply {
 impl Reply {
     pub(crate) fn print(self, console: &Console) {
         match self {
-            Self::Silent => {}
+            Self::Silent | Self::EndCommand => {}
             Self::Help(help) => console.print(Printed::Help(help)),
             Self::Json { shown, note } => console.print(Printed::Json { shown, note }),
         }
@@ -41,7 +43,14 @@ impl Reply {
 #[derive(Clone, Debug)]
 pub(crate) struct Source {
     pub(crate) label: String,
-    pub(crate) path: Option<PathBuf>,
+    pub(crate) location: Option<ScriptLocation>,
+}
+
+/// A script's location in the filesystem or under the embedded commands directory.
+#[derive(Clone, Debug)]
+pub(crate) enum ScriptLocation {
+    File(PathBuf),
+    Bundled(String),
 }
 
 /// An init file, startup showcase, or command file.
@@ -57,7 +66,7 @@ impl StatementFile {
         Ok(Self {
             source: Source {
                 label: path.display().to_string(),
-                path: Some(std::path::absolute(path)?),
+                location: Some(ScriptLocation::File(std::path::absolute(path)?)),
             },
             text,
         })
@@ -67,9 +76,19 @@ impl StatementFile {
         Self {
             source: Source {
                 label: label.into(),
-                path: None,
+                location: None,
             },
             text: text.into(),
+        }
+    }
+
+    pub(crate) fn bundled(key: &str, text: &str) -> Self {
+        Self {
+            source: Source {
+                label: format!("{key}.fava (bundled)"),
+                location: Some(ScriptLocation::Bundled(key.to_owned())),
+            },
+            text: text.to_owned(),
         }
     }
 }
@@ -149,12 +168,14 @@ async fn run_init(
     engine.begin_file(init.source.clone(), startup);
     let mut passed = true;
     for (start, text) in statements(&init.text) {
+        let reply = statement(engine, &text, start, console, true).await;
+        if matches!(reply, Ok(Reply::EndCommand)) {
+            break;
+        }
         // An error points at the line the statement starts on.
-        if !print_reply(
-            console,
-            statement(engine, &text, start, console, true).await,
-            |message| Printed::InitError(format!("{} line {start}: {message}", init.source.label)),
-        ) {
+        if !print_reply(console, reply, |message| {
+            Printed::InitError(format!("{} line {start}: {message}", init.source.label))
+        }) {
             passed = false;
             break;
         }

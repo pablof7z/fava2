@@ -70,17 +70,33 @@ pub(crate) struct Entry {
     recall: Option<Recall>,
 }
 
-fn blank(kind: Kind, lines: Vec<String>) -> TextArea<'static> {
+pub(crate) fn edit_area(lines: Vec<String>) -> TextArea<'static> {
     let mut area = TextArea::new(lines);
     // The terminal's own cursor marks the place; the widget draws none.
     area.set_cursor_style(Style::default());
     area.set_cursor_line_style(Style::default());
-    if kind == Kind::Password {
-        area.set_mask_char('*');
-    }
     area.move_cursor(CursorMove::Bottom);
     area.move_cursor(CursorMove::End);
     area
+}
+
+fn blank(kind: Kind, lines: Vec<String>) -> TextArea<'static> {
+    let mut area = edit_area(lines);
+    if kind == Kind::Password {
+        area.set_mask_char('*');
+    }
+    area
+}
+
+/// Draws the current text using the terminal's cursor rather than a styled cell.
+pub(crate) fn render_area(frame: &mut Frame, area: &TextArea<'_>, bounds: Rect) -> Position {
+    frame.render_widget(area, bounds);
+    let cursor = area.screen_cursor();
+    let (scroll_row, scroll_column) = area.scroll_offset();
+    Position::new(
+        bounds.x + (cursor.col as u16).saturating_sub(scroll_column),
+        bounds.y + (cursor.row as u16).saturating_sub(scroll_row),
+    )
 }
 
 impl Entry {
@@ -392,15 +408,9 @@ impl Entry {
             Paragraph::new(self.prompt.as_str()).style(Style::new().add_modifier(Modifier::BOLD)),
             label,
         );
-        frame.render_widget(&self.area, text);
+        let cursor = render_area(frame, &self.area, text);
         frame.render_widget(Paragraph::new(self.menu_lines()), menu);
-        // The widget scrolls to keep the cursor in view while it draws.
-        let cursor = self.area.screen_cursor();
-        let (scroll_row, scroll_column) = self.area.scroll_offset();
-        Position::new(
-            text.x + (cursor.col as u16).saturating_sub(scroll_column),
-            text.y + (cursor.row as u16).saturating_sub(scroll_row),
-        )
+        cursor
     }
 }
 

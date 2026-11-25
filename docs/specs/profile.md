@@ -5,6 +5,12 @@ object in the content and as one tag per field.
 
 ## Requested
 
+> I'm thinking of a `/profile` command that publishes a kind:0 for example
+
+2026-11-25, current Codex conversation. The approved
+[profile command plan](../../specs/002-fava-repl-profile-command/plan.md) describes both entry
+points and uses this crate's read and patch behavior.
+
 > I want to have a fava-profile crate that gives me a nice dsl around reading someone's profile and editing my profile, something like
 > let myProfile = fava_profile::new()
 > .name("Pablo")
@@ -64,6 +70,12 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
 ([Protocols](protocols.md)).
 
 ## Assumptions
+
+- A20. **Base for a profile edit (2026-11-25, approved plan).** The editor starts from the
+  best known profile when one is available. A first profile requires a completed routed
+  backfill; unresolved routing, failed reads, and no destination are distinct from an empty
+  profile. The reader returns the normal unpinned draft. The command names the account as
+  author at submission, so normal publish validation handles an account mismatch.
 
 - A1. `Profile` wraps an `EventBuilder` and implements `Draft`, so every event-builder setter works
   on it, as for `fava_follows::FollowList`.

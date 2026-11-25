@@ -1,6 +1,6 @@
 # Feature brief: Reusable profile command in fava-repl
 
-**Status**: Proposed for review
+**Status**: Approved for implementation
 
 ## Requested
 

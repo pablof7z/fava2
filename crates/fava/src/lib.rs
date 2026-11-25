@@ -38,7 +38,7 @@ use fava_routing::{FavaRouting, Router, Routers};
 use fava_scope::Scope;
 pub use fava_scope::Session;
 pub use fava_signer::{EncryptionError, SignError, Signer, SignerError};
-pub use fava_subscriptions::RelayRequest;
+pub use fava_subscriptions::{Backfill, RelayRequest};
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 pub use filter::{Filter, snapshot};
 use live_query::{Config, NestedQueries};
@@ -1046,6 +1046,14 @@ impl Subscription {
             .demand
             .requests()
             .map(Arc::clone)
+            .keep_alive(Arc::clone(&self.owner))
+    }
+
+    /// Initial relay-read progress for a subscription started with `close_on_eose`.
+    pub fn backfill(&self) -> Live<Backfill> {
+        self.owner
+            .demand
+            .backfill()
             .keep_alive(Arc::clone(&self.owner))
     }
 
