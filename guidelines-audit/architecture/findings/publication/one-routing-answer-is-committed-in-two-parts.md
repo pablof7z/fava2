@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # One routing answer is saved in two parts
 
 `fava-publications` saves destinations and notifies readers before saving completion from the same

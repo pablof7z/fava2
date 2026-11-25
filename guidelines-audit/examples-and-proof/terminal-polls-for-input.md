@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # The terminal checks a paused input flag by the clock
 
 The input reader sleeps two milliseconds while another reader owns the cursor query. Its normal

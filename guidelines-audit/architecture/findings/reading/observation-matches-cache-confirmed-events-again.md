@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Observation backfill repeats the cache's filter decision
 
 `fava-observations` merges fresh cache results with held events before filtering both. The fresh

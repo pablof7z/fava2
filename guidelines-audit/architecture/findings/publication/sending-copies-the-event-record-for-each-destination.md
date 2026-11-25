@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Sending copies the event once per destination
 
-The receipt holds a shared event, but delivery clones it at startup, when returning the newly signed
-event, and for each destination. `fava-relay` already retains an immutable event per active ID. Copy
-counts came from source; latency was not measured.
+The receipt holds a shared event, but delivery clones it at startup, when returning the newly
+signed event, and for each destination. `fava-relay` already retains an immutable event per active
+ID.
 
 Share one signed event through delivery until encoding. Keep the original pre-signing route
 snapshot.

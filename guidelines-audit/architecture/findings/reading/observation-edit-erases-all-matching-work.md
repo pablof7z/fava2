@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # One observation edit forgets matching work for every relay scope
 
 Editing one `fava-observations` context clears its entire 16,384-entry matching memory under the
 registry lock. A filter edit clears it twice. Observations restricted to other relays must rematch
-repeated events. Cost was not measured.
+repeated events.
 
 Measure repeated-event demand against context-local invalidation or removing the memory. Preserve
 invalidation when admission changes.

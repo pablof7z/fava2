@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Rewriting corpus tags forces an unrelated event content copy
 
 `event-samples` clones each owned content string before sending the template to `rewrite_tags`,

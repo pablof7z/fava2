@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # WebSocket write completion has two copies
 
 The WebSocket writer has separate wait branches for normal operation and switching traffic

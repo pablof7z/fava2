@@ -1,11 +1,15 @@
+---
+audit_concern: Unnecessary work
+---
+
 # An unchanged private list needs encryption again
 
-`fava-nip51` restages private plaintext after adding an existing row or removing an absent one.
-The untouched draft retains the ciphertext. Both no-op edits fail finalization with
-`BuildError::Unencrypted`, as the public operations below reproduced.
-[Private add, remove, and staging](../../../../crates/fava-nip51/src/lib.rs#L132-L168) ·
-[Draft finalization](../../../../crates/fava-event-builder/src/lib.rs#L499-L514) ·
-[List behavior](../../../../docs/specs/nip51.md#L151-L185)
+`fava-nip51` restages private plaintext after adding an existing row or removing an absent one. The
+untouched draft retains the ciphertext. Both no-op edits fail finalization with
+`BuildError::Unencrypted`. [Private add, remove, and
+staging](../../../../crates/fava-nip51/src/lib.rs#L132-L168) · [Draft
+finalization](../../../../crates/fava-event-builder/src/lib.rs#L499-L514) · [List
+behavior](../../../../docs/specs/nip51.md#L151-L185)
 
 Keep the existing draft when known rows are unchanged. Continue refusing edits on unknown rows.
 

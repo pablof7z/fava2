@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # Apps cannot see a relay's invalid-event total
 
 The requested `invalid_events()` count belongs to each relay across requests and reconnects.

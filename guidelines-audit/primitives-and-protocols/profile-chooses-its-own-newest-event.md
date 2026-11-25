@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Profile reading repeats the rule for choosing the newest event
 
 `fava-profile` chooses a winner after the shared read has selected one. It uses the larger event

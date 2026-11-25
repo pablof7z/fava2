@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A relay URL can change its address when rendered
 
 `RelayUrl` compares `/path/.` and `/path/` as equal, but renders the first as `/path`. Re-parsing

@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A slow feed reader keeps every unread change
 
 Each live change listener retains the feed and an unbounded queue of unread transitions. An

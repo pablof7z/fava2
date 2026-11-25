@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Attaching a terminal widget also serializes its unused text result
 
 `fava-repl` renders a statement to JSON before checking whether an attached widget owns the output.

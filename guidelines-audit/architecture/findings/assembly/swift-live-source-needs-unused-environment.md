@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # An already supplied Swift live source still requires a library environment
 
 The direct `@Live` initializer already has its source, but the shared update path traps without a

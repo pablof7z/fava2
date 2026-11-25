@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The corrupt key test writes outside the path the app reads
 
 The corrupt-key test writes a relative path from the runner. The app reads that name under its own

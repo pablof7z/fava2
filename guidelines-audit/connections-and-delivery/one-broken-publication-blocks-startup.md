@@ -1,9 +1,13 @@
+---
+audit_concern: Lifetime and state
+---
+
 # An interrupted save can prevent the whole library from reopening
 
 The JSON publication store overwrites a file in place, then loads all files as one result. An
-interrupted overwrite can leave a truncated file that makes `Fava::new` fail even if other
-records are intact. Make replacement atomic in the JSON adapter. How startup handles
-already-unreadable files remains open. Source trace, with no disk interruption reproduced.
+interrupted overwrite can leave a truncated file that makes `Fava::new` fail even if other records
+are intact. The JSON adapter should own atomic replacement. Startup recovery for already-unreadable
+files remains open. No disk interruption was reproduced.
 
 [JSON load and save](../../crates/publications-store/json/src/lib.rs#L29) ·
 [Library startup](../../crates/fava/src/lib.rs#L178) ·

@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # The old cache-off plan sends a read rule into storage
 
 The old cache-off plan makes event storage depend on matching active reads. `skip_cache()`

@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # One relay acceptance enters the event store twice
 
 `fava-relay` sends its acceptance to `fava-events` and to `fava-publications`, which

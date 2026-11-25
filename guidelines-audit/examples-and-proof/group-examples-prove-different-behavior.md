@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The group examples prove different things
 
 The terminal fixtures confirm signed requests were sent and accepted. They do not apply NIP-29

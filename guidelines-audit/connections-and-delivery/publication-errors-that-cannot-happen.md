@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # Stopping a publication advertises an error it cannot return
 
 After admission, `fava-publications` keeps memory and delivery running even when saving fails.

@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The live-value spec tells readers opposite things about copied waits
 
 The spec says both that a cloned change cursor starts caught up and that it retains a pending

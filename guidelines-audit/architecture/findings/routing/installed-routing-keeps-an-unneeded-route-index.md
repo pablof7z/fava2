@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Opening a route scans an index used only during setup
 
 `FavaRouting::route` prunes and extends the weak route index under the owner lock after
 installation. Only the one-time `install` reads it. New routes keep scanning earlier routes,
-including reads reopened after a filter change. Runtime cost was not measured.
+including reads reopened after a filter change.
 
 Drain the setup queue at installation and stop indexing subsequent routes.
 

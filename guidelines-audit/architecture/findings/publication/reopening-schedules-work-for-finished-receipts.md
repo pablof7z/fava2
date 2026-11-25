@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Reopening schedules work for finished receipts
 
 `start_delivery` registers tasks for stopped and fully answered saved receipts. They enter the

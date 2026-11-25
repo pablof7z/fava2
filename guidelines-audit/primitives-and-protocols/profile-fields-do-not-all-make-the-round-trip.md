@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A custom profile field can be readable but absent from the saved content
 
 The profile draft says all fields go into content and tags, but it copies tag-only values into

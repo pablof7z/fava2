@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Stored and live reads have separate relay admission rules
 
 `fava-event-store` and `fava-observations` separately admit events when confirmed or current

@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Router lookup runs the caller's clone code under the routing lock
 
 `FavaRouting::router::<R>()` calls caller-defined `Clone` under the routing lock. A clone that

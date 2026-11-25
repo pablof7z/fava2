@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Opening one traffic frame copies the whole log
 
 Printing a selected traffic frame calls the whole-log `entries` export under the same lock used for

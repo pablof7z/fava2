@@ -1,8 +1,12 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Closing an observation can mark an undelivered filter change as ready
 
 `refilter` commits filters before calling the membership callback. A concurrent close can suppress
-that callback but advertise the committed filters as delivered. `fava` can then report readiness for
-membership the consumer never received. Source trace only.
+that callback but advertise the committed filters as delivered. `fava` can then report readiness
+for membership the consumer never received.
 
 Advance the delivered marker after actual delivery. Preserve safe close from inside the callback.
 

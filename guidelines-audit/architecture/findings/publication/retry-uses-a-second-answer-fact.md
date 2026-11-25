@@ -1,8 +1,12 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Retry can use an acceptance the publication did not record
 
 The retry task's acceptance flag can diverge from the receipt. A wire acceptance can set it even
 after the first-answer rule preserved a refusal. A manual first acceptance can update the record
-without setting it. Normal `fava` uses the automatic path. The mixed case was traced in source.
+without setting it. Normal `fava` uses the automatic path.
 
 Base the twenty-attempt decision on the same recorded acceptance as the receipt. Settle the manual
 answer operation's job separately.

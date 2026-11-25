@@ -1,0 +1,63 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - 'file.hasProperty("audit_concern")'
+formulas:
+  finding: 'file.asLink(file.basename.replace("-", " ").title())'
+  subsystem: 'file.folder.split("/").reverse()[0].replace("-", " ").title()'
+properties:
+  formula.finding:
+    displayName: Finding
+  formula.subsystem:
+    displayName: Subsystem
+  note.audit_concern:
+    displayName: Concern
+views:
+  - type: list
+    name: Architecture
+    filters:
+      or:
+        - 'note.audit_concern == "Responsibility"'
+        - 'note.audit_concern == "Duplicated policy"'
+        - 'note.audit_concern == "Lifetime and state"'
+        - 'note.audit_concern == "Unnecessary work"'
+    groupBy:
+      property: note.audit_concern
+      direction: ASC
+    order:
+      - formula.finding
+      - formula.subsystem
+    sort:
+      - property: file.name
+        direction: ASC
+  - type: table
+    name: By concern
+    groupBy:
+      property: note.audit_concern
+      direction: ASC
+    order:
+      - formula.finding
+      - formula.subsystem
+    sort:
+      - property: file.name
+        direction: ASC
+  - type: table
+    name: By subsystem
+    groupBy:
+      property: formula.subsystem
+      direction: ASC
+    order:
+      - formula.finding
+      - note.audit_concern
+    sort:
+      - property: file.name
+        direction: ASC
+  - type: cards
+    name: Cards
+    order:
+      - formula.finding
+      - note.audit_concern
+      - formula.subsystem
+    sort:
+      - property: file.name
+        direction: ASC

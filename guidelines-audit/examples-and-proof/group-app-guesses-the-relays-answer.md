@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # The group app can label a stopped post as refusal
 
 The iPhone group app labels a finished post without acceptance “Relay did not accept” and can

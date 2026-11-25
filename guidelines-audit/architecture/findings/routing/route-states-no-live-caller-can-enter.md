@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Route transitions guard against states the code cannot enter
 
 The only two `Registration::start` callers are partitioned by the one-time install. `closed` is set

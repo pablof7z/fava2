@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A feed rebuilds pages when their filters change
 
 On refilter, `fava-feed` replaces an observation and adds exact-ID filters to recover its rows.

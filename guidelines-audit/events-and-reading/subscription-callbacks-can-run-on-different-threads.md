@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # Subscription callbacks can run on different threads
 
 The builder promises one event-worker callback thread. Cache results can arrive synchronously on

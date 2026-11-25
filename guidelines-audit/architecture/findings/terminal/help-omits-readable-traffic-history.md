@@ -1,7 +1,11 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Help omits an available traffic-log field
 
 `TrafficLog.entries` is readable, but help and completion infer fields from its JSON summary, which
-only includes `count`. The offline terminal probe below reproduced the mismatch.
+only includes `count`.
 
 Have field discovery and access share the same field definitions. Keep print output independent.
 

@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Event construction repeats one tag insertion rule
 
 The mention, public-key, and event-tag helpers repeat `tag_unless_referenced`'s check and append.

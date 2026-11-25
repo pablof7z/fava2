@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Two group member reads repeat the public-key row rule
 
 `SimpleGroup::members` repeats `fava-primitives::public_keys`' scan and hex parsing of `p` tags.

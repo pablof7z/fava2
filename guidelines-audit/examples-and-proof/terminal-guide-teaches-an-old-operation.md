@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The main terminal example uses a removed operation
 
 At `8779e084` the documented session stopped at `Fava.scoped` before reaching a relay. The

@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Reading a derived value checks the same sources again for closure
 
 A `fava-live` snapshot walks its sources for revisions, then walks them again for closure under the

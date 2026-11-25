@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Two router crates implement the same relay list editing procedure
 
 `fava-router-app` and `fava-router-fallback` each lock, copy, conditionally replace, and publish

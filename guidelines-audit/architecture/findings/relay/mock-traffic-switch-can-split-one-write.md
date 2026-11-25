@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Mock traffic switching can split one write between observers
 
 The transport contract delays an observer switch until the active write finishes.

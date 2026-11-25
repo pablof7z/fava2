@@ -1,8 +1,12 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A feed can use a previous connection's last event for a new answer
 
 A head retains its last event by relay URL and resets it only when filters differ. After reconnect,
 an empty `EOSE` can reuse the previous request's time 90. Removing a relay also leaves its saved
-answer. This was traced in source.
+answer.
 
 Bind head answers to the request and connection that supplied them. Clear them when the relay leaves
 and state what selected history survives reconnect.

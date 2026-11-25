@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A Swift package rebuild can discard the last usable package
 
 `fava-cli` deletes the current package after building native libraries but before generating

@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Cache reads use the intentions lock even without a relay restriction
 
 `EventStore::query` holds the intentions lock through matching, coordinate checks, and limit

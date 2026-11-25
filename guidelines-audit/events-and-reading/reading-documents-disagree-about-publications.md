@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # Reading documents describe two sources of pending publications
 
 The observation spec and event-flow pad (revision 19) describe a separate publication read.

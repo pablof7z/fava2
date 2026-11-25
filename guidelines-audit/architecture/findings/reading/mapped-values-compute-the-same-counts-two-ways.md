@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Mapped observations compute event counts and times in two places
 
 Plain and composed mapped observations independently compute `Seen`'s count, newest time, and oldest

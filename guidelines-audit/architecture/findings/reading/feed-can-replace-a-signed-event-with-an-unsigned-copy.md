@@ -1,8 +1,12 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Merging feed sources can replace a signed event with an unsigned copy
 
-On a matching ID with a different pointer, `fava-feed` replaces the selected event with the incoming
-copy. Builders from separate `fava` instances can have different interners, so a later unsigned copy
-can displace a signed one. Mixed-instance behavior was traced in source.
+On a matching ID with a different pointer, `fava-feed` replaces the selected event with the
+incoming copy. Builders from separate `fava` instances can have different interners, so a later
+unsigned copy can displace a signed one.
 
 Settle whether the feed supports independent builders. If it does, reuse the existing signed-copy
 preference and keep selection membership from both sources.

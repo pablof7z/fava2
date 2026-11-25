@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A bare tag name can remove unrelated list entries
 
 Removing a bare `["p"]` can also remove `["p", alice]` and `["p", bob]`. The same matcher is

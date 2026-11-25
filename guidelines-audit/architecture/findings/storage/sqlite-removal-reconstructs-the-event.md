@@ -1,11 +1,15 @@
+---
+audit_concern: Unnecessary work
+---
+
 # A SQLite removal reconstructs the entire event
 
 `fava-event-store-sqlite` reconstructs all event fields and creates a prepared matcher when removal
 only needs the row number and tag index keys. Expiry, deletion, and stopping an unpublished event
 all take this path.
 
-Read only the row number and indexable tag data. Reuse the tag rule from insertion. The review did
-not compare the cost of adding another SQLite index.
+Read only the row number and indexable tag data. Reuse the tag rule from insertion. An extra SQLite
+index would also affect writes.
 
 [Full rebuild](../../../../crates/event-store/sqlite/src/records.rs#L233-L281) ·
 [Index key extraction](../../../../crates/fava-primitives/src/filter.rs#L246-L275) ·

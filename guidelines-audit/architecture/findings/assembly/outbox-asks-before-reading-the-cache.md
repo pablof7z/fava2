@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Outbox asks indexers before reading the lists it already has
 
 `fava-router-outbox` starts indexer searches for keys absent from its map before reading their

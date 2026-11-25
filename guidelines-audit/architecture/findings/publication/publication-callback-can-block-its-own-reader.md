@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A publication callback can block its own reader
 
 `fava-publications` runs event, stop, and intended-relay callbacks under the records lock. A bounded

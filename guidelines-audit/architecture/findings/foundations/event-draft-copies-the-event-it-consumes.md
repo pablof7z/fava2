@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # An owned event is copied when it becomes a draft
 
 `From<Event>` calls the borrowed conversion, cloning tags and content from the event it consumes.

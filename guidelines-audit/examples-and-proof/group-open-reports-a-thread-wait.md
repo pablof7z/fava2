@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # Opening a group showed a wait in passing simulator tests
 
 Three passing simulator tests reported a priority inversion when opening a group. `Fava::new`

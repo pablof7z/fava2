@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # Cache failures leave no record
 
 `fava-event-store` returns empty results on a failed read and drops failed writes, as requested.

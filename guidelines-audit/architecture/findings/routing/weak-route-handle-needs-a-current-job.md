@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # The weak route handle has no current consumer
 
 `Route::downgrade()` adds a weak registration reference to every route. Only its drop test uses it

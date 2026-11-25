@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The Swift feed benchmark loads notes through local publication
 
 The Swift feed benchmark starts local publications for pre-signed events with no routers and turns

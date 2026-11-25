@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # A misspelled delivery benchmark store is printed as if it ran
 
 `fava-delivery-bench` selects memory for every store argument except `sqlite` but prints the raw

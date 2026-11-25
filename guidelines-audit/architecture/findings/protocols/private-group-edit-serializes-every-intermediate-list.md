@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # One private group edit serializes every intermediate list
 
-`fava-simple-groups` edits private lists one relay row at a time. Each edit makes `fava-nip51` clone
-and serialize the whole current list; only the last plaintext gets encrypted. Three new rows on a
-ten-row list serialize eleven, twelve, and thirteen rows. Runtime cost was not measured.
+`fava-simple-groups` edits private lists one relay row at a time. Each edit makes `fava-nip51`
+clone and serialize the whole current list; only the last plaintext gets encrypted. Three new rows
+on a ten-row list serialize eleven, twelve, and thirteen rows.
 
 Stage one plaintext per edit batch in `fava-nip51`. Preserve row matching, order, and unreadable-row
 behavior.

@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # A lookup for one event address loads other addresses
 
 When a pending version stops, `fava-event-store` reads all events of the same author and kind,

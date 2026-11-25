@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # An unchanged subscription demand still wakes feed readers
 
 `fava-subscriptions` detects equal filters but still schedules `Req::set_filters` and publishes a

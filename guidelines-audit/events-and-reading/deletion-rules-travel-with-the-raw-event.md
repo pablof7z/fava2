@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # Storage interprets a deletion again
 
 `fava-events` chooses which held events a deletion removes. The write sends a raw deletion

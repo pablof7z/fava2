@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A group read can lose the group it was asked to read
 
 `content_subscribe` seeds a group filter and lets the caller replace it. A freshly constructed

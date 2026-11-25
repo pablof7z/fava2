@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Routine publication updates walk unrelated history
 
 An answer, route change, or stop recomputes one event's intended relays from all retained receipts

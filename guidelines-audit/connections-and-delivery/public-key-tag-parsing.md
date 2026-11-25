@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Three crates decode the same event tags
 
 `fava-primitives`, `fava-routing`, and `fava-signer` each decode lowercase `p` tags as public

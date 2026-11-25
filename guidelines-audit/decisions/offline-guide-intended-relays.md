@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The offline guide teaches the replaced relay-visibility rule
 
 The offline guide says a relay-limited read gets an outgoing event only after acceptance. Once

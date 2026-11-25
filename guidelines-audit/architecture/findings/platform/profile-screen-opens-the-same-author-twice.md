@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # The profile screen opens the same author twice
 
 `ProfileScreen` and its `AuthorName` child each start a `fava-profile` subscription for the same

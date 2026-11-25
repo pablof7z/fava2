@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # The live query card reads back its own JSON projection
 
 The query card converts typed sorted rows to script maps, then JSON, then extracts `value` and

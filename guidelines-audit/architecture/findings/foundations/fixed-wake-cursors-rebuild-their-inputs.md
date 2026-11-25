@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # A fixed wake cursor rebuilds its inputs after each wake
 
 A fixed `fava-live` change cursor boxes a future per input and rebuilds its receiver map after each

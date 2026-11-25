@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A scope can retain a relay list it says it cleared
 
 A lower-level caller can set exclusive relays, then add extra relays that cannot be used.

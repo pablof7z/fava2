@@ -1,9 +1,13 @@
+---
+audit_concern: Lifetime and state
+---
+
 # fava-router-outbox keeps fava alive after the app drops it
 
-`Fava` owns the installed `fava-router-outbox`, which stores a strong copy of `Fava`. Dropping
-the final app handle leaves both alive and prevents router cleanup, even with no reads or
-publications open. Independent network work may still stop. Give the router access to the
-ordinary read operation without letting it own its installer. Source trace.
+`Fava` owns the installed `fava-router-outbox`, which stores a strong copy of `Fava`. Dropping the
+final app handle leaves both alive and prevents router cleanup, even with no reads or publications
+open. Independent network work may still stop. Give the router access to the ordinary read
+operation without letting it own its installer.
 
 [Assembly](../../crates/fava/src/lib.rs#L212) ·
 [Router construction](../../crates/routers/outbox/src/lib.rs#L39) ·

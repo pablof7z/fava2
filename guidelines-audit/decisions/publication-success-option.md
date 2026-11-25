@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A promised publishing option appears in a constructor that lacks it
 
 The publication spec describes an app-provided `done_when`, but `FavaPublications::open` accepts

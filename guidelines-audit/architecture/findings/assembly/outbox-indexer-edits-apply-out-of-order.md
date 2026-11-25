@@ -1,8 +1,12 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Outbox indexer edits can leave network work for a removed relay
 
 An indexer add can update the list, pause, and start lookup work after a newer remove has returned.
 `Lookup::conclude_if_answered` can likewise check the old list and conclude after a new indexer
-joins. Both schedules were traced in source.
+joins.
 
 Let `fava-router-outbox` check that subscriptions and conclusions still match the current list when
 installing them. Start and drop work outside its lock.

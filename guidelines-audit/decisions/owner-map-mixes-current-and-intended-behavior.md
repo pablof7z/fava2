@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The owner map gives conflicting accounts of the current library
 
 The owner map sends contributors to the wrong places. `fava-events` verifies incoming events,

@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Replacing a list's content leaves its private items behind
 
 Replacing encrypted content leaves previously decoded private list rows intact. The next private

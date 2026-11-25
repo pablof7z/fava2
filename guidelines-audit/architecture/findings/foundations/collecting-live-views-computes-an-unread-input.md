@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Collecting live views computes an input before anyone reads it
 
-`Live::all` arms a cursor at construction. Resolving its dynamic dependencies snapshots and computes
-the outer view before anyone reads the collected result. Cloning also arms a cursor and recomputes a
-changed outer view. The public call sequence below reproduced both.
+`Live::all` arms a cursor at construction. Resolving its dynamic dependencies snapshots and
+computes the outer view before anyone reads the collected result. Cloning also arms a cursor and
+recomputes a changed outer view.
 
 Consider arming the cursor on demand. Preserve its current-position behavior and subscribe to the
 outer producer before reading child views.

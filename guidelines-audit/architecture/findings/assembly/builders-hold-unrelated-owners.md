@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # A publication builder holds the reading owners
 
 Both builders retain an `Ops` bundle with the observation, subscription, and publication owners. A

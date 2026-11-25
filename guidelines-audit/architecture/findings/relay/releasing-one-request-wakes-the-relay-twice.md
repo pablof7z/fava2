@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Releasing one request wakes the relay twice
 
 `Req` drop calls `detach_demand`, which updates state and wakes the relay task. Drop then wakes it

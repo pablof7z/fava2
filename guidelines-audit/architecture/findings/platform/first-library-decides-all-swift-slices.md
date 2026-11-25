@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # The first native library decides the Swift interface for all targets
 
 `fava-cli swift` generates Swift and C declarations from the first native library and uses those

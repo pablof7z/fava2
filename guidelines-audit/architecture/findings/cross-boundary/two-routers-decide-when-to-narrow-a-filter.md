@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Two routing providers decide when a read filter can be narrowed
 
 `fava-router-fallback` and `fava-router-outbox` each send the whole author filter when it has a

@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Several helpers repeat the same store that discards publications
 
 `event-samples`, `fava-uniffi-bench`, and tests in `fava-follows`, `fava-profile`, and `fava` each

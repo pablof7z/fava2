@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # A scroll measurement can report negative elapsed time
 
 `mach_to_ms` strips the date and offset from wall time before deriving the monotonic scale. In the

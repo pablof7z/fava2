@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The documented shared store check has no runnable target
 
 The documented shared `crates/fava-event-store/tests/conformance.rs` target is missing. SQLite

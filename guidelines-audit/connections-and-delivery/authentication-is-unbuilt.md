@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # Relay authentication is described as available
 
 The docs describe an app-selected NIP-42 authentication policy. The decoder drops the challenge

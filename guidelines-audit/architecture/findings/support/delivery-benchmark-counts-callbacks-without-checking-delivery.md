@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The delivery benchmark checks a total that cannot identify a missed observer
 
 `fava-delivery-bench` times cumulative callback counts without event or observer identity. An extra

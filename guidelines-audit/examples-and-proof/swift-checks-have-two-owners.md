@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The Swift guide and the main check list disagree
 
 The Swift guide adds Cargo checks to the Bazel checklist. It also describes a Swift visibility

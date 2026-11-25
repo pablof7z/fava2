@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Four event-list paths repeat the same payload copy
 
 Feed, collected subscription, cache query `.get()`, and automatic query completion each clone full

@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Interactive startup builds the command registry twice
 
 Interactive startup builds one registry for completion and another for evaluation. Each also

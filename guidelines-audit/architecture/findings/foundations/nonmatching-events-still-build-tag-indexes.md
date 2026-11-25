@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # A one-off filter can index tags on an event it already rules out
 
 `matches_filter` builds the whole tag index before checking ID, author, kind, and time. A header
 mismatch wastes it, and testing several alternatives can rebuild it repeatedly. The pending store
-and mock relay use this path. Runtime cost was not measured.
+and mock relay use this path.
 
 Reject header mismatches first and reuse prepared matching across alternatives. Keep the matching
 rule in `fava-primitives`.

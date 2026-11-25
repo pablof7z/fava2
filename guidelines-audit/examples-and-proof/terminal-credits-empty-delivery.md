@@ -1,8 +1,12 @@
+---
+audit_concern: Contract
+---
+
 # The terminal can show a success mark when no relay was asked
 
-When a signed publication ends with no targets or answers, the REPL matches
-`accepted == answered` and displays `✓ 0/0`. Show that no relay was asked. A success mark needs
-evidence of acceptance. The branch is still present at `340c9c3b`. Source check only.
+When a signed publication ends with no targets or answers, the REPL matches `accepted == answered`
+and displays `✓ 0/0`. Show that no relay was asked. A success mark needs evidence of acceptance.
+The branch is still present at `340c9c3b`.
 
 [Terminal display rule](../../examples/fava-repl/modules/fava_publications/publication_card.rs#L235-L253) ·
 [How the counts are computed](../../examples/fava-repl/modules/fava_publications/publication_card.rs#L43) ·

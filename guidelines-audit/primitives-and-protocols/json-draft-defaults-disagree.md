@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The event draft guide gives two answers for explicit null values
 
 Draft JSON treats `null` as unset on optional fields such as kind, but rejects it for tags and

@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A partial relay answer can be remembered as complete
 
 Some relays cap the number of authors in a filter and still end the request normally.

@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Publication routing copies an event already held as an immutable snapshot
 
 `fava-publications` clones its `Arc<Event>` payload when opening a route; `fava-routing` wraps that
 copy in another `Arc`. Signing replaces the pointer instead of mutating the earlier event, so
-sharing preserves the route's opening snapshot. Runtime cost was not measured.
+sharing preserves the route's opening snapshot.
 
 Pass the existing shared event through the same route constructor.
 

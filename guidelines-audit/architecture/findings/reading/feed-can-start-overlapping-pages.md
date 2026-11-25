@@ -1,8 +1,12 @@
+---
+audit_concern: Lifetime and state
+---
+
 # The feed checks for an active page separately from reserving one
 
 `fava-feed` checks for an active page before taking a separate lock to reserve one. Two calls,
 including an app call racing the retry path, can reserve duplicate windows for the same head and
-relay. Page requests do not share, so both can count as completed. Source trace only.
+relay. Page requests do not share, so both can count as completed.
 
 Reserve a page or replace its pending count in one operation. Keep subscriptions and callbacks
 outside the lock.

@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The capability notes rule out legitimate uses of timers
 
 The capability notes say nothing waits on a timer. The code distinguishes polling another

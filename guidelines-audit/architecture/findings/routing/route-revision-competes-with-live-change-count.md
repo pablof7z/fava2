@@ -1,7 +1,11 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Routes maintain a second number for each visible change
 
-`RouteState::revision()` counts the same replacements as its `fava-live` value. Current source shows
-no production consumer after the progress app was removed. Tests and README still use the API.
+`RouteState::revision()` counts the same replacements as its `fava-live` value. No production code
+uses it since the progress app was removed. Tests and README still use the API.
 
 Use `fava-live`'s atomically captured count where needed. Keep the private counter that rejects
 overtaken refreshes.

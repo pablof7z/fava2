@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # One command does not necessarily test every package
 
 The default Bazel command selects tests under `crates/` and `examples/`. It leaves out two

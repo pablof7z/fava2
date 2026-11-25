@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # Relay hints are described as a built-in router
 
 The routing guide lists a `RelayHints` router, but `ReadRouteRequest` carries filters only. The

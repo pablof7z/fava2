@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Saving a profile rebuilds its JSON for each field that needs a tag
 
 `fava-profile` parses the complete JSON on entry, then `get` and `set` reparse it for every field

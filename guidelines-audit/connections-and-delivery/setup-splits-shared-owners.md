@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # One fava can turn into two differently configured handles
 
 Set recent-check capacity or the encryption store after constructing `Fava` and an earlier clone

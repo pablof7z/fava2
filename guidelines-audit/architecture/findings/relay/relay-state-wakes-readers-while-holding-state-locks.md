@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Relay state wakes readers while holding state locks
 
 `fava-live::Value::set` may call a waker inline. `fava-relay-pools` uses it under its relay-creation

@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # A query sorts every child result to use its first value
 
 A bound query copies and sorts the whole child result to select one row. Parent evidence can trigger

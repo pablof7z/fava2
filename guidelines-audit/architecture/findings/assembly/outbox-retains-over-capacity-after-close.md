@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # The outbox map stays above its limit after routes close
 
 The map may exceed 1,000 keys while routes use them. It trims only when a route introduces an unseen

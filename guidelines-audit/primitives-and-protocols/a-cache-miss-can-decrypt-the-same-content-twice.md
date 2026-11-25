@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Two readers can ask the signer to decrypt the same content
 
 Two concurrent readers can both miss the encryption cache, then each ask the signer to decrypt

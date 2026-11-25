@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The profile design still describes a module without live reading
 
 The main profile design says the crate has no live querying dependency. Its manifest and public

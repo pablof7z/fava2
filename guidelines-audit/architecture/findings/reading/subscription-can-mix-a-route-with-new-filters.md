@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A subscription can combine new filters with an old route
 
 When both changes are pending and the route wake wins, `fava-subscriptions` can apply new Bob

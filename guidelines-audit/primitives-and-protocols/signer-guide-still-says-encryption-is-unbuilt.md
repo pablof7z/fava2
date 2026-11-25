@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The signer guide still says encryption is missing
 
 The signer spec says content encryption capability checks are absent. The public signer exposes

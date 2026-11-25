@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The Swift scenario runner accepts tables it never checks
 
 The Swift scenario parser accepts step tables, but only `their filters are:` consumes them. A

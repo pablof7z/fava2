@@ -1,7 +1,11 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Reading a publication record from Swift copies its retained receipt
 
-Every Swift `PublicationState.record()` clones the destination set, answer map, and messages from an
-immutable snapshot. Both sample apps call it while drawing progress. Device cost was not measured.
+Every Swift `PublicationState.record()` clones the destination set, answer map, and messages from
+an immutable snapshot. Both sample apps call it while drawing progress.
 
 Reuse the existing immutable receipt across the binding when practical.
 

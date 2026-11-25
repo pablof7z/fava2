@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A router's last answer can be lost while the route starts
 
 Routing arms change cursors before reading the initial snapshot, then skips closed cursors. A

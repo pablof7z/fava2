@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Three fixture relays maintain copies of their WebSocket reader
 
 Three fixture relays repeat the upgrade and frame reader. Their behaviors have already diverged on

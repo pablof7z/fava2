@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A refused page can move the next request's starting point
 
 `fava-feed` can record a page's final received timestamp before distinguishing `EOSE` from `CLOSED`.

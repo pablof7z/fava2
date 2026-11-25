@@ -1,8 +1,12 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Event admission copies relay sets it already owns
 
-`fava-events` clones an owned `EventWithRelays` for verification while keeping its original ID, then
-clones the admitted record for a change while retaining only the event pointer. Both copies
-duplicate the relay set before cache and observer fan-out. Their runtime cost was not measured.
+`fava-events` clones an owned `EventWithRelays` for verification while keeping its original ID,
+then clones the admitted record for a change while retaining only the event pointer. Both copies
+duplicate the relay set before cache and observer fan-out.
 
 Capture the ID and shared event pointer, then move the record through verification and into the
 change.

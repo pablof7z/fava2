@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # The feed must copy every field of a library filter
 
 `fava-feed` reconstructs a live filter by copying every field from a relay request. A newly

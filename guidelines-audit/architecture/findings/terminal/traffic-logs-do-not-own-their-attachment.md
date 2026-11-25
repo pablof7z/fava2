@@ -1,9 +1,13 @@
+---
+audit_concern: Lifetime and state
+---
+
 # One traffic log can detach another log
 
 Each `fava-repl` log installs one connection callback. A second log replaces it, but stopping the
 first clears the second's callback. With a local relay, the script below printed `2` before and
-after a later request. Source inspection also shows plain drop stops the reconnect task while the
-connection can retain the callback and history.
+after a later request. Dropping a log stops the reconnect task while the connection can retain the
+callback and history.
 
 Let the connection remove a registration by its owner and stop recording when its log goes away.
 Keep history in `fava-repl`.

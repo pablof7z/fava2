@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # Two cleanup checks rebind an arbitrary port instead of the one the child used
 
 Two cleanup checks ask the child to bind `0`, then try the requested port in `RESISTANT_READY`

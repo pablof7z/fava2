@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # The packager can lose a declaring crate's Swift configuration
 
 `fava-cli` guesses the compiled crate name from the Cargo package name and excludes Git and registry

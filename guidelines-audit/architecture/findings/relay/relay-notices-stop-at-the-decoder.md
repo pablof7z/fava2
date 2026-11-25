@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # Relay notices stop at the decoder
 
 `fava-relay` receives a decoded `NOTICE` but neither dispatches it nor exposes an accessor. The

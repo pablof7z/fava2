@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Folding checks every request again for each candidate
 
 `start_folds` copies holder IDs to test for one holder, then `in_fold` rescans all requests per

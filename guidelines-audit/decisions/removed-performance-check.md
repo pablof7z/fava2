@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The performance page points to a removed benchmark
 
 The product guide points to the missing `crates/fava/tests/multiplexing.rs`. The described

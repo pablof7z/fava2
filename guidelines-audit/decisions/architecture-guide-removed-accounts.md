@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # The architecture guide teaches a removed account component
 
 The architecture guide starts with the deleted `FavaAccounts` and puts publications below

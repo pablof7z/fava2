@@ -1,10 +1,13 @@
+---
+audit_concern: Responsibility
+---
+
 # A running publication can miss a newly added relay
 
-The app and fallback routers report completion on their first answer while still updating held
-routes. `fava-publications` drops its route at completion, even if delivery remains active. With
-relay A’s reply outstanding, adding relay B will leave B out of that publication. Decide when
-destinations stop changing, then make the route and the publication interpret completion the
-same way. Source trace.
+`fava-router-app` and `fava-router-fallback` report completion on their first answer but can
+continue updating a held route. `fava-publications` drops the route at completion, so adding relay
+B while relay A’s reply is pending can leave B out. Routing should own the point after which
+destinations stop changing. Publication delivery should follow that contract.
 
 [App router](../../crates/routers/app/src/lib.rs#L103) ·
 [Fallback router](../../crates/routers/fallback/src/lib.rs#L143) ·

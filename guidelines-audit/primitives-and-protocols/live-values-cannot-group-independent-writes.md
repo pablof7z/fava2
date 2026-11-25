@@ -1,3 +1,7 @@
+---
+audit_concern: Responsibility
+---
+
 # Live reads cannot turn separate writes into one change
 
 Live reads retry when inputs change during computation. They can still see two stable inputs

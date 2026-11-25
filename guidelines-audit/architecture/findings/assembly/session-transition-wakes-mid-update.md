@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # A session change wakes readers before both views agree
 
 Login or logout notifies session readers under `session_lock` before setting the key. A reader can

@@ -1,3 +1,7 @@
+---
+audit_concern: Documentation
+---
+
 # Swift feed notes overstate the savings from changed rows
 
 Rust can send just one changed row to Swift, but applying it near the front of a Swift array can

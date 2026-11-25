@@ -1,3 +1,7 @@
+---
+audit_concern: Lifetime and state
+---
+
 # The Swift experiment can close a request before sending it
 
 The Swift `RelayRequests` experiment marks a request sent before awaiting the transport.

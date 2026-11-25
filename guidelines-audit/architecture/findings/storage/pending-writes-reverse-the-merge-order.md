@@ -1,9 +1,13 @@
+---
+audit_concern: Duplicated policy
+---
+
 # A pending write reverses the shared merge order
 
 The backends keep the first nonempty signature. Pending writes reverse the operands of
 `fava-event-model::merge`: two pending signatures A then B keep B, but the same writes keep A after
-the first has reached storage. This was traced through the cache. Ordinary relay input can reject
-the second signed copy, and no app path was reproduced.
+the first has reached storage. Ordinary relay input can reject the second signed copy. No app path
+exposed the difference.
 
 Use the same old-then-new merge order for pending and stored records. Keep signature policy with
 `fava-events`.

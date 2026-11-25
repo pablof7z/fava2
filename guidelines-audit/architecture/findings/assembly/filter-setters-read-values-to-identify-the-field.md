@@ -1,10 +1,14 @@
+---
+audit_concern: Unnecessary work
+---
+
 # A filter reads values just to identify the field being set
 
 A filter setter snapshots its newly built live value to recover the field identity it already knows.
 Setting live authors can evaluate and union the inputs before any query starts.
 
 Pass the field identity to the helper. Preserve shared identities for equivalent typed and custom
-tags. Runtime cost was not measured.
+tags.
 
 [Field identity](../../../../crates/fava/src/filter.rs#L123-L150) ·
 [Setter preparation](../../../../crates/fava/src/filter.rs#L195-L235) ·

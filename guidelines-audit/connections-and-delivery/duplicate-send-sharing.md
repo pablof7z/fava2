@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # fava-relay shares duplicate sends the user said did not need special handling
 
 `fava-relay` coalesces overlapping sends of the same event and tracks attempts, cancellation,

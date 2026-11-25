@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # Terminal bindings narrow two native counts
 
 `fava-repl` converts both feed page count and optional outbox size through `u32` before calling

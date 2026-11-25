@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A publication can finish without reaching any relay
 
 With zero installed routers and zero explicit destinations, default publish passes the scope

@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Delivery reconsiders every target after each answer
 
 `start_sends` runs after each answer or route wake, scanning unanswered targets against a second set

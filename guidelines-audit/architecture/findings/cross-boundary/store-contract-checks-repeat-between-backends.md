@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # Both event-store backends maintain a copy of the count rule test
 
 `fava-event-store-memory` and `fava-event-store-sqlite` both assert counts of 0, 2, and 2 after the

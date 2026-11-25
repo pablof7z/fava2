@@ -1,3 +1,7 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Request planning repeats its coverage walk
 
 `fava-relay`'s planner and replacement check both walk candidates, subtract overlaps and stop when

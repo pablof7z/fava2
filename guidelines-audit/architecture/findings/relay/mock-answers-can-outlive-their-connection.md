@@ -1,9 +1,13 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Mock answers can outlive their connection
 
 Automatic answers in `fava-transport-mock` are queued per connection but sent through the relay's
 then-current session. A reconnect can split an old request's events and EOSE across sessions.
-`Writer::close` also leaves its reply worker and incoming sender alive. No test failure was
-attributed to this traced path.
+`Writer::close` also leaves its reply worker and incoming sender alive. No failing test was
+attributed to this behavior.
 
 Bind automatic answers and both close entry points to the session. Preserve explicit test replies
 addressed to the current session.

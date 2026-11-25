@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A second filter can stop a relay from paging
 
 If routers produce multiple filters for one relay request, `fava-feed` reports `Unpaged` and

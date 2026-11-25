@@ -1,8 +1,12 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Two readers can start the same nested query before either retains it
 
 A nested query releases the registry lock between checking its key and starting observations and
-relay demand. Two callers can both start; dropping the duplicate after insertion cannot undo initial
-callbacks or demand. The source shows the race; frequency is unknown.
+relay demand. Two callers can both start; dropping the duplicate after insertion cannot undo
+initial callbacks or demand.
 
 Claim the start before opening work. Allow other keys to start recursively and keep user callbacks
 outside the registry lock.

@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A nested query cannot explicitly inherit everything except extra relays
 
 Additive relay settings represent omission and `on_relays([])` as the same empty set. Both inherit

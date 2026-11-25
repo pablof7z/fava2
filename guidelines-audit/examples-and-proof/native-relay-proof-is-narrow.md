@@ -1,3 +1,7 @@
+---
+audit_concern: Verification
+---
+
 # The two-language relay experiment checks one small part
 
 Rust and the standalone Swift relay experiment pass four shared request-coalescing scenarios.

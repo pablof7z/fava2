@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # A feed can keep offering a boundary its next page cannot cross
 
 `fava-feed` can keep a lane eligible when its next page would cross `since`. Its inclusive page at

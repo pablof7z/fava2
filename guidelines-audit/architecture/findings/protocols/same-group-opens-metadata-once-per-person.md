@@ -1,8 +1,12 @@
+---
+audit_concern: Lifetime and state
+---
+
 # Several people can cause separate metadata reads for the same group
 
 `SimpleGroupQueries::with_metadata` binds a child per `(person, group)` tuple. Alice and Bob saving
 the same group create identical metadata reads and separate local views. Relay request sharing may
-hide the extra wire work. Runtime cost was not measured.
+hide the extra wire work.
 
 Share a metadata read by group and relay selection if warranted. Keep separately attributed rows and
 evidence, and release the read with its last holder.

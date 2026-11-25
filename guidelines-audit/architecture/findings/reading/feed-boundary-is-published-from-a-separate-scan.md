@@ -1,3 +1,7 @@
+---
+audit_concern: Duplicated policy
+---
+
 # The feed publishes a boundary from a separate read of the same paging state
 
 `fava-feed` recomputes its boundary separately from relay rows, even for ordinary event arrivals.

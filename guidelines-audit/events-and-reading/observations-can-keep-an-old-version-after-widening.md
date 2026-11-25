@@ -1,10 +1,13 @@
+---
+audit_concern: Responsibility
+---
+
 # A wider observation can keep an old version
 
-Open an obsolete event by exact ID after its replacement is already stored, then broaden that
-same observation. The cache result carries no replacement flag, so the existing view can keep
-the old ID next to the current version. The existing test replaces the event after opening, so
-it sees the update. Get version selection from `fava-event-store` when refiltering. Source
-trace.
+Open an obsolete event by exact ID after its replacement is already stored, then broaden that same
+observation. The cache result carries no replacement flag, so the existing view can keep the old ID
+next to the current version. The existing test replaces the event after opening, so it sees the
+update. Get version selection from `fava-event-store` when refiltering.
 
 [Version selection](../../crates/fava-event-store/src/lib.rs#L401) ·
 [Keeping held IDs when the filter changes](../../crates/fava-observations/src/lib.rs#L290) ·

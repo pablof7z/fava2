@@ -1,9 +1,12 @@
+---
+audit_concern: Documentation
+---
+
 # The group feature still appears as unbuilt
 
-The capability inventory says the group library and its examples are absent. The audit found
-`fava-simple-groups`, terminal showcases, and an iPhone example with a recorded simulator read
-and post against an enforcing relay. That run covers the exercised group behavior.
-Relay-specific current metadata remains deferred.
+The capability inventory says the group library and its examples are absent. `fava-simple-groups`
+and terminal showcases exist. The iPhone example read and posted in the simulator against an
+enforcing relay. Relay-specific current metadata remains deferred.
 
 [Product list](../../docs/specs/product.md#crates) ·
 [Capability inventory](../../docs/notes/wanted-capabilities.md#summary) ·

@@ -1,7 +1,11 @@
+---
+audit_concern: Unnecessary work
+---
+
 # Unchanged relay requests still rebuild status
 
 `Requests::place` detects unchanged filters, but its caller rebuilds and compares all wire-request
-statuses. `Req::set_filters` then wakes the connection anyway. Runtime cost was not measured.
+statuses. `Req::set_filters` then wakes the connection anyway.
 
 Carry the unchanged result out to the status and wire wake decisions.
 

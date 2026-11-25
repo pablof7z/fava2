@@ -1,3 +1,7 @@
+---
+audit_concern: Contract
+---
+
 # A large SQLite filter can exceed its own limit
 
 When SQLite splits a filter across statements, each part gets the original limit. The adapter
