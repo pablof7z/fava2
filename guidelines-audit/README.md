@@ -1,68 +1,46 @@
-# fava2 guidelines review
+# fava2 code audit
 
-This first pass records issues found through targeted source and document inspection. Use the
-[architecture audit](architecture/README.md) for the separate record of which components were
-examined, how deeply they were examined, and where the result is still open.
+The audit covered every first-party Rust package, plus Swift code and tooling. Routing was
+the pilot. The review also examined event ingestion and storage, feeds, relay connections,
+publication, protocols, platform bindings, fixtures, and the REPL.
+[Coverage](architecture/coverage/README.md) · [Routing pilot](architecture/routing-pilot.md)
 
-This review compares the rules people are asked to follow, the work the project plans to do, and
-the behavior its code currently provides. The code and tracked documents were inspected at
-`8779e084` on November 24, 2026. The review uses the principles the project ratified that day.
-[fava2 constitution v1.0.0](../.specify/memory/constitution.md)
+## Findings that matter most
 
-## How to read a finding
+- **One relay can strand another relay’s history.** A feed lane at its lower time bound
+  still sets the shared paging boundary after it can no longer fetch. Reproduced with two
+  mock relays. Use the same eligibility decision for choosing the
+  boundary and building the next request.
+  [Feed paging](architecture/findings/reading/feed-can-keep-a-boundary-no-relay-can-page.md)
+- **SQLite applies one filter’s limit to every split.** A direct store read returned two
+  rows for `limit(1)`. The event cache still applies its own limit. The SQLite adapter
+  needs to honor the storage contract across the merged result.
+  [SQLite limits](architecture/findings/storage/sqlite-filter-splitting-multiplies-the-limit.md)
+- **Formatting a relay URL can change its address.** Two equal relay keys rendered to
+  different paths. The WebSocket transport uses that text to connect. The reproduction
+  checked parsing and formatting without opening a connection.
+  [Relay URL](architecture/findings/foundations/relay-url-text-changes-its-address.md)
+- **A closing router can lose its final answer.** A custom router reproduced an empty
+  route after writing its answer during startup and closing. No built-in router was
+  found to use that sequence. Let the route consume a pending update before it drops the
+  closed cursor. [Route startup](architecture/findings/routing/router-close-can-hide-its-last-answer.md)
+- **Installing the outbox router keeps the library alive.** The router owns a strong
+  handle to the library that owns it, even before an app starts a read or publication.
+  Give the router the read operation it needs without
+  ownership of the library. [Outbox lifetime](connections-and-delivery/outbox-keeps-fava-alive.md)
+- **Storage backends interpret deletion policy.** The event layer and storage share a
+  parser, but the write still requires each backend to derive the marker changes from a
+  raw deletion event. Pass the concrete edits through the existing write operation.
+  [Deletion ownership](events-and-reading/deletion-rules-travel-with-the-raw-event.md)
 
-Each finding explains what happens, why it matters, which principle it touches, and what to do
-about it. A conflict needs a clear rule and evidence of contradictory behavior or instructions.
-A tension means two directions pull against each other. An open decision needs the user's ruling.
-The source links let you inspect the evidence without learning the repository's internal terms.
+The broader audit used `c64ee034`. Later REPL changes fall outside that review.
+[Inventory](architecture/inventory.md) · [Test results](architecture/README.md)
 
-If a rule comes from a discussion, the latest applicable human decision takes precedence. An
-example can demonstrate behavior at the scope it actually exercises. The audit treats the larger
-design as open wherever the evidence supports only that example.
+## Browse the findings
 
-The review covers the Rust library, its Swift-facing code, the separate native relay experiment,
-sample apps, tests, build tools, and the project's written direction. The tracked `crates/` tree
-has 40 package manifests. The five sections below show which parts of that tree each review
-followed. Findings about local Spec Kit or Pad files identify that separate source of evidence.
-
-## Where to start
-
-- [Decisions and instructions](decisions/README.md) covers project authority and what guides the work.
-- [Events and reading](events-and-reading/README.md) covers what a reader sees and who decides it.
-- [Connections and delivery](connections-and-delivery/README.md) covers relay connections, routing,
-  publishing, and how the library is put together.
-- [Primitives and protocols](primitives-and-protocols/README.md) covers the building blocks for
-  events, signing, lists, profiles, follows, and groups.
-- [Examples and proof](examples-and-proof/README.md) covers what the examples, platform bindings,
-  and checks demonstrate about the library.
-
-## Recommended order
-
-1. Put the constitution where contributors already look, and mark proposed work as proposed.
-   [Entry points](decisions/constitution-is-hard-to-find.md) · [Roadmap](decisions/roadmap-is-not-an-order.md)
-2. Fix the ownership loop when an app closes fava. Check that construction options reach the same
-   owners seen by the app and the installed router.
-   [Library lifetime](connections-and-delivery/outbox-keeps-fava-alive.md) ·
-   [Construction options](connections-and-delivery/setup-splits-shared-owners.md)
-3. Prove what a reader should see after broadening a live view. Separately, make the feed paging
-   failure repeat under a controlled sequence before deciding what to change in paging.
-   [Older version stays visible](events-and-reading/observations-can-keep-an-old-version-after-widening.md) ·
-   [Unstable paging check](events-and-reading/feed-paging-proof-depends-on-timing.md)
-4. Resolve caller-visible questions before changing their contracts. Start with what counts as
-   a successful publication and whether a finished relay request can still supply older feed pages.
-   [Publication success](decisions/publication-success-option.md) ·
-   [Paging after a completed request](events-and-reading/feed-looks-for-history-in-active-requests.md)
-
-## What the checks showed
-
-| Check | Result at `8779e084` |
-| --- | --- |
-| Bazel tests for `crates/` and `examples/`, with fresh test runs | 92 targets passed, one was skipped, and one failed. The failure was in `fava-feed`. |
-| Fresh run of `fava-feed` on its own | Passed. The difference between the two runs leaves the cause open. |
-| Rust formatting | Failed on four targets, covering four source or test files. |
-| Rust code checks | Failed on two targets that reported the same size warning in `fava-event-builder`. |
-
-These runs cover the targets in the documented commands. The skipped target checks which profile
-and follow operations are public in Swift. Phone behavior and live relay acceptance require their
-own checks. [Bazel checks](../docs/testing.md#checks) ·
-[Swift check details](examples-and-proof/swift-checks-have-two-owners.md)
+- [Architecture findings](architecture/findings/README.md)
+- [Connections and delivery](connections-and-delivery/README.md)
+- [Events and reading](events-and-reading/README.md)
+- [Primitives and protocols](primitives-and-protocols/README.md)
+- [Examples, packaging, and tests](examples-and-proof/README.md)
+- [Documentation that misstates behavior](decisions/README.md)

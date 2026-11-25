@@ -1,8 +1,5 @@
 # Architecture findings
 
-The individual pages describe one issue each. The related review records also explain why some
-similar implementations serve separate jobs or why a reported concern remains uncertain.
-
 - [Routing](../routing-pilot.md#findings-from-this-pass)
 - [Event acceptance and storage](storage/README.md)
 - [Live reading and feeds](../coverage/reading.md#findings-from-this-pass)

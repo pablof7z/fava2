@@ -1,8 +1,6 @@
 # Foundations findings
 
-These findings came from the nine-package source review. It traced each crate's operations,
-state and callers. Two findings were also reproduced through the public APIs in a temporary
-Bazel binary. [Coverage and verification](../../coverage/foundations.md)
+[Foundations coverage](../../coverage/foundations.md)
 
 - [A relay URL can change its address when rendered](relay-url-text-changes-its-address.md)
 - [Collecting live views computes an input before anyone reads it](collecting-live-views-computes-an-unread-input.md)

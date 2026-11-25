@@ -1,30 +1,20 @@
 # A router's last answer can be lost while the route starts
 
-**Reproduced through the public router and route operations.** Routing arms each change cursor
-before its initial read. After that read, it skips any cursor reporting that its source has
-closed. A `fava-live` cursor can report closed and still have a final, unseen update. If one
-router writes the final destination and closes after the first read took its snapshot, routing
-skips the pending last wake. The route can stay empty and unfinished even though its router has
-a final answer. No built-in router exhibiting this sequence was identified in this pilot.
+Routing arms change cursors before reading the initial snapshot, then skips closed cursors. A
+closed `fava-live` cursor can still have a pending final update. A custom router that wrote its
+answer and closed during the initial read reproduced an empty, unfinished route. No built-in
+router was found to use this sequence.
 [Cursor creation and skip](../../../../crates/fava-routing/src/lib.rs#L259-L306) ·
 [Pending wakes after close](../../../../crates/fava-live/src/lib.rs#L733-L784)
 
-The run linked the current Bazel-built libraries and used a temporary custom router. Its first
-memory snapshot was empty, then its source set one relay and closed before returning the
-earlier snapshot. The route reported `finished=false destinations=0`. The existing signal test
-sets a value after routing has already started and leaves its source open.
+The existing signal test sets a value after routing starts and leaves the source open.
 [Existing signal test](../../../../crates/fava-routing/src/tests.rs#L498-L516)
 
-**Keep or cut.** Check what happened before the cursor closed. The first route read must see the
-final value, or the ordinary change cursor must still deliver its pending wake. Keep the
-`fava-live` cursor's existing distinction between “no more writes” and “no unseen update.”
+Let a closed cursor deliver any pending wake.
 
 ## Reproduction
 
-This standalone binary was linked against the Bazel-built `fava-live`, `fava-primitives`,
-`fava-routing` and `tokio` libraries at `c64ee034`, with their normal transitive dependencies.
-It needs no relay connection. A Tokio runtime is present so that a corrected routing owner can
-start its normal wake task. The assertions record the current outcome.
+Standalone binary using Bazel-built libraries at `c64ee034`. It needs no relay connection.
 
 ```rust
 use fava_live::{Changes, Value};

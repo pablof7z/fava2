@@ -1,8 +1,6 @@
 # Assembly, scope, and built-in router findings
 
-These findings come from the ownership and operation review of `fava`, `fava-scope`,
-`fava-router-app`, `fava-router-fallback`, and `fava-router-outbox`.
-[Coverage](../../coverage/assembly.md)
+[Assembly coverage](../../coverage/assembly.md)
 
 - [Outbox asks indexers before reading the lists it already has](outbox-asks-before-reading-the-cache.md)
 - [Outbox indexer edits can leave network work for a removed relay](outbox-indexer-edits-apply-out-of-order.md)

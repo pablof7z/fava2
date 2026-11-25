@@ -1,25 +1,18 @@
 # An unchanged private list needs encryption again
 
-**Reproduced through the public list and draft operations.** `fava-nip51` can tell that an add
-matches a row already present. A remove can likewise retain every row. Both still enter
-`edit_private`, which rewrites the draft as content waiting for encryption even when the known
-rows did not change. The untouched draft retains its old ciphertext. Both nominal edits lose
-that property and fail finalization with `BuildError::Unencrypted`.
+`fava-nip51` restages private plaintext after adding an existing row or removing an absent one.
+The untouched draft retains the ciphertext. Both no-op edits fail finalization with
+`BuildError::Unencrypted`, as the public operations below reproduced.
 [Private add, remove, and staging](../../../../crates/fava-nip51/src/lib.rs#L132-L168) ·
 [Draft finalization](../../../../crates/fava-event-builder/src/lib.rs#L499-L514) ·
 [List behavior](../../../../docs/specs/nip51.md#L151-L185)
 
-**Keep or cut.** If an edit changes no known row, retain the existing draft and its encryption
-state. Keep refusing edits on unknown rows, since the list cannot establish whether those edits
-would change anything. The shared list owner can make both decisions without consulting a signer
-or making typed-list callers precheck their own rows.
+Keep the existing draft when known rows are unchanged. Continue refusing edits on unknown rows.
 
 ## Reproduction
 
-A temporary Bazel `rust_test` at `c64ee034` depended on `fava-nip51`, `fava-event-builder`, and
-`fava-primitives`. It used an in-memory `Decrypted` input and did not invoke a signer. The test
-passed assertions of current behavior. The existing private-section preservation test uses a
-public edit or removes a present private row, so neither case exercises this path.
+A temporary Bazel test at `c64ee034` used an in-memory `Decrypted` input without a signer. The
+existing preservation test covers a public edit and removal of a present private row.
 [Existing preservation test](../../../../crates/fava-nip51/src/tests.rs#L171-L182)
 
 ```rust
