@@ -10,7 +10,6 @@ filters:
 formulas:
   crates: 'if(note.audit_crates.isEmpty(), "—", note.audit_crates.join(", "))'
   issue: 'file.asLink(note.audit_summary)'
-  severity_order: 'if(note.audit_severity == "High", 0, if(note.audit_severity == "Medium", 1, 2))'
 properties:
   formula.crates:
     displayName: Crate
@@ -27,6 +26,10 @@ properties:
 views:
   - type: table
     name: Issues
+    groupBy:
+      property: audit_severity
+      direction: ASC
+      groupOrder: [High, Medium, Low]
     order:
       - formula.crates
       - note.audit_violation
@@ -35,8 +38,6 @@ views:
       - note.audit_severity
       - note.audit_concern
     sort:
-      - property: formula.severity_order
-        direction: ASC
       - property: formula.crates
         direction: ASC
       - property: note.audit_summary
