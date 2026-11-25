@@ -2,7 +2,6 @@
 
 ## Event interpretation and storage
 
-- [Storage backends interpret deletion policy](deletion-rules-travel-with-the-raw-event.md)
 - [Reading docs describe a duplicate path for publications](reading-documents-disagree-about-publications.md)
 - [A widened view can retain a replaced event](observations-can-keep-an-old-version-after-widening.md)
 - [Backends disagree on equal timestamps](cache-backends-disagree-about-equal-times.md)

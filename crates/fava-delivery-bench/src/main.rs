@@ -3,7 +3,7 @@
 //! observation registry and a real SQLite (or memory) store.
 //! usage: fava-delivery-bench <sqlite|memory> <scenario|every|a,b,...> <N,N,...> [paced] [burst]
 use fava_event_builder::{Draft, EventBuilder};
-use fava_event_model::{EventChange, EventWithRelays};
+use fava_event_model::{DeletionTarget, EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -98,8 +98,8 @@ impl EventCache for Timed {
         self.write_ns
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
-    fn stop(&self, s: &Event, r: Option<&EventWithRelays>) {
-        self.inner.stop(s, r)
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
+        self.inner.stop(stopped, restored, unmark)
     }
 }
 

@@ -1,7 +1,7 @@
 mod support;
 
 use fava_event_builder::{Draft, EventBuilder};
-use fava_event_model::{EventChange, EventRank, EventWithRelays};
+use fava_event_model::{DeletionTarget, EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_primitives::{
@@ -93,7 +93,13 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
     )
     .await;
     store.write(&change(&record));
-    store.write(&change(&deleter));
+    store.write(&EventChange {
+        mark_deleted: vec![DeletionTarget::Id {
+            id: record.id(),
+            author: author.public_key(),
+        }],
+        ..change(&deleter)
+    });
     started.recv().unwrap();
     assert!(
         backend
@@ -232,6 +238,10 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     store.write(&EventChange {
         event: Some(deleter),
         deletes: vec![first.id()],
+        mark_deleted: vec![DeletionTarget::Id {
+            id: first.id(),
+            author: author.public_key(),
+        }],
         ..Default::default()
     });
     permit.send(()).unwrap();
@@ -412,11 +422,15 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
             .await,
         ),
         deletes: vec![v2.id()],
+        mark_deleted: vec![DeletionTarget::Coordinate {
+            coordinate: coordinate.clone(),
+            before: Timestamp::from_secs(4),
+        }],
         ..Default::default()
     });
     // v3 is published and stopped unconfirmed: v1 is under the cutoff, so the pointer is cleared.
     store.write(&change(&v3));
-    store.stop(&v3.event, None);
+    store.stop(&v3.event, None, &[]);
     let profiles = FilterSnapshot::new().kind(KIND_METADATA);
     assert!(store.query(&[profiles], None).is_empty());
     assert_eq!(
@@ -441,15 +455,31 @@ async fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_run
         vec![Tag::event(v1.id()), Tag::coordinate(&coordinate, None)],
     )
     .await;
-    for event in [&v1, &v2, &deleter] {
+    for event in [&v1, &v2] {
         store.write(&change(event));
         permit.send(()).unwrap();
         done.recv().unwrap();
     }
+    let markers = vec![
+        DeletionTarget::Id {
+            id: v1.id(),
+            author: author.public_key(),
+        },
+        DeletionTarget::Coordinate {
+            coordinate: coordinate.clone(),
+            before: Timestamp::from_secs(5),
+        },
+    ];
+    store.write(&EventChange {
+        mark_deleted: markers.clone(),
+        ..change(&deleter)
+    });
+    permit.send(()).unwrap();
+    done.recv().unwrap();
     assert_eq!(store.is_deleted(&v1.id(), &author.public_key()), Some(true));
     // The stops are unflushed: the writer is blocked on them.
-    store.stop(&deleter.event, None);
-    store.stop(&v2.event, Some(&v1));
+    store.stop(&deleter.event, None, &markers);
+    store.stop(&v2.event, Some(&v1), &[]);
     let state = store.latest(&coordinate).unwrap();
     assert_eq!(state.latest, Some(EventRank::of(&v1.event)));
     assert_eq!(state.deleted_before, None);
@@ -469,11 +499,74 @@ async fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_run
     assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
     assert!(!backend.is_deleted(&v1.id(), &author.public_key()).unwrap());
     // Stopping the version the pointer names, with nothing to restore, leaves nothing current.
-    store.stop(&v1.event, None);
+    store.stop(&v1.event, None, &[]);
     assert_eq!(store.latest(&coordinate).unwrap().latest, None);
     permit.send(()).unwrap();
     done.recv().unwrap();
     assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
+}
+
+#[tokio::test]
+async fn marker_only_writes_and_unmarks_are_visible_in_order() {
+    let (backend, store, started, permit, done) = gated(0);
+    let author = TestAccount::new("author");
+    let target = signed(&author, KIND_METADATA, 1, vec![]).await;
+    let stopped = signed(&author, KIND_EVENT_DELETION, 2, vec![]).await;
+    let coordinate = target.event.coordinate().unwrap();
+    let exact = DeletionTarget::Id {
+        id: target.id(),
+        author: author.public_key(),
+    };
+    let cutoff = |at| DeletionTarget::Coordinate {
+        coordinate: coordinate.clone(),
+        before: Timestamp::from_secs(at),
+    };
+    let exact_in_cache = || store.is_deleted(&target.id(), &author.public_key());
+    let exact_in_backend = || {
+        backend
+            .is_deleted(&target.id(), &author.public_key())
+            .unwrap()
+    };
+    let cutoff_in_cache = || store.latest(&coordinate).unwrap().deleted_before;
+    let cutoff_in_backend = || backend.latest(&coordinate).unwrap().deleted_before;
+
+    store.write(&EventChange {
+        mark_deleted: vec![exact.clone(), cutoff(2)],
+        ..Default::default()
+    });
+    started
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(exact_in_cache(), Some(true));
+    assert_eq!(cutoff_in_cache(), Some(Timestamp::from_secs(2)));
+    assert!(!exact_in_backend());
+    assert_eq!(cutoff_in_backend(), None);
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+
+    store.stop(&stopped.event, None, &[exact.clone(), cutoff(2)]);
+    started.recv().unwrap();
+    assert_eq!(exact_in_cache(), Some(false));
+    assert_eq!(cutoff_in_cache(), None);
+    assert!(exact_in_backend());
+    assert_eq!(cutoff_in_backend(), Some(Timestamp::from_secs(2)));
+
+    store.write(&EventChange {
+        mark_deleted: vec![exact, cutoff(3)],
+        ..Default::default()
+    });
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    // Entering the next write proves the earlier stop's pending operation was retired.
+    started.recv().unwrap();
+    assert_eq!(exact_in_cache(), Some(true));
+    assert_eq!(cutoff_in_cache(), Some(Timestamp::from_secs(3)));
+    assert!(!exact_in_backend());
+    assert_eq!(cutoff_in_backend(), None);
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    assert!(exact_in_backend());
+    assert_eq!(cutoff_in_backend(), Some(Timestamp::from_secs(3)));
 }
 
 #[tokio::test]
@@ -487,7 +580,7 @@ async fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
     let coordinate = v1.event.coordinate().unwrap();
     store.write(&change(&v1));
     store.write(&change(&v2));
-    store.stop(&v1.event, None);
+    store.stop(&v1.event, None, &[]);
     assert_eq!(
         store.latest(&coordinate).unwrap().latest,
         Some(EventRank::of(&v2.event))

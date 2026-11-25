@@ -1,6 +1,6 @@
 # fava-event-model
 
-Shared Nostr event values and pure helpers for version ranks, NIP-09 targets, filter matching and
+Shared Nostr event values for resolved changes, with helpers for version ranks, expiration and
 merging copies of an event.
 
 `EventRank` identifies a coordinate winner by ID and `created_at`. `CoordinateState` carries that
@@ -23,17 +23,16 @@ relays do not create another event.
 one too, with an optional `EventContinuation` that `fava-events` runs on its worker after handling
 the arrival: `Some(Arc<Event>)` when the event is valid and kept or already held, `None` when it
 was rejected, deleted or expired. `EventStopCallback` receives the ID of an event
-whose publication was stopped. `EventChangeCallback` receives
-`EventChange { event, superseded, replaces, deletes }`, fully resolved by its producer.
+whose publication was stopped. `EventChangeCallback` receives a change fully resolved by its
+producer.
 `replaces` lists the older versions `event` supersedes; `superseded` marks `event` itself as an
-older version of its coordinate; `deletes` lists deleted or expired IDs. `event` is an optional
-`EventWithRelays`, absent when the change only replaces or deletes. `deletion_targets`
-interprets an incoming NIP-09 event as author-qualified ID targets and coordinate cutoffs.
+older version of its coordinate; `deletes` lists deleted or expired IDs. `mark_deleted` lists
+author-qualified ID markers and coordinate cutoffs for future admission checks. `event` is an
+optional `EventWithRelays`, absent for a removal-only change.
 
 `merge(held, incoming)` unions two copies' relays and keeps a signed copy over an unsigned one.
 `pointer(change)` is the coordinate pointer a change sets: its event's coordinate and rank, unless
-the change is `superseded`. The cache and its backends derive pointers and deletion markers
-(`deletion_targets`) from a change with these two rules.
+the change is `superseded`.
 
 ## Expiry
 

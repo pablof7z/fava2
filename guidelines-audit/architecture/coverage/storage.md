@@ -8,7 +8,7 @@
 
 ## Design issues
 
-- Stored and live reads duplicate the relay admission rule. The physical stores and pending cache derive deletion targets separately. [Relay admission](../findings/storage/stored-and-live-reads-repeat-relay-admission.md) · [Deletion logic](../../events-and-reading/deletion-rules-travel-with-the-raw-event.md)
+- Stored and live reads duplicate the relay admission rule. [Relay admission](../findings/storage/stored-and-live-reads-repeat-relay-admission.md)
 - Related issues include [different tie-breakers](../../events-and-reading/cache-backends-disagree-about-equal-times.md), [invisible storage failures](../../events-and-reading/cache-failures-are-invisible.md), and [wide version lookup](../../events-and-reading/version-lookup-reads-a-wider-set.md).
 
 [Event and storage findings](../findings/storage/README.md)

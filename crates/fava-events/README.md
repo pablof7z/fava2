@@ -21,8 +21,8 @@ One `fava-events` worker processes incoming events and scheduled expiry deadline
    best-known rank: event ID and `created_at`. Deletion checks request only information about
    the relevant targets, authors and coordinate cutoffs.
 3. It builds one resolved `EventChange` and sends it to the cache (`write`) and then to the output
-   callback, once the update is readable. The cache derives the coordinate pointer and the
-   deletion markers from the change.
+   callback, once the update is readable. The worker supplies the deletion markers and the IDs
+   to remove. The cache derives the coordinate pointer from the change.
 
 ## Create a fava-events instance
 
@@ -108,9 +108,10 @@ The `on_change` callback receives `EventChange` values:
 - `replaces`: IDs of versions `event` supersedes.
 - `deletes`: IDs that are deleted (author-checked; a coordinate deletion names the coordinate's
   current version) or expired.
+- `mark_deleted`: author-qualified ID markers and coordinate cutoffs for future arrivals.
 
-Every field is already resolved: receivers apply IDs and interpret nothing. An arrival that is
-already deleted or expired is not emitted as `event`.
+Every field is already resolved. An arrival that is already deleted or expired is not emitted
+as `event`.
 
 `event` carries this arrival's event and the relays that accepted or showed it.
 

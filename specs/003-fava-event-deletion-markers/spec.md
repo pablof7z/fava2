@@ -28,4 +28,3 @@
    and a coordinate cutoff clears only when its current value matches the supplied cutoff.
 
 The proposed Rust signatures belong to the [contract](contracts/deletion-markers.md).
-[Audit finding](../../guidelines-audit/events-and-reading/deletion-rules-travel-with-the-raw-event.md)

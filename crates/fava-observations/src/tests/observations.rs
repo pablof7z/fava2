@@ -3,8 +3,7 @@ use super::support::{
 };
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
-use fava_event_model::CoordinateState;
-use fava_event_model::EventWithRelays;
+use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays};
 use fava_event_store::EventCache;
 use fava_primitives::{
     Coordinate, Event, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, Tag,
@@ -699,8 +698,8 @@ impl EventCache for GatedReads {
     fn write(&self, change: &EventChange) {
         self.cache.write(change);
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
-        self.cache.stop(stopped, restored);
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
+        self.cache.stop(stopped, restored, unmark);
     }
 }
 

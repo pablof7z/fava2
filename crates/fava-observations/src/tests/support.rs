@@ -2,7 +2,7 @@
 //! `FavaObservations`.
 
 use crate::*;
-use fava_event_model::{CoordinateState, EventWithRelays, merge};
+use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays, merge};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_primitives::{Coordinate, matches_filter};
@@ -136,8 +136,8 @@ impl EventCache for TestCache {
     fn write(&self, change: &EventChange) {
         self.store.write(change);
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
-        self.store.stop(stopped, restored);
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
+        self.store.stop(stopped, restored, unmark);
     }
 }
 

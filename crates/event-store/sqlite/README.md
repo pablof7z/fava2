@@ -28,11 +28,11 @@ expiry and relay admission.
 ## Write event contributions
 
 `StoreBackend::write(&EventChange)` stores the change's event, sets the coordinate pointer
-`pointer(change)`, marks the deletion targets of the event and hard-deletes `change.deletes`, in
-one transaction. It returns after that transaction completes. `StoreBackend::stop(stopped,
-restored)` hard-deletes an event that was never published, removes the markers of its deletion
-targets and moves its coordinate's pointer to `restored` (or clears it) only if the pointer names
-`stopped`.
+`pointer(change)`, applies `change.mark_deleted` and hard-deletes `change.deletes` in one
+transaction. It returns after that transaction completes.
+`StoreBackend::stop(stopped, restored, unmark)` hard-deletes the stopped event, clears the
+supplied markers and moves the coordinate's pointer to `restored` (or clears it) only if the
+pointer names `stopped`.
 
 The first arrival inserts an event's immutable fields and tags. A later arrival with the same ID
 can add its missing signature and relays. `event_relays` holds one row per relay that accepted or

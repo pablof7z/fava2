@@ -7,8 +7,7 @@ mod uniffi;
 mod values;
 
 use fava_event_model::{
-    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
-    pointer,
+    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, pointer,
 };
 use fava_event_store::StoreBackend;
 use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey};
@@ -187,11 +186,6 @@ impl StoreBackend for SqliteStoreBackend {
         if let Some(record) = &change.event {
             records::write(&transaction, record)?;
         }
-        let deletions: Vec<_> = change
-            .event
-            .iter()
-            .flat_map(|e| deletion_targets(&e.event))
-            .collect();
         if let Some((coordinate, rank)) = pointer(change) {
             transaction
                 .prepare_cached(
@@ -208,7 +202,7 @@ impl StoreBackend for SqliteStoreBackend {
                     values::timestamp(rank.created_at)
                 ])?;
         }
-        for deletion in &deletions {
+        for deletion in &change.mark_deleted {
             match deletion {
                 DeletionTarget::Id { id, author } => {
                     transaction
@@ -244,7 +238,7 @@ impl StoreBackend for SqliteStoreBackend {
             .deleted
             .write()
             .expect("SQLite deletion index lock poisoned");
-        for target in &deletions {
+        for target in &change.mark_deleted {
             if let DeletionTarget::Id { id, author } = target {
                 deleted.insert((*id, *author));
             }
@@ -252,7 +246,12 @@ impl StoreBackend for SqliteStoreBackend {
         Ok(())
     }
 
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error> {
+    fn stop(
+        &self,
+        stopped: &Event,
+        restored: Option<&EventWithRelays>,
+        unmark: &[DeletionTarget],
+    ) -> Result<(), Self::Error> {
         let mut connection = self
             .connection
             .lock()
@@ -275,9 +274,8 @@ impl StoreBackend for SqliteStoreBackend {
                     rank.map(|rank| values::timestamp(rank.created_at))
                 ])?;
         }
-        let unmarks = deletion_targets(stopped);
-        for unmark in &unmarks {
-            match unmark {
+        for target in unmark {
+            match target {
                 DeletionTarget::Id { id, author } => {
                     transaction
                         .prepare_cached(
@@ -306,7 +304,7 @@ impl StoreBackend for SqliteStoreBackend {
             .deleted
             .write()
             .expect("SQLite deletion index lock poisoned");
-        for target in &unmarks {
+        for target in unmark {
             if let DeletionTarget::Id { id, author } = target {
                 deleted.remove(&(*id, *author));
             }
@@ -423,6 +421,10 @@ mod tests {
             .write(&EventChange {
                 event: Some(deletion(&author, 3, vec![Tag::event(old.id())]).await),
                 deletes: vec![old.id()],
+                mark_deleted: vec![DeletionTarget::Id {
+                    id: old.id(),
+                    author: author.public_key(),
+                }],
                 ..Default::default()
             })
             .unwrap();
@@ -441,6 +443,10 @@ mod tests {
             .write(&EventChange {
                 event: Some(deletion(&author, 3, vec![Tag::event(new.id())]).await),
                 deletes: vec![new.id()],
+                mark_deleted: vec![DeletionTarget::Id {
+                    id: new.id(),
+                    author: author.public_key(),
+                }],
                 ..Default::default()
             })
             .unwrap();
@@ -565,7 +571,19 @@ mod tests {
         .await;
         deleter.relays = [RelayUrl::parse("wss://relay.example").unwrap()].into();
         let event = deleter;
-        let update = change(&event);
+        let update = EventChange {
+            mark_deleted: vec![
+                DeletionTarget::Id {
+                    id: target.id(),
+                    author: author.public_key(),
+                },
+                DeletionTarget::Coordinate {
+                    coordinate: coordinate.clone(),
+                    before: Timestamp::from_secs(10),
+                },
+            ],
+            ..change(&event)
+        };
         let backend = SqliteStoreBackend::open(&path).unwrap();
         backend
             .connection
@@ -734,20 +752,36 @@ mod tests {
         let record = record(&author, 1).await;
         let coordinate = record.event.coordinate().unwrap();
         let cutoff = Timestamp::from_secs(2);
+        let delete = deletion(
+            &author,
+            2,
+            vec![Tag::event(record.id()), Tag::coordinate(&coordinate, None)],
+        )
+        .await;
+        let markers = vec![
+            DeletionTarget::Id {
+                id: record.id(),
+                author: author.public_key(),
+            },
+            DeletionTarget::Coordinate {
+                coordinate: coordinate.clone(),
+                before: cutoff,
+            },
+        ];
         {
             let backend = SqliteStoreBackend::open(&path).unwrap();
             backend.write(&change(&record)).unwrap();
+            backend.write(&change(&delete)).unwrap();
+            assert!(
+                !backend
+                    .is_deleted(&record.id(), &author.public_key())
+                    .unwrap()
+            );
+            assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
             backend
                 .write(&EventChange {
-                    event: Some(
-                        deletion(
-                            &author,
-                            2,
-                            vec![Tag::event(record.id()), Tag::coordinate(&coordinate, None)],
-                        )
-                        .await,
-                    ),
                     deletes: vec![record.id()],
+                    mark_deleted: markers.clone(),
                     ..Default::default()
                 })
                 .unwrap();
@@ -773,6 +807,35 @@ mod tests {
                 .unwrap()
         );
         drop(connection);
+        let mismatched = DeletionTarget::Coordinate {
+            coordinate: coordinate.clone(),
+            before: Timestamp::from_secs(1),
+        };
+        reopened.stop(&delete.event, None, &[mismatched]).unwrap();
+        assert!(
+            reopened
+                .is_deleted(&record.id(), &author.public_key())
+                .unwrap()
+        );
+        assert_eq!(
+            reopened.latest(&coordinate).unwrap().deleted_before,
+            Some(cutoff)
+        );
+        reopened.stop(&delete.event, None, &markers).unwrap();
+        assert!(
+            !reopened
+                .is_deleted(&record.id(), &author.public_key())
+                .unwrap()
+        );
+        assert_eq!(reopened.latest(&coordinate).unwrap().deleted_before, None);
+        drop(reopened);
+        let reopened = SqliteStoreBackend::open(&path).unwrap();
+        assert!(
+            !reopened
+                .is_deleted(&record.id(), &author.public_key())
+                .unwrap()
+        );
+        assert_eq!(reopened.latest(&coordinate).unwrap().deleted_before, None);
         drop(reopened);
         std::fs::remove_file(path).unwrap();
     }

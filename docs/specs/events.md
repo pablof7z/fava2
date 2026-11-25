@@ -1110,7 +1110,24 @@ unavailable. Approves separate temporary intended-relay associations in the shar
 The common event input carries the event, and ordered intention updates supply current
 destinations. This changes A51's confirmation-only read consequence, not confirmed provenance.
 
+### Resolved deletion markers
+
+> ok, implement the plan using whatever speckkit command is needed
+
+2026-11-25 12:23, Codex session `01a21265-d90a-7800-ab5b-895af0b56847`. Authorizes the
+[plan](../../specs/003-fava-event-deletion-markers/plan.md) for explicit markers under the
+existing “one type, fold it” ruling. A60 records the Rust interface.
+
 ## Assumptions
+
+- A60. **Resolved deletion markers (2026-11-25, implementation design).** fava-events
+  interprets a deletion's tags and uses the same resolved `DeletionTarget` values to choose
+  held removals and supply `EventChange.mark_deleted`. `deletes` remains the IDs to remove
+  now. Markers also cover targets that arrive later. On an eligible stop, fava-events supplies
+  the targets to unmark to the existing stop operation. The shared types remain in
+  `fava-event-model` and the parser is private to `fava-events`. The cache applies supplied
+  values under [fava-event-store](event-store.md) A55. Observations apply the resolved
+  event changes.
 
 - A59. **Ordered intended-relay updates (2026-11-09, user-approved design).** fava-events
   forwards complete intended-relay sets from fava-publications to the shared cache on the same
@@ -1129,18 +1146,15 @@ destinations. This changes A51's confirmation-only read consequence, not confirm
   rather than implemented through a protocol-local replacement engine.
 
 - A51. **`CacheWrite` is folded into `EventChange` (2026-10-23); intended admission extended
-  by A59.** `EventRecord` is deleted; `EventWithRelays`
+  by A59 and marker inputs by A60.** `EventRecord` is deleted; `EventWithRelays`
   (`event: Arc<Event>`, `relays: BTreeSet<RelayUrl>`) is the one event-plus-relays type for
   arrivals, the cache and the change message.
   - fava-events sends one resolved `EventChange` to `EventCache::write(&change)` and then to
-    fava-observations. There is no second struct of the same shape. The cache derives what it
-    stores from the change: it stores `change.event` (skipped if ephemeral) and unions its relays,
-    makes it its coordinate's current version unless `superseded`, marks `deletion_targets(event)`,
-    and hard-deletes `deletes`. The pointer and the markers come from two shared rules in
-    `fava-event-model` (`pointer`, `deletion_targets`), used by the pending overlay and by both
-    backends.
-  - An undone publication is `EventCache::stop(&stopped, restored)`: the row is hard-deleted, the
-    markers of `deletion_targets(stopped)` are removed, and the coordinate pointer moves to
+    fava-observations. The cache stores `change.event` (skipped if ephemeral) and unions its
+    relays, derives the current coordinate pointer through `pointer(change)`, applies
+    `change.mark_deleted` and hard-deletes `change.deletes`.
+  - An undone publication is `EventCache::stop(&stopped, restored, &unmark)`: the row is
+    hard-deleted, the supplied markers are removed, and the coordinate pointer moves to
     `restored` (or is cleared) only if it names `stopped.id`. The conditional is
     `if_current` in the pending overlay and `WHERE latest_id = ?` in SQLite.
   - A relay is linked to an event only when it accepted it (`OK` true) or returned it on a REQ.
@@ -1182,8 +1196,8 @@ destinations. This changes A51's confirmation-only read consequence, not confirm
   - The cached event has any relay: nothing happens. A relay accepted or showed the event, so it
     is a real event. An event the cache no longer holds: nothing happens.
   - Otherwise the row is hard-deleted (`EventCache::stop`) and observers get `deletes: [id]`.
-  - A stopped deletion (kind 5): its markers go too (`stop` removes the markers of
-    `deletion_targets`). An ID marker is
+  - A stopped deletion (kind 5): its markers go too. The worker supplies them to `stop`
+    (A60). An ID marker is
     removed. A coordinate cutoff is cleared only when it equals the stopped deletion's
     `created_at`; a different value belongs to another deletion and stays. The deleted targets are
     not restored: their rows stay gone until a relay sends them again, which the removed markers no
@@ -1240,8 +1254,8 @@ destinations. This changes A51's confirmation-only read consequence, not confirm
 - A47. **Resolved change message (2026-10-23, user-agreed design; implemented).**
   `EventChange { event: Option<EventWithRelays>, superseded: bool, replaces: Vec<EventId>,
   deletes: Vec<EventId> }` replaces `replaced`, `removed` and `deletions` (A44 and A46 are
-  restated accordingly). fava-events resolves every relationship before sending; receivers apply
-  IDs and interpret nothing.
+  restated accordingly). fava-events resolves every relationship before sending. Receivers
+  apply the supplied IDs and markers (A60).
   - An arrival that is already deleted (exact ID marker, or at or before its coordinate's deletion
     cutoff) is neither written nor emitted. An expired arrival is dropped the same way (A51; it
     used to keep its effects, A35).

@@ -1,13 +1,10 @@
-//! Shared event values and NIP-09 applicability.
+//! Shared event values and resolved changes.
 #![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava_primitives::{
-    Coordinate, Event, EventId, KIND_EVENT_DELETION, PublicKey, RelayUrl, Timestamp, coordinates,
-    event_ids,
-};
+use fava_primitives::{Coordinate, Event, EventId, PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// An event and the relays that accepted it (answered `OK` true) or showed it (returned it on a
@@ -60,7 +57,7 @@ pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
 /// Replaces the relays an event is currently intended for, independently of confirmed relays.
 pub type EventIntentionCallback = Arc<dyn Fn(EventId, BTreeSet<RelayUrl>) + Send + Sync>;
 
-/// A fully resolved change. Receivers apply it by ID and interpret nothing.
+/// A fully resolved change for storage and observations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
     /// The arriving event and its relay URLs. Absent when the change only removes or replaces
@@ -79,6 +76,8 @@ pub struct EventChange {
     pub replaces: Vec<EventId>,
     /// Events that are deleted or expired: always IDs, already author-checked.
     pub deletes: Vec<EventId>,
+    /// Storage markers that suppress later arrivals, including targets that are not held yet.
+    pub mark_deleted: Vec<DeletionTarget>,
 }
 
 /// Receives each `EventChange` as it is produced, so a caller can react to admitted
@@ -141,29 +140,6 @@ pub enum DeletionTarget {
         coordinate: Coordinate,
         before: Timestamp,
     },
-}
-
-/// Interprets author-qualified ID targets and valid same-author coordinate targets.
-pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
-    if event.kind != KIND_EVENT_DELETION {
-        return Vec::new();
-    }
-    event_ids(event)
-        .into_iter()
-        .map(|id| DeletionTarget::Id {
-            id,
-            author: event.pubkey,
-        })
-        .chain(
-            coordinates(event)
-                .into_iter()
-                .filter(|c| c.public_key == event.pubkey)
-                .map(|coordinate| DeletionTarget::Coordinate {
-                    coordinate,
-                    before: event.created_at,
-                }),
-        )
-        .collect()
 }
 
 /// Returns whether an event has expired at `now`.

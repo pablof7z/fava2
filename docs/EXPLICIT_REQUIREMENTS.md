@@ -1977,6 +1977,11 @@ filter staying live.
   (The 2026-08-30 "Yes, fold it in." in this ledger is about something else.) The same day the user
   also said what the cache keeps for relays (see fava-publications).
 
+  On 2026-11-25 12:23 UTC (Codex session `01a21265-d90a-7800-ab5b-895af0b56847`), the user
+  authorized the plan for fava-events to supply resolved deletion markers to the cache.
+
+  > ok, implement the plan using whatever speckkit command is needed
+
 - A known event id loads the held event (2026-11-01, Claude Code session
   `467915fe-4232-47ca-a9ab-07130e65d4b1`; exact UTC time unavailable). Asked whether, when an event id arrives and is already known, the event should be
   loaded from the cache, the user said:

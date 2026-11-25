@@ -1423,7 +1423,7 @@ entries used only in tests.
 | `fava-nip51` | list items of any kind: public tags, encrypted content, their edits and reads ([fava-nip51](nip51.md)) | `fava-primitives`, `fava-event-builder` | any list kind or row meaning, decrypting, encrypting, querying, signing, publishing |
 | `fava-encryption-store` | the `EncryptionStore` trait: decrypted payloads by reader, peer and ciphertext ([fava](fava.md) A51) | `fava-primitives` | signers, which NIP, how a store is opened |
 | `fava-encryption-store-fs` | decrypted payloads as `<hash>.raw` files in one directory | `fava-encryption-store`, `fava-primitives` | signers, decryption |
-| `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
+| `fava-event-model` | `EventWithRelays`, `EventChange` and the shared `DeletionTarget` values | `fava-primitives` | storage, relays, deletion request interpretation |
 | `fava-event-store` | logical cache visibility, the in-memory current intended-relay projection, and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
@@ -1529,11 +1529,9 @@ hardcoded in `crates/*/src` outside tests (`wss?://` matches only the scheme rew
 `fava-transport-websocket/src/lib.rs:202-203`); nothing polls (`sleep` and `interval` match only
 the reconnect backoff at `fava-relay/src/relay/connection.rs:341`, and the reply and flush
 deadlines at `:415` and `:418`; the other
-`sleep` hits are inside test modules); NIP-19 Bech32 codecs belong to `fava-nip19`; no crate names another protocol's kind except items 1
-and 2, the AUTH kind 22242 in `fava-relay` (`context.rs:47`, its own protocol) and NIP-09 deletions,
-which the event model (`fava-event-model/src/lib.rs:108`), accept in
-`fava-events` (`fava-events/src/lib.rs:550`), the SQLite store (`crates/event-store/sqlite/src/lib.rs:355`)
-and subscriptions (item 1) each name.
+`sleep` hits are inside test modules). NIP-19 Bech32 codecs belong to `fava-nip19`. The AUTH
+kind 22242 belongs to `fava-relay` (`context.rs:47`). NIP-09 request interpretation belongs
+to `fava-events` ([fava-events](events.md) A60).
 
 Not counted: `Fava` keeps the shared defaults (`crates/fava/src/lib.rs:41`, `:97-119`) although its README
 says it "holds no domain state". Whether defaults are domain state is [fava-scope](scope.md)'s question.

@@ -2,8 +2,8 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
-    expired, merge, pointer,
+    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, expired, merge,
+    pointer,
 };
 use fava_primitives::{
     Coordinate, Event, EventId, FilterSnapshot, PublicKey, RelayUrl, Timestamp, is_ephemeral,
@@ -13,16 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::{Arc, Mutex, mpsc};
 
-/// Physical storage of supplied changes; no Nostr interpretation belongs here beyond the shared
-/// rules `pointer` and `deletion_targets`.
+/// Physical storage of supplied event and metadata changes.
 pub trait StoreBackend {
     type Error: Error + Send + Sync + 'static;
     /// Stores `change.event` and adds its relays, sets the coordinate pointer `pointer(change)`,
-    /// marks `deletion_targets(event)` and hard-deletes `change.deletes`, in one transaction.
+    /// records `change.mark_deleted` and hard-deletes `change.deletes`, in one transaction.
     fn write(&self, change: &EventChange) -> Result<(), Self::Error>;
-    /// Hard-deletes `stopped`, removes the markers of `deletion_targets(stopped)`, and moves its
+    /// Hard-deletes `stopped`, removes the supplied markers, and moves its
     /// coordinate's pointer to `restored` (or clears it) only if the pointer names `stopped`.
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error>;
+    fn stop(
+        &self,
+        stopped: &Event,
+        restored: Option<&EventWithRelays>,
+        unmark: &[DeletionTarget],
+    ) -> Result<(), Self::Error>;
     /// The newest stored events matching each filter: at most `limit` per filter when a filter
     /// has one, every match otherwise, in `created_at` descending then ID ascending order so an
     /// index on `created_at` can serve the limit. The union over all filters, in no promised
@@ -75,13 +79,13 @@ pub trait EventCache: Send + Sync {
     /// The current intended-relay projection, distinct from confirmed event provenance.
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl>;
     /// Stores `change.event` (skipped if ephemeral) and adds its relays. Makes it its
-    /// coordinate's current version unless `superseded`. Marks `deletion_targets(event)`.
+    /// coordinate's current version unless `superseded`. Records `mark_deleted`.
     /// Hard-deletes `deletes`.
     fn write(&self, change: &EventChange);
-    /// `stopped` was never published. Hard-deletes its row and removes the markers of
-    /// `deletion_targets(stopped)`. Only if the coordinate's pointer names `stopped.id`, the
+    /// `stopped` was never published. Hard-deletes its row and removes the supplied markers.
+    /// Only if the coordinate's pointer names `stopped.id`, the
     /// pointer moves to `restored` or is cleared when `restored` is `None`.
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>);
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]);
 }
 
 /// One queued write: a resolved change, or the undoing of an unpublished event.
@@ -90,6 +94,7 @@ enum Write {
     Stop {
         stopped: Event,
         restored: Option<EventWithRelays>,
+        unmark: Vec<DeletionTarget>,
     },
 }
 
@@ -109,22 +114,24 @@ impl Write {
 
     /// The coordinates and author-qualified IDs whose metadata this write changes.
     fn metadata(&self) -> (BTreeSet<Coordinate>, BTreeSet<(EventId, PublicKey)>) {
-        let (event, pointer) = match self {
+        let (targets, pointer) = match self {
             Self::Change(change) => (
-                change.event.as_ref().map(|e| &*e.event),
+                &change.mark_deleted,
                 pointer(change).map(|(coordinate, _)| coordinate),
             ),
-            Self::Stop { stopped, .. } => (Some(stopped), stopped.coordinate()),
+            Self::Stop {
+                stopped, unmark, ..
+            } => (unmark, stopped.coordinate()),
         };
         let mut coordinates: BTreeSet<_> = pointer.into_iter().collect();
         let mut ids = BTreeSet::new();
-        for target in event.map(deletion_targets).unwrap_or_default() {
+        for target in targets {
             match target {
                 DeletionTarget::Id { id, author } => {
-                    ids.insert((id, author));
+                    ids.insert((*id, *author));
                 }
                 DeletionTarget::Coordinate { coordinate, .. } => {
-                    coordinates.insert(coordinate);
+                    coordinates.insert(coordinate.clone());
                 }
             }
         }
@@ -169,13 +176,13 @@ impl Pending {
                 if let Some((coordinate, rank)) = pointer(change) {
                     coordinate_op(coordinate, CoordinateOp::Latest(rank));
                 }
-                for target in change.event.iter().flat_map(|e| deletion_targets(&e.event)) {
+                for target in &change.mark_deleted {
                     match target {
                         DeletionTarget::Coordinate { coordinate, before } => {
-                            coordinate_op(coordinate, CoordinateOp::Cutoff(before));
+                            coordinate_op(coordinate.clone(), CoordinateOp::Cutoff(*before));
                         }
                         DeletionTarget::Id { id, author } => {
-                            self.deletions.insert((id, author), (seq, true));
+                            self.deletions.insert((*id, *author), (seq, true));
                         }
                     }
                 }
@@ -190,7 +197,11 @@ impl Pending {
                     self.records.insert(*id, (seq, None));
                 }
             }
-            Write::Stop { stopped, restored } => {
+            Write::Stop {
+                stopped,
+                restored,
+                unmark,
+            } => {
                 self.records.insert(stopped.id, (seq, None));
                 if let Some(coordinate) = stopped.coordinate() {
                     coordinate_op(
@@ -201,13 +212,13 @@ impl Pending {
                         },
                     );
                 }
-                for target in deletion_targets(stopped) {
+                for target in unmark {
                     match target {
                         DeletionTarget::Coordinate { coordinate, before } => {
-                            coordinate_op(coordinate, CoordinateOp::Uncut(before));
+                            coordinate_op(coordinate.clone(), CoordinateOp::Uncut(*before));
                         }
                         DeletionTarget::Id { id, author } => {
-                            self.deletions.insert((id, author), (seq, false));
+                            self.deletions.insert((*id, *author), (seq, false));
                         }
                     }
                 }
@@ -266,9 +277,11 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
                 for (seq, write) in receiver {
                     let _ = match &*write {
                         Write::Change(change) => backend.write(change),
-                        Write::Stop { stopped, restored } => {
-                            backend.stop(stopped, restored.as_ref())
-                        }
+                        Write::Stop {
+                            stopped,
+                            restored,
+                            unmark,
+                        } => backend.stop(stopped, restored.as_ref(), unmark),
                     };
                     pending
                         .lock()
@@ -561,16 +574,17 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         {
             change.event = None;
         }
-        if change.event.is_none() && change.deletes.is_empty() {
+        if change.event.is_none() && change.deletes.is_empty() && change.mark_deleted.is_empty() {
             return;
         }
         self.submit(Write::Change(change));
     }
 
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
         self.submit(Write::Stop {
             stopped: stopped.clone(),
             restored: restored.cloned(),
+            unmark: unmark.to_vec(),
         });
     }
 }

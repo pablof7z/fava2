@@ -916,7 +916,25 @@ associations in the shared logical cache, supplied by fava-publications as its p
 This changes the 2026-10-23 exclusion of intended relays from cache admission. The suggested
 column names, timestamp and tables illustrate the idea; they do not select a backend schema.
 
+### Resolved deletion markers
+
+> ok, implement the plan using whatever speckkit command is needed
+
+2026-11-25 12:23, Codex session `01a21265-d90a-7800-ab5b-895af0b56847`. Authorizes the
+[plan](../../specs/003-fava-event-deletion-markers/plan.md) for storage to apply the marker
+instructions supplied by fava-events. The original change-type ruling is quoted in
+[`fava-events`](events.md#one-change-type-and-the-relays-the-cache-keeps). A55 records
+the storage contract.
+
 ## Assumptions
+
+- A55. **Apply supplied deletion markers (2026-11-25, implementation design).** Both storage
+  traits use `EventChange.mark_deleted` for writes and accept an explicit
+  `unmark: &[DeletionTarget]` on `stop`. The pending cache and both backends use these values
+  to update author-qualified ID keys and coordinate cutoffs. Coordinate marks retain the
+  greater cutoff. Unmarks clear a cutoff only on equality. Pending insertion and completion
+  use the same instructions and existing submission sequences. Marker-only writes are valid.
+  [`fava-events`](events.md) A60 owns tag interpretation.
 
 - A54. **Current intended relays in the shared cache (2026-11-09, user-approved design).**
   fava-event-store keeps an in-memory association between an event and its current intended
@@ -997,18 +1015,18 @@ column names, timestamp and tables illustrate the idea; they do not select a bac
   `versions` reads without a limit.
 
 - A48. **`CacheWrite` is folded into `EventChange` (2026-10-23; see
-  [fava-events](events.md) A51); intended admission extended by A54.**
+  [fava-events](events.md) A51); intended admission extended by A54 and marker inputs by A55.**
   `EventCache::write(&EventChange)` and `StoreBackend::write(&EventChange)` replace
-  `write(CacheWrite)`; `EventCache::stop(&Event, Option<&EventWithRelays>)` and
+  `write(CacheWrite)`; `EventCache::stop(&Event, Option<&EventWithRelays>, &[DeletionTarget])` and
   `StoreBackend::stop` replace the unmark-and-clear form of A47. `EventRecord` is deleted:
   `EventWithRelays` is the one type `query`, `versions` and `read` return. A write stores the
   change's event (skipped if ephemeral) and unions its relays, sets the coordinate pointer
-  `pointer(change)` (the event's coordinate, unless `superseded`), marks `deletion_targets(event)`
-  and hard-deletes `deletes`. `stop` hard-deletes the stopped row, removes the markers of its
+  `pointer(change)` (the event's coordinate, unless `superseded`), applies `mark_deleted`
+  and hard-deletes `deletes`. `stop` hard-deletes the stopped row, unmarks the supplied
   deletion targets, and moves the coordinate's pointer to `restored` (or clears it) only if the
   pointer names the stopped ID (`if_current` in the overlay, `WHERE latest_id = ?` in SQLite). The
-  overlay and both backends use the shared `pointer` and `deletion_targets` rules, so none of them
-  receives pointers or markers as separate inputs.
+  overlay and both backends use the shared `pointer` rule and apply the same supplied marker
+  inputs.
   Confirmed associations link an event to a relay only when that relay accepted it or showed
   it. The physical `event_relays` table has no time or intended rows; A54 supplies temporary
   intended associations in the shared logical cache.

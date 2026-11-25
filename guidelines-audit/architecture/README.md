@@ -19,10 +19,6 @@
 
 ## Event policy and readers
 
-- `fava-events` chooses which events a deletion removes, but storage receives the
-  raw deletion and interprets its marker changes in the shared cache and each backend.
-  Keep one write operation carrying the already-decided edits.
-  [Deletion policy](../events-and-reading/deletion-rules-travel-with-the-raw-event.md)
 - `fava-event-store` and `fava-observations` implement the same pure relay visibility
   check. Share it while keeping live membership state in `fava-observations`.
   [Relay visibility](findings/storage/stored-and-live-reads-repeat-relay-admission.md)

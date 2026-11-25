@@ -3,8 +3,7 @@
 use super::support::{AsInput, plain_selection, read};
 use crate::*;
 use fava_event_builder::{Draft, EventBuilder};
-use fava_event_model::EventWithRelays;
-use fava_event_model::{CoordinateState, merge};
+use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
 use fava_primitives::{Coordinate, KIND_EVENT_DELETION, KIND_TEXT_NOTE, PublicKey, Tag, Timestamp};
@@ -116,8 +115,13 @@ impl StoreBackend for Backend {
         }
         Ok(())
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error> {
-        self.sqlite.stop(stopped, restored)
+    fn stop(
+        &self,
+        stopped: &Event,
+        restored: Option<&EventWithRelays>,
+        unmark: &[DeletionTarget],
+    ) -> Result<(), Self::Error> {
+        self.sqlite.stop(stopped, restored, unmark)
     }
     fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
         self.sqlite.read(filters)
@@ -167,8 +171,8 @@ impl EventCache for Cache {
         self.progress.accepted.fetch_add(1, Ordering::Relaxed);
         self.progress.sample();
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
-        self.store.stop(stopped, restored);
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
+        self.store.stop(stopped, restored, unmark);
     }
 }
 

@@ -30,8 +30,8 @@ println!("{}: {}", found[0].id(), found[0].event.content);
 ```
 
 `write(&EventChange)` stores `change.event`, unions its relays and keeps a known signature.
-It sets the coordinate pointer unless the change is `superseded`, records the deletion event's
-targets through `deletion_targets`, and hard-deletes `change.deletes`. Confirmed relay associations
+It sets the coordinate pointer unless the change is `superseded`, adds the markers supplied
+in `change.mark_deleted`, and hard-deletes `change.deletes`. Confirmed relay associations
 contain only relays that accepted the event or returned it on a REQ. Current intended relays
 are kept separately in the shared cache's memory; relay admission accepts either association.
 
@@ -81,11 +81,12 @@ successful absent results.
 
 ## Undo an unconfirmed publication
 
-`stop(stopped, restored)` removes the stopped event and its deletion markers. A coordinate cutoff
-is cleared only when it equals that deletion target's cutoff. If the current pointer names
+`stop(stopped, restored, unmark)` removes the stopped event and the supplied markers. A coordinate
+cutoff clears only when it equals the supplied cutoff. If the current pointer names
 `stopped`, it moves to `restored` or is cleared when `restored` is `None`.
 
-The caller decides whether an event qualifies for stopping and supplies the version to restore.
+The caller decides whether an event qualifies for stopping and supplies the markers to clear
+and the version to restore.
 
 ## Supply a backend
 

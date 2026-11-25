@@ -3,11 +3,13 @@
 
 use fava_event_model::{
     DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventContinuation, EventInput,
-    EventIntentionCallback, EventRank, EventStopCallback, EventWithRelays, deletion_targets,
-    expired,
+    EventIntentionCallback, EventRank, EventStopCallback, EventWithRelays, expired,
 };
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp};
+use fava_primitives::{
+    Event, EventId, FilterSnapshot, KIND_EVENT_DELETION, RelayUrl, Timestamp, coordinates,
+    event_ids,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
@@ -268,8 +270,9 @@ impl Worker {
                     replaces.push(known.id);
                 }
             }
+            let mark_deleted = deletion_targets(event);
             let mut deletes = BTreeSet::new();
-            for target in &deletion_targets(event) {
+            for target in &mark_deleted {
                 match target {
                     DeletionTarget::Id { id, author } => {
                         // The target is looked up in memory, then in the cache; one found in
@@ -301,6 +304,7 @@ impl Worker {
                 superseded,
                 replaces,
                 deletes: deletes.into_iter().collect(),
+                mark_deleted,
                 ..Default::default()
             }
         };
@@ -347,7 +351,8 @@ impl Worker {
                     });
             }
         }
-        self.cache.stop(&event, restored.as_ref());
+        self.cache
+            .stop(&event, restored.as_ref(), &deletion_targets(&event));
         let restored = restored.map(|version| self.interner.record(version));
         if let Some(version) = &restored {
             self.schedule(expirations(std::slice::from_ref(version)));
@@ -438,6 +443,28 @@ impl Worker {
     }
 }
 
+fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
+    if event.kind != KIND_EVENT_DELETION {
+        return Vec::new();
+    }
+    event_ids(event)
+        .into_iter()
+        .map(|id| DeletionTarget::Id {
+            id,
+            author: event.pubkey,
+        })
+        .chain(
+            coordinates(event)
+                .into_iter()
+                .filter(|coordinate| coordinate.public_key == event.pubkey)
+                .map(|coordinate| DeletionTarget::Coordinate {
+                    coordinate,
+                    before: event.created_at,
+                }),
+        )
+        .collect()
+}
+
 fn expirations(records: &[EventWithRelays]) -> Vec<(EventId, Timestamp)> {
     records
         .iter()
@@ -459,10 +486,7 @@ mod tests {
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
-    use fava_primitives::{
-        Coordinate, Event, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, RelayUrl,
-        Tag,
-    };
+    use fava_primitives::{Coordinate, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, Tag};
     use fava_test_support::TestAccount;
     use std::sync::Mutex;
 
@@ -560,8 +584,13 @@ mod tests {
             self.cache.write(change);
         }
 
-        fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
-            self.cache.stop(stopped, restored);
+        fn stop(
+            &self,
+            stopped: &Event,
+            restored: Option<&EventWithRelays>,
+            unmark: &[DeletionTarget],
+        ) {
+            self.cache.stop(stopped, restored, unmark);
         }
     }
 
@@ -1003,8 +1032,9 @@ mod tests {
                 assert!(!change.superseded);
                 assert!(change.replaces.is_empty());
                 assert!(change.deletes.is_empty());
+                assert!(change.mark_deleted.is_empty());
             }
-            fn stop(&self, _: &Event, _: Option<&EventWithRelays>) {
+            fn stop(&self, _: &Event, _: Option<&EventWithRelays>, _: &[DeletionTarget]) {
                 panic!("ordinary input stopped an event");
             }
         }
@@ -1038,6 +1068,7 @@ mod tests {
         let alice_event = record(&alice, 1, vec![]).await;
         let bob_event = record(&bob, 1, vec![]).await;
         let coordinate = alice_event.event.coordinate().unwrap();
+        let bob_coordinate = bob_event.event.coordinate().unwrap();
         let deletion = deletion_at(
             &alice,
             2,
@@ -1045,6 +1076,7 @@ mod tests {
                 Tag::event(alice_event.id()),
                 Tag::event(bob_event.id()),
                 Tag::coordinate(&coordinate, None),
+                Tag::coordinate(&bob_coordinate, None),
             ],
         )
         .await;
@@ -1053,8 +1085,27 @@ mod tests {
         let effect = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(effect.event.unwrap().event.id, deletion.id);
         assert!(effect.deletes.is_empty());
+        assert_eq!(
+            effect.mark_deleted,
+            vec![
+                DeletionTarget::Id {
+                    id: alice_event.id(),
+                    author: alice.public_key(),
+                },
+                DeletionTarget::Id {
+                    id: bob_event.id(),
+                    author: alice.public_key(),
+                },
+                DeletionTarget::Coordinate {
+                    coordinate,
+                    before: Timestamp::from_secs(2),
+                },
+            ]
+        );
         // Alice's event is already deleted: nothing is emitted for it, so the next change is Bob's.
-        events.accept(alice_event.clone());
+        assert!(handled(&events, alice_event).is_none());
+        let at_cutoff = record(&alice, 2, vec![]).await;
+        assert!(handled(&events, at_cutoff).is_none());
         events.accept(bob_event.clone());
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(bob_event.clone()));
@@ -1297,6 +1348,35 @@ mod tests {
         assert_eq!(changes.recv().unwrap().event, Some(target));
         events.accept(between.clone());
         assert_eq!(changes.recv().unwrap().event, Some(between));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_deletion_after_relay_confirmation_keeps_its_markers() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let author = TestAccount::new("author");
+        let target = record(&author, 1, vec![]).await;
+        let coordinate = target.event.coordinate().unwrap();
+        let deletion = wrap(
+            deletion_at(
+                &author,
+                3,
+                vec![Tag::event(target.id()), Tag::coordinate(&coordinate, None)],
+            )
+            .await,
+        );
+        assert!(handled(&events, deletion.clone()).is_some());
+        let confirmed = confirmed(&deletion);
+        assert!(handled(&events, confirmed.clone()).is_some());
+        assert_eq!(changes.try_iter().count(), 2);
+
+        events.stop_callback()(deletion.id());
+        assert!(handled(&events, target).is_none());
+        assert!(handled(&events, record(&author, 2, vec![]).await).is_none());
+        assert!(changes.try_recv().is_err());
+        assert_eq!(
+            events.query(&[FilterSnapshot::new().id(deletion.id())], None),
+            vec![confirmed]
+        );
     }
 
     #[tokio::test]

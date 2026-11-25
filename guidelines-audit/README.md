@@ -10,11 +10,8 @@
   the final app handle, even with no reads or publications open. Let the router use ordinary
   subscriptions without owning the library.
   [Outbox lifetime](connections-and-delivery/outbox-keeps-fava-alive.md)
-- **Event policy crosses into storage and reading.** Deletion writes make each backend
-  interpret a raw event to decide marker changes. The cache and observation layer also
-  independently decide which relay facts make an event visible. Pass interpreted deletion
-  edits to storage and share the relay visibility rule.
-  [Deletion policy](events-and-reading/deletion-rules-travel-with-the-raw-event.md) ·
+- **Stored and live reads repeat the relay visibility check.** The cache and observation layer
+  independently decide which relay facts make an event visible. Share the relay visibility rule.
   [Relay visibility](architecture/findings/storage/stored-and-live-reads-repeat-relay-admission.md)
 - **Relay acceptance has multiple owners.** One answer reaches `fava-events` through both
   the relay and publication paths. Publication retry also keeps a separate acceptance flag

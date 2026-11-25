@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use fava::{Fava, Filter, SignError, Signer, SignerError, Subscription};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_event_model::{
-    CoordinateState, DeletionTarget, EventChange, EventWithRelays, deletion_targets,
-};
+use fava_event_model::{CoordinateState, DeletionTarget, EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_primitives::{
     Coordinate, Event, EventId, FilterSnapshot, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE,
@@ -92,11 +90,10 @@ impl StoreBackend for MemoryCache {
         let mut held = self.0.lock().unwrap();
         if let Some(record) = &change.event {
             held.insert(record.id(), record.clone());
-            // A deletion's markers outlive the events it names.
-            for target in deletion_targets(&record.event) {
-                if let DeletionTarget::Id { id, author } = target {
-                    self.1.lock().unwrap().insert((id, author));
-                }
+        }
+        for target in &change.mark_deleted {
+            if let DeletionTarget::Id { id, author } = target {
+                self.1.lock().unwrap().insert((*id, *author));
             }
         }
         for id in &change.deletes {
@@ -105,8 +102,18 @@ impl StoreBackend for MemoryCache {
         Ok(())
     }
 
-    fn stop(&self, stopped: &Event, _: Option<&EventWithRelays>) -> Result<(), Self::Error> {
+    fn stop(
+        &self,
+        stopped: &Event,
+        _: Option<&EventWithRelays>,
+        unmark: &[DeletionTarget],
+    ) -> Result<(), Self::Error> {
         self.0.lock().unwrap().remove(&stopped.id);
+        for target in unmark {
+            if let DeletionTarget::Id { id, author } = target {
+                self.1.lock().unwrap().remove(&(*id, *author));
+            }
+        }
         Ok(())
     }
 

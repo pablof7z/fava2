@@ -2,8 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
-    merge, pointer,
+    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, merge, pointer,
 };
 use fava_event_store::StoreBackend;
 use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey, matches_filter};
@@ -66,23 +65,23 @@ impl StoreBackend for MemoryStoreBackend {
                 }
             }
         }
-        for target in change.event.iter().flat_map(|e| deletion_targets(&e.event)) {
+        for target in &change.mark_deleted {
             match target {
                 DeletionTarget::Id { id, author } => {
-                    entries.put(Key::Deleted(id, author), Entry::Deleted);
+                    entries.put(Key::Deleted(*id, *author), Entry::Deleted);
                 }
                 DeletionTarget::Coordinate { coordinate, before } => {
-                    let key = Key::Coordinate(coordinate);
+                    let key = Key::Coordinate(coordinate.clone());
                     match entries.get_mut(&key) {
                         Some(Entry::Coordinate(state)) => {
                             state.deleted_before =
-                                Some(state.deleted_before.map_or(before, |old| old.max(before)))
+                                Some(state.deleted_before.map_or(*before, |old| old.max(*before)))
                         }
                         _ => {
                             entries.put(
                                 key,
                                 Entry::Coordinate(CoordinateState {
-                                    deleted_before: Some(before),
+                                    deleted_before: Some(*before),
                                     ..Default::default()
                                 }),
                             );
@@ -97,7 +96,12 @@ impl StoreBackend for MemoryStoreBackend {
         Ok(())
     }
 
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Infallible> {
+    fn stop(
+        &self,
+        stopped: &Event,
+        restored: Option<&EventWithRelays>,
+        unmark: &[DeletionTarget],
+    ) -> Result<(), Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
         entries.pop(&Key::Record(stopped.id));
         if let Some(coordinate) = stopped.coordinate()
@@ -106,15 +110,15 @@ impl StoreBackend for MemoryStoreBackend {
         {
             state.latest = restored.map(|restored| EventRank::of(&restored.event));
         }
-        for target in deletion_targets(stopped) {
+        for target in unmark {
             match target {
                 DeletionTarget::Id { id, author } => {
-                    entries.pop(&Key::Deleted(id, author));
+                    entries.pop(&Key::Deleted(*id, *author));
                 }
                 DeletionTarget::Coordinate { coordinate, before } => {
                     if let Some(Entry::Coordinate(state)) =
-                        entries.get_mut(&Key::Coordinate(coordinate))
-                        && state.deleted_before == Some(before)
+                        entries.get_mut(&Key::Coordinate(coordinate.clone()))
+                        && state.deleted_before == Some(*before)
                     {
                         state.deleted_before = None;
                     }
@@ -264,6 +268,10 @@ mod tests {
             .write(&EventChange {
                 event: Some(marker),
                 deletes: vec![old.id()],
+                mark_deleted: vec![DeletionTarget::Id {
+                    id: old.id(),
+                    author: author.public_key(),
+                }],
                 ..Default::default()
             })
             .unwrap();
@@ -341,7 +349,7 @@ mod tests {
         let author = TestAccount::new("author");
         let new = event(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
-        let cutoff = async |at| {
+        let deletion_at = async |at| {
             deletion(
                 &author,
                 at,
@@ -349,19 +357,43 @@ mod tests {
             )
             .await
         };
+        let markers_at = |at| {
+            vec![
+                DeletionTarget::Id {
+                    id: new.id(),
+                    author: author.public_key(),
+                },
+                DeletionTarget::Coordinate {
+                    coordinate: coordinate.clone(),
+                    before: Timestamp::from_secs(at),
+                },
+            ]
+        };
         backend.write(&change(&new)).unwrap();
-        let five = cutoff(5).await;
+        let four = deletion_at(4).await;
+        let five = deletion_at(5).await;
         backend.write(&change(&five)).unwrap();
+        assert!(!backend.is_deleted(&new.id(), &author.public_key()).unwrap());
+        assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
+        for (event, at) in [(&five, 5), (&four, 4)] {
+            backend
+                .write(&EventChange {
+                    mark_deleted: markers_at(at),
+                    ..change(event)
+                })
+                .unwrap();
+        }
         assert!(backend.is_deleted(&new.id(), &author.public_key()).unwrap());
-        backend.stop(&cutoff(4).await.event, None).unwrap();
+        backend.stop(&four.event, None, &markers_at(4)).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().deleted_before,
             Some(Timestamp::from_secs(5))
         );
-        backend.stop(&five.event, None).unwrap();
-        assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
+        // The explicit ID marker is shared by both deletion events.
         assert!(!backend.is_deleted(&new.id(), &author.public_key()).unwrap());
-        backend.stop(&new.event, None).unwrap();
+        backend.stop(&five.event, None, &markers_at(5)).unwrap();
+        assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
+        backend.stop(&new.event, None, &[]).unwrap();
         assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
         assert!(
             backend
@@ -380,12 +412,12 @@ mod tests {
         let coordinate = new.event.coordinate().unwrap();
         backend.write(&change(&old)).unwrap();
         backend.write(&change(&new)).unwrap();
-        backend.stop(&old.event, Some(&old)).unwrap();
+        backend.stop(&old.event, Some(&old), &[]).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
             Some(EventRank::of(&new.event))
         );
-        backend.stop(&new.event, Some(&old)).unwrap();
+        backend.stop(&new.event, Some(&old), &[]).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
             Some(EventRank::of(&old.event))
@@ -399,9 +431,13 @@ mod tests {
         let bob = TestAccount::new("bob");
         let target = event(&alice, 1).await;
         backend
-            .write(&change(
-                &deletion(&alice, 2, vec![Tag::event(target.id())]).await,
-            ))
+            .write(&EventChange {
+                mark_deleted: vec![DeletionTarget::Id {
+                    id: target.id(),
+                    author: alice.public_key(),
+                }],
+                ..change(&deletion(&alice, 2, vec![Tag::event(target.id())]).await)
+            })
             .unwrap();
         assert!(
             backend

@@ -1,4 +1,4 @@
-use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
+use fava_event_model::{CoordinateState, DeletionTarget, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
 use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey};
@@ -25,9 +25,14 @@ impl StoreBackend for Gated {
         self.applied.send(()).unwrap();
         Ok(())
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error> {
+    fn stop(
+        &self,
+        stopped: &Event,
+        restored: Option<&EventWithRelays>,
+        unmark: &[DeletionTarget],
+    ) -> Result<(), Self::Error> {
         self.gate();
-        self.backend.stop(stopped, restored)?;
+        self.backend.stop(stopped, restored, unmark)?;
         self.applied.send(()).unwrap();
         Ok(())
     }
