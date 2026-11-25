@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-event-store"]
+audit_subsystem: "Cache Failure Reporting"
+audit_violation: contract-mismatch
+audit_summary: "Cache failures are discarded without the promised status counters."
+audit_severity: Medium
 ---
 
 # Cache failures leave no record

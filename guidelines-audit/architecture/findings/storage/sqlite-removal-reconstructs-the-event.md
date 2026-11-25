@@ -1,5 +1,11 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - fava-event-store-sqlite
+audit_subsystem: Event Removal
+audit_violation: unnecessary-work
+audit_summary: "SQLite rebuilds the entire event when removal only needs its row number and tag index keys."
+audit_severity: Low
 ---
 
 # A SQLite removal reconstructs the entire event

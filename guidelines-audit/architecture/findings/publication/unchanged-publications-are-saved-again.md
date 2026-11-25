@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-publications"]
+audit_subsystem: "Receipt Persistence"
+audit_violation: unnecessary-work
+audit_summary: "Repeated refusals and stops save unchanged publication receipts under lock."
+audit_severity: Medium
 ---
 
 # Unchanged publications are saved again

@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-live"]
+audit_subsystem: "Collected Live Values"
+audit_violation: unnecessary-work
+audit_summary: "Collecting live values computes the outer source before the result is read."
+audit_severity: Medium
 ---
 
 # Collecting live views computes an input before anyone reads it

@@ -1,5 +1,12 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-router-app
+  - fava-router-fallback
+audit_subsystem: Configured Relay Sets
+audit_violation: duplicated-policy
+audit_summary: "The app and fallback routers implement the same conditional relay-set edit separately."
+audit_severity: Low
 ---
 
 # Two router crates implement the same relay list editing procedure

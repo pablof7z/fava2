@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-publications", "fava"]
+audit_subsystem: "Publication Success Policy"
+audit_violation: contract-mismatch
+audit_summary: "The publication spec describes a success policy option the constructor does not accept."
+audit_severity: Medium
 ---
 
 # A promised publishing option appears in a constructor that lacks it

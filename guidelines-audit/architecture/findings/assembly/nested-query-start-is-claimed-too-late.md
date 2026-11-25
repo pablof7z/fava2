@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava"]
+audit_subsystem: "Nested Query Startup"
+audit_violation: split-state
+audit_summary: "Concurrent readers can start the same nested query before either registers it."
+audit_severity: Medium
 ---
 
 # Two readers can start the same nested query before either retains it

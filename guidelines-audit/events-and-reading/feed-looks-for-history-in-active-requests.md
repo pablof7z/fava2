@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava-feed", "fava-subscriptions"]
+audit_subsystem: "Paging Source Lifetime"
+audit_violation: srp
+audit_summary: "The feed uses active request lifetime to decide whether a relay remains available for older pages."
+audit_severity: Medium
 ---
 
 # A relay can finish and fall out of the feed

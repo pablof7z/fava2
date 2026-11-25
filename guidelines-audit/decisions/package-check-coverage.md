@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["swift-fava-native", "swift-pipeline-native", "fava-groups-native"]
+audit_subsystem: "Bazel Test Scope"
+audit_violation: verification-gap
+audit_summary: "The default Bazel command skips the Swift fixture packages and has no dedicated target for the iPhone group bridge."
+audit_severity: Low
 ---
 
 # One command does not necessarily test every package

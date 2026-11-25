@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava"]
+audit_subsystem: "Live Filter Setters"
+audit_violation: unnecessary-work
+audit_summary: "A filter setter evaluates a live value to recover the field it already knows."
+audit_severity: Low
 ---
 
 # A filter reads values just to identify the field being set

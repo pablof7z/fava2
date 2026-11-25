@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava-event-store", "fava-event-store-memory", "fava-event-store-sqlite"]
+audit_subsystem: "Backend Contract Tests"
+audit_violation: verification-gap
+audit_summary: "The shared store conformance suite named in the docs has no runnable target."
+audit_severity: Low
 ---
 
 # The documented shared store check has no runnable target

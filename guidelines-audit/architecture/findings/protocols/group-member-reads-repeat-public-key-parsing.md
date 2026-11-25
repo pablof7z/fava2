@@ -1,5 +1,10 @@
 ---
 audit_concern: Duplicated policy
+audit_crates: ["fava-simple-groups"]
+audit_subsystem: "Member Key Parsing"
+audit_violation: duplicated-policy
+audit_summary: "Simple group member reads repeat the existing public-key tag parser."
+audit_severity: Medium
 ---
 
 # Two group member reads repeat the public-key row rule

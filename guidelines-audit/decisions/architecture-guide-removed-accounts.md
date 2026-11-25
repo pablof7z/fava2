@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava"]
+audit_subsystem: "Library Startup"
+audit_violation: documentation-drift
+audit_summary: "The architecture guide uses a deleted account component and describes the old event and publication ownership."
+audit_severity: Low
 ---
 
 # The architecture guide teaches a removed account component

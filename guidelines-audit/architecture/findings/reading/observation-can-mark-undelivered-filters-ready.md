@@ -1,5 +1,11 @@
 ---
 audit_concern: Lifetime and state
+audit_crates:
+  - fava-observations
+audit_subsystem: Filter Delivery
+audit_violation: split-state
+audit_summary: "Closing a refiltered observation can mark filters delivered after suppressing the membership callback."
+audit_severity: Medium
 ---
 
 # Closing an observation can mark an undelivered filter change as ready

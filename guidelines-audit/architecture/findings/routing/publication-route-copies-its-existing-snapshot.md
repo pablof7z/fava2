@@ -1,5 +1,12 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - fava-publications
+  - fava-routing
+audit_subsystem: Publication Route Input
+audit_violation: unnecessary-work
+audit_summary: "Opening a publication route clones the event payload despite an existing immutable snapshot."
+audit_severity: Low
 ---
 
 # Publication routing copies an event already held as an immutable snapshot

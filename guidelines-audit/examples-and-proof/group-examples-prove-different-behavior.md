@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava-repl", "fava-groups-native", "fava-simple-groups"]
+audit_subsystem: "Group Policy Scenarios"
+audit_violation: verification-gap
+audit_summary: "The terminal fixtures show request delivery while the iPhone proof covers only selected relay-enforced group behavior."
+audit_severity: Low
 ---
 
 # The group examples prove different things

@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-live"]
+audit_subsystem: "Derived Snapshots"
+audit_violation: unnecessary-work
+audit_summary: "Derived snapshots traverse dependencies again for closure while holding the memo lock."
+audit_severity: Medium
 ---
 
 # Reading a derived value checks the same sources again for closure

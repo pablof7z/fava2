@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-observations
+audit_subsystem: Mapped Witnesses
+audit_violation: duplicated-policy
+audit_summary: "Plain and composed observations compute the same witness count and timestamp bounds independently."
+audit_severity: Low
 ---
 
 # Mapped observations compute event counts and times in two places

@@ -1,5 +1,15 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - event-samples
+  - fava-uniffi-bench
+  - fava-follows
+  - fava-profile
+  - fava
+audit_subsystem: Discard Store Fixtures
+audit_violation: duplicated-policy
+audit_summary: "Examples and tests repeat the same publication store that loads nothing and discards saves."
+audit_severity: Low
 ---
 
 # Several helpers repeat the same store that discards publications

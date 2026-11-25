@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava-publications"]
+audit_subsystem: "Route Receipt Updates"
+audit_violation: split-state
+audit_summary: "Publication saves destinations and completion from one route snapshot separately."
+audit_severity: Medium
 ---
 
 # One routing answer is saved in two parts

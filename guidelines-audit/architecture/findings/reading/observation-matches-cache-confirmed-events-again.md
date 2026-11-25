@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-observations
+audit_subsystem: Observation Backfill
+audit_violation: unnecessary-work
+audit_summary: "Observation backfill reapplies filters to fresh events already selected by the cache."
+audit_severity: Low
 ---
 
 # Observation backfill repeats the cache's filter decision

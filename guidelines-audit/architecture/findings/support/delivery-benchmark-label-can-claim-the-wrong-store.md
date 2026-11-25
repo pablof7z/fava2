@@ -1,5 +1,11 @@
 ---
 audit_concern: Verification
+audit_crates:
+  - fava-delivery-bench
+audit_subsystem: Backend Selection
+audit_violation: verification-gap
+audit_summary: "A misspelled backend argument silently runs memory but labels it with the misspelling."
+audit_severity: Low
 ---
 
 # A misspelled delivery benchmark store is printed as if it ran

@@ -1,5 +1,10 @@
 ---
 audit_concern: Responsibility
+audit_crates: ["fava-groups-native", "fava-publications"]
+audit_subsystem: "Group Post Status"
+audit_violation: srp
+audit_summary: "The iPhone group screen can report relay refusal or waiting without a matching publication outcome."
+audit_severity: Medium
 ---
 
 # The group app can label a stopped post as refusal

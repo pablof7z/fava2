@@ -35,4 +35,5 @@
 [Examples and packaging](examples-and-proof/README.md) ·
 [Documentation conflicts](decisions/README.md) ·
 [Package coverage](architecture/coverage/README.md) ·
-[Obsidian Base](Findings.base)
+[Obsidian Base](Findings.base) ·
+[Issues table](Issues.base)

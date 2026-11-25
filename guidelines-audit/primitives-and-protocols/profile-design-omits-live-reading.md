@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-profile"]
+audit_subsystem: "Live Profile Reads"
+audit_violation: documentation-drift
+audit_summary: "The profile design omits the dependencies already used by the public live read."
+audit_severity: Low
 ---
 
 # The profile design still describes a module without live reading

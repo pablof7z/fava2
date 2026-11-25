@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-relay"]
+audit_subsystem: "Request Deadlines"
+audit_violation: documentation-drift
+audit_summary: "The capability notes prohibit timers broadly enough to include relay deadlines and debounce."
+audit_severity: Low
 ---
 
 # The capability notes rule out legitimate uses of timers

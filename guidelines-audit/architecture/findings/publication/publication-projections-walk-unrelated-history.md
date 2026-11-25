@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-publications"]
+audit_subsystem: "Intended Relay Projection"
+audit_violation: unnecessary-work
+audit_summary: "Routine receipt updates scan unrelated publication history to derive one event's intended relays."
+audit_severity: Medium
 ---
 
 # Routine publication updates walk unrelated history

@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava-router-outbox"]
+audit_subsystem: "Indexer Subscription Lifecycle"
+audit_violation: split-state
+audit_summary: "Indexer changes can install work for a relay that a later change removed."
+audit_severity: Medium
 ---
 
 # Outbox indexer edits can leave network work for a removed relay

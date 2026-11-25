@@ -1,5 +1,11 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - event-samples
+audit_subsystem: Corpus Tag Rewriting
+audit_violation: unnecessary-work
+audit_summary: "Rewriting corpus tags clones event content that the tag helper never uses."
+audit_severity: Low
 ---
 
 # Rewriting corpus tags forces an unrelated event content copy

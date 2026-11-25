@@ -1,5 +1,11 @@
 ---
 audit_concern: Verification
+audit_crates:
+  - fava-uniffi-bench
+audit_subsystem: Swift Feed Benchmark
+audit_violation: verification-gap
+audit_summary: "The Swift feed benchmark exercises local publications where it claims to simulate relay arrivals."
+audit_severity: Low
 ---
 
 # The Swift feed benchmark loads notes through local publication

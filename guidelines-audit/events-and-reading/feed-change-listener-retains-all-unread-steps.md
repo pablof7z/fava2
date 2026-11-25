@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava-feed"]
+audit_subsystem: "Change Listener Backlog"
+audit_violation: unbounded-retention
+audit_summary: "An idle change listener retains the feed and every unread transition until it catches up or drops."
+audit_severity: Medium
 ---
 
 # A slow feed reader keeps every unread change

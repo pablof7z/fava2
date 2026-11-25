@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: []
+audit_subsystem: "Showcase · Corrupt Key Fixture"
+audit_violation: verification-gap
+audit_summary: "The corrupt key test writes outside the directory the app reads."
+audit_severity: Low
 ---
 
 # The corrupt key test writes outside the path the app reads

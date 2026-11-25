@@ -1,5 +1,12 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-event-store
+  - fava-observations
+audit_subsystem: Relay Admission
+audit_violation: duplicated-policy
+audit_summary: "Stored and live reads separately decide whether confirmed or intended relays qualify an event."
+audit_severity: Medium
 ---
 
 # Stored and live reads have separate relay admission rules

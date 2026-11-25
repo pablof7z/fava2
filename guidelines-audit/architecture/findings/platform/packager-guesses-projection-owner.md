@@ -1,5 +1,10 @@
 ---
 audit_concern: Responsibility
+audit_crates: ["fava-cli"]
+audit_subsystem: "Swift Projection Discovery"
+audit_violation: duplicated-policy
+audit_summary: "The packager guesses projection ownership in two places and can drop the declaring crate's Swift settings."
+audit_severity: Medium
 ---
 
 # The packager can lose a declaring crate's Swift configuration

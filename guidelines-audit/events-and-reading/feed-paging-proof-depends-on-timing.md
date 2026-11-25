@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava-feed"]
+audit_subsystem: "Paging Tests"
+audit_violation: verification-gap
+audit_summary: "The paging test can wait for a request the feed already made automatically."
+audit_severity: Low
 ---
 
 # Feed paging proof depends on timing

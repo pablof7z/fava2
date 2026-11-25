@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-router-outbox"]
+audit_subsystem: "Relay List Lookup"
+audit_violation: unnecessary-work
+audit_summary: "Outbox starts indexer subscriptions before checking stored relay lists."
+audit_severity: Medium
 ---
 
 # Outbox asks indexers before reading the lists it already has

@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-repl"]
+audit_subsystem: "Terminal Input Handoff"
+audit_violation: unnecessary-work
+audit_summary: "The terminal input thread polls a shared pause flag while the cursor query owns the stream."
+audit_severity: Low
 ---
 
 # The terminal checks a paused input flag by the clock

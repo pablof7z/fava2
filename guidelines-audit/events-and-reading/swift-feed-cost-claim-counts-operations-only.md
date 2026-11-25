@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-feed"]
+audit_subsystem: "Swift Row Updates"
+audit_violation: documentation-drift
+audit_summary: "Sending one changed row to Swift can still shift many array elements during insertion."
+audit_severity: Low
 ---
 
 # Swift feed notes overstate the savings from changed rows

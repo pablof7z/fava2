@@ -1,5 +1,11 @@
 ---
 audit_concern: Lifetime and state
+audit_crates:
+  - fava-transport-mock
+audit_subsystem: Session Answers
+audit_violation: split-state
+audit_summary: "Queued mock answers can continue on a replacement session after the original connection closes."
+audit_severity: Low
 ---
 
 # Mock answers can outlive their connection

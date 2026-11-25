@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-repl", "fava-publications"]
+audit_subsystem: "Publication Display"
+audit_violation: contract-mismatch
+audit_summary: "An unsent publication can display a success mark in the REPL because accepted and answered totals are both zero."
+audit_severity: Medium
 ---
 
 # The terminal can show a success mark when no relay was asked

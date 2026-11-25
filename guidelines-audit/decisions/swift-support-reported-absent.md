@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-cli", "fava-groups-native"]
+audit_subsystem: "Swift Capability Status"
+audit_violation: documentation-drift
+audit_summary: "The platform notes describe Swift bindings and iOS as unbuilt despite the packaging and group app implementation."
+audit_severity: Low
 ---
 
 # The platform notes still describe a Rust-only library

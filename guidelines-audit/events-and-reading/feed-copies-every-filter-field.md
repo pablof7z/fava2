@@ -1,5 +1,10 @@
 ---
 audit_concern: Duplicated policy
+audit_crates: ["fava-feed", "fava-primitives", "fava"]
+audit_subsystem: "Page Filter Conversion"
+audit_violation: duplicated-policy
+audit_summary: "The feed reconstructs the shared filter field by field, so new fields can disappear from page requests."
+audit_severity: Medium
 ---
 
 # The feed must copy every field of a library filter

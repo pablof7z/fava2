@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-publications"]
+audit_subsystem: "Signed Event Dispatch"
+audit_violation: unnecessary-work
+audit_summary: "Publication clones the signed event payload for every destination."
+audit_severity: Medium
 ---
 
 # Sending copies the event once per destination

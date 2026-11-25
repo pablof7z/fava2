@@ -1,5 +1,10 @@
 ---
 audit_concern: Responsibility
+audit_crates: ["fava", "fava-observations", "fava-events"]
+audit_subsystem: "Cache Bypass"
+audit_violation: srp
+audit_summary: "The old cache-off plan would make event persistence depend on current readers instead of limiting cache bypass to the read."
+audit_severity: Medium
 ---
 
 # The old cache-off plan sends a read rule into storage

@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava"]
+audit_subsystem: "Nested Query Relay Scope"
+audit_violation: contract-mismatch
+audit_summary: "An explicit empty relay list inherits the parent's extra relays because the API cannot distinguish it from omission."
+audit_severity: Low
 ---
 
 # A nested query cannot explicitly inherit everything except extra relays

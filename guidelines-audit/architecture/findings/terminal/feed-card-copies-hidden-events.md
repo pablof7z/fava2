@@ -1,5 +1,11 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - fava-repl
+audit_subsystem: Feed Card Rendering
+audit_violation: unnecessary-work
+audit_summary: "The feed card copies hidden event handles each time it computes visible rows or counts."
+audit_severity: Low
 ---
 
 # The feed card copies history it will not draw

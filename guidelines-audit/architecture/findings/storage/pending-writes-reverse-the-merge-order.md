@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-event-store
+audit_subsystem: Pending Record Merge
+audit_violation: duplicated-policy
+audit_summary: "Pending merge reverses the backend’s signature preference until the first record commits."
+audit_severity: Medium
 ---
 
 # A pending write reverses the shared merge order

@@ -1,5 +1,10 @@
 ---
 audit_concern: Duplicated policy
+audit_crates: ["fava-event-store-memory", "fava-event-store-sqlite"]
+audit_subsystem: "Backend Count Conformance"
+audit_violation: duplicated-policy
+audit_summary: "The memory and SQLite stores separately maintain the same count contract test."
+audit_severity: Low
 ---
 
 # Both event-store backends maintain a copy of the count rule test

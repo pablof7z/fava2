@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-router-fallback", "fava-routing"]
+audit_subsystem: "Fallback Filter Coverage"
+audit_violation: contract-mismatch
+audit_summary: "Fallback can drop a filter when an earlier router covers the same author for a different filter."
+audit_severity: High
 ---
 
 # Fallback routing can lose a whole filter

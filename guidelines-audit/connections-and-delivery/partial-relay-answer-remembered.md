@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-subscriptions", "fava-relay"]
+audit_subsystem: "Recent Relay Checks"
+audit_violation: contract-mismatch
+audit_summary: "A relay's truncated author request can be remembered as a recent check for every requested author."
+audit_severity: High
 ---
 
 # A partial relay answer can be remembered as complete

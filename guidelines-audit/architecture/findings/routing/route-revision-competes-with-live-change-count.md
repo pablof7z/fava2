@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-routing
+audit_subsystem: Route Revision
+audit_violation: duplicated-policy
+audit_summary: "Route state tracks the same change count already owned by its live value."
+audit_severity: Low
 ---
 
 # Routes maintain a second number for each visible change

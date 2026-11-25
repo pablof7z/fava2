@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-relay"]
+audit_subsystem: "Send Tracking"
+audit_violation: too-complex
+audit_summary: "Coalescing duplicate event writes adds per-caller attempt, cancellation, and reply tracking."
+audit_severity: Medium
 ---
 
 # fava-relay shares duplicate sends the user said did not need special handling

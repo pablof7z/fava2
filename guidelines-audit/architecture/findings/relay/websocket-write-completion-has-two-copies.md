@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-transport-websocket
+audit_subsystem: Write Completion
+audit_violation: duplicated-policy
+audit_summary: "Observer switching and ordinary writes duplicate result reporting and failure handling."
+audit_severity: Low
 ---
 
 # WebSocket write completion has two copies

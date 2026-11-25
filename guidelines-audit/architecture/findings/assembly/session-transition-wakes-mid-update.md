@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava"]
+audit_subsystem: "Session Transitions"
+audit_violation: split-state
+audit_summary: "Login and logout notify under lock before the signer and key agree."
+audit_severity: High
 ---
 
 # A session change wakes readers before both views agree

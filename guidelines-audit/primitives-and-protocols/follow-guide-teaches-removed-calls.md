@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-follows"]
+audit_subsystem: "Follow Reads and Publication"
+audit_violation: documentation-drift
+audit_summary: "The follows guide uses removed calls and tells consumers to choose a signer that ordinary publication already supplies."
+audit_severity: Low
 ---
 
 # The follows design teaches an earlier way to read and publish

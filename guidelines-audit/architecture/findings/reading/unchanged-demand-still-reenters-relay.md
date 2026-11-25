@@ -1,5 +1,11 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - fava-subscriptions
+audit_subsystem: Request Reconciliation
+audit_violation: unnecessary-work
+audit_summary: "Equal filters still schedule relay work and wake the feed to rebuild its request watchers."
+audit_severity: Medium
 ---
 
 # An unchanged subscription demand still wakes feed readers

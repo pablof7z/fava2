@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-relay", "fava-events"]
+audit_subsystem: "Invalid-Event Reporting"
+audit_violation: contract-mismatch
+audit_summary: "The relay cannot distinguish failed event verification from other drops to count invalid events."
+audit_severity: Medium
 ---
 
 # Apps cannot see a relay's invalid-event total

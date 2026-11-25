@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-repl
+audit_subsystem: Field Discovery
+audit_violation: duplicated-policy
+audit_summary: "Help and completion infer fields from the JSON summary and omit the readable traffic history."
+audit_severity: Low
 ---
 
 # Help omits an available traffic-log field

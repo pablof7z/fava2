@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-publications"]
+audit_subsystem: "Unavailable Relay Retry"
+audit_violation: documentation-drift
+audit_summary: "An old seven-day retry proposal contradicts the implemented rule based on twenty connection attempts and another relay accepting."
+audit_severity: Low
 ---
 
 # An old question proposes a replacement for a settled retry rule

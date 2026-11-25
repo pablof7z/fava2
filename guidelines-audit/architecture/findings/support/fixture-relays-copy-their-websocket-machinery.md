@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - e2e-support
+audit_subsystem: Fixture WebSocket Framing
+audit_violation: duplicated-policy
+audit_summary: "Three fixture relays own separate upgrade and frame readers that already disagree on wire handling."
+audit_severity: Low
 ---
 
 # Three fixture relays maintain copies of their WebSocket reader

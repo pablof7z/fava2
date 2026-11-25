@@ -1,5 +1,11 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - fava-events
+audit_subsystem: Event Admission
+audit_violation: unnecessary-work
+audit_summary: "Event admission clones the relay set twice before cache and observer delivery."
+audit_severity: Low
 ---
 
 # Event admission copies relay sets it already owns

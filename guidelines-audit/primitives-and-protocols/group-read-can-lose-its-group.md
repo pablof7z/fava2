@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-simple-groups", "fava"]
+audit_subsystem: "Group Filter Ownership"
+audit_violation: srp
+audit_summary: "A caller can replace the seeded filter and return events from another group on the same relay."
+audit_severity: Medium
 ---
 
 # A group read can lose the group it was asked to read

@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava"]
+audit_subsystem: "Event Delivery Benchmark"
+audit_violation: verification-gap
+audit_summary: "The performance guide points to a removed benchmark while the available measurement covers a narrower workload."
+audit_severity: Low
 ---
 
 # The performance page points to a removed benchmark

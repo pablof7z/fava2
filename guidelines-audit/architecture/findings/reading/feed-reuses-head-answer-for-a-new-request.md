@@ -1,5 +1,11 @@
 ---
 audit_concern: Lifetime and state
+audit_crates:
+  - fava-feed
+audit_subsystem: Head Answers
+audit_violation: split-state
+audit_summary: "After reconnect, an empty head answer can reuse the previous connection’s last event as its cursor."
+audit_severity: Medium
 ---
 
 # A feed can use a previous connection's last event for a new answer

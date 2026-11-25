@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava-cli"]
+audit_subsystem: "Swift Visibility Checks"
+audit_violation: verification-gap
+audit_summary: "Default Bazel skips the Swift visibility test while the Swift guide adds a separate Cargo checklist."
+audit_severity: Low
 ---
 
 # The Swift guide and the main check list disagree

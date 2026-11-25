@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-feed
+audit_subsystem: Paging Boundary
+audit_violation: split-state
+audit_summary: "A separate paging-state scan can publish an older boundary after a newer one."
+audit_severity: Medium
 ---
 
 # The feed publishes a boundary from a separate read of the same paging state

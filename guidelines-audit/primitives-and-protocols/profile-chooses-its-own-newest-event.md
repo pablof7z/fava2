@@ -1,5 +1,10 @@
 ---
 audit_concern: Duplicated policy
+audit_crates: ["fava-profile", "fava-events"]
+audit_subsystem: "Profile Version Selection"
+audit_violation: duplicated-policy
+audit_summary: "The profile reader picks a second current event with an equal-time tie-breaker that differs from the shared read."
+audit_severity: Medium
 ---
 
 # Profile reading repeats the rule for choosing the newest event

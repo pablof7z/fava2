@@ -1,5 +1,10 @@
 ---
 audit_concern: Responsibility
+audit_crates: []
+audit_subsystem: "Showcase · Profile Observation Ownership"
+audit_violation: srp
+audit_summary: "The Showcase profile screen and its name view separately observe the same author."
+audit_severity: Medium
 ---
 
 # The profile screen opens the same author twice

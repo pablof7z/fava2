@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-simple-groups", "fava-repl", "fava-groups-native"]
+audit_subsystem: "Group Capability Status"
+audit_violation: documentation-drift
+audit_summary: "The capability inventory marks group support and examples absent even though the crate and examples exist."
+audit_severity: Low
 ---
 
 # The group feature still appears as unbuilt

@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava-groups-native", "fava"]
+audit_subsystem: "Group Startup"
+audit_violation: verification-gap
+audit_summary: "Group opening reported a priority inversion in simulator runs without isolating the wait that caused it."
+audit_severity: Low
 ---
 
 # Opening a group showed a wait in passing simulator tests

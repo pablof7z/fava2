@@ -1,0 +1,43 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - 'file.hasProperty("audit_concern")'
+    - 'file.hasProperty("audit_crates")'
+    - 'file.hasProperty("audit_subsystem")'
+    - 'file.hasProperty("audit_violation")'
+    - 'file.hasProperty("audit_summary")'
+    - 'file.hasProperty("audit_severity")'
+formulas:
+  crates: 'if(note.audit_crates.isEmpty(), "—", note.audit_crates.join(", "))'
+  issue: 'file.asLink(note.audit_summary)'
+  severity_order: 'if(note.audit_severity == "High", 0, if(note.audit_severity == "Medium", 1, 2))'
+properties:
+  formula.crates:
+    displayName: Crate
+  note.audit_violation:
+    displayName: Violation
+  note.audit_subsystem:
+    displayName: Subsystem
+  formula.issue:
+    displayName: Issue
+  note.audit_severity:
+    displayName: Severity
+  note.audit_concern:
+    displayName: Concern
+views:
+  - type: table
+    name: Issues
+    order:
+      - formula.crates
+      - note.audit_violation
+      - note.audit_subsystem
+      - formula.issue
+      - note.audit_severity
+      - note.audit_concern
+    sort:
+      - property: formula.severity_order
+        direction: ASC
+      - property: formula.crates
+        direction: ASC
+      - property: note.audit_summary
+        direction: ASC

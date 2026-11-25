@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-live"]
+audit_subsystem: "Change Cursor Cloning"
+audit_violation: documentation-drift
+audit_summary: "The spec gives conflicting accounts of whether cloned cursors retain a pending wake."
+audit_severity: Low
 ---
 
 # The live-value spec tells readers opposite things about copied waits

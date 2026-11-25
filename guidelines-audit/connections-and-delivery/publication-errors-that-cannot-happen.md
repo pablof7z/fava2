@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-publications", "fava"]
+audit_subsystem: "Publication Stop and Acknowledgment"
+audit_violation: contract-mismatch
+audit_summary: "Publication stop and answer operations expose store errors that their implementations never return."
+audit_severity: Low
 ---
 
 # Stopping a publication advertises an error it cannot return

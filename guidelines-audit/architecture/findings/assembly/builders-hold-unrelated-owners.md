@@ -1,5 +1,10 @@
 ---
 audit_concern: Responsibility
+audit_crates: ["fava"]
+audit_subsystem: "Operation Builders"
+audit_violation: srp
+audit_summary: "Read and publication builders retain unrelated owners, and a feed can keep publication delivery alive."
+audit_severity: High
 ---
 
 # A publication builder holds the reading owners

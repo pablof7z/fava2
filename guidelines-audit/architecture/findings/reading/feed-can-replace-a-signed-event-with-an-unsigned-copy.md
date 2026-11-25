@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-feed
+audit_subsystem: Event Merge
+audit_violation: duplicated-policy
+audit_summary: "Merging sources from different library instances can overwrite a signed event with an unsigned copy."
+audit_severity: Medium
 ---
 
 # Merging feed sources can replace a signed event with an unsigned copy

@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-routing"]
+audit_subsystem: "Reference Relay Hints"
+audit_violation: documentation-drift
+audit_summary: "The routing guide describes a built-in hints router although the read request carries only filters."
+audit_severity: Low
 ---
 
 # Relay hints are described as a built-in router

@@ -1,5 +1,11 @@
 ---
 audit_concern: Unnecessary work
+audit_crates:
+  - fava-observations
+audit_subsystem: Matching Cache
+audit_violation: unnecessary-work
+audit_summary: "Editing one observation clears matching work for unrelated relay scopes."
+audit_severity: Medium
 ---
 
 # One observation edit forgets matching work for every relay scope

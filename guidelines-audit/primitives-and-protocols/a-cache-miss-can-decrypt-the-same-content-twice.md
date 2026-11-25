@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava", "fava-encryption-store"]
+audit_subsystem: "Concurrent Decryption"
+audit_violation: unnecessary-work
+audit_summary: "Concurrent cache misses can ask a signer to decrypt the same content twice."
+audit_severity: Medium
 ---
 
 # Two readers can ask the signer to decrypt the same content

@@ -1,5 +1,11 @@
 ---
 audit_concern: Contract
+audit_crates:
+  - fava-event-store-sqlite
+audit_subsystem: Filter Splitting
+audit_violation: contract-mismatch
+audit_summary: "Splitting a SQLite filter lets the backend return more rows than the original limit."
+audit_severity: Medium
 ---
 
 # A large SQLite filter can exceed its own limit

@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-primitives"]
+audit_subsystem: "Relay URL Normalization"
+audit_violation: contract-mismatch
+audit_summary: "A normalized relay URL can render as a different address and reparse to a different key."
+audit_severity: High
 ---
 
 # A relay URL can change its address when rendered

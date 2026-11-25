@@ -1,5 +1,12 @@
 ---
 audit_concern: Lifetime and state
+audit_crates:
+  - fava-repl
+  - fava-relay
+audit_subsystem: Traffic Observer Lifetime
+audit_violation: srp
+audit_summary: "Stopping a replaced traffic log clears the newer log’s callback because attachment has no owning handle."
+audit_severity: Medium
 ---
 
 # One traffic log can detach another log

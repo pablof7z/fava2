@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: ["fava-relay"]
+audit_subsystem: "Shared Request Scenarios"
+audit_violation: verification-gap
+audit_summary: "The Swift relay experiment covers four request-sharing scenarios and leaves production networking and maintenance costs open."
+audit_severity: Low
 ---
 
 # The two-language relay experiment checks one small part

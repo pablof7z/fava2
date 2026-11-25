@@ -1,5 +1,11 @@
 ---
 audit_concern: Duplicated policy
+audit_crates:
+  - fava-feed
+audit_subsystem: Page Eligibility
+audit_violation: duplicated-policy
+audit_summary: "A head with no valid next window can hold the paging boundary and block other relays."
+audit_severity: High
 ---
 
 # A feed can keep offering a boundary its next page cannot cross

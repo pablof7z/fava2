@@ -1,5 +1,11 @@
 ---
 audit_concern: Verification
+audit_crates:
+  - e2e-support
+audit_subsystem: Process Cleanup Checks
+audit_violation: verification-gap
+audit_summary: "Two cleanup checks bind an arbitrary port instead of proving that the child’s actual port was released."
+audit_severity: Low
 ---
 
 # Two cleanup checks rebind an arbitrary port instead of the one the child used

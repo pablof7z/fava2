@@ -1,5 +1,11 @@
 ---
 audit_concern: Lifetime and state
+audit_crates:
+  - fava-feed
+audit_subsystem: Page Reservation
+audit_violation: split-state
+audit_summary: "Separate availability checks and reservations let two callers open the same head and relay window."
+audit_severity: Medium
 ---
 
 # The feed checks for an active page separately from reserving one

@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-events", "fava-observations", "fava-event-store"]
+audit_subsystem: "Pending Publication Visibility"
+audit_violation: documentation-drift
+audit_summary: "The observation docs describe a separate pending-publication read even though the current path uses the shared cache."
+audit_severity: Low
 ---
 
 # Reading documents describe two sources of pending publications

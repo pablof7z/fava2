@@ -1,5 +1,10 @@
 ---
 audit_concern: Documentation
+audit_crates: ["fava-repl"]
+audit_subsystem: "Publication Example"
+audit_violation: documentation-drift
+audit_summary: "The terminal guide calls the removed scoped method and stops before reaching a relay."
+audit_severity: Low
 ---
 
 # The main terminal example uses a removed operation

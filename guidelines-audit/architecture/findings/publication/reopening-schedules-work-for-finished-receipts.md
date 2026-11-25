@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-publications"]
+audit_subsystem: "Delivery Restore"
+audit_violation: unnecessary-work
+audit_summary: "Reopening registers delivery tasks for receipts that have no work left."
+audit_severity: Low
 ---
 
 # Reopening schedules work for finished receipts

@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-profile"]
+audit_subsystem: "Profile Field Reconciliation"
+audit_violation: unnecessary-work
+audit_summary: "Saving a profile reparses and rewrites its JSON separately for each missing field tag."
+audit_severity: Medium
 ---
 
 # Saving a profile rebuilds its JSON for each field that needs a tag

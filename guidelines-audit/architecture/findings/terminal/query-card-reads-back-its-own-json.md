@@ -1,5 +1,11 @@
 ---
 audit_concern: Responsibility
+audit_crates:
+  - fava-repl
+audit_subsystem: Live Query Card
+audit_violation: srp
+audit_summary: "The query card recovers typed row details from the terminal’s own JSON output."
+audit_severity: Low
 ---
 
 # The live query card reads back its own JSON projection

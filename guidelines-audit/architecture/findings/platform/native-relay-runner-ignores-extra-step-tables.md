@@ -1,5 +1,10 @@
 ---
 audit_concern: Verification
+audit_crates: []
+audit_subsystem: "NativeRelayContract · Scenario Table Handling"
+audit_violation: verification-gap
+audit_summary: "The Swift runner reports passing steps even when it ignores their unsupported tables."
+audit_severity: Low
 ---
 
 # The Swift scenario runner accepts tables it never checks

@@ -1,5 +1,10 @@
 ---
 audit_concern: Unnecessary work
+audit_crates: ["fava-primitives"]
+audit_subsystem: "Filter Matching"
+audit_violation: unnecessary-work
+audit_summary: "Filter matching builds a tag index before checking header fields that can already rule out the event."
+audit_severity: Medium
 ---
 
 # A one-off filter can index tags on an event it already rules out

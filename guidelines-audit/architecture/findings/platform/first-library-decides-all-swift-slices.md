@@ -1,5 +1,10 @@
 ---
 audit_concern: Contract
+audit_crates: ["fava-cli"]
+audit_subsystem: "Swift Package Slices"
+audit_violation: contract-mismatch
+audit_summary: "The packager uses the first native slice's Swift interface for every target without checking the others."
+audit_severity: Medium
 ---
 
 # The first native library decides the Swift interface for all targets

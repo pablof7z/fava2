@@ -1,5 +1,10 @@
 ---
 audit_concern: Lifetime and state
+audit_crates: ["fava-publications"]
+audit_subsystem: "Receipt Callback Dispatch"
+audit_violation: split-state
+audit_summary: "Publication callbacks run under the receipt lock and can deadlock reading another receipt."
+audit_severity: High
 ---
 
 # A publication callback can block its own reader
