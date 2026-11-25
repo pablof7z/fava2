@@ -1358,7 +1358,42 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 2026-11-24, current Codex conversation (session identifier unavailable). The example proves
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
+### Profile widget in `fava-repl`
+
+> how do I retrieve a profile (a kind 0)? say for example I want to show the name of pubkey $alice
+>
+> is there a widget that displays a profile in fava-repl?
+>
+> build it
+
+2026-11-25, current conversation (exact UTC message time and session id unavailable).
+
 ## Assumptions
+
+- A142. **Profile display widget and full `Profile` bindings in `fava-repl` (2026-11-25, agent
+  design).** `LiveView` carries an optional per-instance widget (`with_widget`) checked by
+  `Engine::widget_type` before falling back to the current value's type name, so a live view whose
+  initial snapshot is `null` mounts its widget immediately. `Fava::profile(key)` wraps the
+  `fava-profile` `Live<Option<Profile>>` in an `Arc` and attaches a per-instance `LiveProfileCard`
+  holding only `key` and a `Weak<Live<Option<Profile>>>`. `LiveProfileCard::kept` seeds a last-seen
+  profile and returns a weak `LiveView` emitting `ProfileFrame { key, profile, dropped }`, so
+  dropping the bound variable drops the underlying kind-0 subscription immediately, closes the
+  relay `REQ`, wakes the screen via `fava-live` channel closure, and writes a concise scrollback
+  summary. `LiveProfileCard::ends_when_dropped` is `true`, so an unbound `$fava.profile($alice)`
+  prints the dropped hint and closes immediately. Static `Profile` values (from `$p.snapshot()`,
+  `profile_for_edit`, `Profile::new()`, or `Profile::from($event)`) render through `ProfileCard`
+  registered on `TypeBinding::new("Profile", ...)` using the same card layout (`ends_when_dropped`
+  false, `done` false, no change cursors). The `fava_profile` module binds the full public
+  `fava-profile` surface (`new`, `from`, `name_to_show`, `name`, `display_name`, `about`,
+  `picture`, `banner`, `website`, `nip05`, `lud16`, `get`, `set_name`, `set_display_name`,
+  `set_about`, `set_picture`, `set_banner`, `set_website`, `set_nip05`, `set_lud16`, `set`), the
+  `fava-event-builder` `Draft` setters (`pubkey`, `created_at`), `profile_for_edit`, and the
+  REPL-only `set_fields` helper.
+  The status-bar chip shows `◌ <short npub>` (amber) while waiting and `● <sanitized truncated name
+  or short npub or "profile">` (green) when loaded; the expanded card shows the status badge,
+  primary name with distinct `@<name>`, right-aligned `nip05` or short `npub`, wrapped `about` bio,
+  present NIP fields, sorted extra custom JSON keys read through `Profile::get(key)` so tags win
+  consistently with `fava-profile`, and `npub`/`pubkey` when known.
 
 - A141. **Shared terminal preset (2026-11-25, agent design).** The interactive `fava-repl`
   launcher loads the bundled showcase preset before running init or showcase statements. It

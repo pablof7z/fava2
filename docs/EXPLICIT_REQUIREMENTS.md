@@ -4439,6 +4439,16 @@ session id unavailable), with a screenshot of stacked traffic and presentation w
 
 > it's impossible to differentiate which widget is which; add borders around these widgets to make it more visually clear
 
+On 2026-11-25 (current conversation; exact UTC message time and session id unavailable), after
+asking how to retrieve a kind 0 profile and whether `fava-repl` has a widget that displays a
+profile, the user asked for one to be built:
+
+> how do I retrieve a profile (a kind 0)? say for example I want to show the name of pubkey $alice
+
+> is there a widget that displays a profile in fava-repl?
+
+> build it
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

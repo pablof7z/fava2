@@ -331,6 +331,7 @@ fava>
 | traffic | `⇅14` | captured observations; open the card to inspect their ordered raw text |
 | started query | `● {12}` | a `ValueSubscription`: `◐◓◑◒` waiting for EOSE, `●` EOSE received, `○` no relay requests; how many values |
 | hashtag ranking | `#170` | a `TagMapWidget`: how many hashtags it ranks |
+| profile | `◌ npub1…`, `● Alice` | `Fava::profile(key)` (`◌` waiting for kind 0, `●` loaded with name or short npub) or a static `Profile` value |
 
 Option+Down moves into the bar (iTerm2 works with defaults; Terminal.app needs Settings > Profiles
 > Keyboard > "Use Option as Meta key"). There ←/→ move between chips (the focused one shows its
@@ -450,7 +451,7 @@ to the selected expanded widget. Its view state belongs to the widget.
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
 `PublicationState`, `RelayMap`, `Relay`, `Subscription`, `ValueSubscription`, `Feed`,
-`TrafficLog` and `TagMapWidget` each bind their own card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
+`TrafficLog`, `TagMapWidget` and `Profile` (including live `Fava::profile`) each bind their own card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
 whose last holder closes its REQs, names the value the screen holds instead (`Widget::kept`).
 
 ## A module of the REPL's own
@@ -488,6 +489,7 @@ is from.
 | `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `Fava::follows` (`$fava.follows(authors)`, a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`; `$fava.publish` takes it) |
+| `fava_profile` | `Fava::profile` (`$fava.profile(key)`, a `Live<Option<Profile>>` with its live card), `Fava::profile_for_edit`, `Profile` (`new`, `from`, `name_to_show`, `name`, `display_name`, `about`, `picture`, `banner`, `website`, `nip05`, `lud16`, `get`, `set_name`, `set_display_name`, `set_about`, `set_picture`, `set_banner`, `set_website`, `set_nip05`, `set_lud16`, `set`, `set_fields`, `pubkey`, `created_at`, its card; `$fava.publish` takes it) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |

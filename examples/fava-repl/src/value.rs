@@ -22,6 +22,7 @@ use serde_json::{Map, Number, json};
 use crate::bindings::Ending;
 use crate::collect::{Conversation, Heard, Subscribing};
 use crate::query::{Mapping, Query, Sorted, Started};
+use crate::widget::{Drawing, Widget};
 
 /// A variable's value.
 #[derive(Clone)]
@@ -95,6 +96,9 @@ pub struct LiveView {
     /// The `Live<T>` itself, so a call that takes a `Live` (a filter's `authors`, `follows`) gets
     /// the live value and not what it holds now.
     live: Option<Arc<dyn Any + Send + Sync>>,
+    /// A widget attached directly to this view, for values whose current snapshot can be `Null`
+    /// or needs per-instance context.
+    widget: Option<Arc<dyn Drawing>>,
 }
 
 impl LiveView {
@@ -109,6 +113,7 @@ impl LiveView {
             watch: Arc::new(move || vec![watched.changes()]),
             read: Arc::new(move || read(&live.snapshot())),
             live: Some(typed),
+            widget: None,
         }
     }
 
@@ -127,7 +132,20 @@ impl LiveView {
             watch: Arc::new(watch),
             read: Arc::new(read),
             live: None,
+            widget: None,
         }
+    }
+
+    /// Attaches a widget directly to this live view.
+    #[must_use]
+    pub fn with_widget(mut self, widget: impl Widget) -> Self {
+        self.widget = Some(Arc::new(widget));
+        self
+    }
+
+    /// The widget attached directly to this live view, if any.
+    pub(crate) fn widget(&self) -> Option<Arc<dyn Drawing>> {
+        self.widget.clone()
     }
 
     /// Also wakes `wait!` for the changes of values nested in this one, such as each relay's
@@ -143,6 +161,7 @@ impl LiveView {
             }),
             read: self.read,
             live: self.live,
+            widget: self.widget,
         }
     }
 
