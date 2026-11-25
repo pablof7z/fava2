@@ -3277,4 +3277,179 @@ command!("bare", "handler.fava")"#,
         );
         assert!(!outcome.out.contains("unreached"), "{}", outcome.out);
     }
+
+    #[tokio::test]
+    async fn live_and_static_profile_widgets_mount_present_and_warn_when_unbound() {
+        use crate::console::Ask;
+        use crate::widget::{Presentation, Pulse};
+
+        let bindings = Bindings::default();
+        bindings.bind("fava", fresh_fava());
+        let mut engine = presentation_engine(bindings);
+        let (console, mut asks) = Console::new(true);
+
+        engine
+            .line(
+                "$alice = LocalSigner::generate().public_key()",
+                1,
+                &console,
+                false,
+            )
+            .await
+            .unwrap();
+
+        // Bound live profile mounts a widget immediately even while its snapshot is `None`.
+        let reply = engine
+            .line("$p = $fava.profile($alice)", 2, &console, false)
+            .await
+            .unwrap();
+        assert!(matches!(reply, crate::run::Reply::Silent));
+        let Some(Ask::Show(shown)) = asks.recv().await else {
+            panic!("bound `$fava.profile($alice)` must mount a widget");
+        };
+        assert_eq!(shown.name, "$p");
+        let frame = shown.view.read();
+        let chip: String = shown
+            .drawing
+            .chip(&frame, Pulse::new(std::time::Duration::ZERO))
+            .into_iter()
+            .map(|span| span.content.into_owned())
+            .collect();
+        assert!(
+            chip.starts_with("◌ npub1"),
+            "unexpected waiting chip: {chip}"
+        );
+        assert!(!shown.drawing.done(&frame));
+        assert!(shown.drawing.ends_when_dropped());
+
+        // `/expand`, `/collapse`, and `/hide` work on the live profile widget.
+        for (command, expected) in [
+            ("/expand $p", Presentation::Expanded),
+            ("/collapse $p", Presentation::Collapsed),
+            ("/hide $p", Presentation::Hidden),
+        ] {
+            let server = async {
+                let Some(Ask::Present {
+                    id,
+                    presentation,
+                    reply,
+                }) = asks.recv().await
+                else {
+                    panic!("{command} must send Ask::Present");
+                };
+                assert_eq!(id, shown.id);
+                assert_eq!(presentation, expected);
+                reply.send(Ok(())).unwrap();
+            };
+            let (result, ()) = tokio::join!(engine.screen_instruction(command, &console), server);
+            result.unwrap();
+        }
+
+        // Unbound `$fava.profile($alice)` prints the dropped hint and mounts no widget.
+        let unbound = engine
+            .line("$fava.profile($alice)", 3, &console, false)
+            .await
+            .unwrap();
+        match unbound {
+            crate::run::Reply::Json { shown, note } => {
+                assert_eq!(shown, serde_json::Value::Null);
+                assert_eq!(note.as_deref(), Some("dropped: assign it to keep it open"));
+            }
+            _ => panic!("expected JSON reply with dropped hint"),
+        }
+        assert!(asks.try_recv().is_err());
+
+        // Static `Profile` bound to a variable mounts `ProfileCard` and supports `/expand`..`/hide`.
+        let reply = engine
+            .line(
+                "$s = Profile::new().set_name(\"alice\").set_display_name(\"Alice Smith\").set_nip05(\"example.com\").set_about(\"Bio\").set(\"pronouns\", \"she/her\").created_at(42)",
+                4,
+                &console,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, crate::run::Reply::Silent));
+        let Some(Ask::Show(static_shown)) = asks.recv().await else {
+            panic!("bound static `Profile` must mount a widget");
+        };
+        assert_eq!(static_shown.name, "$s");
+        let static_frame = static_shown.view.read();
+        let static_chip: String = static_shown
+            .drawing
+            .chip(&static_frame, Pulse::new(std::time::Duration::ZERO))
+            .into_iter()
+            .map(|span| span.content.into_owned())
+            .collect();
+        assert_eq!(static_chip, "● Alice Smith");
+        assert!(!static_shown.drawing.done(&static_frame));
+        assert!(!static_shown.drawing.ends_when_dropped());
+
+        for (command, expected) in [
+            ("/expand $s", Presentation::Expanded),
+            ("/collapse $s", Presentation::Collapsed),
+            ("/hide $s", Presentation::Hidden),
+        ] {
+            let server = async {
+                let Some(Ask::Present {
+                    id,
+                    presentation,
+                    reply,
+                }) = asks.recv().await
+                else {
+                    panic!("{command} must send Ask::Present");
+                };
+                assert_eq!(id, static_shown.id);
+                assert_eq!(presentation, expected);
+                reply.send(Ok(())).unwrap();
+            };
+            let (result, ()) = tokio::join!(engine.screen_instruction(command, &console), server);
+            result.unwrap();
+        }
+
+        // Unbound static `Profile` prints JSON without a dropped warning.
+        let unbound_static = engine
+            .line("Profile::new().set_name(\"Bob\")", 5, &console, false)
+            .await
+            .unwrap();
+        match unbound_static {
+            crate::run::Reply::Json { note, .. } => assert!(note.is_none(), "{note:?}"),
+            _ => panic!("expected JSON reply"),
+        }
+        assert!(asks.try_recv().is_err());
+
+        // Exercise full `Profile` reader and constructor bindings (`Profile::from`).
+        for (line_no, statement) in [
+            (6, "assert_eq!($s.name_to_show(), \"Alice Smith\")"),
+            (7, "assert_eq!($s.name(), \"alice\")"),
+            (8, "assert_eq!($s.display_name(), \"Alice Smith\")"),
+            (9, "assert_eq!($s.nip05(), \"_@example.com\")"),
+            (10, "assert_eq!($s.about(), \"Bio\")"),
+            (11, "assert_eq!($s.get(\"pronouns\"), \"she/her\")"),
+            (
+                12,
+                "$ev = EventBuilder::new().kind(0).set_content(\"{\\\"name\\\":\\\"Carol\\\",\\\"website\\\":\\\"https://carol.example\\\",\\\"picture\\\":\\\"https://carol.example/p.png\\\",\\\"banner\\\":\\\"https://carol.example/b.png\\\",\\\"lud16\\\":\\\"carol@ln.example\\\"}\").finalize($alice)",
+            ),
+            (13, "$from_ev = Profile::from($ev)"),
+            (14, "assert_eq!($from_ev.name(), \"Carol\")"),
+            (
+                15,
+                "assert_eq!($from_ev.website(), \"https://carol.example\")",
+            ),
+            (
+                16,
+                "assert_eq!($from_ev.picture(), \"https://carol.example/p.png\")",
+            ),
+            (
+                17,
+                "assert_eq!($from_ev.banner(), \"https://carol.example/b.png\")",
+            ),
+            (18, "assert_eq!($from_ev.lud16(), \"carol@ln.example\")"),
+        ] {
+            engine
+                .line(statement, line_no, &console, true)
+                .await
+                .unwrap();
+        }
+    }
 }

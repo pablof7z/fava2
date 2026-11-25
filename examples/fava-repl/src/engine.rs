@@ -1362,12 +1362,16 @@ impl Engine {
         true
     }
 
-    /// The widget of the type a value holds: a `Live`'s current value, or the value itself.
+    /// The widget of the type a value holds: a `Live`'s attached widget or current value, or the
+    /// value itself.
     fn widget_type(&self, value: &Value) -> Option<Arc<dyn Drawing>> {
         let Value::Native(native) = value else {
             return None;
         };
         if let Native::Live(view) = native {
+            if let Some(widget) = view.widget() {
+                return Some(widget);
+            }
             let Value::Native(current) = view.read() else {
                 return None;
             };
