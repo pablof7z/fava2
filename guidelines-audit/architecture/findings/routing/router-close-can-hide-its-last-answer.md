@@ -2,7 +2,7 @@
 audit_concern: Lifetime and state
 audit_crates:
   - fava-routing
-audit_subsystem: Router Change Cursors
+audit_subsystem: Routing
 audit_violation: split-state
 audit_summary: "Skipping closed change cursors can discard a router’s final answer and leave the route unfinished."
 audit_severity: High

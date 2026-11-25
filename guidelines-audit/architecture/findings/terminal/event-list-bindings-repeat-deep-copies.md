@@ -2,7 +2,7 @@
 audit_concern: Duplicated policy
 audit_crates:
   - fava-repl
-audit_subsystem: Event List Projection
+audit_subsystem: App Assembly & Bindings
 audit_violation: duplicated-policy
 audit_summary: "Four terminal event-list paths copy full event payloads even for count-only reads."
 audit_severity: Low

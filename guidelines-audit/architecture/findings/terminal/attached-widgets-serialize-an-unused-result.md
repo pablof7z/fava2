@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-repl
-audit_subsystem: Command Output
+audit_subsystem: Tooling & Examples
 audit_violation: unnecessary-work
 audit_summary: "Attaching a widget still serializes the command result to JSON and discards it."
 audit_severity: Low

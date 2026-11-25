@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-router-outbox"]
-audit_subsystem: "Relay Assignment Cache"
+audit_subsystem: "Routing"
 audit_violation: split-state
 audit_summary: "Closing routes can leave unpinned entries and tasks above the outbox cache limit."
 audit_severity: Medium

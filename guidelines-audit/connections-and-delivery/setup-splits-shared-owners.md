@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava", "fava-subscriptions"]
-audit_subsystem: "Owner Configuration"
+audit_subsystem: "App Assembly & Bindings"
 audit_violation: split-state
 audit_summary: "Options applied after construction can leave clones using different recent-check memories or encryption stores."
 audit_severity: High

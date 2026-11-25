@@ -1,7 +1,7 @@
 ---
 audit_concern: Duplicated policy
 audit_crates: ["fava-event-builder"]
-audit_subsystem: "Semantic Tag Insertion"
+audit_subsystem: "Events & Storage"
 audit_violation: duplicated-policy
 audit_summary: "Semantic tag helpers repeat the event builder's existing insertion rule."
 audit_severity: Medium

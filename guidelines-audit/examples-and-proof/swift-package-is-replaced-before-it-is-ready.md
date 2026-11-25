@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-cli"]
-audit_subsystem: "Swift Package Replacement"
+audit_subsystem: "Tooling & Examples"
 audit_violation: non-atomic-write
 audit_summary: "A packaging failure after deleting the existing Swift package can leave the consumer with an incomplete replacement."
 audit_severity: Medium

@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava-observations", "fava-event-store"]
-audit_subsystem: "Refilter Version Selection"
+audit_subsystem: "Queries & Live State"
 audit_violation: srp
 audit_summary: "Widening an exact-ID observation can retain an obsolete event because the held result lacks replacement information."
 audit_severity: High

@@ -2,7 +2,7 @@
 audit_concern: Lifetime and state
 audit_crates:
   - fava-routing
-audit_subsystem: Router Lookup
+audit_subsystem: Routing
 audit_violation: srp
 audit_summary: "Router lookup executes caller-defined cloning under its lock, permitting reentrant deadlock."
 audit_severity: Medium

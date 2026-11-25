@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-relay
-audit_subsystem: Demand Detachment
+audit_subsystem: Networking
 audit_violation: unnecessary-work
 audit_summary: "Dropping one request wakes the relay again after detachment has already signaled it."
 audit_severity: Low

@@ -1,7 +1,7 @@
 ---
 audit_concern: Contract
 audit_crates: ["fava", "fava-observations", "fava-events"]
-audit_subsystem: "Callback Execution"
+audit_subsystem: "Subscriptions & Feeds"
 audit_violation: contract-mismatch
 audit_summary: "Initial, refilter, and network callbacks can run on different threads despite the single-worker promise."
 audit_severity: Medium

@@ -1,7 +1,7 @@
 ---
 audit_concern: Verification
 audit_crates: ["fava-event-builder", "fava-relay", "fava-transport-mock", "fava-repl", "e2e-support"]
-audit_subsystem: "Formatting and Lint Targets"
+audit_subsystem: "Tooling & Examples"
 audit_violation: verification-gap
 audit_summary: "The recorded format check failed on four targets and Clippy rejected a large Publishable variant."
 audit_severity: Low

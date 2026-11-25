@@ -2,7 +2,7 @@
 audit_concern: Lifetime and state
 audit_crates:
   - fava-subscriptions
-audit_subsystem: Route Reconciliation
+audit_subsystem: Subscriptions & Feeds
 audit_violation: split-state
 audit_summary: "A route wake can combine old routed demand with new explicit filters and send both to relays."
 audit_severity: High

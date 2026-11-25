@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-live"]
-audit_subsystem: "Fixed Change Cursors"
+audit_subsystem: "Queries & Live State"
 audit_violation: unnecessary-work
 audit_summary: "Change cursors rebuild the receiver map after each wake despite having fixed inputs."
 audit_severity: Medium

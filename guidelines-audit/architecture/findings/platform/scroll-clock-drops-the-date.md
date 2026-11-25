@@ -1,7 +1,7 @@
 ---
 audit_concern: Verification
 audit_crates: []
-audit_subsystem: "Showcase · Scroll Measurement Clock"
+audit_subsystem: "Tooling & Examples"
 audit_violation: verification-gap
 audit_summary: "The scroll timing helper drops the date and can report negative elapsed time across midnight."
 audit_severity: Low

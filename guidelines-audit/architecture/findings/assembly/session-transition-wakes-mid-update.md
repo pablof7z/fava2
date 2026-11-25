@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava"]
-audit_subsystem: "Session Transitions"
+audit_subsystem: "App Assembly & Bindings"
 audit_violation: split-state
 audit_summary: "Login and logout notify under lock before the signer and key agree."
 audit_severity: High

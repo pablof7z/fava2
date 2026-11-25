@@ -1,7 +1,7 @@
 ---
 audit_concern: Documentation
 audit_crates: ["fava-event-builder"]
-audit_subsystem: "JSON Draft Parsing"
+audit_subsystem: "Events & Storage"
 audit_violation: contract-mismatch
 audit_summary: "Draft parsing accepts omitted tags and content but rejects explicit null despite the documented unset rule."
 audit_severity: Low

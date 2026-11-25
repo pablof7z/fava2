@@ -1,7 +1,7 @@
 ---
 audit_concern: Contract
 audit_crates: ["fava-profile"]
-audit_subsystem: "Profile Draft Conversion"
+audit_subsystem: "Nostr Protocols"
 audit_violation: contract-mismatch
 audit_summary: "Unknown tag-only profile values remain readable but are not copied into event content."
 audit_severity: Medium

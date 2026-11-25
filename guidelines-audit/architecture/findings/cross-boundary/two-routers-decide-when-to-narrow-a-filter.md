@@ -1,7 +1,7 @@
 ---
 audit_concern: Duplicated policy
 audit_crates: ["fava-router-fallback", "fava-router-outbox"]
-audit_subsystem: "Read Filter Narrowing"
+audit_subsystem: "Routing"
 audit_violation: duplicated-policy
 audit_summary: "Fallback and outbox separately decide when a read filter can be narrowed."
 audit_severity: Medium

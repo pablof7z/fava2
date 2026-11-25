@@ -6,7 +6,7 @@ audit_crates:
   - fava-follows
   - fava-profile
   - fava
-audit_subsystem: Discard Store Fixtures
+audit_subsystem: Tooling & Examples
 audit_violation: duplicated-policy
 audit_summary: "Examples and tests repeat the same publication store that loads nothing and discards saves."
 audit_severity: Low

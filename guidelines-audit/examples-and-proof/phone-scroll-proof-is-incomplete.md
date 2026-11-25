@@ -1,7 +1,7 @@
 ---
 audit_concern: Verification
 audit_crates: ["fava-showcase-native"]
-audit_subsystem: "Device Scroll Measurements"
+audit_subsystem: "Tooling & Examples"
 audit_violation: verification-gap
 audit_summary: "Both device runs reached 3,000 rows, with some hitch, latency, and profile request measurements still missing."
 audit_severity: Low

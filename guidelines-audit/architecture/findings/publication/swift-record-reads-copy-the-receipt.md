@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-publications"]
-audit_subsystem: "Swift Receipt Projection"
+audit_subsystem: "App Assembly & Bindings"
 audit_violation: unnecessary-work
 audit_summary: "Each Swift read clones an already retained immutable publication receipt."
 audit_severity: Medium

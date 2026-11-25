@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-nip51"]
-audit_subsystem: "Private List No-Op Edits"
+audit_subsystem: "Nostr Protocols"
 audit_violation: unnecessary-work
 audit_summary: "An unchanged private-list edit discards existing ciphertext and requires encryption again."
 audit_severity: Medium

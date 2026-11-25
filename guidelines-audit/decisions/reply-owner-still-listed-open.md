@@ -1,7 +1,7 @@
 ---
 audit_concern: Documentation
 audit_crates: ["fava-event-builder"]
-audit_subsystem: "Reply Construction"
+audit_subsystem: "Nostr Protocols"
 audit_violation: documentation-drift
 audit_summary: "Working notes reopen ownership of reply construction even though the event builder already has the helper."
 audit_severity: Low

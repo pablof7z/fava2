@@ -1,7 +1,7 @@
 ---
 audit_concern: Documentation
 audit_crates: ["fava", "fava-events", "fava-subscriptions", "fava-observations"]
-audit_subsystem: "Owner Map"
+audit_subsystem: "App Assembly & Bindings"
 audit_violation: documentation-drift
 audit_summary: "The owner map misstates event verification, recent relay checks, and ownership of subscription opening."
 audit_severity: Low

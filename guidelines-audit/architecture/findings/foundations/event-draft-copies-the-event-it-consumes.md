@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-event-builder"]
-audit_subsystem: "Owned Draft Conversion"
+audit_subsystem: "Events & Storage"
 audit_violation: unnecessary-work
 audit_summary: "Converting an owned event into a draft clones its tags and content."
 audit_severity: Low

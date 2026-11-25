@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava"]
-audit_subsystem: "Swift Live Property"
+audit_subsystem: "App Assembly & Bindings"
 audit_violation: srp
 audit_summary: "A Swift live property with its source already supplied still traps if the Fava environment is absent."
 audit_severity: Medium

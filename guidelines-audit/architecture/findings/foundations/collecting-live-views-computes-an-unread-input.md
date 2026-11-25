@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-live"]
-audit_subsystem: "Collected Live Values"
+audit_subsystem: "Queries & Live State"
 audit_violation: unnecessary-work
 audit_summary: "Collecting live values computes the outer source before the result is read."
 audit_severity: Medium

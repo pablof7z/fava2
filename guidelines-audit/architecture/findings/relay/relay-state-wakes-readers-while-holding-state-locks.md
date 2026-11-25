@@ -3,7 +3,7 @@ audit_concern: Lifetime and state
 audit_crates:
   - fava-relay
   - fava-relay-pools
-audit_subsystem: Live State Notification
+audit_subsystem: Networking
 audit_violation: srp
 audit_summary: "Notifying readers under relay state locks permits an inline waker to reenter and block on the same lock."
 audit_severity: High

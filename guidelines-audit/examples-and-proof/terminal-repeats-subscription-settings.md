@@ -1,7 +1,7 @@
 ---
 audit_concern: Duplicated policy
 audit_crates: ["fava-repl", "fava"]
-audit_subsystem: "Subscription Settings Display"
+audit_subsystem: "Tooling & Examples"
 audit_violation: duplicated-policy
 audit_summary: "The REPL stores a second copy of subscription settings and repeats the library's cache-skipping rules."
 audit_severity: Medium

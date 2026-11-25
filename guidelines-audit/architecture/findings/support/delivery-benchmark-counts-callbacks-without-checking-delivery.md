@@ -2,7 +2,7 @@
 audit_concern: Verification
 audit_crates:
   - fava-delivery-bench
-audit_subsystem: Delivery Measurement
+audit_subsystem: Tooling & Examples
 audit_violation: verification-gap
 audit_summary: "Counting callbacks without event and observer identity can hide missed delivery."
 audit_severity: Low

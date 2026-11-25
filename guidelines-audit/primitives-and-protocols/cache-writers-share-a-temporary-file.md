@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-encryption-store-fs", "fava-encryption-store"]
-audit_subsystem: "Filesystem Cache Writes"
+audit_subsystem: "Signer & Auth"
 audit_violation: non-atomic-write
 audit_summary: "Concurrent writes for one cache entry share a temporary file and can expose it before writing finishes."
 audit_severity: Medium

@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava"]
-audit_subsystem: "Bound Query Selection"
+audit_subsystem: "Queries & Live State"
 audit_violation: unnecessary-work
 audit_summary: "A bound query sorts all child results to select one row."
 audit_severity: Medium

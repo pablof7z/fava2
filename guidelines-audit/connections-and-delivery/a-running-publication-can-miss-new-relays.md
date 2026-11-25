@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava-publications", "fava-routing", "fava-router-app", "fava-router-fallback"]
-audit_subsystem: "Destination Tracking"
+audit_subsystem: "Routing"
 audit_violation: split-state
 audit_summary: "Publishing treats a route as final while router providers can still add destinations."
 audit_severity: Medium

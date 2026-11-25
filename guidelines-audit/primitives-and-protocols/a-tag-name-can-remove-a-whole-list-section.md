@@ -1,7 +1,7 @@
 ---
 audit_concern: Contract
 audit_crates: ["fava-nip51"]
-audit_subsystem: "List Tag Matching"
+audit_subsystem: "Nostr Protocols"
 audit_violation: contract-mismatch
 audit_summary: "Removing a bare tag name can also remove populated entries in public and private lists."
 audit_severity: High

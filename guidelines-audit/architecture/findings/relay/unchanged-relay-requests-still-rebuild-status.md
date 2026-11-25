@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-relay
-audit_subsystem: Request Status
+audit_subsystem: Networking
 audit_violation: unnecessary-work
 audit_summary: "An unchanged relay request still rebuilds all request statuses and wakes the connection."
 audit_severity: Medium

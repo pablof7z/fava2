@@ -2,7 +2,7 @@
 audit_concern: Lifetime and state
 audit_crates:
   - fava-transport-mock
-audit_subsystem: Traffic Observers
+audit_subsystem: Networking
 audit_violation: contract-mismatch
 audit_summary: "A mock write can report start and completion to different observers despite the transport contract."
 audit_severity: Low

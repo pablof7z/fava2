@@ -1,7 +1,7 @@
 ---
 audit_concern: Duplicated policy
 audit_crates: ["fava-primitives", "fava-routing", "fava-signer"]
-audit_subsystem: "Public-Key Tag Decoding"
+audit_subsystem: "Events & Storage"
 audit_violation: duplicated-policy
 audit_summary: "Three crates independently decode the same public-key tags before applying their own selection rules."
 audit_severity: Low

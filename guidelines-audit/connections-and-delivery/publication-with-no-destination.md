@@ -1,7 +1,7 @@
 ---
 audit_concern: Contract
 audit_crates: ["fava-publications", "fava-scope", "fava-routing"]
-audit_subsystem: "Publication Admission"
+audit_subsystem: "Publication"
 audit_violation: contract-mismatch
 audit_summary: "Publishing without installed routers or explicit destinations can finish without asking any relay."
 audit_severity: High

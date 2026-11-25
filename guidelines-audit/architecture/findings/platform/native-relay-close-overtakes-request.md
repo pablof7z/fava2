@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: []
-audit_subsystem: "NativeRelayContract · Swift Relay Write Ordering"
+audit_subsystem: "Networking"
 audit_violation: split-state
 audit_summary: "Canceling a suspended Swift relay write can send CLOSE before its REQ reaches the transport."
 audit_severity: Medium

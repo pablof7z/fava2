@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-relay
-audit_subsystem: Request Coverage
+audit_subsystem: Networking
 audit_violation: duplicated-policy
 audit_summary: "The planner and replacement check independently walk the same filter remainder."
 audit_severity: Low

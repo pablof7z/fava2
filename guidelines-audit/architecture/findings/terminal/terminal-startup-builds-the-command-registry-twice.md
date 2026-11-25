@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-repl
-audit_subsystem: Command Registry
+audit_subsystem: Tooling & Examples
 audit_violation: unnecessary-work
 audit_summary: "Interactive startup builds separate copies of the command registry for completion and evaluation."
 audit_severity: Low

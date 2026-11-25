@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-simple-groups"]
-audit_subsystem: "Group Metadata Query Ownership"
+audit_subsystem: "Nostr Protocols"
 audit_violation: srp
 audit_summary: "The same group can open a separate metadata observation for each person who saved it."
 audit_severity: Medium

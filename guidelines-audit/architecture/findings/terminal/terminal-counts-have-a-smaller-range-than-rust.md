@@ -2,7 +2,7 @@
 audit_concern: Contract
 audit_crates:
   - fava-repl
-audit_subsystem: Native Count Conversion
+audit_subsystem: App Assembly & Bindings
 audit_violation: contract-mismatch
 audit_summary: "The terminal narrows two native-sized arguments to 32 bits before passing them to Rust."
 audit_severity: Low

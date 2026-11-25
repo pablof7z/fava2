@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-scope", "fava"]
-audit_subsystem: "Exclusive Relay Selection"
+audit_subsystem: "Routing"
 audit_violation: split-state
 audit_summary: "Scopes that select the same exclusive relays can compare unequal because they still store unused extra relays."
 audit_severity: Low

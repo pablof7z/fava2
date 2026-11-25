@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-relay
-audit_subsystem: Request Folding
+audit_subsystem: Networking
 audit_violation: unnecessary-work
 audit_summary: "Request folding can rescan all wire requests per candidate after a demand change or relay answer."
 audit_severity: Medium

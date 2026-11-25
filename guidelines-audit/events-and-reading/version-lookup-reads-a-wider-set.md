@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-event-store", "fava-events"]
-audit_subsystem: "Version Restoration Lookup"
+audit_subsystem: "Events & Storage"
 audit_violation: unnecessary-work
 audit_summary: "Restoring one version queries every stored event for the same author and kind before filtering to its address."
 audit_severity: Low

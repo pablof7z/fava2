@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-repl
-audit_subsystem: Traffic Log Inspection
+audit_subsystem: Tooling & Examples
 audit_violation: unnecessary-work
 audit_summary: "Opening a single traffic frame copies the entire log under the recording lock."
 audit_severity: Low

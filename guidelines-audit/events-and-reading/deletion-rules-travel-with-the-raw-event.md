@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava-events", "fava-event-model", "fava-event-store", "fava-event-store-memory", "fava-event-store-sqlite"]
-audit_subsystem: "Deletion Marker Ownership"
+audit_subsystem: "Events & Storage"
 audit_violation: srp
 audit_summary: "Storage interprets raw deletion events to decide marker edits that belong to the event operation."
 audit_severity: High

@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-simple-groups", "fava-nip51"]
-audit_subsystem: "Private Relay List Editing"
+audit_subsystem: "Nostr Protocols"
 audit_violation: unnecessary-work
 audit_summary: "A group edit serializes a full private list after each intermediate row change."
 audit_severity: Medium

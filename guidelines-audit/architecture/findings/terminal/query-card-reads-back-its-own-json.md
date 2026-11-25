@@ -2,7 +2,7 @@
 audit_concern: Responsibility
 audit_crates:
   - fava-repl
-audit_subsystem: Live Query Card
+audit_subsystem: Tooling & Examples
 audit_violation: srp
 audit_summary: "The query card recovers typed row details from the terminal’s own JSON output."
 audit_severity: Low

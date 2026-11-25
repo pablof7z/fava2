@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-router-outbox", "fava", "fava-routing"]
-audit_subsystem: "Router Lifetime"
+audit_subsystem: "App Assembly & Bindings"
 audit_violation: ownership-cycle
 audit_summary: "The installed outbox router holds a strong handle to its owning library and prevents cleanup."
 audit_severity: High

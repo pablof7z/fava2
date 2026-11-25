@@ -1,7 +1,7 @@
 ---
 audit_concern: Documentation
 audit_crates: ["fava-relay", "fava"]
-audit_subsystem: "Relay Authentication"
+audit_subsystem: "Signer & Auth"
 audit_violation: documentation-drift
 audit_summary: "The docs describe an authentication policy that the public setup and relay decoder do not implement."
 audit_severity: Medium

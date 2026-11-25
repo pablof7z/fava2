@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava-relay", "fava-publications", "fava-events", "fava"]
-audit_subsystem: "Acceptance Handoff"
+audit_subsystem: "Events & Storage"
 audit_violation: srp
 audit_summary: "The relay and publication owners both send the same acceptance fact to the event owner."
 audit_severity: High

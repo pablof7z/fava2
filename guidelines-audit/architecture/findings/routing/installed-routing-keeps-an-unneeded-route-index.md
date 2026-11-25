@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-routing
-audit_subsystem: Route Installation
+audit_subsystem: Routing
 audit_violation: unnecessary-work
 audit_summary: "Opening a route scans the weak setup index even after router installation has finished."
 audit_severity: Medium

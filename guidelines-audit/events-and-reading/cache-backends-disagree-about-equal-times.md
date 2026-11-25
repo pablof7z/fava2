@@ -1,7 +1,7 @@
 ---
 audit_concern: Contract
 audit_crates: ["fava-event-store", "fava-event-store-memory", "fava-event-store-sqlite"]
-audit_subsystem: "Backend Result Ordering"
+audit_subsystem: "Events & Storage"
 audit_violation: contract-mismatch
 audit_summary: "Memory and SQLite can return different events for a limited query over equal timestamps."
 audit_severity: Medium

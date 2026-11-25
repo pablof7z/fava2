@@ -2,7 +2,7 @@
 audit_concern: Lifetime and state
 audit_crates:
   - fava-feed
-audit_subsystem: Page Cursor
+audit_subsystem: Subscriptions & Feeds
 audit_violation: split-state
 audit_summary: "A refused page can advance the next request cursor without completing its window."
 audit_severity: Medium

@@ -1,7 +1,7 @@
 ---
 audit_concern: Documentation
 audit_crates: ["fava-event-store", "fava-publications"]
-audit_subsystem: "Optimistic Relay Visibility"
+audit_subsystem: "Queries & Live State"
 audit_violation: documentation-drift
 audit_summary: "The offline guide requires acceptance before a relay-limited view can show an event intended for that relay."
 audit_severity: Low

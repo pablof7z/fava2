@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-event-store
-audit_subsystem: Cache Read Locks
+audit_subsystem: Events & Storage
 audit_violation: unnecessary-work
 audit_summary: "Unrestricted cache reads hold the intentions lock without consulting its data."
 audit_severity: Medium

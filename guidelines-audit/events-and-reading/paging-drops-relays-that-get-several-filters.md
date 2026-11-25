@@ -1,7 +1,7 @@
 ---
 audit_concern: Contract
 audit_crates: ["fava-feed"]
-audit_subsystem: "Multiple-Filter Paging"
+audit_subsystem: "Subscriptions & Feeds"
 audit_violation: contract-mismatch
 audit_summary: "The feed stops paging a relay when a request has multiple filters without separate cursor evidence."
 audit_severity: Medium

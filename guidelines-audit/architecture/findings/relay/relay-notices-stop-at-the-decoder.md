@@ -2,7 +2,7 @@
 audit_concern: Contract
 audit_crates:
   - fava-relay
-audit_subsystem: NOTICE Dispatch
+audit_subsystem: Networking
 audit_violation: contract-mismatch
 audit_summary: "Decoded relay notices never reach the public relay API."
 audit_severity: Medium

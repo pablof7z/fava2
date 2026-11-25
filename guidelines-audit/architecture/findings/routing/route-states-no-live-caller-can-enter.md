@@ -2,7 +2,7 @@
 audit_concern: Unnecessary work
 audit_crates:
   - fava-routing
-audit_subsystem: Route Registration
+audit_subsystem: Routing
 audit_violation: too-complex
 audit_summary: "Route registration guards against double start and mid-refresh closure that its ownership prevents."
 audit_severity: Low

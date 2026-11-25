@@ -1,7 +1,7 @@
 ---
 audit_concern: Responsibility
 audit_crates: ["fava-live"]
-audit_subsystem: "Derived Snapshot Consistency"
+audit_subsystem: "Queries & Live State"
 audit_violation: contract-mismatch
 audit_summary: "A derived read can combine stable values from different logical updates if independent producers write separately."
 audit_severity: Medium

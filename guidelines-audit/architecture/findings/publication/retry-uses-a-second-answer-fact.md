@@ -1,7 +1,7 @@
 ---
 audit_concern: Duplicated policy
 audit_crates: ["fava-publications"]
-audit_subsystem: "Retry Acceptance State"
+audit_subsystem: "Publication"
 audit_violation: split-state
 audit_summary: "Retry keeps an acceptance flag that can disagree with the recorded first answer."
 audit_severity: High

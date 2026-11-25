@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-publications-store-json", "fava"]
-audit_subsystem: "Publication Recovery"
+audit_subsystem: "Publication"
 audit_violation: non-atomic-write
 audit_summary: "An interrupted in-place publication write can corrupt a record and prevent library startup."
 audit_severity: High

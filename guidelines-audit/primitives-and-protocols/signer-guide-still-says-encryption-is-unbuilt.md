@@ -1,7 +1,7 @@
 ---
 audit_concern: Documentation
 audit_crates: ["fava-signer", "fava-signer-local", "fava"]
-audit_subsystem: "Content Encryption Capabilities"
+audit_subsystem: "Signer & Auth"
 audit_violation: documentation-drift
 audit_summary: "The signer guide reports encryption as absent despite the implemented capabilities and local signer."
 audit_severity: Low

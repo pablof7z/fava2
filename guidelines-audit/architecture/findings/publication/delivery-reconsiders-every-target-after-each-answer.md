@@ -1,7 +1,7 @@
 ---
 audit_concern: Unnecessary work
 audit_crates: ["fava-publications"]
-audit_subsystem: "Delivery Dispatch"
+audit_subsystem: "Publication"
 audit_violation: unnecessary-work
 audit_summary: "Delivery rescans every outstanding destination after each answer even when there is no new send."
 audit_severity: Medium

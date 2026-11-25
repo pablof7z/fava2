@@ -1,7 +1,7 @@
 ---
 audit_concern: Lifetime and state
 audit_crates: ["fava-feed", "fava-observations"]
-audit_subsystem: "Page Refiltering"
+audit_subsystem: "Subscriptions & Feeds"
 audit_violation: too-complex
 audit_summary: "Rebuilding an observation on refilter can discard still-matching events or recover obsolete versions."
 audit_severity: Medium

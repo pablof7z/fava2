@@ -4,7 +4,7 @@ filters:
     - 'file.hasProperty("audit_concern")'
 formulas:
   finding: 'file.asLink(file.basename.replace("-", " ").title())'
-  subsystem: 'file.folder.split("/").reverse()[0].replace("-", " ").title()'
+  subsystem: 'note.audit_subsystem'
 properties:
   formula.finding:
     displayName: Finding

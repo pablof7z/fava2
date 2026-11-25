@@ -1,7 +1,7 @@
 ---
 audit_concern: Verification
 audit_crates: []
-audit_subsystem: "Showcase · Warm Scroll Fixture"
+audit_subsystem: "Tooling & Examples"
 audit_violation: verification-gap
 audit_summary: "The warm scroll test relies on another test's process memory and skips when run independently."
 audit_severity: Low
