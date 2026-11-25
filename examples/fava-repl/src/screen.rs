@@ -55,6 +55,7 @@ use crate::complete::LanguageCompleter;
 use crate::console::{Ask, Console, Printed};
 use crate::entry::{Entry, Kind, Step};
 use crate::form::{Form, FormStep};
+use crate::history::History;
 use crate::render;
 use crate::value::{LiveView, Value};
 use crate::widget::{Action, Drawing, Presentation, Pulse, Row, SWITCH_TAB, Shown};
@@ -604,9 +605,9 @@ impl Question {
         }
     }
 
-    fn paste(&mut self, text: &str) {
+    fn paste(&mut self, text: &str, history: &[String]) {
         match self {
-            Self::Entry(entry) => entry.paste(text),
+            Self::Entry(entry) => entry.paste(text, history),
             Self::Form(form) => form.paste(text),
         }
     }
@@ -619,7 +620,7 @@ struct Screen {
     /// The question being asked, while one is.
     question: Option<Question>,
     /// The lines entered, oldest first.
-    history: Vec<String>,
+    history: History,
     /// The widgets on screen, oldest first.
     widgets: Vec<Running>,
     /// Widgets off the screen, for `/collapse` and `/expand` to bring back.
@@ -652,6 +653,7 @@ impl Screen {
         completer: LanguageCompleter,
         wakes: mpsc::UnboundedSender<Wake>,
         console: Console,
+        history: History,
     ) -> io::Result<Self> {
         let raw = RawMode::enter()?;
         let terminal = make(1)?;
@@ -661,7 +663,7 @@ impl Screen {
             size,
             completer,
             question: None,
-            history: Vec::new(),
+            history,
             widgets: Vec::new(),
             kept: Vec::new(),
             mode: None,
@@ -783,6 +785,7 @@ impl Screen {
                 .any(|w| w.id == focus.widget() && w.tabbed())
         });
         let question = self.question.as_ref();
+        let history = self.history.entries();
         let widgets = match &self.mode {
             Some(mode) => std::slice::from_ref(&mode.0),
             None => self.widgets.as_slice(),
@@ -829,7 +832,9 @@ impl Screen {
             let at = areas.len() - 4;
             if let Some(question) = question {
                 let cursor = match question {
-                    Question::Entry(entry) => entry.render(frame, areas[at], areas[at + 1]),
+                    Question::Entry(entry) => {
+                        entry.render(frame, areas[at], areas[at + 1], history)
+                    }
                     Question::Form(form) => form.render(frame, areas[at]),
                 };
                 if focus.is_none() {
@@ -1256,7 +1261,7 @@ impl Screen {
             Event::Key(key) => self.key(key),
             Event::Paste(text) => {
                 if let Some(question) = &mut self.question {
-                    question.paste(&text);
+                    question.paste(&text, self.history.entries());
                 }
             }
             _ => {}
@@ -1318,7 +1323,7 @@ impl Screen {
         let Some(Question::Entry(entry)) = &mut self.question else {
             return;
         };
-        match entry.key(key, &self.history, &self.completer) {
+        match entry.key(key, self.history.entries(), &self.completer) {
             Step::Stay => {}
             Step::Submit(text) => self.submit(&text),
             Step::Cancel | Step::Eof => self.abandon(),
@@ -1342,10 +1347,11 @@ impl Screen {
             self.push(entry.echo(text));
         }
         if kind == Kind::Line
-            && !text.trim().is_empty()
-            && self.history.last().map(String::as_str) != Some(text)
+            && let Err(error) = self.history.push(text, input)
         {
-            self.history.push(text.to_owned());
+            self.print(Printed::InitError(format!(
+                "Could not save command history: {error}"
+            )));
         }
         let unread = entry.finish(Some(text.to_owned()));
         if matches!(kind, Kind::Line | Kind::Answer) {
@@ -1401,9 +1407,10 @@ pub(crate) async fn serve(
     mut asks: mpsc::UnboundedReceiver<Ask>,
     completer: LanguageCompleter,
     console: Console,
+    history: History,
 ) -> io::Result<()> {
     let (wakes, mut woken) = mpsc::unbounded_channel();
-    let mut screen = Screen::new(completer, wakes, console)?;
+    let mut screen = Screen::new(completer, wakes, console, history)?;
     let mut input = Input::spawn();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

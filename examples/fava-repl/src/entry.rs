@@ -1,7 +1,7 @@
 //! One thing the person is typing: a command line, an answer to a prompt, or a password.
 //!
-//! An entry owns its text, its menu of completions and its place in the history; the screen
-//! feeds it keys and draws it.
+//! An entry owns its text, completion menu, and history navigation. The screen feeds it keys
+//! and draws it.
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -10,6 +10,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui_textarea::{CursorMove, TextArea};
+use regex::Regex;
 use tokio::sync::oneshot;
 use unicode_width::UnicodeWidthStr;
 
@@ -61,6 +62,92 @@ struct Recall {
     draft: String,
 }
 
+struct Search {
+    query: TextArea<'static>,
+    matches: Vec<usize>,
+    selected: usize,
+    error: Option<String>,
+}
+
+impl Search {
+    fn new(history: &[String]) -> Self {
+        let mut search = Self {
+            query: edit_area(vec![String::new()]),
+            matches: Vec::new(),
+            selected: 0,
+            error: None,
+        };
+        search.refresh(history);
+        search
+    }
+
+    fn refresh(&mut self, history: &[String]) {
+        self.selected = 0;
+        self.matches.clear();
+        self.error = None;
+        match Regex::new(&self.query.lines()[0]) {
+            Ok(pattern) => self.matches.extend(
+                history
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter_map(|(at, command)| pattern.is_match(command).then_some(at)),
+            ),
+            Err(error) => {
+                let error = error.to_string();
+                self.error = Some(format!(
+                    "Invalid regex: {}",
+                    error
+                        .lines()
+                        .last()
+                        .unwrap_or(&error)
+                        .trim_start_matches("error: ")
+                ));
+            }
+        }
+    }
+
+    fn rows(&self) -> u16 {
+        self.matches.len().clamp(1, MAX_MENU) as u16
+    }
+
+    fn lines(&self, history: &[String], rows: u16) -> Vec<Line<'static>> {
+        if rows == 0 {
+            return Vec::new();
+        }
+        if self.matches.is_empty() {
+            let message = self.error.as_deref().unwrap_or("No matches");
+            return vec![Line::styled(
+                message.to_owned(),
+                Style::new().add_modifier(Modifier::DIM),
+            )];
+        }
+        let rows = usize::from(rows);
+        let top = (self.selected + 1).saturating_sub(rows);
+        self.matches
+            .iter()
+            .enumerate()
+            .skip(top)
+            .take(rows)
+            .map(|(index, &at)| {
+                let (marker, style) = if index == self.selected {
+                    ("> ", Style::new().add_modifier(Modifier::REVERSED))
+                } else {
+                    ("  ", Style::new())
+                };
+                Line::styled(
+                    format!("{marker}{}", history[at].replace('\n', " ⏎ ")),
+                    style,
+                )
+            })
+            .collect()
+    }
+
+    fn older(&mut self) {
+        self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1));
+    }
+}
+
 pub(crate) struct Entry {
     kind: Kind,
     prompt: String,
@@ -68,6 +155,7 @@ pub(crate) struct Entry {
     reply: oneshot::Sender<Option<String>>,
     menu: Option<Menu>,
     recall: Option<Recall>,
+    search: Option<Search>,
 }
 
 pub(crate) fn edit_area(lines: Vec<String>) -> TextArea<'static> {
@@ -108,6 +196,7 @@ impl Entry {
             reply,
             menu: None,
             recall: None,
+            search: None,
         }
     }
 
@@ -168,8 +257,13 @@ impl Entry {
         self.reply.send(answer).err().flatten()
     }
 
-    pub(crate) fn paste(&mut self, text: &str) {
+    pub(crate) fn paste(&mut self, text: &str, history: &[String]) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(search) = &mut self.search {
+            search.query.insert_str(text.replace('\n', "\\n"));
+            search.refresh(history);
+            return;
+        }
         let text = match self.kind {
             Kind::Line | Kind::Literal => text,
             Kind::Answer | Kind::Password => text.replace('\n', ""),
@@ -180,11 +274,17 @@ impl Entry {
 
     /// Rows the text takes.
     pub(crate) fn rows(&self) -> u16 {
+        if self.search.is_some() {
+            return 1;
+        }
         u16::try_from(self.area.lines().len().clamp(1, MAX_ROWS)).unwrap_or(1)
     }
 
-    /// Rows the completion menu takes.
+    /// Rows the completion or history search menu takes.
     pub(crate) fn menu_rows(&self) -> u16 {
+        if let Some(search) = &self.search {
+            return search.rows();
+        }
         self.menu.as_ref().map_or(0, |menu| {
             u16::try_from(menu.items.len().min(MAX_MENU)).unwrap_or(0)
         })
@@ -218,11 +318,19 @@ impl Entry {
             return Step::Stay;
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.search.is_some() {
+            self.search_key(key, history);
+            return Step::Stay;
+        }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let line = self.kind == Kind::Line;
         let prompt = line || self.kind == Kind::Literal;
         let row = self.area.cursor().0;
         match key.code {
+            KeyCode::Char('r') if control && line => {
+                self.search = Some(Search::new(history));
+                return Step::Stay;
+            }
             KeyCode::Char('c') if control => {
                 if prompt {
                     self.set_text("");
@@ -273,6 +381,39 @@ impl Entry {
             self.menu = None;
         }
         Step::Stay
+    }
+
+    fn search_key(&mut self, key: KeyEvent, history: &[String]) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.search = None,
+            KeyCode::Char('c') if control => self.search = None,
+            KeyCode::Up => search.selected = search.selected.saturating_sub(1),
+            KeyCode::Down => search.older(),
+            KeyCode::Char('r') if control => search.older(),
+            KeyCode::Enter => {
+                if let Some(&at) = search.matches.get(search.selected) {
+                    let draft = self
+                        .recall
+                        .take()
+                        .map_or_else(|| self.text(), |recall| recall.draft);
+                    self.recall = Some(Recall { at, draft });
+                    self.set_text(&history[at]);
+                    self.search = None;
+                    self.menu = None;
+                }
+            }
+            KeyCode::Char('m') if control => {}
+            KeyCode::Char('\r' | '\n') => {}
+            _ => {
+                if search.query.input(key) {
+                    search.refresh(history);
+                }
+            }
+        }
     }
 
     fn enter(&mut self) -> Step {
@@ -400,16 +541,30 @@ impl Entry {
 
     /// Draws the prompt and text into `editor` and the menu into `menu`; returns where the
     /// terminal's cursor goes.
-    pub(crate) fn render(&self, frame: &mut Frame, editor: Rect, menu: Rect) -> Position {
-        let prompt = u16::try_from(self.prompt.width()).unwrap_or(u16::MAX);
+    pub(crate) fn render(
+        &self,
+        frame: &mut Frame,
+        editor: Rect,
+        menu: Rect,
+        history: &[String],
+    ) -> Position {
+        let (prompt, area, lines) = match &self.search {
+            Some(search) => (
+                "History regex: ",
+                &search.query,
+                search.lines(history, menu.height),
+            ),
+            None => (self.prompt.as_str(), &self.area, self.menu_lines()),
+        };
+        let width = u16::try_from(prompt.width()).unwrap_or(u16::MAX);
         let [label, text] =
-            Layout::horizontal([Constraint::Length(prompt), Constraint::Min(0)]).areas(editor);
+            Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(editor);
         frame.render_widget(
-            Paragraph::new(self.prompt.as_str()).style(Style::new().add_modifier(Modifier::BOLD)),
+            Paragraph::new(prompt).style(Style::new().add_modifier(Modifier::BOLD)),
             label,
         );
-        let cursor = render_area(frame, &self.area, text);
-        frame.render_widget(Paragraph::new(self.menu_lines()), menu);
+        let cursor = render_area(frame, area, text);
+        frame.render_widget(Paragraph::new(lines), menu);
         cursor
     }
 }
@@ -463,6 +618,13 @@ mod tests {
         let history = vec!["$fava = null".to_owned()];
         press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);
         press(&mut entry, &history, KeyCode::Tab, KeyModifiers::NONE);
+        press(
+            &mut entry,
+            &history,
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        );
+        assert!(entry.search.is_none());
         assert!(matches!(enter(&mut entry), Step::Submit(text) if text == message));
 
         assert!(matches!(
@@ -505,7 +667,7 @@ mod tests {
             panic!("an answer never continues");
         };
         assert_eq!(text, "{ \"open\": ");
-        entry.paste("a\r\nb");
+        entry.paste("a\r\nb", &[]);
         assert_eq!(entry.text(), "{ \"open\": ab");
     }
 
@@ -577,10 +739,86 @@ mod tests {
     }
 
     #[test]
+    fn search_filters_history_and_recalls_the_selected_multiline_command_for_editing() {
+        let history = vec![
+            "$a = f({\n\"k\": 1})".to_owned(),
+            "$other".to_owned(),
+            "$a = f({\"k\": 2})".to_owned(),
+        ];
+        let (mut entry, mut answer) = entry(Kind::Line);
+        type_text(&mut entry, "$draft");
+        press(
+            &mut entry,
+            &history,
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        );
+        entry.paste(r"^\$a = ", &history);
+        let search = entry.search.as_ref().unwrap();
+        assert_eq!(search.matches, [2, 0]);
+        assert_eq!(
+            search
+                .lines(&history, 2)
+                .iter()
+                .map(Line::to_string)
+                .collect::<Vec<_>>(),
+            ["> $a = f({\"k\": 2})", "  $a = f({ ⏎ \"k\": 1})"],
+        );
+        press(&mut entry, &history, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(
+            entry.search.as_ref().unwrap().lines(&history, 1)[0].to_string(),
+            "> $a = f({ ⏎ \"k\": 1})",
+        );
+        assert!(matches!(
+            press(&mut entry, &history, KeyCode::Enter, KeyModifiers::NONE),
+            Step::Stay
+        ));
+        assert!(matches!(
+            answer.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(entry.text(), history[0]);
+        press(&mut entry, &history, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(entry.text(), history[1]);
+    }
+
+    #[test]
+    fn search_recovers_from_an_invalid_regex_and_cancel_keeps_the_draft_and_cursor() {
+        let history = vec!["$one".to_owned()];
+        let (mut entry, _) = entry(Kind::Line);
+        type_text(&mut entry, "abc");
+        press(&mut entry, &history, KeyCode::Left, KeyModifiers::NONE);
+        press(
+            &mut entry,
+            &history,
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        );
+        entry.paste("[", &history);
+        let search = entry.search.as_ref().unwrap();
+        assert!(search.error.as_deref().unwrap().contains("Invalid regex"));
+        press(&mut entry, &history, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(entry.search.as_ref().unwrap().matches, [0]);
+        entry.paste("^no-match", &history);
+        let search = entry.search.as_ref().unwrap();
+        assert_eq!(search.lines(&history, 1)[0].to_string(), "No matches");
+        press(
+            &mut entry,
+            &history,
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        );
+        assert!(entry.search.is_none());
+        assert_eq!(entry.text(), "abc");
+        type_text(&mut entry, "x");
+        assert_eq!(entry.text(), "abxc");
+    }
+
+    #[test]
     fn up_inside_a_multi_line_edit_moves_the_cursor() {
         let history = vec!["$one".to_owned()];
         let (mut entry, _) = entry(Kind::Line);
-        entry.paste("$a\n$b");
+        entry.paste("$a\n$b", &[]);
         press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);
         assert_eq!(entry.text(), "$a\n$b");
         press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);

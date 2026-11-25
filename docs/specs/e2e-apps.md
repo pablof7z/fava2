@@ -983,6 +983,14 @@ command names and descriptions.
 2026-11-25, current Codex conversation. Pablo subsequently authorized the
 [profile command plan](../../specs/002-fava-repl-profile-command/plan.md) with “make it so”.
 
+> add history preservation and regexp searching across history of the prompt.
+>
+> * works across sessions
+> * up/down allows me to go to the previous/next entry in the history (just like any normal shell/repl prompt)
+> * ctrl+r allows me to search for matches -- ideally shows me a list of matches and I can choose which one to use with up/down
+
+2026-11-25, current Codex conversation.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1347,6 +1355,13 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
+
+- A140. **Persistent prompt history (2026-11-25, agent design).** Interactive REPL
+  statements are appended to the user's state file as complete entries. Up/Down recall
+  previous and next entries, including across sessions. Ctrl+R opens a regex search with
+  newest results first. Up/Down move through the results, Enter loads the selection into the
+  editor, and Esc or Ctrl-C returns to the prior draft. Form inputs, prompt answers, literal
+  chat messages, and parsed statements marked `input=false` stay out of the state file.
 
 - A139. **Shared profile command (2026-11-25, approved plan).** A showcase opts into
   `/profile` by calling `run!("profile/register")` during startup. The bundle owns its
@@ -2866,7 +2881,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
     lines, results, help and errors go above it into the real scrollback. One entry type serves a
     command line, a prompt answer and a password (masked). A command line continues while the
     parser reports unfinished input (Enter asks it; Alt-Enter always breaks the line), recalls
-    session history with Up and Down, completes with Tab (the only choice, else the shared prefix
+    prompt history with Up and Down (A140), completes with Tab (the only choice, else the shared prefix
     and a list that Tab cycles, Enter accepting the choice) from `LanguageCompleter`, and takes
     bracketed paste as one edit. Keys typed while a command runs wait for the next question;
     Ctrl-C then ends the program.

@@ -199,6 +199,17 @@ sh_test(
     timeout = "moderate",
 )
 
+sh_test(
+    name = "history_terminal",
+    srcs = ["tests/history-terminal.py"],
+    args = ["$(rootpath :fava-repl)"],
+    data = [
+        ":fava-repl",
+        "tests/terminal_pty.py",
+    ],
+    env_inherit = ["PATH"],
+)
+
 rust_test(
     name = "fava_signer_local_scripts",
     crate_name = "fava_repl_fava_signer_local_scripts",

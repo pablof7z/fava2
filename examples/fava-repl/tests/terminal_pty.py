@@ -20,16 +20,22 @@ WHITESPACE = re.compile(rb"\s+")
 class Terminal:
     readers = {}
 
-    def __init__(self, binary, directory, args):
+    def __init__(self, binary, directory, args, *, state_dir=None):
         self.output = bytearray()
         self.cursor_query_end = 0
+        state_dir = directory / "state" if state_dir is None else state_dir
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(directory)
             os.execve(
                 binary,
                 [binary, *args],
-                dict(os.environ, TERM="xterm-256color", XDG_CONFIG_HOME=str(directory)),
+                dict(
+                    os.environ,
+                    TERM="xterm-256color",
+                    XDG_CONFIG_HOME=str(directory),
+                    XDG_STATE_HOME=str(state_dir),
+                ),
             )
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
         self.readers[self.fd] = self

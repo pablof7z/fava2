@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::complete::LanguageCompleter;
 use crate::console::{Console, Script, serve_input};
 use crate::engine::Bindings;
+use crate::history::{self, History};
 use crate::module::{Module, Registry};
 use crate::run::{StatementFile, drive, execute};
 use crate::value::Value;
@@ -158,9 +159,10 @@ pub fn run<A: App>() -> ExitCode {
         let screen = if interactive {
             let registry = Arc::new(Registry::new(A::modules()));
             let completer = LanguageCompleter::new(registry, bindings.clone());
+            let history = History::load(history::default_path());
             let screen_console = console.clone();
             Some(tokio::spawn(async move {
-                let result = screen::serve(asks, completer, screen_console.clone()).await;
+                let result = screen::serve(asks, completer, screen_console.clone(), history).await;
                 if result.is_err() {
                     screen_console.stop(1);
                 }

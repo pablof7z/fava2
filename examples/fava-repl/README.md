@@ -529,8 +529,12 @@ See the [NIP-29 chat showcase](showcase/simple-groups-chat/README.md) for the co
 ## Running
 
 Interactive input is a terminal: a `ratatui` inline viewport under the shell's own scrollback with
-emacs-style line editing (`ratatui-textarea`), multi-line statements, session history on Up and
-Down, bracketed paste, and Tab, which completes and cycles a list of choices. Echoed commands,
+emacs-style line editing (`ratatui-textarea`), multi-line statements, bracketed paste, and Tab,
+which completes and cycles a list of choices. Up/Down walk prompt history across sessions.
+Ctrl+R opens regex search, Up/Down choose a match, Enter loads it for editing, and Esc returns
+to your draft. History is saved in `$XDG_STATE_HOME/fava-repl/history.jsonl` or
+`~/.local/state/fava-repl/history.jsonl`. Only normal prompt commands are saved. Valid
+statements marked `// input=false` stay in the current session. Echoed commands,
 results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while
 a command runs wait for the next prompt; Ctrl-C then ends the program. The viewport follows window
 resizes and its own height changes. Other input runs as a script, with display selected by each

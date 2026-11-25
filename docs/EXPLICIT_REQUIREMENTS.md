@@ -3659,6 +3659,9 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-25, Pablo asked for prompt history across sessions, Up/Down recall, and
+  Ctrl+R regex search that lists matches and allows selection with Up/Down.
+
 - On 2026-11-25, Pablo asked where reusable showcase commands should live and proposed
   `/profile` to publish a kind-0 profile. He wanted Name and Bio fields with Up/Down or
   Tab/Shift+Tab navigation and Enter to submit, plus inline field arguments that publish
