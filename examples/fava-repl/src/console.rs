@@ -24,8 +24,8 @@ pub(crate) enum Printed {
     Text(Text<'static>),
     /// A detached styled card snapshot; it creates no retained widget.
     Card(crate::render::Card),
-    /// Help text, printed as it is.
-    Help(String),
+    /// Help text, styled at a terminal and plain in script output.
+    Help(Text<'static>),
     /// A result, printed as one JSON value, then `note` if any.
     Json {
         shown: serde_json::Value,
@@ -58,7 +58,7 @@ impl Printed {
             ),
             Self::Text(text) => (Stream::Out, text.to_string()),
             Self::Card(card) => (Stream::Out, card.plain()),
-            Self::Help(help) => (Stream::Out, help.trim_end().to_owned()),
+            Self::Help(help) => (Stream::Out, help.to_string().trim_end().to_owned()),
             Self::Json { shown, note } => {
                 let mut text = shown.to_string();
                 if let Some(note) = note {

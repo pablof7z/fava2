@@ -5,9 +5,9 @@ $fava.log_in($chat_signer)
 $relay = null
 $hosted = null
 $group = null
-command!("connect", "connect.fava")
-command!("list-groups", "list-groups.fava")
-command!("create", "create.fava")
-command!("join", "join.fava")
-command!("invite", "invite.fava")
-command!("chat", "chat.fava")
+command!("connect", "connect.fava", "Choose a relay and start finding groups")
+command!("list-groups", "list-groups.fava", "Show discovered groups and their access status")
+command!("create", "create.fava", "Create and select a group once the relay accepts")
+command!("join", "join.fava", "Request to join a group and select it once accepted")
+command!("invite", "invite.fava", "Add a member to the selected group by public key")
+command!("chat", "chat.fava", "Chat in the selected group. Use /chat stop to leave.")

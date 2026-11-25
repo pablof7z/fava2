@@ -499,10 +499,11 @@ hexadecimal public key) or `fava`.
 
 ## Interactive clients
 
-A startup showcase can register its own slash commands. Put `command!("name", "handler.fava")`
-in the startup script. Its handler path is relative to the declaring file. The alias is available
-in that terminal session. Shared names remain reserved. At the normal prompt, `/help` lists
-the loaded client's commands and Tab completes them.
+A startup showcase can register its own slash commands. Put
+`command!("join", "join.fava", "Join a group and select it for chat.")` in the startup
+script. The handler path is relative to the declaring file. The description is optional.
+At the normal prompt, `/help` shows the loaded client's commands and descriptions.
+Tab completes the command names. Shared names remain reserved.
 
 At the normal prompt, `/invite $alice` passes the typed value of `$alice` as `$1` to the
 handler. Bare or double-quoted words pass text. Handlers use the same evaluator and scope as

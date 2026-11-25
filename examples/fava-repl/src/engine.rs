@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use fava_live::Changes;
+use ratatui::text::{Line, Text};
 use tokio::time::Instant;
 
 use crate::commands;
@@ -340,6 +341,11 @@ struct Mode {
     exit: String,
 }
 
+struct ClientCommand {
+    handler: PathBuf,
+    description: Option<String>,
+}
+
 fn screen_presentation(alias: &str) -> Option<Presentation> {
     match alias {
         "hide" => Some(Presentation::Hidden),
@@ -365,7 +371,7 @@ pub(crate) struct Engine {
     source: Option<Source>,
     /// Only the explicitly loaded startup file (and commands it calls) can declare client aliases.
     loading_client: bool,
-    aliases: BTreeMap<String, PathBuf>,
+    aliases: BTreeMap<String, ClientCommand>,
     mode: Option<Mode>,
     /// Commands captured for this session's orderly shutdown, in registration order.
     exit_hooks: Vec<(String, Vec<Value>)>,
@@ -678,7 +684,7 @@ impl Engine {
                 text.push_str(&format!("  {}) {label}\n", index + 1));
             }
             text.push_str("Type a number from the list, or a value of your own.");
-            env.reader.print(Printed::Help(text));
+            env.reader.print(Printed::Help(Text::from(text)));
         }
         let cancelled = || Failure::repl(format!("`input!(\"{question}\")` was not answered"));
         let answer = env.reader.answer(&question).await.ok_or_else(cancelled)?;
@@ -947,8 +953,13 @@ impl Engine {
                     .push((name, args.into_iter().map(|arg| arg.value).collect()));
                 Ok(Reply::Silent)
             }
-            Macro::Command { alias, handler } => {
-                self.register_alias(&alias, &handler, line, reader).await
+            Macro::Command {
+                alias,
+                handler,
+                description,
+            } => {
+                self.register_alias(&alias, &handler, description.as_ref(), line, reader)
+                    .await
             }
             Macro::Mode(options) => self.enter_mode(&options, line, reader).await,
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
@@ -968,15 +979,15 @@ impl Engine {
             None => self.general_help(),
             Some(HelpTarget::Value(expr)) => {
                 let value = self.value_of(expr, line, reader).await?;
-                self.value_help(&value)
+                Text::from(self.value_help(&value))
             }
-            Some(HelpTarget::Path(path)) => self.path_help(path)?,
+            Some(HelpTarget::Path(path)) => Text::from(self.path_help(path)?),
         };
         Ok(Reply::Help(text))
     }
 
-    fn general_help(&self) -> String {
-        let mut text = String::from(
+    fn general_help(&self) -> Text<'static> {
+        let mut text = Text::from(
             "Forms:
   $x = Type::function(args)              calls a function; chains: Type::new().method(args)
   $x = $y.method(args)                   calls a method; `self` methods return a new value
@@ -998,7 +1009,9 @@ impl Engine {
                                          its last statement's value
   hook!(\"on_exit\", \"name\", args..)      captures a command and argument values to run once when
                                          this session exits; registrations accumulate
-  command!(\"name\", \"handler.fava\")     registers /name in the explicitly loaded startup client
+  command!(\"name\", \"handler.fava\", \"Description\")
+                                         registers /name in the loaded client; description is optional
+  /help                                  lists the loaded client's commands and descriptions
   mode!({prompt, on_line, args, view, exit})
                                          takes literal lines in a custom prompt until its exit line
   $x ?? expr                             $x when it is bound, else expr
@@ -1012,25 +1025,23 @@ impl Engine {
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.",
         );
         if let Some(commands) = self.client_help() {
-            text.push_str("\n\n");
-            text.push_str(&commands);
+            text.lines.push(Line::default());
+            text.lines.extend(commands.lines);
         }
-        text.push_str("\n\nModules:");
+        text.lines.push(Line::default());
+        text.lines.push(Line::raw("Modules:"));
         for module in self.registry.modules() {
-            text.push_str(&format!("\n  {}", module.name));
+            text.lines.push(Line::raw(format!("  {}", module.name)));
         }
         text
     }
 
-    fn client_help(&self) -> Option<String> {
-        if self.aliases.is_empty() {
-            return None;
-        }
-        let mut text = String::from("Client commands:");
-        for alias in self.aliases.keys() {
-            text.push_str(&format!("\n  /{alias}"));
-        }
-        Some(text)
+    fn client_help(&self) -> Option<Text<'static>> {
+        crate::render::command_help(
+            self.aliases
+                .iter()
+                .map(|(alias, command)| (alias.as_str(), command.description.as_deref())),
+        )
     }
 
     fn function_lines(functions: &[Function]) -> String {
@@ -1389,6 +1400,7 @@ impl Engine {
         &mut self,
         alias: &Expr,
         handler: &Expr,
+        description: Option<&Expr>,
         line: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
@@ -1428,7 +1440,21 @@ impl Engine {
             )));
         }
         let handler = self.handler_path(&handler)?;
-        self.aliases.insert(alias, handler);
+        let description = if let Some(description) = description {
+            let Value::Text(description) = self.value_of(description, line, reader).await? else {
+                return Err(CommandError::new("`command!` takes a description as text"));
+            };
+            Some(description)
+        } else {
+            None
+        };
+        self.aliases.insert(
+            alias,
+            ClientCommand {
+                handler,
+                description,
+            },
+        );
         Ok(Reply::Silent)
     }
 
@@ -1546,10 +1572,10 @@ impl Engine {
             return self.line(text, line, reader, false).await;
         };
         let (alias, tail) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
-        let Some(path) = self.aliases.get(alias) else {
+        let Some(command) = self.aliases.get(alias) else {
             return self.screen_instruction(text, reader).await;
         };
-        let command = Self::read_handler(path)?;
+        let command = Self::read_handler(&command.handler)?;
         let args = syntax::slash_arguments(tail)?;
         let mut env = Env {
             reader,
@@ -1602,7 +1628,7 @@ impl Engine {
             }
             return Ok(Reply::Help(
                 self.client_help()
-                    .unwrap_or_else(|| "No client commands registered.".to_owned()),
+                    .unwrap_or_else(|| Text::from("No client commands registered.")),
             ));
         }
         let presentation = alias.and_then(screen_presentation)

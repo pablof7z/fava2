@@ -961,6 +961,11 @@ and a join failure reported as `expected 1, got 0`.
 
 2026-11-24, current Codex conversation. This followed the NIP-29 showcase's list and join fixes.
 
+> are commands properly following a nice output, with colors, with what the user wants to do in mind, etc? I just tested /help and it doesn't have descriptions (which could be muted text and have the command itself use foreground bright)
+
+2026-11-25, current Codex conversation. The accompanying screenshot showed DigDig's aligned
+command names and descriptions.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1325,6 +1330,11 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
+
+- A138. **Client command descriptions (2026-11-25, agent design).** `command!` accepts
+  optional description text as its third argument. The description belongs to the same
+  registration as the handler. `/help` aligns bright command names with muted descriptions.
+  An entry without a description still shows its name.
 
 - A137. **NIP-29 client command output (2026-11-24, agent design).** Each showcase command
   presents its result, state change, or actionable error as terminal text, a card, or a prompt.

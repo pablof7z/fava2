@@ -161,8 +161,14 @@ def exercise(binary, showcase, relay, enforcing):
             owner.expect(owner_prompt)
             peer.expect(peer_prompt)
             owner.command(
-                "/help", "Client commands:", "/chat", "/connect", "/create", "/invite", "/join",
-                "/list-groups", owner_prompt,
+                "/help",
+                "/chat", "Chat in the selected group. Use /chat stop to leave.",
+                "/connect", "Choose a relay and start finding groups",
+                "/create", "Create and select a group once the relay accepts",
+                "/invite", "Add a member to the selected group by public key",
+                "/join", "Request to join a group and select it once accepted",
+                "/list-groups", "Show discovered groups and their access status",
+                owner_prompt,
             )
             owner.command("/help extra", "takes no arguments", owner_prompt)
             owner.command("/connect", "Usage: /connect <relay-url>", owner_prompt)

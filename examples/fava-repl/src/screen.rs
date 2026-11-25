@@ -906,18 +906,13 @@ impl Screen {
                 .lines()
                 .map(|line| Line::from(format!("> {line}")))
                 .collect(),
-            Printed::Text(text) => text.lines,
+            Printed::Text(text) | Printed::Help(text) => text.lines,
             Printed::Card(card) => card.lines(self.size.width),
             Printed::Json { shown, note } => {
                 let mut lines = render::lines(&shown);
                 lines.extend(note.map(Line::from));
                 lines
             }
-            Printed::Help(help) => help
-                .trim_end()
-                .split('\n')
-                .map(|line| Line::from(line.to_owned()))
-                .collect(),
             Printed::Error { message, .. } | Printed::InitError(message) => {
                 let red = Style::new().fg(Color::Red);
                 let mut lines = Vec::new();

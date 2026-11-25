@@ -2533,13 +2533,27 @@ pub(crate) mod tests {
         let directory = commands_dir(&[
             (
                 "startup",
-                "command!(\"zebra\", \"handler.fava\")\ncommand!(\"add-item\", \"handler.fava\")",
+                r#"$subject = "items"
+command!("zebra", "handler.fava", "Show ${subject}")
+command!("add-item", "handler.fava", "Add one item")
+command!("bare", "handler.fava")"#,
             ),
             ("handler", "assert!(false)"),
         ]);
-        let outcome = play_startup(&directory.join("startup.fava"), true, &["/help"]).await;
+        let startup = directory.join("startup.fava");
+        let outcome = play_startup(&startup, true, &["/help"]).await;
         assert!(outcome.passed && outcome.err.is_empty(), "{}", outcome.err);
-        assert_eq!(outcome.out, "Client commands:\n  /add-item\n  /zebra\n");
+        let commands =
+            "Client commands:\n  /add-item  Add one item\n  /bare\n  /zebra     Show items\n";
+        assert_eq!(outcome.out, commands);
+
+        let overview = play_startup(&startup, true, &["help!()"]).await;
+        assert!(
+            overview.passed && overview.err.is_empty(),
+            "{}",
+            overview.err
+        );
+        assert!(overview.out.contains(commands), "{}", overview.out);
     }
 
     #[tokio::test]

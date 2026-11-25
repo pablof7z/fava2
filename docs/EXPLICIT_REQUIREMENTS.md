@@ -3659,6 +3659,9 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-25, Pablo asked for `/help` to describe the commands. He pointed to DigDig's
+  help output as an example and suggested bright command names with muted descriptions.
+
 - On 2026-11-24, Pablo asked for proper output from all commands in the
   NIP-29 showcase instead of JSON dumps.
 

@@ -155,7 +155,11 @@ pub(crate) enum Macro {
         args: Vec<Expr>,
     },
     /// A slash alias backed by a script beside the declaring file.
-    Command { alias: Expr, handler: Expr },
+    Command {
+        alias: Expr,
+        handler: Expr,
+        description: Option<Expr>,
+    },
     /// Enters a terminal mode with a literal line handler and a live view.
     Mode(Expr),
     /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
@@ -574,14 +578,22 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>, binding: Option<String>) -> 
         },
         ("cmd", _) => label("`cmd!` takes one string: `cmd!(\"nak event ..\")`"),
         ("command", _) => {
-            let message =
-                "`command!` takes an alias and a script file: `command!(\"chat\", \"chat.fava\")`";
-            if args.len() != 2 {
-                return label(message);
-            }
+            let message = "`command!` takes an alias, a script file, and optional description: `command!(\"chat\", \"chat.fava\", \"Open group chat\")`";
+            let description = match args.len() {
+                2 => None,
+                3 => match args.pop() {
+                    Some(MacroArg::Expr(description)) => Some(description),
+                    _ => return label(message),
+                },
+                _ => return label(message),
+            };
             match (args.pop(), args.pop()) {
                 (Some(MacroArg::Expr(handler)), Some(MacroArg::Expr(alias))) => {
-                    Ok(Macro::Command { alias, handler })
+                    Ok(Macro::Command {
+                        alias,
+                        handler,
+                        description,
+                    })
                 }
                 _ => label(message),
             }

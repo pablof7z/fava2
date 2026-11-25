@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use ratatui::text::Text;
+
 use crate::app::App;
 use crate::console::{Console, Input, Printed, Script, is_statement};
 use crate::engine::{Bindings, Engine};
@@ -17,7 +19,7 @@ pub(crate) enum Reply {
     /// No result to print.
     Silent,
     /// Help text, or a note about a line whose value a widget draws, printed as it is.
-    Help(String),
+    Help(Text<'static>),
     /// A result, printed as one JSON value, then `note` if any.
     Json {
         shown: serde_json::Value,

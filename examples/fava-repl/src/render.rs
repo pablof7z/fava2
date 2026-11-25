@@ -77,6 +77,36 @@ pub(crate) fn text(spans: Vec<Span<'static>>) -> Text<'static> {
     Text::from(lines)
 }
 
+/// An aligned list of names and their optional, script-authored descriptions.
+pub(crate) fn command_help<'a>(
+    commands: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
+) -> Option<Text<'static>> {
+    // Aliases are ASCII. Count the indent, slash and two-column gap as well.
+    let description_column = commands.clone().map(|(alias, _)| alias.len()).max()? + 5;
+    let name_style = Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD);
+    let description_style = Style::new().fg(crate::bindings::card::DIM);
+    let mut lines = vec![Line::raw("Client commands:")];
+    for (alias, description) in commands {
+        let mut row = vec![
+            Span::raw("  "),
+            Span::styled(format!("/{alias}"), name_style),
+        ];
+        let mut description = description.unwrap_or_default().trim().lines();
+        if let Some(first) = description.next() {
+            row.push(Span::raw(" ".repeat(description_column - alias.len() - 3)));
+            row.push(Span::styled(first.to_owned(), description_style));
+        }
+        lines.push(Line::from(row));
+        for line in description {
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(description_column)),
+                Span::styled(line.to_owned(), description_style),
+            ]));
+        }
+    }
+    Some(Text::from(lines))
+}
+
 /// Breaks every line at `width` columns without losing text or span styles.
 pub(crate) fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
@@ -179,6 +209,31 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn command_help_wraps_descriptions_and_keeps_names_bright() {
+        let help =
+            command_help([("chat", Some("Open the room")), ("list", None)].into_iter()).unwrap();
+        let name = &help.lines[1].spans[1];
+        let description = &help.lines[1].spans[3];
+        assert_eq!(name.content, "/chat");
+        assert_eq!(name.style.fg, Some(Color::Reset));
+        assert!(name.style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(description.style.fg, Some(crate::bindings::card::DIM));
+        assert!(!description.style.add_modifier.contains(Modifier::DIM));
+        let style = description.style;
+        assert_eq!(help.lines[2].to_string(), "  /list");
+
+        let wrapped = wrap(help.lines, 10);
+        assert!(wrapped.iter().all(|line| line.width() <= 10));
+        let description = wrapped
+            .iter()
+            .flat_map(|line| &line.spans)
+            .filter(|span| span.style == style)
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert_eq!(description, "Open the room");
+    }
 
     #[test]
     fn presentation_cards_wrap_with_padding_background_and_heading() {
