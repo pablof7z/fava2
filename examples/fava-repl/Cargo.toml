@@ -78,6 +78,7 @@ fava-event-builder.workspace = true
 fava-event-model.workspace = true
 fava-feed.workspace = true
 fava-follows.workspace = true
+fava-profile.workspace = true
 fava-simple-groups.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true

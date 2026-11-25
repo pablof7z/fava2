@@ -1315,6 +1315,7 @@ dependencies = [
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",
+ "fava-profile",
  "fava-publications",
  "fava-publications-store-memory",
  "fava-relay",

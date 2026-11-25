@@ -11,6 +11,7 @@ fava.workspace = true
 fava-event-builder.workspace = true
 fava-live.workspace = true
 fava-primitives.workspace = true
+fava-relay.workspace = true
 serde_json.workspace = true
 fava-uniffi = { workspace = true, optional = true }
 uniffi = { workspace = true, optional = true }
@@ -28,7 +29,6 @@ uniffi = [
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications.workspace = true
-fava-relay.workspace = true
 fava-relay-pools.workspace = true
 fava-routing.workspace = true
 fava-test-support.workspace = true

@@ -1,6 +1,6 @@
 # Implementation plan: Reusable /profile command for fava-repl
 
-- **Status**: Proposed for review
+- **Status**: Approved for implementation
 - **Date**: 2026-11-25
 - **Feature**: [Feature brief](spec.md)
 
@@ -54,6 +54,4 @@ storage, routing path, or protocol behavior is needed.
   resolution, signing, routing, and delivery.
 - One form result and one publish path serve both invocations. A profile read owns its progress
   and lifetime. The form never writes, and the command never constructs kind-0 JSON itself.
-- The plan proposes sparse edits, current-account publishing, and opt-in installation. It does
-  not restore the previous `new-profile` command, which generated a fresh identity. The user
-  can review the new behavior before implementation.
+- Sparse edits use the current account. Showcases choose whether to install the command.

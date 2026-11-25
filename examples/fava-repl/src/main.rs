@@ -14,6 +14,7 @@ mod convert;
 mod engine;
 mod entry;
 mod error;
+mod form;
 mod module;
 mod query;
 mod render;

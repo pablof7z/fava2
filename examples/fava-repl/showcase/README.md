@@ -61,6 +61,7 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 | [`replaceable-update`](replaceable-update/) | A late edit does not overwrite a newer replaceable list. Needs the test harness's relay. |
 | [`routing`](routing/) | A read with no relay named, sent where the outbox and fallback routers choose. Needs the test harness's relays. |
 | [`simple-groups-chat`](simple-groups-chat/) | A NIP-29 terminal client with its own slash commands and a live group conversation. Needs a NIP-29 relay and a terminal. |
+| [`profile`](profile/) | Edits the signed-in account's kind-0 profile through a terminal form or inline fields. |
 | [`subscriptions-close-on-eose`](subscriptions-close-on-eose/) | Guided `.close_on_eose()`: inline introduction, one live presentation guide, each relay's `REQ`, `EVENT`, `EOSE`, `CLOSE`, then Alice's later live note. Starts its own two disposable relays; run with `tools/fava-repl` at a terminal. |
 | [`subscriptions-multiplexing`](subscriptions-multiplexing/) | Four overlapping subscriptions on one `$fava`: each holds what its filter matches, the relay holds three REQs. Needs the test harness's relay. |
 | [`subscriptions-req-debounce`](subscriptions-req-debounce/) | The REQ debounce wait. Needs the test harness's relay. |

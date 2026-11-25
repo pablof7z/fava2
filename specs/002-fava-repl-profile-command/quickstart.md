@@ -1,8 +1,9 @@
 # Validate the proposed workflow
 
-Once implemented, start the normal `tools/fava-repl` launcher with a showcase that registers
-`run!("profile/register")`, a test signer, and an isolated relay configured as a profile destination.
-Use a second client with an empty cache for readback.
+The [profile showcase](../../examples/fava-repl/showcase/profile/README.md) uses the normal
+`tools/fava-repl` launcher with a signed-in account and a selected relay. The Bazel target
+`//examples/fava-repl:profile_terminal` exercises it with an isolated relay and an independent
+client for readback.
 
 1. Seed a kind-0 event with a name, a bio, an unrelated custom field, and a tag. Check that
    `/help` shows `/profile` only in the showcase that opts in.
@@ -16,3 +17,12 @@ Use a second client with an empty cache for readback.
    failure cannot become an empty profile, and that publication refusal is shown accurately.
 5. Run the `fava-repl` tests with Bazel. Extend the existing terminal harness for navigation,
    cancellation, and independent relay readback. [Terminal test precedent](../../examples/fava-repl/tests/simple-groups-chat.py)
+
+## Verified
+
+The normal launcher edited a seeded profile by keyboard and inline fields. An independent relay
+read verified the signed kind-0 event and the untouched fields and tag. The terminal proof also
+covered a completed empty read, a refused read, cancellation, and unchanged submission.
+Using the publication-progress fixture, one relay accepted the edit and the other refused it.
+The terminal showed partial delivery and the relay's refusal reason, and an independent read
+confirmed the accepted update.

@@ -154,3 +154,108 @@ async fn a_known_kind_0_shows_for_its_author_only() {
     name_is(&known, "Alice").await;
     assert!(other.snapshot().is_none());
 }
+
+struct DiscoveringRelay(FixedRelay, Live<bool>);
+struct DiscoveringWork(Box<dyn fava_routing::RouterWork>, Live<bool>);
+
+impl fava_routing::Router for DiscoveringRelay {
+    fn open(&self, request: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+        Box::new(DiscoveringWork(self.0.open(request), self.1.clone()))
+    }
+}
+
+impl fava_routing::RouterWork for DiscoveringWork {
+    fn routes(&self, earlier: &[fava_routing::Destination]) -> fava_routing::RouterObservation {
+        let mut route = self.0.routes(earlier);
+        route.finished = *self.1.snapshot();
+        route
+    }
+
+    fn changes(&self) -> Option<fava_live::Changes> {
+        Some(self.1.changes())
+    }
+}
+
+#[tokio::test]
+async fn empty_profile_waits_for_route_completion_after_eose() {
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    let discovery = fava_live::Value::new(false);
+    let transport = MockTransport::new();
+    let fava = Fava::new(
+        NoStore,
+        Arc::new(fava_event_store::EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ),
+        )),
+        fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
+        [PreparedRouter::new({
+            let route = discovery.live();
+            move |_| DiscoveringRelay(FixedRelay(relay.clone()), route.clone())
+        })],
+    )
+    .unwrap();
+    let alice = TestAccount::new("alice");
+    let key = alice.public_key();
+    let edit = tokio::spawn(async move { profile_for_edit(&fava, key).await });
+
+    // The finite read released the first REQ after EOSE, but a router can still add a relay.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some((_, id, _)) = transport.reqs().first()
+                && transport.closed(id)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!edit.is_finished());
+    discovery.set(true).unwrap();
+    let blank = tokio::time::timeout(Duration::from_secs(3), edit)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(blank.name().is_none());
+    assert!(serde_json::to_value(blank.draft_ref()).unwrap()["pubkey"].is_null());
+}
+
+#[tokio::test]
+async fn a_profile_read_uses_the_event_before_eose_and_reports_refusal() {
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    let (fava, transport) = fava(&relay);
+    let alice = TestAccount::new("alice");
+    transport
+        .relay(&relay)
+        .store([named(&alice, "Alice", 1).await]);
+    let selected = tokio::time::timeout(
+        Duration::from_secs(3),
+        profile_for_edit(&fava, alice.public_key()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.name().as_deref(), Some("Alice"));
+    assert!(serde_json::to_value(selected.draft_ref()).unwrap()["pubkey"].is_null());
+
+    transport.relay(&relay).refuse(true);
+    let known = tokio::time::timeout(
+        Duration::from_secs(3),
+        profile_for_edit(&fava, alice.public_key()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(known.name().as_deref(), Some("Alice"));
+    let bob = TestAccount::new("bob");
+    let failed = tokio::time::timeout(
+        Duration::from_secs(3),
+        profile_for_edit(&fava, bob.public_key()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(failed, Err(ProfileReadError::Relay { url, .. }) if url == relay));
+}

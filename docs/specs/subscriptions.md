@@ -1068,6 +1068,12 @@ already owns the per-relay requests and their reconciliation, with `fava` passin
 
 ## Assumptions
 
+- A50. **Backfill completion (2026-11-25, agent design).** A subscription with
+  `close_on_eose` exposes pending, no selected relays, or completed initial reads.
+  Completion uses the routing owner's finished state and every selected relay's recorded
+  coverage for the current filters. It follows delivery of the corresponding event changes.
+  The signal does not open another subscription.
+
 - A49. **`close_on_eose` releases a relay's request at its `EOSE` and remembers it finished
   (2026-11-07, agent design; the user's words are above and in
   [the ledger](../EXPLICIT_REQUIREMENTS.md)).** `SubscribeInput::close_on_eose` (default `false`)

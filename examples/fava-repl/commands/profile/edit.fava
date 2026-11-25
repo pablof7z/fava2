@@ -1,0 +1,10 @@
+$__profile_key = $fava.current_pubkey().snapshot()
+command::required($__profile_key, "Sign in before editing your profile.")
+$__profile = $fava.profile_for_edit($__profile_key)
+$__profile_patch = form!([
+    { key: "name", label: "Name", value: $__profile.name() },
+    { key: "about", label: "Bio", value: $__profile.about() },
+], $1)
+$__profile_id = $fava.publish($__profile.set_fields($__profile_patch).pubkey($__profile_key)).start()
+print!("Publishing profile…") // output=true
+$profile_publication = $fava.publication($__profile_id) // output=true

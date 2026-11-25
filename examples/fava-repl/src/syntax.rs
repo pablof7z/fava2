@@ -6,6 +6,7 @@
 //! [`Parsed::Unfinished`]: a rule reports it as `ErrMode::Incomplete`, the terminal continues the
 //! line and a script joins the next one.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use winnow::ascii::{digit1, space0};
@@ -127,7 +128,7 @@ pub(crate) struct Statement {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
-    /// `name!(args)`; only `cmd!` (and `run!`, below) takes a binding.
+    /// `name!(args)`; `cmd!` and `form!` can take a binding.
     Macro(Macro),
     /// `[ $name = ] run!(name, args..)`: runs the packaged command `name` with `args` as `$1`,
     /// `$2`, ... The command's name is an expression that evaluates to text.
@@ -141,7 +142,7 @@ pub(crate) enum Kind {
 }
 
 /// A macro with its arguments, unevaluated. A macro is a statement of its own: it is not chained
-/// or passed, and only `cmd!` and `run!` are bound.
+/// or passed.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Macro {
     /// `print!(parts..)`: prints text with optional foreground colors.
@@ -159,6 +160,12 @@ pub(crate) enum Macro {
         alias: Expr,
         handler: Expr,
         description: Option<Expr>,
+    },
+    /// Either a supplied field patch or a one-shot editable form.
+    Form {
+        binding: Option<String>,
+        fields: Expr,
+        supplied: Expr,
     },
     /// Enters a terminal mode with a literal line handler and a live view.
     Mode(Expr),
@@ -285,35 +292,73 @@ pub(crate) fn slash_arguments(mut text: &str) -> Result<Vec<Expr>, CommandError>
         text = text.trim_start();
         !text.is_empty()
     } {
-        if let Some(rest) = text.strip_prefix('"') {
-            text = rest;
-            let value = slash_quoted(&mut text)?;
-            if text.starts_with(|c: char| !c.is_whitespace()) {
-                return Err(CommandError::new(
-                    "a quoted argument must end before the next word",
-                ));
-            }
-            args.push(Expr::String(Template(vec![Part::Text(value)])));
+        let quoted = text.starts_with('"');
+        let word = slash_word(&mut text)?;
+        let variable = if quoted {
+            None
         } else {
-            let end = text.find(char::is_whitespace).unwrap_or(text.len());
-            let word = &text[..end];
-            text = &text[end..];
-            if word.contains('"') {
-                return Err(CommandError::new(
-                    "a quoted argument must start with a double quote",
-                ));
-            }
-            let variable = word.strip_prefix('$').filter(|name| {
+            word.strip_prefix('$').filter(|name| {
                 let mut input = *name;
                 variable_name(&mut input).is_ok() && input.is_empty()
-            });
-            args.push(match variable {
-                Some(variable) => Expr::Var(variable.to_owned()),
-                None => Expr::String(Template(vec![Part::Text(word.to_owned())])),
-            });
-        }
+            })
+        };
+        args.push(match variable {
+            Some(variable) => Expr::Var(variable.to_owned()),
+            None => Expr::String(Template(vec![Part::Text(word)])),
+        });
     }
     Ok(args)
+}
+
+/// Named fields selected by one registered command. Values are text, even when they start with '$'.
+pub(crate) fn slash_fields(mut text: &str) -> Result<BTreeMap<String, String>, CommandError> {
+    let mut fields = BTreeMap::new();
+    while {
+        text = text.trim_start();
+        !text.is_empty()
+    } {
+        let usage = || CommandError::new("expected key=value arguments; quote values with spaces");
+        let end = text
+            .find(|c: char| c.is_whitespace() || c == '=')
+            .ok_or_else(usage)?;
+        let (key, rest) = text.split_at(end);
+        if key.is_empty() || key.contains('"') {
+            return Err(usage());
+        }
+        text = rest
+            .strip_prefix('=')
+            .filter(|value| !value.is_empty() && !value.starts_with(char::is_whitespace))
+            .ok_or_else(usage)?;
+        let value = slash_word(&mut text)?;
+        if fields.insert(key.to_owned(), value).is_some() {
+            return Err(CommandError::new(format!(
+                "field `{key}` was supplied more than once"
+            )));
+        }
+    }
+    Ok(fields)
+}
+
+fn slash_word(text: &mut Input<'_>) -> Result<String, CommandError> {
+    if let Some(rest) = text.strip_prefix('"') {
+        *text = rest;
+        let value = slash_quoted(text)?;
+        if text.starts_with(|c: char| !c.is_whitespace()) {
+            return Err(CommandError::new(
+                "a quoted argument must end before the next word",
+            ));
+        }
+        return Ok(value);
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    let (word, rest) = text.split_at(end);
+    *text = rest;
+    if word.contains('"') {
+        return Err(CommandError::new(
+            "a quoted argument must start with a double quote",
+        ));
+    }
+    Ok(word.to_owned())
 }
 
 fn slash_quoted(input: &mut Input<'_>) -> Result<String, CommandError> {
@@ -472,7 +517,7 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     Ok(bound.to_owned())
 }
 
-/// `macro_statement = [ binding ] macro`. Only `cmd!` and `run!` take the binding.
+/// `macro_statement = [ binding ] macro`. Only `cmd!`, `run!` and `form!` take the binding.
 fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let binding = opt(binding).parse_next(input)?;
     let macro_name = terminated(name, '!').parse_next(input)?;
@@ -489,6 +534,7 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
             | "help"
             | "cmd"
             | "run"
+            | "form"
             | "hook"
             | "print"
             | "command"
@@ -496,8 +542,8 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     ) {
         return label("unknown macro; `help!()` lists them");
     }
-    if binding.is_some() && !matches!(macro_name, "cmd" | "run") {
-        return label("only `cmd!` and `run!` can be bound: `$x = cmd!(\"..\")`");
+    if binding.is_some() && !matches!(macro_name, "cmd" | "run" | "form") {
+        return label("only `cmd!`, `run!` and `form!` can be bound: `$x = cmd!(\"..\")`");
     }
     gap(input)?;
     alt(('('.void(), |_: &mut Input<'_>| {
@@ -595,6 +641,20 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>, binding: Option<String>) -> 
                         description,
                     })
                 }
+                _ => label(message),
+            }
+        }
+        ("form", _) => {
+            let message = "`form!` takes field descriptors and a supplied patch: `form!([{ key: \"name\", label: \"Name\", value: \"Alice\" }], $1)`";
+            if args.len() != 2 {
+                return label(message);
+            }
+            match (args.pop(), args.pop()) {
+                (Some(MacroArg::Expr(supplied)), Some(MacroArg::Expr(fields))) => Ok(Macro::Form {
+                    binding,
+                    fields,
+                    supplied,
+                }),
                 _ => label(message),
             }
         }

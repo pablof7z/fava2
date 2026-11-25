@@ -4,6 +4,12 @@ Each `<name>.fava` here is a command: `run!("<name>", args...)` runs it against 
 current variables. `$1`, `$2`, ... are its arguments. A file in the user commands directory with
 the same name overrides the bundled one.
 
+## `profile/register`
+
+Call `run!("profile/register")` during a showcase's startup to register `/profile`.
+The showcase supplies its normal signed-in `$fava` and routing. The bundle owns the
+command name, help text, and handler. [Profile showcase](../showcase/profile/README.md)
+
 ## Setups
 
 Each binds `$fava` and nothing else a script reads; the showcase scripts open with one:

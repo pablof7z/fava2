@@ -505,6 +505,10 @@ script. The handler path is relative to the declaring file. The description is o
 At the normal prompt, `/help` shows the loaded client's commands and descriptions.
 Tab completes the command names. Shared names remain reserved.
 
+Shared commands live in [`commands/`](commands/README.md). A showcase can opt into
+`/profile` with `run!("profile/register")` during startup. The same command can
+open an edit form or accept fields such as `/profile name="My Name"`.
+
 At the normal prompt, `/invite $alice` passes the typed value of `$alice` as `$1` to the
 handler. Bare or double-quoted words pass text. Handlers use the same evaluator and scope as
 `run!`. Use `// output=true` to show an intentional result from a handler statement.

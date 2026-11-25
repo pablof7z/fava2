@@ -966,6 +966,23 @@ and a join failure reported as `expected 1, got 0`.
 2026-11-25, current Codex conversation. The accompanying screenshot showed DigDig's aligned
 command names and descriptions.
 
+> where should we put commands that might be helpful for other showcases?
+
+> I'm thinking of a `/profile` command that publishes a kind:0 for example
+
+> ideally with the possibility to use up/down to navigate, or tab/shift+tab through the fields and hitting enter to publish it
+
+> it could also be used as
+>
+> ```
+> > /profile name=my-name some-field=some-value
+> ```
+>
+> which would immediately publish it
+
+2026-11-25, current Codex conversation. Pablo subsequently authorized the
+[profile command plan](../../specs/002-fava-repl-profile-command/plan.md) with “make it so”.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1330,6 +1347,15 @@ The screenshot shows adjacent expanded traffic and presentation widgets blending
 group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
+
+- A139. **Shared profile command (2026-11-25, approved plan).** A showcase opts into
+  `/profile` by calling `run!("profile/register")` during startup. The bundle owns its
+  registration and resolves the handler relative to its own bundled source. The alias accepts
+  an ordered terminal form or named inline fields as patches for the same workflow. The form
+  edits Name and Bio, submits with Enter, and publishes nothing on cancel or when unchanged.
+  `fava-profile` owns the draft and the existing publication service owns delivery.
+  When routing finishes with zero publish destinations, the publication card reports
+  `no relay selected` as a failure.
 
 - A138. **Client command descriptions (2026-11-25, agent design).** `command!` accepts
   optional description text as its third argument. The description belongs to the same
