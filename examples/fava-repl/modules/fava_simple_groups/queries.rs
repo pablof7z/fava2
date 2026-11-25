@@ -67,13 +67,13 @@ pub(super) fn register(module: Module) -> Module {
         "simple_groups_on", None,
         params![("fava", "&Fava"), ("relay", "RelayUrl")],
         "pub fn simple_groups_on(fava: &Fava, relay: RelayUrl) -> LiveQuery<(PublicKey, SimpleGroupMetadata)>",
-        "The host's discovered metadata, retaining each state event's signing key.",
+        "The host's discovered metadata with each metadata event's relay pubkey.",
         |call| {
             let fava = call.convert(0, convert::fava)?;
             let relay = call.convert(1, convert::relay_url)?;
             Ok(native!(LiveQuery, Query::new(fava_simple_groups::simple_groups_on(fava, relay),
-                |(signer, state)| record([("signer", key(*signer)), ("metadata", metadata(Some(state.clone())))]),
-                |v| { let fields = fields(v)?; Ok((convert::public_key(field(fields, "signer")?)?, state(field(fields, "metadata")?)?)) },
+                |(relay_pubkey, state)| record([("relay_pubkey", key(*relay_pubkey)), ("metadata", metadata(Some(state.clone())))]),
+                |v| { let fields = fields(v)?; Ok((convert::public_key(field(fields, "relay_pubkey")?)?, state(field(fields, "metadata")?)?)) },
             )))
         },
     )).with_extension(TypeBinding::new("LiveQuery", vec![
@@ -105,19 +105,19 @@ pub(super) fn handle_functions() -> Vec<Function> {
         if member { "members" } else { "admins" }, Some(Receiver::Ref), params![("fava", "&Fava")],
         if member { "pub fn members(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, PublicKey)>)>" }
         else { "pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, SimpleGroupAdmin)>)>" },
-        "One native query per selected relay, retaining the state event's signer and each published entry.",
+        "One native query per selected relay, with the state event's relay pubkey and each published entry.",
         move |call| {
             let fava = call.convert(0, convert::fava)?;
             let handle = &call.app::<Group>()?.0;
             let rows = if member {
                 handle.members(fava).into_iter().map(|(host, query)| (host, Query::new(query,
-                    |(signer, member)| record([("signer", key(*signer)), ("member", key(*member))]),
-                    |v| { let f = fields(v)?; Ok((convert::public_key(field(f,"signer")?)?, convert::public_key(field(f,"member")?)?)) },
+                    |(relay_pubkey, member_pubkey)| record([("relay_pubkey", key(*relay_pubkey)), ("member", key(*member_pubkey))]),
+                    |v| { let f = fields(v)?; Ok((convert::public_key(field(f,"relay_pubkey")?)?, convert::public_key(field(f,"member")?)?)) },
                 ))).collect::<Vec<_>>()
             } else {
                 handle.admins(fava).into_iter().map(|(host, query)| (host, Query::new(query,
-                    |(signer, admin)| record([("signer", key(*signer)), ("pubkey", key(admin.pubkey)), ("roles", Value::List(admin.roles.iter().cloned().map(Value::Text).collect()))]),
-                    |v| { let f = fields(v)?; Ok((convert::public_key(field(f,"signer")?)?, fava_simple_groups::SimpleGroupAdmin { pubkey: convert::public_key(field(f,"pubkey")?)?, roles: convert::list(field(f,"roles")?, convert::text)? })) },
+                    |(relay_pubkey, admin)| record([("relay_pubkey", key(*relay_pubkey)), ("pubkey", key(admin.pubkey)), ("roles", Value::List(admin.roles.iter().cloned().map(Value::Text).collect()))]),
+                    |v| { let f = fields(v)?; Ok((convert::public_key(field(f,"relay_pubkey")?)?, fava_simple_groups::SimpleGroupAdmin { pubkey: convert::public_key(field(f,"pubkey")?)?, roles: convert::list(field(f,"roles")?, convert::text)? })) },
                 ))).collect()
             };
             Ok(Value::List(rows.into_iter().map(|(relay, query)| record([("relay", Value::Text(relay.to_string())), ("query", native!(LiveQuery, query))])).collect()))

@@ -78,9 +78,9 @@ $members.live
 $hosted.live
 ```
 
-Each direct read keeps its relay URL alongside the query. Administrator rows retain the state
-event's signer, administrator key and roles; member rows retain signer and member. Discovery
-retains signer and decoded metadata.
+Each direct read keeps its relay URL alongside the query. The `relay_pubkey` field comes from the
+group state event's `pubkey`. Administrator rows also have `pubkey` and `roles`, member rows have
+`member`, and discovery rows have decoded `metadata`.
 
 ## Publish one event into several groups
 

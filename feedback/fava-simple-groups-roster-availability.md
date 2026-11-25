@@ -25,7 +25,8 @@ let snapshot = roster.snapshot();
 ```
 
 `SimpleGroup::members` transforms each matching kind `39002` event into one
-`(signer, member)` tuple per valid `p` row. The live value carries those tuples.
+`(relay_pubkey, member_pubkey)` tuple per valid `p` row. The first key is the
+roster event's `pubkey`. The live value carries those tuples.
 It has no value for the roster event itself or the result of completing the read.
 [Group query and member projection](../crates/fava-simple-groups/src/reads.rs#L70)
 [Live query result](../crates/fava/src/live_query.rs#L423)

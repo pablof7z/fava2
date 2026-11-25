@@ -10,6 +10,7 @@ use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications_store_memory::MemoryPublicationStore;
 use fava_relay_pools::FavaRelayPools;
 use fava_router_app::AppRouter;
+use fava_simple_groups::KIND_SIMPLE_GROUP_METADATA;
 use fava_transport_mock::{MockTransport, Sent};
 
 use crate::bindings::Repl;
@@ -56,7 +57,14 @@ fn captures() -> Vec<(&'static str, Event)> {
 
 async fn replay(view_as: &str, person: &str, id: &str, host: &str, post: &str) {
     let transport = MockTransport::new();
-    for (host, event) in captures() {
+    let captured = captures();
+    let relay_pubkey = captured
+        .iter()
+        .find(|(relay, event)| *relay == host && event.kind == KIND_SIMPLE_GROUP_METADATA)
+        .unwrap()
+        .1
+        .pubkey;
+    for (host, event) in captured {
         // Ingest is the signature-validation owner; fixtures retain the original signatures.
         transport
             .relay(&RelayUrl::parse(host).unwrap())
@@ -75,6 +83,7 @@ async fn replay(view_as: &str, person: &str, id: &str, host: &str, post: &str) {
     .unwrap();
     let bindings = Bindings::default();
     bindings.bind("fava", Value::Native(Native::Fava(fava)));
+    bindings.bind("relay_pubkey", Value::Native(Native::PublicKey(relay_pubkey)));
     bindings.bind(
         "view_as",
         Value::Native(Native::PublicKey(PublicKey::from_hex(view_as).unwrap())),
@@ -99,6 +108,9 @@ $discovered = simple_groups_on($fava, "{host}").start()
 wait!($admins.live.count != 0)
 wait!($members.live.count != 0)
 wait!($discovered.live.count != 0)
+assert_eq!($admins.live.0.relay_pubkey, $relay_pubkey)
+assert_eq!($members.live.0.relay_pubkey, $relay_pubkey)
+assert_eq!($discovered.live.0.relay_pubkey, $relay_pubkey)
 $list.live // output=true
 $feed.events() // output=true
 "#

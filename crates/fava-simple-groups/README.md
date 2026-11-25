@@ -149,9 +149,10 @@ decodes a metadata event selected by your app; unreadable optional values are sk
 ## Read members and administrators
 
 `pizza.members(&fava)` and `pizza.admins(&fava)` return `(relay, query)` pairs, one for each
-selected relay. Start the query for the relay whose result you want to display. Each value pairs
-the state event's signing key with a member key or a `SimpleGroupAdmin` containing `pubkey` and
-`roles`.
+selected relay. Start the query for the relay whose result you want to display. Member rows are
+`(relay_pubkey, member_pubkey)`. Administrator rows are `(relay_pubkey, admin)`, where `admin`
+contains `pubkey` and `roles`. In both queries, `relay_pubkey` is the group state event's
+`pubkey`.
 
 For the first selected relay:
 
@@ -160,8 +161,8 @@ let queries = pizza.members(&fava);
 let (relay, query) = &queries[0];
 let mut members = query.clone().start().live();
 loop {
-    for (signer, member) in members.snapshot().iter() {
-        println!("{relay}, signed by {signer}: {member}");
+    for (relay_pubkey, member_pubkey) in members.snapshot().iter() {
+        println!("{relay} ({relay_pubkey}): {member_pubkey}");
     }
     members.changed().await?;
 }
@@ -173,8 +174,8 @@ Administrator values expose their role labels:
 let queries = pizza.admins(&fava);
 let (_, query) = &queries[0];
 let admins = query.clone().start();
-for (signer, admin) in admins.live().snapshot().iter() {
-    println!("{signer}: {}: {:?}", admin.pubkey, admin.roles);
+for (relay_pubkey, admin) in admins.live().snapshot().iter() {
+    println!("{relay_pubkey}: {}: {:?}", admin.pubkey, admin.roles);
 }
 ```
 
@@ -235,12 +236,13 @@ removes the field. Flags (`private`, `restricted`, `hidden`, `closed`, `livekit`
 
 ## Find simple groups on a relay
 
-`simple_groups_on` returns the metadata a selected relay provides, paired with the signing key:
+`simple_groups_on` returns `(relay_pubkey, metadata)`, with the relay pubkey taken from each
+metadata event.
 
 ```rust,ignore
 let found = simple_groups_on(&fava, relay).start();
-for (signer, metadata) in found.live().snapshot().iter() {
-    println!("{signer}: {}: {:?}", metadata.id, metadata.name);
+for (relay_pubkey, metadata) in found.live().snapshot().iter() {
+    println!("{relay_pubkey}: {}: {:?}", metadata.id, metadata.name);
 }
 ```
 

@@ -48,8 +48,9 @@ impl SimpleGroup {
         .sorted(By::Newest)
     }
 
-    /// Administrator queries for each selected relay, with the signing key retained on each
-    /// value. The returned relay URL identifies which relay the query asks and admits.
+    /// Administrator queries for each selected relay. Each value is
+    /// `(relay_pubkey, admin)`, with the relay pubkey taken from the administrator event.
+    /// The returned relay URL identifies which relay the query asks and admits.
     pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, SimpleGroupAdmin)>)> {
         self.relays()
             .iter()
@@ -67,8 +68,9 @@ impl SimpleGroup {
             .collect()
     }
 
-    /// Member queries for each selected relay. Each value pairs the state event's signing key
-    /// with a member; an absent event or an empty member list gives an empty set.
+    /// Member queries for each selected relay. Each value is `(relay_pubkey, member_pubkey)`.
+    /// The first key is the roster event's `pubkey`. An absent event or an empty member list
+    /// gives an empty set.
     pub fn members(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, PublicKey)>)> {
         self.relays()
             .iter()
@@ -87,7 +89,8 @@ impl SimpleGroup {
     }
 }
 
-/// Typed group metadata discovered on one relay, paired with the state event's signing key.
+/// Typed group metadata discovered on one relay as `(relay_pubkey, metadata)`.
+/// The first key is the metadata event's `pubkey`.
 pub fn simple_groups_on(
     fava: &Fava,
     relay: RelayUrl,
