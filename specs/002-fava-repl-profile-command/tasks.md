@@ -18,7 +18,7 @@
 ## Delivery
 
 - [X] T007 Exercise both entry paths in a terminal and verify the signed events through an independent relay read. Check help, field navigation, cancellation, argument errors, empty and failed reads, and publication refusal.
-- [X] T008 Reconcile the product specs and document how a showcase opts into the command.
+- [X] T008 Reconcile the product specs and document the shared terminal registration.
 - [X] T009 Run the REPL and affected Rust suites, review the change, and merge to `master`.
 
 T002–T003, T004, and T005 can proceed in parallel. T006 integrates their contracts. T007–T009 verify the combined behavior before landing.

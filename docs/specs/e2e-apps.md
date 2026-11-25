@@ -991,6 +991,10 @@ command names and descriptions.
 
 2026-11-25, current Codex conversation.
 
+> let's make the /profile command registered as part of the preset that all the showcases use so /profile is available throughout
+
+2026-11-25, current Codex conversation. This replaces the earlier plan's opt-in registration.
+
 > does the idea of having different e2e apps still make sense given how the repl works now?
 
 > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
@@ -1356,6 +1360,14 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
 
+- A141. **Shared terminal preset (2026-11-25, agent design).** The interactive `fava-repl`
+  launcher loads the bundled showcase preset before running init or showcase statements. It
+  registers `/profile` for `/help` and invocation at the normal prompt. A later startup file
+  registers additional aliases and keeps the existing duplicate-name error. An alias registered
+  by a failed startup file is discarded. Init files still run with their usual setup semantics.
+  The group chat showcase sets its app router to the relay selected with `/connect`, so profile
+  reads and publications can use that relay. Its NIP-29 operations keep their explicit relay scope.
+
 - A140. **Persistent prompt history (2026-11-25, agent design).** Interactive REPL
   statements are appended to the user's state file as complete entries. Up/Down recall
   previous and next entries, including across sessions. Ctrl+R opens a regex search with
@@ -1363,10 +1375,10 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
   editor, and Esc or Ctrl-C returns to the prior draft. Form inputs, prompt answers, literal
   chat messages, and parsed statements marked `input=false` stay out of the state file.
 
-- A139. **Shared profile command (2026-11-25, approved plan).** A showcase opts into
-  `/profile` by calling `run!("profile/register")` during startup. The bundle owns its
-  registration and resolves the handler relative to its own bundled source. The alias accepts
-  an ordered terminal form or named inline fields as patches for the same workflow. The form
+- A139. **Shared profile command (2026-11-25, approved plan).** The preset owns its
+  registration and resolves the handler relative to its own bundled source. The alias uses
+  the current `$fava` account and routes. Without an account it reports the sign-in requirement.
+  It accepts an ordered terminal form or named inline fields as patches for the same workflow. The form
   edits Name and Bio, submits with Enter, and publishes nothing on cancel or when unchanged.
   `fava-profile` owns the draft and the existing publication service owns delivery.
   When routing finishes with zero publish destinations, the publication card reports

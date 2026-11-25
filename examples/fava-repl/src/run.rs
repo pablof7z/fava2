@@ -184,9 +184,10 @@ async fn run_init(
     passed
 }
 
-/// Runs the init file, then reads statements until the input ends or, in a script, a statement
-/// fails. An init file that fails ends a script and leaves a terminal at its prompt.
+/// Loads the preset, init, and startup files in order, then reads statements until input ends.
+/// A failure stops a script and returns a terminal to its prompt.
 pub(crate) async fn drive<A: App>(
+    preset: Option<StatementFile>,
     init: Option<StatementFile>,
     file: Option<StatementFile>,
     bindings: Bindings,
@@ -197,7 +198,7 @@ pub(crate) async fn drive<A: App>(
         Engine::new(Arc::new(Registry::new(A::modules())), bindings).with_commands(commands);
     engine.attach(console.clone());
     let passed = tokio::select! {
-        passed = session(&mut engine, init.as_ref(), file.as_ref(), &console) => passed,
+        passed = session(&mut engine, preset.as_ref(), init.as_ref(), file.as_ref(), &console) => passed,
         () = console.interrupted() => false,
     };
     engine.exit(&console).await;
@@ -207,19 +208,22 @@ pub(crate) async fn drive<A: App>(
 
 async fn session(
     engine: &mut Engine,
+    preset: Option<&StatementFile>,
     init: Option<&StatementFile>,
     file: Option<&StatementFile>,
     console: &Console,
 ) -> bool {
     let interactive = console.interactive();
-    let initialized = match init {
-        Some(init) => run_init(engine, init, console, false).await,
-        None => true,
-    };
-    let mut passed = initialized || interactive;
-    if initialized && let Some(file) = file {
-        passed = run_init(engine, file, console, true).await || interactive;
+    let mut initialized = true;
+    for (file, startup) in [(preset, true), (init, false), (file, true)] {
+        if let Some(file) = file
+            && !run_init(engine, file, console, startup).await
+        {
+            initialized = false;
+            break;
+        }
     }
+    let mut passed = initialized || interactive;
     let mut number = 0;
     while passed {
         let input = match engine.mode_prompt() {

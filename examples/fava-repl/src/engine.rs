@@ -341,6 +341,7 @@ struct Mode {
     exit: String,
 }
 
+#[derive(Clone)]
 struct ClientCommand {
     handler: ScriptLocation,
     description: Option<String>,
@@ -370,8 +371,8 @@ pub(crate) struct Engine {
     commands: Option<PathBuf>,
     /// The command file being run, as its errors name it; `None` at the prompt and in the init file.
     source: Option<Source>,
-    /// Only the explicitly loaded startup file (and commands it calls) can declare client aliases.
-    loading_client: bool,
+    /// Aliases to restore if the startup file being loaded fails.
+    aliases_before_startup: Option<BTreeMap<String, ClientCommand>>,
     aliases: BTreeMap<String, ClientCommand>,
     mode: Option<Mode>,
     /// Commands captured for this session's orderly shutdown, in registration order.
@@ -390,7 +391,7 @@ impl Engine {
             shown: 0,
             commands: None,
             source: None,
-            loading_client: false,
+            aliases_before_startup: None,
             aliases: BTreeMap::new(),
             mode: None,
             exit_hooks: Vec::new(),
@@ -405,7 +406,7 @@ impl Engine {
 
     pub(crate) fn begin_file(&mut self, source: Source, startup: bool) {
         self.source = Some(source);
-        self.loading_client = startup;
+        self.aliases_before_startup = startup.then(|| self.aliases.clone());
     }
 
     pub(crate) async fn finish_file(&mut self, passed: bool, reader: &Console) {
@@ -413,9 +414,9 @@ impl Engine {
         if !passed {
             self.leave_mode(reader).await;
         }
-        if std::mem::take(&mut self.loading_client) {
+        if let Some(previous) = self.aliases_before_startup.take() {
             if !passed {
-                self.aliases.clear();
+                self.aliases = previous;
             }
             if !self.aliases.is_empty() {
                 reader.commands(
@@ -1477,7 +1478,7 @@ impl Engine {
         if !reader.interactive() {
             return Err(CommandError::new("`command!` requires a terminal"));
         }
-        if !self.loading_client {
+        if self.aliases_before_startup.is_none() {
             return Err(CommandError::new(
                 "`command!` is used when loading a startup client",
             ));
@@ -1885,7 +1886,7 @@ impl Engine {
     /// Attempts every registered cleanup once, keeping the session's original outcome.
     pub(crate) async fn exit(&mut self, reader: &Console) {
         self.source = None;
-        self.loading_client = false;
+        self.aliases_before_startup = None;
         self.leave_mode(reader).await;
         for (name, args) in std::mem::take(&mut self.exit_hooks) {
             let result = match commands::find(self.commands.as_deref(), &name) {

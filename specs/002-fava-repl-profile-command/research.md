@@ -2,18 +2,11 @@
 
 ## Where shared commands belong
 
-**Decision.** Put shared scripts in the command bundle and activate the profile alias with
-`run!("profile/register")` from a showcase's startup. Keep the registration and help in that
-one file. Resolve its handler as a bundled sibling.
-
-The bundle already embeds `commands/**/*.fava` and uses configuration-first lookup for
-`run!`. `command!` scopes registration to startup, and its current relative resolver needs
-a physical declaring path. Tracking an embedded source name closes that gap. A local
-forwarder in every showcase duplicates activation and help. Automatic global installation
-would expose publishing commands in clients that have not chosen them. The older
-`new-profile` command was explicitly removed. This proposal edits the signed-in account and
-requires opt-in. [Command lookup](../../examples/fava-repl/src/commands.rs),
-[source context](../../examples/fava-repl/src/run.rs), [historical decision](../../docs/specs/e2e-apps.md#packaged-commands)
+**Decision.** The interactive launcher loads the bundled showcase preset directly from the
+embedded command table. The preset declares the alias and help once. Its relative handler path
+resolves inside the same bundle. The preset leaves account and relay setup to the session.
+[Command lookup](../../examples/fava-repl/src/commands.rs),
+[source context](../../examples/fava-repl/src/run.rs), [current product spec](../../docs/specs/e2e-apps.md#assumptions)
 
 ## Interaction
 

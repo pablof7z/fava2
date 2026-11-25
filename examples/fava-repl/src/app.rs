@@ -155,6 +155,8 @@ pub fn run<A: App>() -> ExitCode {
     let interactive = io::stdin().is_terminal() && (file.is_none() || io::stdout().is_terminal());
     execute(async {
         let (console, asks) = Console::new(interactive);
+        let preset = interactive
+            .then(|| crate::commands::bundled("showcase").expect("the showcase preset is bundled"));
         let startup = if interactive { file.clone() } else { None };
         let screen = if interactive {
             let registry = Arc::new(Registry::new(A::modules()));
@@ -178,7 +180,15 @@ pub fn run<A: App>() -> ExitCode {
             None
         };
         // fava2 starts its tasks when it is built, so the init file runs on the runtime.
-        let mut passed = drive::<A>(Some(init), startup, bindings, commands, console.clone()).await;
+        let mut passed = drive::<A>(
+            preset,
+            Some(init),
+            startup,
+            bindings,
+            commands,
+            console.clone(),
+        )
+        .await;
         if let Some(screen) = screen {
             match screen.await {
                 Ok(Ok(())) => {}
@@ -378,7 +388,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-        let passed = drive::<A>(init, None, bindings, commands, console).await;
+        let passed = drive::<A>(None, init, None, bindings, commands, console).await;
         let (out, err) = server.join().unwrap();
         Outcome {
             passed,
@@ -2453,6 +2463,7 @@ pub(crate) mod tests {
         let input = Script::new(std::io::Cursor::new(""), syntax::unfinished);
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
         let passed = drive::<Mounts>(
+            None,
             init("$nobody"),
             Some(StatementFile::embedded("startup.fava", "$ran = true")),
             bindings.clone(),
@@ -2484,6 +2495,7 @@ pub(crate) mod tests {
         };
         let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
         let passed = drive::<crate::bindings::Repl>(
+            None,
             None,
             Some(StatementFile::read(path).unwrap()),
             bindings,
@@ -2613,7 +2625,14 @@ $published = $patch.name"#,
             reply.send(()).unwrap();
         };
         let (passed, ()) = tokio::join!(
-            drive::<crate::bindings::Repl>(None, Some(startup), bindings.clone(), None, console),
+            drive::<crate::bindings::Repl>(
+                None,
+                None,
+                Some(startup),
+                bindings.clone(),
+                None,
+                console
+            ),
             screen,
         );
         assert!(passed);
@@ -2796,7 +2815,14 @@ command!("bare", "handler.fava")"#,
             reply.send(()).unwrap();
         };
         let (passed, ()) = tokio::join!(
-            drive::<crate::bindings::Repl>(None, Some(startup), Bindings::default(), None, console),
+            drive::<crate::bindings::Repl>(
+                None,
+                None,
+                Some(startup),
+                Bindings::default(),
+                None,
+                console
+            ),
             screen,
         );
         assert!(passed);
@@ -2859,6 +2885,7 @@ command!("bare", "handler.fava")"#,
         let (passed, ()) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
             tokio::join!(
                 drive::<Mounts>(
+                    None,
                     None,
                     None,
                     bindings.clone(),

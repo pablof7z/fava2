@@ -1,5 +1,6 @@
 command::usage("/connect <relay-url>", [$1], $2)
 $hosted = simple_groups_on($fava, $1).start()
+$fava.router("AppRouter").set([$1])
 $relay = $1
 $group = null
 print!("Finding groups on ", {text: $relay, color: "cyan"}) // output=true

@@ -4,11 +4,11 @@ Each `<name>.fava` here is a command: `run!("<name>", args...)` runs it against 
 current variables. `$1`, `$2`, ... are its arguments. A file in the user commands directory with
 the same name overrides the bundled one.
 
-## `profile/register`
+## Showcase preset
 
-Call `run!("profile/register")` during a showcase's startup to register `/profile`.
-The showcase supplies its normal signed-in `$fava` and routing. The bundle owns the
-command name, help text, and handler. [Profile showcase](../showcase/profile/README.md)
+The interactive launcher loads `showcase.fava` at startup. It registers `/profile` with
+one handler for every showcase. Editing uses the session's signed-in `$fava` and relay routes.
+[Profile showcase](../showcase/profile/README.md)
 
 ## Setups
 

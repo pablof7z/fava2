@@ -4,13 +4,12 @@
 - **Date**: 2026-11-25
 - **Feature**: [Feature brief](spec.md)
 
-Put the shared command in `examples/fava-repl/commands/profile/`. A showcase opts in with
-`run!("profile/register")` in its startup script. The bundle owns the alias, description,
-and workflow. Each showcase supplies its existing account and routing context.
+The bundled showcase preset declares `/profile` at interactive startup. Its handler is in
+`examples/fava-repl/commands/profile/`. The command uses the session's account and routing context.
 
 ## Implementation order
 
-1. **Support opt-in bundled registration.** The REPL already embeds the commands directory.
+1. **Support bundled registration.** The REPL already embeds the commands directory.
    Extend its script source and resolved-handler types to represent either a real file or an
    embedded command key. In both cases, resolve a handler relative to its declaring source.
    An embedded sibling uses the exact bundled key after registration. Existing file-relative
@@ -54,4 +53,4 @@ storage, routing path, or protocol behavior is needed.
   resolution, signing, routing, and delivery.
 - One form result and one publish path serve both invocations. A profile read owns its progress
   and lifetime. The form never writes, and the command never constructs kind-0 JSON itself.
-- Sparse edits use the current account. Showcases choose whether to install the command.
+- Sparse edits use the current account. The interactive launcher loads the preset for every showcase.

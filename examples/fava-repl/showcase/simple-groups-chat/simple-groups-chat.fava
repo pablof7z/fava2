@@ -1,5 +1,5 @@
 # The client uses its own cache and sends only to the relay selected with /connect.
-run!("plain")
+$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([])])
 $chat_signer = $chat_signer ?? LocalSigner::generate()
 $fava.log_in($chat_signer)
 $relay = null

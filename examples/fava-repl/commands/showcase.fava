@@ -1,0 +1,1 @@
+command!("profile", "profile/edit.fava", { description: "Edit and publish your profile", arguments: "fields" })

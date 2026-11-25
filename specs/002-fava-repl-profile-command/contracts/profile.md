@@ -1,15 +1,10 @@
-# Proposed authoring and terminal contract
+# Authoring and terminal contract
 
-Register the shared bundle in a startup showcase:
-
-```fava
-run!("profile/register")
-```
-
-The bundle is the single declaration site. Proposed registration shape:
+The interactive launcher loads the startup preset. The preset declares the alias and resolves
+the handler relative to its bundled source.
 
 ```fava
-command!("profile", "edit.fava", { description: "Edit and publish your profile", arguments: "fields" })
+command!("profile", "profile/edit.fava", { description: "Edit and publish your profile", arguments: "fields" })
 ```
 
 The REPL recognizes this argument mode only on the declared alias. Existing aliases using

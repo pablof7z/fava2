@@ -3659,6 +3659,10 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-11-25, Pablo asked to make `/profile` available across the showcases: “let's make the
+  /profile command registered as part of the preset that all the showcases use so /profile is
+  available throughout”.
+
 - On 2026-11-25, Pablo asked for prompt history across sessions, Up/Down recall, and
   Ctrl+R regex search that lists matches and allows selection with Up/Down.
 

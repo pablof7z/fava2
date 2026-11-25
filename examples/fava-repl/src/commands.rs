@@ -36,7 +36,7 @@ pub(crate) fn find(directory: Option<&Path>, name: &str) -> Result<StatementFile
         ))
 }
 
-fn bundled(name: &str) -> Option<StatementFile> {
+pub(crate) fn bundled(name: &str) -> Option<StatementFile> {
     BUNDLED
         .iter()
         .find_map(|(key, text)| (*key == name).then(|| StatementFile::bundled(key, text)))

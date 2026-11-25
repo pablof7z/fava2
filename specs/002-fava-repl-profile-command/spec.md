@@ -15,15 +15,18 @@ He showed `/profile` opening Name and Bio inputs, and `/profile name=my-name som
 publishing immediately. This is the current Codex conversation. The example is an input to
 planning.
 
+Pablo later asked for shared registration across showcases:
+
+> let's make the /profile command registered as part of the preset that all the showcases use so /profile is available throughout
+
 ## Outcomes
 
-- A showcase can opt into the same profile command as another showcase and can discover it in
-  the regular prompt's `/help`.
+- Every interactive showcase uses the shared profile command. The normal prompt's `/help` lists it.
 - The command can edit a profile in one form with keyboard navigation or submit explicit
   fields without opening the form. Both paths use the current account and the same kind-0
   publishing operation.
 - A partial edit preserves unrelated fields and tags. The terminal reports cancellation,
   publication status and errors in terms the operator can act on.
 
-The NIP-29 showcase is one possible consumer. Group chat behavior, default startup commands,
-and the routing policy for all other events are outside this proposal.
+In the NIP-29 showcase, `/connect` selects the profile relay. Group operations keep their own
+explicit relay scope.

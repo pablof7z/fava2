@@ -6,7 +6,7 @@ The [profile showcase](../../examples/fava-repl/showcase/profile/README.md) uses
 client for readback.
 
 1. Seed a kind-0 event with a name, a bio, an unrelated custom field, and a tag. Check that
-   `/help` shows `/profile` only in the showcase that opts in.
+   `/help` shows `/profile` through the shared terminal preset.
 2. Open `/profile`. Verify both initial values and both navigation key pairs. Edit Bio and submit.
    Confirm relay acceptance and verify independently that the new event preserves the other fields
    and tag.

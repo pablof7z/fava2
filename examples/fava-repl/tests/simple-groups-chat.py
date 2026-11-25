@@ -58,8 +58,10 @@ def exercise(binary, showcase, relay, enforcing):
                 "/invite", "Add a member to the selected group by public key",
                 "/join", "Request to join a group and select it once accepted",
                 "/list-groups", "Show discovered groups and their access status",
+                "/profile", "Edit and publish your profile",
                 owner_prompt,
             )
+            owner.command("/profile", "No relay is available to read your profile.", owner_prompt)
             owner.command("/help extra", "takes no arguments", owner_prompt)
             owner.command("/connect", "Usage: /connect <relay-url>", owner_prompt)
             owner.command(f"/connect {relay} extra", "Usage: /connect <relay-url>", owner_prompt)
@@ -76,6 +78,19 @@ def exercise(binary, showcase, relay, enforcing):
                 )
             owner.command(f"/connect {relay}", f"Finding groups on {relay}", owner_prompt)
             peer.command(f"/connect {relay}", f"Finding groups on {relay}", peer_prompt)
+            if not enforcing:
+                owner.command(
+                    '/profile name="Group Owner"',
+                    "Publishing profile…", "delivered to 1 of 1 relays", owner_prompt,
+                )
+                batch(
+                    binary, directory, relay,
+                    f'$author = LocalSigner::try_from("{OWNER}").public_key()\n'
+                    '$profile = $fava.subscribe({ kinds: 0, authors: $author }).only_on_relays([$relay]).start()\n'
+                    'wait!($profile.heard.eose.count == 1)\n'
+                    'assert_eq!($profile.event_count, 1)\n'
+                    'assert_eq!($profile.events.0.content, "{\\"name\\":\\"Group Owner\\"}")\n',
+                )
             owner.command(
                 "/list-groups", "Hosted groups · 0 groups", "No groups discovered yet", owner_prompt,
             )

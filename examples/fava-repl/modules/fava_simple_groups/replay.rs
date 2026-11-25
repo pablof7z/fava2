@@ -118,7 +118,7 @@ $feed.events() // output=true
     let (console, asks) = Console::new(false);
     let input = Script::new(std::io::Cursor::new(script), crate::syntax::unfinished);
     let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-    let passed = drive::<Repl>(None, None, bindings.clone(), None, console).await;
+    let passed = drive::<Repl>(None, None, None, bindings.clone(), None, console).await;
     let (out, err) = server.join().unwrap();
     let out = String::from_utf8(out).unwrap();
     let err = String::from_utf8(err).unwrap();
@@ -297,7 +297,7 @@ assert_eq!($feed.events().0.content, "account-b-content")
     let (console, asks) = Console::new(false);
     let input = Script::new(std::io::Cursor::new(script), crate::syntax::unfinished);
     let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
-    let passed = drive::<Repl>(None, None, bindings.clone(), None, console).await;
+    let passed = drive::<Repl>(None, None, None, bindings.clone(), None, console).await;
     let (out, err) = server.join().unwrap();
     assert!(
         passed,

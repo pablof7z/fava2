@@ -1,3 +1,4 @@
+command::required($fava ?? null, "Sign in before editing your profile.")
 $__profile_key = $fava.current_pubkey().snapshot()
 command::required($__profile_key, "Sign in before editing your profile.")
 $__profile = $fava.profile_for_edit($__profile_key)

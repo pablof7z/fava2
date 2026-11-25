@@ -137,16 +137,30 @@ def exercise(binary, showcase, relay, closing):
         directory = Path(scratch)
         with Terminal(binary, directory, ["-c", "/dev/null"]) as terminal:
             terminal.expect("fava> ")
-            terminal.command("/help", "No client commands registered.", "fava> ")
+            terminal.command("/help", "/profile", "Edit and publish your profile", "fava> ")
+            offset = terminal.send("/profile name=NoFava\r")
+            terminal.expect(("Sign in before editing your profile.", "fava> "), offset)
+            assert_no_publication(terminal, offset)
             terminal.exit_normally()
 
         unsigned = directory / "unsigned.fava"
-        unsigned.write_text('run!("plain")\nrun!("profile/register")\n')
-        with Terminal(binary, directory, ["-c", "/dev/null", str(unsigned)]) as terminal:
+        unsigned.write_text('run!("plain")\n')
+        with Terminal(binary, directory, ["-c", str(unsigned)]) as terminal:
             terminal.expect("fava> ")
             offset = terminal.send("/profile name=NoSigner\r")
             terminal.expect(("Sign in before editing your profile.", "fava> "), offset)
             assert_no_publication(terminal, offset)
+            terminal.exit_normally()
+
+        invalid = directory / "invalid.fava"
+        invalid.write_text(
+            'command!("temporary", "temporary.fava")\n'
+            'command!("profile", "duplicate.fava")\n'
+        )
+        with Terminal(binary, directory, ["-c", "/dev/null", str(invalid)]) as terminal:
+            terminal.expect(("`/profile` is already registered", "fava> "))
+            terminal.command("/help", "/profile", "Edit and publish your profile", "fava> ")
+            terminal.command("/temporary", "is not a terminal instruction", "fava> ")
             terminal.exit_normally()
 
         edit_existing(binary, showcase, directory, relay)
