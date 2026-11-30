@@ -11,9 +11,9 @@ mod live_tests;
 mod tests;
 
 use fava::{Fava, Filter, LiveQuery, Values};
-use fava_primitives::{Coordinate, EventId, ParseError, PublicKey};
+use fava_primitives::{Coordinate, EventId, ParseError, PublicKey, SingleLetterTag};
 
-pub use manifest::{NappletIcon, NappletIntent, NappletManifest};
+pub use manifest::{NappletConvention, NappletIcon, NappletIntent, NappletManifest};
 pub use media::{NappletDimensions, NappletMedia};
 pub use source::NappletSourceArchive;
 
@@ -139,9 +139,76 @@ impl TryFrom<Coordinate> for NappletRef {
     }
 }
 
+/// A `fava` filter matching living NIP-5D napplet kinds (`15129` roots and `35129` named apps),
+/// excluding `5129` pinned snapshots so browse catalogs stay focused on live apps.
+pub fn napplets_filter() -> Filter {
+    Filter::new().kinds([KIND_NAPPLET_ROOT, KIND_NAPPLET_NAMED])
+}
+
 /// A `fava` filter matching all three NIP-5D manifest kinds (`5129`, `15129`, and `35129`).
 pub fn manifest_filter() -> Filter {
     Filter::new().kinds([KIND_NAPPLET_SNAPSHOT, KIND_NAPPLET_ROOT, KIND_NAPPLET_NAMED])
+}
+
+/// A `fava` filter matching `5129` snapshot manifests whose immediate parent (`a` tag) is in
+/// `parents`.
+pub fn snapshots_of_filter(parents: impl Values<Coordinate>) -> Filter {
+    Filter::new()
+        .kinds(KIND_NAPPLET_SNAPSHOT)
+        .coordinates(parents)
+}
+
+/// A `fava` filter matching `5129` snapshot manifests whose root lineage (`A` tag) is in `roots`.
+pub fn lineage_of_filter(roots: impl IntoIterator<Item = Coordinate>) -> Filter {
+    let values: Vec<String> = roots
+        .into_iter()
+        .map(|coordinate| coordinate.to_string())
+        .collect();
+    Filter::new()
+        .kinds(KIND_NAPPLET_SNAPSHOT)
+        .custom_tags(SingleLetterTag::UPPERCASE_A, values)
+}
+
+/// NIP-5D tag filter extensions on [`Filter`]: `use fava_napplets::NappletFilterExt;`.
+pub trait NappletFilterExt {
+    /// Requires a `z` archetype tag with one of these values.
+    fn archetypes(&self, archetypes: impl Values<String>) -> Filter;
+
+    /// Requires an `i` intent convention tag with one of these values.
+    fn intents(&self, conventions: impl Values<String>) -> Filter;
+
+    /// Requires an `R` required-capability tag with one of these domains.
+    fn required_capabilities(&self, domains: impl Values<String>) -> Filter;
+
+    /// Requires an `O` optional-capability tag with one of these domains.
+    fn optional_capabilities(&self, domains: impl Values<String>) -> Filter;
+}
+
+impl NappletFilterExt for Filter {
+    fn archetypes(&self, archetypes: impl Values<String>) -> Filter {
+        self.custom_tags(
+            SingleLetterTag::from_char('z').expect("z is an ASCII letter"),
+            archetypes,
+        )
+    }
+
+    fn intents(&self, conventions: impl Values<String>) -> Filter {
+        self.custom_tags(
+            SingleLetterTag::from_char('i').expect("i is an ASCII letter"),
+            conventions,
+        )
+    }
+
+    fn required_capabilities(&self, domains: impl Values<String>) -> Filter {
+        self.custom_tags(SingleLetterTag::UPPERCASE_R, domains)
+    }
+
+    fn optional_capabilities(&self, domains: impl Values<String>) -> Filter {
+        self.custom_tags(
+            SingleLetterTag::from_char('O').expect("O is an ASCII letter"),
+            domains,
+        )
+    }
 }
 
 /// NIP-5D manifest queries on [`Fava`]: `use fava_napplets::FavaNapplets;`.
@@ -153,22 +220,45 @@ pub trait FavaNapplets {
     /// replaceable/addressable versions and retracts on NIP-09 deletion.
     fn napplet(&self, reference: &NappletRef) -> LiveQuery<NappletManifest>;
 
-    /// Live query resolving all valid NIP-5D manifests (`5129`, `15129`, `35129`) published by
-    /// `authors`.
+    /// Live query decoding all valid NIP-5D manifests matching an arbitrary `filter`.
+    ///
+    /// Compose with [`napplets_filter`], [`manifest_filter`], and [`NappletFilterExt`] setters
+    /// (for example `fava.napplets(napplets_filter().authors(fava.follows(me)).archetypes("calendar"))`).
+    fn napplets(&self, filter: Filter) -> LiveQuery<NappletManifest>;
+
+    /// Live query resolving living NIP-5D manifests (`15129` and `35129`, excluding `5129`
+    /// snapshots) published by `authors`.
     ///
     /// `authors` accepts anything `Filter::authors` takes: a key, a collection, a `Live` set, or
-    /// another `LiveQuery` such as `fava.follows(fava.current_pubkey())`.
+    /// another `LiveQuery` such as `fava.follows(fava.current_pubkey())`. Use
+    /// `fava.napplets(manifest_filter().authors(authors))` to include `5129` snapshots as well.
     fn napplets_by(&self, authors: impl Values<PublicKey>) -> LiveQuery<NappletManifest>;
+
+    /// Live query resolving `5129` pinned snapshots whose immediate parent (`a` tag) is `parent`.
+    fn napplet_snapshots(&self, parent: Coordinate) -> LiveQuery<NappletManifest>;
+
+    /// Live query resolving `5129` pinned snapshots whose root lineage (`A` tag) is `root`.
+    fn napplet_lineage(&self, root: Coordinate) -> LiveQuery<NappletManifest>;
 }
 
 impl FavaNapplets for Fava {
     fn napplet(&self, reference: &NappletRef) -> LiveQuery<NappletManifest> {
-        self.subscribe(reference.filter())
-            .flat_map(NappletManifest::from_event)
+        self.napplets(reference.filter())
+    }
+
+    fn napplets(&self, filter: Filter) -> LiveQuery<NappletManifest> {
+        self.subscribe(filter).flat_map(NappletManifest::from_event)
     }
 
     fn napplets_by(&self, authors: impl Values<PublicKey>) -> LiveQuery<NappletManifest> {
-        self.subscribe(manifest_filter().authors(authors))
-            .flat_map(NappletManifest::from_event)
+        self.napplets(napplets_filter().authors(authors))
+    }
+
+    fn napplet_snapshots(&self, parent: Coordinate) -> LiveQuery<NappletManifest> {
+        self.napplets(snapshots_of_filter(parent))
+    }
+
+    fn napplet_lineage(&self, root: Coordinate) -> LiveQuery<NappletManifest> {
+        self.napplets(lineage_of_filter([root]))
     }
 }

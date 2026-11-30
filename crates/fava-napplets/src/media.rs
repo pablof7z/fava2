@@ -124,9 +124,7 @@ fn parse_dimensions(text: &str) -> Option<NappletDimensions> {
 
 fn parse_positive_u32(text: &str) -> Option<u32> {
     let bytes = text.as_bytes();
-    if bytes.is_empty()
-        || !matches!(bytes[0], b'1'..=b'9')
-        || !bytes.iter().all(u8::is_ascii_digit)
+    if bytes.is_empty() || !matches!(bytes[0], b'1'..=b'9') || !bytes.iter().all(u8::is_ascii_digit)
     {
         return None;
     }

@@ -44,20 +44,30 @@ Adjacent demands that apply:
 - A4. **Hard rejections vs. permissive decoding (2026-11-30, agent decision).**
   `NappletManifest::from_event(&Event) -> Result<NappletManifest, ParseError>` enforces only
   NIP-5D's structural and identity rules: event kind must be `5129`, `15129`, or `35129`; `x`
-  must occur exactly once with a 64-character lowercase-hex SHA-256; kind `35129` must carry
-  exactly one non-empty `d` tag, and kinds `5129` and `15129` must carry no `d` tag. Empty
-  `content` is accepted as `description == ""` under `fava2`'s under-validation rule. Unknown tags
-  are ignored during structured decoding and retained in `manifest.tags`.
-- A5. **No hardcoded capability or archetype allowlists (2026-11-30, agent decision).** Non-empty
-  `R`, `O`, `z`, and `server` values are preserved in first-seen deduplicated order without an
-  allowlist. Keeping unknown `R` values guarantees local compatibility checks
-  (`missing_capabilities` / `is_supported_by`) never silently drop a required capability.
-- A6. **NIP-5D ignore rules for optional metadata (2026-11-30, agent decision).** Malformed,
+  must occur exactly once with a 64-character lowercase-hex SHA-256 and must not carry NIP-5A's
+  `"aggregate"` third-element marker; kind `35129` must carry exactly one non-empty `d` tag, and
+  kinds `5129` and `15129` must carry no `d` tag. Empty `content` is accepted as `description == ""`
+  under `fava2`'s under-validation rule. Unknown tags are ignored during structured decoding and
+  retained in `manifest.tags`.
+- A5. **No hardcoded capability or archetype allowlists; origin-validated `server` hints (2026-11-30,
+  agent decision).** Non-empty `R`, `O`, and `z` values are preserved in first-seen deduplicated
+  order without an allowlist. Keeping unknown `R` values guarantees local compatibility checks
+  (`missing_capabilities` / `is_supported_by` / `exposed_capabilities`) never silently drop a
+  required capability. `server` tags are validated as clean `http`/`https` origins (no path beyond
+  optional `/`, no query, no fragment, no credentials, no whitespace/control chars/backslashes),
+  normalized without a trailing slash, and deduplicated in first-seen order so every entry plugs
+  directly into `fava-blossom`'s `ServerUrl`; malformed `server` tags are ignored without rejecting
+  the manifest.
+- A6. **NIP-5D ignore rules and NAP-INTENT helpers (2026-11-30, agent decision).** Malformed,
   unsupported, or cardinality-violating optional tags (`icon`, `screenshot`, `preview`, `source`,
   `source-commit`, `source-archive`, `i`, and `a`/`A` lineage) are ignored without rejecting an
   otherwise valid manifest:
   - `icon`: single 3-element tag, 64-char lowercase hex, MIME in `image/png`, `image/jpeg`,
-    `image/webp` (SVG rejected).
+    `image/webp` (SVG rejected); `NappletIcon::extension()` maps to `"png"`, `"jpg"`, or `"webp"`.
+  - `i` / NAP-INTENT: `NappletConvention` parses queryless, fragment-free
+    `napplet:<archetype>/<action>` identities; `NappletManifest::eligible_intents()` filters `i`
+    tags to conventions whose archetype is also declared in `z`; `supports_intent` and
+    `is_intent_handler_for` apply the NAP-INTENT eligibility and `"intent"` capability rules.
   - `screenshot` / `preview`: NIP-92 `key value` encoding split at the first ASCII space; requires
     one lowercase-hex `x`; syntactically valid `m` must be PNG/JPEG/WebP for screenshots or
     `video/*` for previews (malformed or repeated optional fields are dropped while the entry
@@ -72,14 +82,21 @@ Adjacent demands that apply:
 - A7. **Reuse `fava_primitives::ParseError` (2026-11-30, agent decision).** Avoids introducing a
   manifest-specific error type; `Result<NappletManifest, ParseError>` also implements
   `IntoIterator<Item = NappletManifest>`, plugging directly into `SubscribeBuilder::flat_map`.
-- A8. **Live resolution via `fava::LiveQuery` (2026-11-30, agent decision).** `FavaNapplets`
-  exposes `fava.napplet(&reference) -> LiveQuery<NappletManifest>` and
-  `fava.napplets_by(authors) -> LiveQuery<NappletManifest>` rather than immediately started
-  `Live` values. Returning `LiveQuery` gives callers one door to chain `.on_relays(hints)` (needed
-  for `5129` snapshots where `nevent` supplies relay hints), `.only_on_relays(...)`,
-  `.use_relays(false)`, `.sorted(By::Newest)`, `.start()`, and inspect `ValueSubscription::requests()`.
-  Replacement (`15129`, `35129`), NIP-09 deletion retraction, signature verification, and teardown
-  remain with `fava-events`, `fava-observations`, and `fava`.
+- A8. **Live resolution and composable discovery via `fava::LiveQuery` (2026-11-30, agent
+  decision).** `FavaNapplets` exposes `napplet(&reference)`, `napplets(filter)`,
+  `napplets_by(authors)` (living apps `15129` + `35129`, excluding `5129` snapshots so browse
+  catalogs stay uncluttered), `napplet_snapshots(parent)` (`5129` by `#a`), and
+  `napplet_lineage(root)` (`5129` by `#A`) returning `LiveQuery<NappletManifest>` rather than
+  immediately started `Live` values. Returning `LiveQuery` gives callers one door to chain
+  `.on_relays(hints)` (needed for `5129` snapshots where `nevent` supplies relay hints),
+  `.only_on_relays(...)`, `.use_relays(false)`, `.sorted(By::Newest)`, `.start()`, and inspect
+  `ValueSubscription::requests()`. `NappletFilterExt` adds `.archetypes` (`#z`), `.intents` (`#i`),
+  `.required_capabilities` (`#R`), and `.optional_capabilities` (`#O`) to `fava::Filter`, alongside
+  `napplets_filter()`, `manifest_filter()`, `snapshots_of_filter(parents)`, and
+  `lineage_of_filter(roots)` (`impl IntoIterator<Item = Coordinate>`, since `Filter::custom_tags`
+  for uppercase `#A` takes `Values<String>`). Replacement (`15129`, `35129`), NIP-09 deletion
+  retraction, signature verification, and teardown remain with `fava-events`, `fava-observations`,
+  and `fava`.
 - A9. **Scope boundaries (2026-11-30, Option A).** Blossom blob fetching and artifact SHA-256
   verification (owned by the separate Blossom work), host iframe/webview sandboxing and CSP, NAP
   capability brokering, manifest authoring/publishing, NIP-89 shell handler advertisements
@@ -104,9 +121,21 @@ pub enum NappletRef {
     Named { author: PublicKey, identifier: String },
 }
 
+pub struct NappletConvention { pub archetype: String, pub action: String }
+
+pub trait NappletFilterExt {
+    fn archetypes(&self, archetypes: impl Values<String>) -> Filter;
+    fn intents(&self, conventions: impl Values<String>) -> Filter;
+    fn required_capabilities(&self, domains: impl Values<String>) -> Filter;
+    fn optional_capabilities(&self, domains: impl Values<String>) -> Filter;
+}
+
 pub trait FavaNapplets {
     fn napplet(&self, reference: &NappletRef) -> LiveQuery<NappletManifest>;
+    fn napplets(&self, filter: Filter) -> LiveQuery<NappletManifest>;
     fn napplets_by(&self, authors: impl Values<PublicKey>) -> LiveQuery<NappletManifest>;
+    fn napplet_snapshots(&self, parent: Coordinate) -> LiveQuery<NappletManifest>;
+    fn napplet_lineage(&self, root: Coordinate) -> LiveQuery<NappletManifest>;
 }
 ```
 

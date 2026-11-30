@@ -86,7 +86,9 @@ fn is_source_location(value: &str) -> bool {
             "http" | "https" | "ssh" | "git" => {
                 Url::parse(value).is_ok_and(|parsed| parsed.host_str().is_some())
             }
-            "nostr" => !rest.is_empty() && !rest.starts_with('/') && rest.bytes().any(|b| b != b'/'),
+            "nostr" => {
+                !rest.is_empty() && !rest.starts_with('/') && rest.bytes().any(|b| b != b'/')
+            }
             _ => false,
         };
     }

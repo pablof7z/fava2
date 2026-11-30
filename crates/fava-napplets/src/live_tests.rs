@@ -116,7 +116,15 @@ async fn snapshot_5129_resolves_with_additive_relay_hints_and_closes_on_drop() {
     let hint_relay = RelayUrl::parse("wss://hint.example").unwrap();
     let (fava, transport) = fava_with_router(None);
     let author = TestAccount::new("snap-author");
-    let snap = sign_manifest(&author, KIND_NAPPLET_SNAPSHOT, None, Some(HASH_V1), "v1", 10).await;
+    let snap = sign_manifest(
+        &author,
+        KIND_NAPPLET_SNAPSHOT,
+        None,
+        Some(HASH_V1),
+        "v1",
+        10,
+    )
+    .await;
     transport.relay(&hint_relay).store([snap.clone()]);
 
     let reference = NappletRef::snapshot(snap.id);
@@ -124,7 +132,11 @@ async fn snapshot_5129_resolves_with_additive_relay_hints_and_closes_on_drop() {
     let live = sub.live();
 
     wait_until(
-        || live.snapshot().iter().any(|m| m.id == snap.id && m.artifact_hash == HASH_V1),
+        || {
+            live.snapshot()
+                .iter()
+                .any(|m| m.id == snap.id && m.artifact_hash == HASH_V1)
+        },
         "snapshot manifest resolves via hint relay",
     )
     .await;
@@ -132,7 +144,10 @@ async fn snapshot_5129_resolves_with_additive_relay_hints_and_closes_on_drop() {
     let reqs = transport.reqs();
     assert_eq!(reqs.len(), 1);
     let (_, subscription_id, filters) = &reqs[0];
-    assert_eq!(filters[0].kinds, Some(BTreeSet::from([KIND_NAPPLET_SNAPSHOT])));
+    assert_eq!(
+        filters[0].kinds,
+        Some(BTreeSet::from([KIND_NAPPLET_SNAPSHOT]))
+    );
     assert_eq!(filters[0].ids, Some(BTreeSet::from([snap.id])));
     let subscription_id = subscription_id.clone();
 
@@ -154,7 +169,11 @@ async fn root_15129_tracks_newer_replacements_and_ignores_older_arrivals() {
     let reference = NappletRef::root(author.public_key());
     let sub = fava.napplet(&reference).start();
     let live = sub.live();
-    wait_until(|| !transport.reqs().is_empty(), "REQ opened for root manifest").await;
+    wait_until(
+        || !transport.reqs().is_empty(),
+        "REQ opened for root manifest",
+    )
+    .await;
 
     let v2 = sign_manifest(&author, KIND_NAPPLET_ROOT, None, Some(HASH_V2), "v2", 20).await;
     transport.relay(&relay).push(v2.clone()).await;
@@ -172,7 +191,10 @@ async fn root_15129_tracks_newer_replacements_and_ignores_older_arrivals() {
     transport.relay(&relay).push(v1).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(live.snapshot().len(), 1);
-    assert_eq!(live.snapshot().iter().next().unwrap().artifact_hash, HASH_V2);
+    assert_eq!(
+        live.snapshot().iter().next().unwrap().artifact_hash,
+        HASH_V2
+    );
 
     // Newer v3 replaces v2.
     let v3 = sign_manifest(&author, KIND_NAPPLET_ROOT, None, Some(HASH_V3), "v3", 30).await;
@@ -188,7 +210,8 @@ async fn root_15129_tracks_newer_replacements_and_ignores_older_arrivals() {
 }
 
 #[tokio::test]
-async fn named_35129_isolates_identifiers_updates_and_retracts_on_deletion_or_invalid_replacement() {
+async fn named_35129_isolates_identifiers_updates_and_retracts_on_deletion_or_invalid_replacement()
+{
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let (fava, transport) = fava_with_router(Some(&relay));
     let author = TestAccount::new("named-author");
@@ -226,7 +249,8 @@ async fn named_35129_isolates_identifiers_updates_and_retracts_on_deletion_or_in
     wait_until(
         || {
             cal_live.snapshot().len() == 1
-                && cal_live.snapshot().iter().next().unwrap().title.as_deref() == Some("Calendar v1")
+                && cal_live.snapshot().iter().next().unwrap().title.as_deref()
+                    == Some("Calendar v1")
         },
         "calendar resolves",
     )
@@ -255,12 +279,16 @@ async fn named_35129_isolates_identifiers_updates_and_retracts_on_deletion_or_in
         || {
             cal_live.snapshot().len() == 1
                 && cal_live.snapshot().iter().next().unwrap().artifact_hash == HASH_V3
-                && cal_live.snapshot().iter().next().unwrap().title.as_deref() == Some("Calendar v2")
+                && cal_live.snapshot().iter().next().unwrap().title.as_deref()
+                    == Some("Calendar v2")
         },
         "calendar updates to v2",
     )
     .await;
-    assert_eq!(feed_live.snapshot().iter().next().unwrap().artifact_hash, HASH_V2);
+    assert_eq!(
+        feed_live.snapshot().iter().next().unwrap().artifact_hash,
+        HASH_V2
+    );
 
     // Malformed replacement (missing `x` tag) supersedes cal_v2 -> retracts cleanly to empty.
     let cal_broken = sign_manifest(
@@ -289,14 +317,11 @@ async fn named_35129_isolates_identifiers_updates_and_retracts_on_deletion_or_in
         .start();
     wait_until(
         || {
-            transport
-                .reqs()
-                .iter()
-                .any(|(_, _, filters)| {
-                    filters
-                        .iter()
-                        .any(|filter| filter.kinds == Some(BTreeSet::from([KIND_EVENT_DELETION])))
-                })
+            transport.reqs().iter().any(|(_, _, filters)| {
+                filters
+                    .iter()
+                    .any(|filter| filter.kinds == Some(BTreeSet::from([KIND_EVENT_DELETION])))
+            })
         },
         "kind-5 deletion REQ opened",
     )
@@ -328,7 +353,15 @@ async fn napplets_by_discovers_all_manifest_kinds_sorted_newest_and_respects_emp
     let alice = TestAccount::new("alice");
     let bob = TestAccount::new("bob");
 
-    let snap = sign_manifest(&alice, KIND_NAPPLET_SNAPSHOT, None, Some(HASH_V1), "snap", 10).await;
+    let snap = sign_manifest(
+        &alice,
+        KIND_NAPPLET_SNAPSHOT,
+        None,
+        Some(HASH_V1),
+        "snap",
+        10,
+    )
+    .await;
     let root = sign_manifest(&alice, KIND_NAPPLET_ROOT, None, Some(HASH_V2), "root", 20).await;
     let named = sign_manifest(
         &alice,
@@ -359,8 +392,15 @@ async fn napplets_by_discovers_all_manifest_kinds_sorted_newest_and_respects_emp
         )
         .await
         .unwrap();
-    let bobs_app =
-        sign_manifest(&bob, KIND_NAPPLET_NAMED, Some("bob-app"), Some(HASH_V1), "bob", 60).await;
+    let bobs_app = sign_manifest(
+        &bob,
+        KIND_NAPPLET_NAMED,
+        Some("bob-app"),
+        Some(HASH_V1),
+        "bob",
+        60,
+    )
+    .await;
 
     transport.relay(&relay).store([
         snap.clone(),
@@ -373,20 +413,18 @@ async fn napplets_by_discovers_all_manifest_kinds_sorted_newest_and_respects_emp
 
     // Empty reactive author set opens no REQ.
     let authors = Value::new(BTreeSet::<PublicKey>::new());
-    let sub = fava
-        .napplets_by(authors.live())
-        .sorted(By::Newest)
-        .start();
+    let sub = fava.napplets_by(authors.live()).sorted(By::Newest).start();
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert!(transport.reqs().is_empty());
     assert!(sub.live().snapshot().is_empty());
 
-    // Adding Alice discovers all three valid kinds newest-first and ignores invalid/non-manifest/Bob events.
+    // Adding Alice discovers only living manifests (`15129` + `35129`), excluding `5129` snapshots,
+    // newest-first, ignoring invalid/non-manifest/Bob events.
     authors.set(BTreeSet::from([alice.public_key()])).unwrap();
     let live = sub.live();
     wait_until(
-        || live.snapshot().len() == 3,
-        "all three valid manifest kinds for Alice arrive",
+        || live.snapshot().len() == 2,
+        "living manifest kinds (15129 and 35129) for Alice arrive",
     )
     .await;
 
@@ -397,12 +435,150 @@ async fn napplets_by_discovers_all_manifest_kinds_sorted_newest_and_respects_emp
         .collect();
     assert_eq!(
         titles,
+        vec![Some("named".to_owned()), Some("root".to_owned())]
+    );
+
+    // Callers that also want `5129` snapshots compose with `fava.napplets(manifest_filter()...)`.
+    let all_sub = fava
+        .napplets(manifest_filter().authors(alice.public_key()))
+        .sorted(By::Newest)
+        .start();
+    let all_live = all_sub.live();
+    wait_until(
+        || all_live.snapshot().len() == 3,
+        "all three valid manifest kinds for Alice arrive via manifest_filter",
+    )
+    .await;
+    let all_titles: Vec<Option<String>> = all_live
+        .snapshot()
+        .iter()
+        .map(|(manifest, _)| manifest.title.clone())
+        .collect();
+    assert_eq!(
+        all_titles,
         vec![
             Some("named".to_owned()),
             Some("root".to_owned()),
             Some("snap".to_owned()),
         ]
     );
+}
+
+#[tokio::test]
+async fn composable_filter_discovery_and_snapshot_lineage_queries_work_live() {
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    let (fava, transport) = fava_with_router(Some(&relay));
+    let alice = TestAccount::new("alice-discovery");
+    let bob = TestAccount::new("bob-discovery");
+
+    let root_coord = Coordinate::new(KIND_NAPPLET_ROOT, alice.public_key());
+    let parent_coord = Coordinate::new(KIND_NAPPLET_NAMED, alice.public_key()).identifier("cal");
+
+    let cal_app = alice
+        .signer()
+        .sign(
+            EventBuilder::new()
+                .kind(KIND_NAPPLET_NAMED)
+                .created_at(Timestamp::from_secs(10))
+                .set_content("Calendar")
+                .tag(Tag::identifier("cal"))
+                .tag(Tag::custom("x", [HASH_V1]))
+                .tag(Tag::custom("z", ["calendar"]))
+                .tag(Tag::custom("i", ["napplet:calendar/open"]))
+                .tag(Tag::custom("R", ["relay"]))
+                .tag(Tag::custom("title", ["Cal"])),
+        )
+        .await
+        .unwrap();
+
+    let feed_app = alice
+        .signer()
+        .sign(
+            EventBuilder::new()
+                .kind(KIND_NAPPLET_NAMED)
+                .created_at(Timestamp::from_secs(20))
+                .set_content("Feed")
+                .tag(Tag::identifier("feed"))
+                .tag(Tag::custom("x", [HASH_V2]))
+                .tag(Tag::custom("z", ["feed"]))
+                .tag(Tag::custom("R", ["relay"]))
+                .tag(Tag::custom("title", ["Feed"])),
+        )
+        .await
+        .unwrap();
+
+    let snap_direct = bob
+        .signer()
+        .sign(
+            EventBuilder::new()
+                .kind(KIND_NAPPLET_SNAPSHOT)
+                .created_at(Timestamp::from_secs(30))
+                .set_content("Direct snapshot")
+                .tag(Tag::custom("x", [HASH_V1]))
+                .tag(Tag::custom("a", [parent_coord.to_string()]))
+                .tag(Tag::custom("A", [root_coord.to_string()]))
+                .tag(Tag::custom("title", ["Snap Direct"])),
+        )
+        .await
+        .unwrap();
+
+    let snap_root_only = bob
+        .signer()
+        .sign(
+            EventBuilder::new()
+                .kind(KIND_NAPPLET_SNAPSHOT)
+                .created_at(Timestamp::from_secs(40))
+                .set_content("Fork snapshot")
+                .tag(Tag::custom("x", [HASH_V3]))
+                .tag(Tag::custom("A", [root_coord.to_string()]))
+                .tag(Tag::custom("title", ["Snap Fork"])),
+        )
+        .await
+        .unwrap();
+
+    transport.relay(&relay).store([
+        cal_app,
+        feed_app,
+        snap_direct.clone(),
+        snap_root_only.clone(),
+    ]);
+
+    // Filter by archetype + intent + required capability.
+    let filter = napplets_filter()
+        .archetypes("calendar")
+        .intents("napplet:calendar/open")
+        .required_capabilities("relay");
+    let discovered = fava.napplets(filter).start();
+    let live = discovered.live();
+    wait_until(|| live.snapshot().len() == 1, "calendar napplet discovered").await;
+    assert_eq!(
+        live.snapshot().iter().next().unwrap().display_title(),
+        Some("Cal")
+    );
+
+    // Snapshots of immediate parent (`a` tag).
+    let snaps = fava.napplet_snapshots(parent_coord).start();
+    let snaps_live = snaps.live();
+    wait_until(
+        || snaps_live.snapshot().len() == 1,
+        "parent snapshot discovered",
+    )
+    .await;
+    assert_eq!(
+        snaps_live.snapshot().iter().next().unwrap().id,
+        snap_direct.id
+    );
+
+    // Lineage of root (`A` tag).
+    let lineage = fava.napplet_lineage(root_coord).sorted(By::Newest).start();
+    let lineage_live = lineage.live();
+    wait_until(
+        || lineage_live.snapshot().len() == 2,
+        "root lineage snapshots discovered",
+    )
+    .await;
+    let ids: Vec<_> = lineage_live.snapshot().iter().map(|(m, _)| m.id).collect();
+    assert_eq!(ids, vec![snap_root_only.id, snap_direct.id]);
 }
 
 #[tokio::test]

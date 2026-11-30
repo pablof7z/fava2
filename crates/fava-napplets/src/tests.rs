@@ -329,10 +329,17 @@ fn capability_compatibility_checks_r_subset_and_ignores_missing_o() {
 
     assert!(manifest.is_supported_by(["relay", "storage"]));
     assert!(manifest.is_supported_by(["relay", "storage", "theme"]));
-    assert!(manifest.missing_capabilities(["relay", "storage"]).is_empty());
+    assert!(
+        manifest
+            .missing_capabilities(["relay", "storage"])
+            .is_empty()
+    );
 
     assert!(!manifest.is_supported_by(["relay", "theme"]));
-    assert_eq!(manifest.missing_capabilities(["relay", "theme"]), vec!["storage"]);
+    assert_eq!(
+        manifest.missing_capabilities(["relay", "theme"]),
+        vec!["storage"]
+    );
     assert_eq!(
         manifest.missing_capabilities::<&str>([]),
         vec!["relay", "storage"]
@@ -839,7 +846,10 @@ fn edge_case_regressions_title_icon_case_and_url_scp_hardening() {
     ))
     .unwrap();
     assert_eq!(
-        upper_archive.source_archive.as_ref().map(|a| a.url.as_str()),
+        upper_archive
+            .source_archive
+            .as_ref()
+            .map(|a| a.url.as_str()),
         Some("HTTPS://releases.example.com/napplet.tar.gz")
     );
 
@@ -854,7 +864,12 @@ fn edge_case_regressions_title_icon_case_and_url_scp_hardening() {
             "desc",
             [
                 row(&["x", HASH_A]),
-                row(&["source-archive", bad_archive_url, HASH_C, "application/gzip"]),
+                row(&[
+                    "source-archive",
+                    bad_archive_url,
+                    HASH_C,
+                    "application/gzip",
+                ]),
             ],
         ))
         .unwrap();
@@ -907,4 +922,263 @@ fn edge_case_regressions_title_icon_case_and_url_scp_hardening() {
             "expected source {bad_source:?} to be rejected"
         );
     }
+}
+
+#[test]
+fn rejects_nip5a_aggregate_x_tag_and_validates_server_origins() {
+    for agg in [
+        row(&["x", HASH_A, "aggregate"]),
+        row(&["x", HASH_A, "AGGREGATE"]),
+    ] {
+        assert!(
+            NappletManifest::from_event(&build_event(KIND_NAPPLET_ROOT, "desc", [agg])).is_err()
+        );
+    }
+
+    // Aggregate marker still counts toward single-x cardinality.
+    assert!(
+        NappletManifest::from_event(&build_event(
+            KIND_NAPPLET_ROOT,
+            "desc",
+            [row(&["x", HASH_A]), row(&["x", HASH_B, "aggregate"])],
+        ))
+        .is_err()
+    );
+
+    // Server tags: clean http/https origins normalized & deduplicated; malformed entries ignored.
+    let event = build_event(
+        KIND_NAPPLET_ROOT,
+        "desc",
+        [
+            row(&["x", HASH_A]),
+            row(&["server", "https://blossom.example.com/"]),
+            row(&["server", "HTTPS://BLOSSOM.EXAMPLE.COM"]),
+            row(&["server", "http://127.0.0.1:8080/"]),
+            row(&["server", "https://cdn.example.com:8443"]),
+            row(&["server", "http://[::1]:9000/"]),
+            // Malformed origins ignored without preventing decoding:
+            row(&["server", "https://blossom.example.com/subpath"]),
+            row(&["server", "https://blossom.example.com/subpath/.."]),
+            row(&["server", "https://blossom.example.com/./"]),
+            row(&["server", "https://blossom.example.com/.."]),
+            row(&["server", "https://blossom.example.com//"]),
+            row(&["server", "https://blossom.example.com?q=1"]),
+            row(&["server", "https://blossom.example.com/?"]),
+            row(&["server", "https://blossom.example.com#frag"]),
+            row(&["server", "https://blossom.example.com/#"]),
+            row(&["server", "https://user:pass@blossom.example.com"]),
+            row(&["server", "https://@blossom.example.com"]),
+            row(&["server", "file:///tmp/blobs"]),
+            row(&["server", "ws://relay.example.com"]),
+            row(&["server", "not-a-url"]),
+            row(&["server", "https://blossom.example.com "]),
+            row(&["server", "https://blossom.example.com\n"]),
+            row(&["server", "https://blossom.example.com\\path"]),
+            row(&["server", "https:///no-host"]),
+            row(&["server", "https://a://b"]),
+            row(&["server", ""]),
+            row(&["server"]),
+        ],
+    );
+    let manifest = NappletManifest::from_event(&event).unwrap();
+    assert_eq!(
+        manifest.servers,
+        vec![
+            "https://blossom.example.com",
+            "http://127.0.0.1:8080",
+            "https://cdn.example.com:8443",
+            "http://[::1]:9000",
+        ]
+    );
+}
+
+#[test]
+fn convention_intent_eligibility_exposed_capabilities_display_title_and_icon_extension() {
+    let conv = NappletConvention::parse("napplet:feed/open").unwrap();
+    assert_eq!(conv, NappletConvention::new("feed", "open").unwrap());
+    assert_eq!(conv.as_identity(), "napplet:feed/open");
+    assert_eq!(conv.to_string(), "napplet:feed/open");
+    assert_eq!("napplet:feed/open".parse::<NappletConvention>(), Ok(conv));
+
+    for bad in [
+        "",
+        "feed/open",
+        "custom:feed/open",
+        "NAPPLET:feed/open",
+        "napplet:feed",
+        "napplet:/open",
+        "napplet:feed/",
+        "napplet:feed/open/extra",
+        "napplet:feed/open?id=1",
+        "napplet:feed/open#frag",
+        "napplet:feed/open now",
+        "napplet:feed/open\n",
+    ] {
+        assert!(
+            NappletConvention::parse(bad).is_err(),
+            "expected {bad:?} to fail"
+        );
+    }
+
+    let event = build_event(
+        KIND_NAPPLET_NAMED,
+        "desc",
+        [
+            Tag::identifier("feed-app"),
+            row(&["x", HASH_A]),
+            row(&["z", "feed"]),
+            row(&["i", "napplet:feed/open", "author"]),
+            row(&["i", "napplet:calendar/open"]), // archetype not declared in z -> ineligible
+            row(&["i", "custom:feed/open"]),      // non-napplet convention -> ineligible
+            row(&["R", "relay"]),
+            row(&["R", "signer"]),
+            row(&["O", "intent"]),
+            row(&["O", "theme"]),
+            row(&["O", "relay"]), // overlaps R -> deduplicated in exposed_capabilities
+            row(&["icon", HASH_B, "image/jpeg"]),
+        ],
+    );
+    let manifest = NappletManifest::from_event(&event).unwrap();
+
+    // display_title falls back to identifier when title is absent, and None on untitled root/snapshot.
+    assert_eq!(manifest.display_title(), Some("feed-app"));
+    let untitled_root = NappletManifest::from_event(&build_event(
+        KIND_NAPPLET_ROOT,
+        "desc",
+        [row(&["x", HASH_A])],
+    ))
+    .unwrap();
+    assert_eq!(untitled_root.display_title(), None);
+
+    // NappletIcon::extension
+    assert_eq!(manifest.icon.as_ref().unwrap().extension(), "jpg");
+    let png_icon = NappletIcon {
+        sha256: HASH_B.to_owned(),
+        mime_type: "IMAGE/PNG".to_owned(),
+    };
+    assert_eq!(png_icon.extension(), "png");
+    let webp_icon = NappletIcon {
+        sha256: HASH_B.to_owned(),
+        mime_type: "image/webp".to_owned(),
+    };
+    assert_eq!(webp_icon.extension(), "webp");
+
+    // Intents & conventions
+    assert_eq!(
+        manifest.intents[0].convention(),
+        Some(NappletConvention::new("feed", "open").unwrap())
+    );
+    assert_eq!(manifest.intents[2].convention(), None);
+    let eligible: Vec<&str> = manifest
+        .eligible_intents()
+        .into_iter()
+        .map(|i| i.identity.as_str())
+        .collect();
+    assert_eq!(eligible, vec!["napplet:feed/open"]);
+    assert!(manifest.supports_intent("napplet:feed/open"));
+    assert!(!manifest.supports_intent("napplet:calendar/open"));
+    assert!(!manifest.supports_intent("custom:feed/open"));
+
+    // exposed_capabilities: (R ∪ O) ∩ available, deduplicated in declaration order
+    assert_eq!(
+        manifest.exposed_capabilities(["theme", "relay", "payments"]),
+        vec!["relay", "theme"]
+    );
+    assert_eq!(
+        manifest.exposed_capabilities(["relay", "signer", "intent", "theme"]),
+        vec!["relay", "signer", "intent", "theme"]
+    );
+
+    // is_intent_handler_for: needs R subset, "intent" in R|O AND available, and >=1 eligible intent
+    assert!(manifest.is_intent_handler_for(["relay", "signer", "intent"]));
+    assert!(!manifest.is_intent_handler_for(["relay", "signer"])); // shell lacks intent
+    assert!(!manifest.is_intent_handler_for(["relay", "intent"])); // missing required signer
+
+    // Manifest without "intent" in R or O is never an intent handler.
+    let no_intent_cap = NappletManifest::from_event(&build_event(
+        KIND_NAPPLET_ROOT,
+        "desc",
+        [
+            row(&["x", HASH_A]),
+            row(&["z", "feed"]),
+            row(&["i", "napplet:feed/open"]),
+            row(&["R", "relay"]),
+        ],
+    ))
+    .unwrap();
+    assert!(!no_intent_cap.is_intent_handler_for(["relay", "intent"]));
+
+    // Manifest with "intent" in R but no eligible intents is not an intent handler.
+    let no_eligible = NappletManifest::from_event(&build_event(
+        KIND_NAPPLET_ROOT,
+        "desc",
+        [
+            row(&["x", HASH_A]),
+            row(&["z", "notes"]),
+            row(&["i", "napplet:feed/open"]),
+            row(&["R", "intent"]),
+        ],
+    ))
+    .unwrap();
+    assert!(!no_eligible.is_intent_handler_for(["intent"]));
+}
+
+#[test]
+fn discovery_and_lineage_filters_match_expected_tags() {
+    let living = snapshot(&napplets_filter());
+    assert_eq!(living.kinds, Some(BTreeSet::from([15129, 35129])));
+
+    let parent = Coordinate::new(KIND_NAPPLET_NAMED, author()).identifier("calendar");
+    let root = Coordinate::new(KIND_NAPPLET_ROOT, other_author());
+
+    let snaps = snapshot(&snapshots_of_filter(parent.clone()));
+    assert_eq!(snaps.kinds, Some(BTreeSet::from([5129])));
+    assert_eq!(
+        snaps
+            .generic_tags
+            .get(&fava_primitives::SingleLetterTag::LOWERCASE_A),
+        Some(&BTreeSet::from([parent.to_string()]))
+    );
+
+    let lineage = snapshot(&lineage_of_filter([root.clone()]));
+    assert_eq!(lineage.kinds, Some(BTreeSet::from([5129])));
+    assert_eq!(
+        lineage
+            .generic_tags
+            .get(&fava_primitives::SingleLetterTag::UPPERCASE_A),
+        Some(&BTreeSet::from([root.to_string()]))
+    );
+
+    let composed = snapshot(
+        &napplets_filter()
+            .archetypes("calendar")
+            .intents("napplet:calendar/open")
+            .required_capabilities("relay")
+            .optional_capabilities("theme"),
+    );
+    assert_eq!(composed.kinds, Some(BTreeSet::from([15129, 35129])));
+    assert_eq!(
+        composed
+            .generic_tags
+            .get(&fava_primitives::SingleLetterTag::from_char('z').unwrap()),
+        Some(&BTreeSet::from(["calendar".to_owned()]))
+    );
+    assert_eq!(
+        composed
+            .generic_tags
+            .get(&fava_primitives::SingleLetterTag::from_char('i').unwrap()),
+        Some(&BTreeSet::from(["napplet:calendar/open".to_owned()]))
+    );
+    assert_eq!(
+        composed
+            .generic_tags
+            .get(&fava_primitives::SingleLetterTag::UPPERCASE_R),
+        Some(&BTreeSet::from(["relay".to_owned()]))
+    );
+    assert_eq!(
+        composed
+            .generic_tags
+            .get(&fava_primitives::SingleLetterTag::from_char('O').unwrap()),
+        Some(&BTreeSet::from(["theme".to_owned()]))
+    );
 }
