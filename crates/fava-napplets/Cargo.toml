@@ -1,0 +1,25 @@
+[package]
+name = "fava-napplets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NIP-5D read-only napplet manifest decoding and live resolution for fava2"
+
+[dependencies]
+fava.workspace = true
+fava-primitives.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+fava-event-builder.workspace = true
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
+fava-live.workspace = true
+fava-publications.workspace = true
+fava-relay.workspace = true
+fava-relay-pools.workspace = true
+fava-routing.workspace = true
+fava-test-support.workspace = true
+fava-transport-mock.workspace = true
+tokio.workspace = true

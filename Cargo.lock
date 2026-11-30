@@ -1136,6 +1136,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-napplets"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-live",
+ "fava-primitives",
+ "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-routing",
+ "fava-test-support",
+ "fava-transport-mock",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "fava-nip19"
 version = "0.1.0"
 dependencies = [

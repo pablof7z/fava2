@@ -3661,6 +3661,22 @@ fava-scope).
   fava-event-builder). He then said (2026-11-05): "btw, there was a PR on the nips repo proposing
   putting the json contents of kind:0s as tags as well in the event since that is more correct. I
   want the fava-profile to read/write both as json-stringified content as well as tags".
+- On 2026-11-30, the user asked for NIP-5D napplet support, noting Opensidian as the first
+  consumer:
+
+  > I want to have support for napplets (Nip-5d) -- the first consumer would be opensidian
+
+  In the same conversation, after an agent presented three scope options (Option A: read-only
+  NIP-5D manifest resolution; Option B: full manifest, Blossom loading, and NAP capability
+  brokering; Option C: defer), the user chose Option A for now and noted that Blossom support is
+  being developed separately:
+
+  > option A, or now.
+
+  > the blossom work is being done right now btw; it will land in master when its done
+
+  Current conversation (2026-11-30); exact session identifier and UTC message times unavailable.
+  Recorded in [fava-napplets](specs/napplets.md).
 
 ## End-to-end apps
 

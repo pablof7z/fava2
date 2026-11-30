@@ -26,6 +26,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava](fava.md): assembly and the single entry point.
 - [fava-feed](feed.md): one ordered list of events merged from several sources, with older pages on demand.
 - [fava-profile](profile.md): reading and editing a kind 0 profile.
+- [fava-napplets](napplets.md): read-only NIP-5D napplet manifest decoding and live resolution.
 - [Protocols](protocols.md): crates that give a NIP its builders, decoders, and live values.
 - [Swift bindings](swift-bindings.md): each crate's UniFFI projection, the Swift package build, and the iOS showcase app.
 - [Native contract experiment](native-contract-experiment.md): independent Swift and Rust request sharing governed by shared scenarios.

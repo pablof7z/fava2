@@ -1445,9 +1445,10 @@ entries used only in tests.
 | `fava` | assembly, delegation, the app's live `Filter` and `Values`, and nested queries (`LiveQuery`, `ValueSubscription`, started once per operation under the operation's settings), and decrypting through the encryption store ([fava](fava.md) A31, A32, A50) | `fava-signer`, `fava-encryption-store`, `fava-event-builder`, `fava-events`, `fava-event-store`, `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope`, `fava-subscriptions`, `fava-transport-websocket` | any protocol, any domain state |
 | `fava-feed` | the merged, ordered list of several sources' events, and the older pages that extend it ([fava-feed](feed.md)) | `fava`, `fava-live`, `fava-primitives` | opening any read path of its own (every read is `Scoped::subscribe`), relay choice beyond pinning a page to a relay a source already asks, sorting other than by time, rendering and virtualization, repost targets |
 | `fava-follows` | NIP-02 keys, list edits and query DSL ([Protocols](protocols.md)) | `fava`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, storage, relay connections, signing and publication mechanics |
+| `fava-napplets` | NIP-5D manifest kinds (`5129`, `15129`, `35129`), typed references, manifest decoding, capability checks, and live queries ([fava-napplets](napplets.md)) | `fava`, `fava-primitives` | verification, storage, relay connections, replacement, deletion, Blossom downloads, host sandboxing, and NAP brokering |
 | `fava-simple-groups` | NIP-29 kinds, rows, group relay selection, drafts and query DSL ([Protocols](protocols.md)) | `fava`, `fava-live`, `fava-event-builder`, `fava-nip51`, `fava-primitives` | verification, event history, storage, relay connections, replacement, signing and publication mechanics or lifetime |
 
-`fava-follows` owns kind 3. `fava-simple-groups` owns kinds 39000 to 39005, the 9000-range group
+`fava-follows` owns kind 3. `fava-napplets` owns kinds 5129, 15129 and 35129. `fava-simple-groups` owns kinds 39000 to 39005, the 9000-range group
 management events and kind 10009; its restored operations are in [Protocols](protocols.md),
 including live group metadata composed from native query ordering and a live-value projection
 (A17 there). `fava-router-outbox` owns kind 10002.

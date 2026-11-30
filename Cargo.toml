@@ -23,6 +23,7 @@ members = [
     "crates/fava-observations",
     "crates/fava-feed",
     "crates/fava-follows",
+    "crates/fava-napplets",
     "crates/fava-simple-groups",
     "crates/fava-profile",
     "crates/fava-live",
@@ -120,6 +121,7 @@ fava-events = { path = "crates/fava-events" }
 fava-observations = { path = "crates/fava-observations" }
 fava-feed = { path = "crates/fava-feed" }
 fava-follows = { path = "crates/fava-follows" }
+fava-napplets = { path = "crates/fava-napplets" }
 fava-simple-groups = { path = "crates/fava-simple-groups" }
 fava-profile = { path = "crates/fava-profile" }
 fava-live = { path = "crates/fava-live" }
