@@ -1,0 +1,39 @@
+# Interactive terminal Blossom media client over a disposable local relay and Blossom server.
+$__local_relay = run!("relays/ordinary")
+$relay = $__local_relay.address
+$__local_blossom = run!("blossom/server")
+$blossom = ServerUrl::parse($__local_blossom.address)
+
+$fava = Fava::new(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+    [AppRouter::build([$relay])],
+)
+$blossom_signer = $blossom_signer ?? LocalSigner::generate()
+$fava.log_in($blossom_signer)
+$me = $blossom_signer.public_key()
+
+# Publish initial kind 10063 server list (stamped at 1 so later edits at now are always newer).
+$__init_list = ServerList::new().add_server($blossom).created_at(1)
+$__init_pub = $fava.publication($fava.publish($__init_list).start())
+wait!($__init_pub.snapshot().finished() == true)
+$__init_pub.snapshot().require_accepted($relay)
+
+# Mount the live kind 10063 server list widget on the status bar.
+$servers = $fava.blossom_servers($me) // output=true
+wait!($servers.snapshot() != null)
+
+command!("server", "server.fava", "Switch the active Blossom server for uploads and listing")
+command!("servers", "servers.fava", "Show your active server and kind 10063 server list")
+command!("server-add", "server-add.fava", "Add a server URL to your kind 10063 server list")
+command!("server-remove", "server-remove.fava", "Remove a server URL from your kind 10063 server list")
+command!("upload", "upload.fava", "Upload a local file to the active Blossom server")
+command!("blobs", "blobs.fava", "List blobs on the active server for you or a pubkey")
+command!("download", "download.fava", "Download a blob by URL or sha256 to a local file")
+command!("delete", "delete.fava", "Delete a blob by sha256 from the active server")
+
+print!({text: "Blossom Media Client", color: "cyan"}) // output=true
+print!("  Relay:  ", {text: $relay, color: "yellow"}) // output=true
+print!("  Server: ", {text: $blossom.as_str(), color: "green"}) // output=true
+print!("Type ", {text: "/help", color: "cyan"}, " to see available commands.") // output=true

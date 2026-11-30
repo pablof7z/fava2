@@ -1,7 +1,7 @@
 # Protocols
 
 The protocol boundaries for Nostr values, decoders and event builders an app uses.
-`fava-follows` (NIP-02), `fava-profile` ([kind 0](profile.md)), `fava-napplets` ([NIP-5D](napplets.md)) and `fava-nip19` are implemented.
+`fava-follows` (NIP-02), `fava-profile` ([kind 0](profile.md)), `fava-napplets` ([NIP-5D](napplets.md)), `fava-blossom` ([Blossom](blossom.md)) and `fava-nip19` are implemented.
 `fava-simple-groups` provides NIP-29 publishing, management drafts, saved lists, event and
 membership reads, relay discovery and live group metadata. Protocol crates that need
 subscriptions use `fava` the way an app does.
@@ -1224,11 +1224,12 @@ A crate is drawn around one concept, not around the NIP document that defines it
 edits, is `fava-nip51` ([fava-nip51](nip51.md)), which owns no kind; a list concept's crate wraps
 its `List` in a typed list with domain methods (A27).
 
-`fava-follows`, `fava-profile`, `fava-napplets`, `fava-nip19` and `fava-simple-groups` exist. `fava-napplets` supplies read-only NIP-5D manifest decoding and live resolution ([fava-napplets](napplets.md)). `fava-simple-groups` supplies
+`fava-follows`, `fava-profile`, `fava-napplets`, `fava-blossom`, `fava-nip19` and `fava-simple-groups` exist. `fava-napplets` supplies read-only NIP-5D manifest decoding and live resolution ([fava-napplets](napplets.md)). `fava-simple-groups` supplies
 publishing, management drafts, metadata decoding/editing, saved lists, event/admin/member reads,
-relay discovery and live group metadata. Other protocols are open
-(A21). Whether fava2 will have a UI or content-rendering layer above these crates is unspecified;
-it is a product question ([Product](product.md)).
+relay discovery and live group metadata. `fava-blossom` supplies BUD-03 kind-10063 server lists
+and BUD-01/BUD-02 streaming HTTP blob operations ([fava-blossom](blossom.md)). Other protocols are
+open (A21). Whether fava2 will have a UI or content-rendering layer above these crates is
+unspecified; it is a product question ([Product](product.md)).
 
 ### fava-follows
 

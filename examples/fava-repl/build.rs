@@ -11,7 +11,10 @@ fn collect(directory: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
         let path = entry?.path();
         if path.is_dir() {
             collect(&path, found)?;
-        } else if path.extension().is_some_and(|extension| extension == "fava") {
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "fava")
+        {
             found.push(path);
         }
     }

@@ -83,7 +83,10 @@ async fn replay(view_as: &str, person: &str, id: &str, host: &str, post: &str) {
     .unwrap();
     let bindings = Bindings::default();
     bindings.bind("fava", Value::Native(Native::Fava(fava)));
-    bindings.bind("relay_pubkey", Value::Native(Native::PublicKey(relay_pubkey)));
+    bindings.bind(
+        "relay_pubkey",
+        Value::Native(Native::PublicKey(relay_pubkey)),
+    );
     bindings.bind(
         "view_as",
         Value::Native(Native::PublicKey(PublicKey::from_hex(view_as).unwrap())),

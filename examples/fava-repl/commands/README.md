@@ -60,6 +60,32 @@ $fava.subscribe({ kinds: 1 }).only_on_relays([$local.address]).start()
 
 `run!("pid_cleanup", <pid>)` attempts SIGTERM; an owner already expired by TTL needs no action.
 
+## `blossom`
+
+`run!("blossom")` makes sure `$blossom` is defined and returns it. A `$blossom` already bound (by
+`--var blossom=..` or an earlier statement) is kept and nothing is asked. Otherwise it asks
+"Blossom server to be used" with Primal Blossom and Blossom Band as options, or any URL typed. In a
+script with nobody to ask it fails.
+
+```text
+run!("blossom")
+$fava.blossom_list($blossom, $alice).send()
+```
+
+## `blossom/server`
+
+`run!("blossom/server")` starts one independent disposable loopback Blossom (BUD-01/BUD-02) server
+and returns `{address, pid}` after it listens. Pass an optional `$1` flags string to enable
+deterministic fault modes (`--require-auth-get`, `--require-auth-list`, `--corrupt-get`,
+`--status-get <code>`). The command registers `hook!("on_exit", "pid_cleanup", <pid>)`; EOF, script
+failure, and an interrupted statement clean it up. `$blossom_ttl ?? 180` sets its absolute lifetime
+in seconds.
+
+```text
+$srv = run!("blossom/server")
+$fava.blossom_upload($srv.address, UploadSource::bytes("hello")).content_type("text/plain").send()
+```
+
 ## `net/offline` and `net/online`
 
 `run!("net/offline")` calls `$net.offline()`; `run!("net/online")` later calls

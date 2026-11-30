@@ -3335,6 +3335,40 @@ fava-scope).
   The 2026-06-19 "perspective changes should reset the window (i.e. if I block someone events from
   that person should immediately be removed from my feed)" still stands for blocks.
 
+## fava-blossom
+
+- Earlier Blossom requests in NMP / fava v1 (see also Protocols for the 2026-08-19 illustrative
+  `blossom.add_media_server(...)` action, and `docs/notes/wanted-capabilities.md` for the 2026-06-03
+  to 2026-08-19 history): the user permanently excluded NIP-96 ("I don't want NIP-96 support ever
+  (not planned, only blossom)", 2026-06-28) and later deleted fava v1's Blossom support on
+  2026-08-19.
+- On 2026-11-30 (Antigravity session `728f8477-45a2-4260-b006-aa7aebf65cb6`), the user initiated
+  Blossom support in fava2 (`/speckit-assess-shape blossom support in fava` at 09:24 UTC;
+  `/speckit-assess-define blossom support in fava` at 09:26 UTC). This changes the 2026-08-19
+  deletion: Blossom support is back in scope for fava2.
+- On 2026-11-30 15:28 UTC (same session), answering seven scoping questions on Blossom operations,
+  multi-server behavior, blob caching, Swift support, HTTP handling, streaming/progress/cancellation,
+  and server hosting, the user stated:
+
+  > 1. kind 10063 + upload/get/list/delete
+  > 2. upload to one serer for now. Fall-back automatically when download fails.
+  > 3. Apps own handling how to cache. For now.
+  > 4. swift too
+  > 5. keep internal for now; or if theres a sensible http external crate we should use we can use that in both blossom and nip11, etc
+  > 6. progress callbacks / cancellation, streaming of data as it comes are desired
+  > 7. hosting is out of scope.
+
+- On 2026-11-30 15:28 UTC (same session), the user authorized autonomous end-to-end delivery:
+
+  > from here go ahead and go in autonomous mode all the way to building + testing it throughouly
+
+- On 2026-11-30 16:10 UTC (Antigravity session `728f8477-45a2-4260-b006-aa7aebf65cb6`), the user
+  requested `fava-repl` support, showcases, and commands for `fava-blossom`:
+
+  > great, and once youre done ensure we have some proper and well thought out fava-repl stuff that makes it useful, with showcases, commands, whatever makes sense -- dedicate an agent to review existing fava-repl stuff and digdig stuff to understand the reasoning and how I think about it and have an agent decide the scope of what should be done here
+
+  Recorded in [e2e-apps](specs/e2e-apps.md) A143.
+
 ## Protocols
 
 - The user requested complete reactive group composition in the README and a showcase

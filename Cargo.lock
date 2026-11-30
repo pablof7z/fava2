@@ -941,6 +941,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-blossom"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "fava",
+ "fava-event-builder",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-live",
+ "fava-nip51",
+ "fava-primitives",
+ "fava-publications",
+ "fava-relay-pools",
+ "fava-routing",
+ "fava-signer",
+ "fava-signer-local",
+ "fava-test-support",
+ "fava-transport-mock",
+ "fava-uniffi",
+ "http-body",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uniffi",
+ "url",
+]
+
+[[package]]
 name = "fava-cli"
 version = "0.1.0"
 dependencies = [
@@ -1322,8 +1355,10 @@ dependencies = [
 name = "fava-repl"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "crossterm",
  "fava",
+ "fava-blossom",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -3684,6 +3719,7 @@ name = "swift-fava-native"
 version = "0.1.0"
 dependencies = [
  "fava",
+ "fava-blossom",
  "fava-event-builder",
  "fava-event-store-sqlite",
  "fava-feed",

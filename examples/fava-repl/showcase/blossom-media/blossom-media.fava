@@ -1,0 +1,179 @@
+# End-to-end Blossom media showcase: BUD-03 kind 10063 server lists, BUD-01/BUD-02 uploads,
+# listing with time bounds, downloads with 503/corruption/401 fallback, streaming, cancellation,
+# deletion, and explicit kind 24242 auth event construction.
+
+print!("Starting disposable local relay and Blossom servers…") // output=true
+$local_relay = run!("relays/ordinary")
+$relay = $local_relay.address
+
+$srv_primary = run!("blossom/server")
+$srv_backup = run!("blossom/server")
+$srv_503 = run!("blossom/server", "--status-get 503")
+$srv_corrupt = run!("blossom/server", "--corrupt-get")
+$srv_auth = run!("blossom/server", "--require-auth-get --require-auth-list")
+
+$fava = Fava::new(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+    [AppRouter::build([$relay])],
+)
+run!("alice")
+
+# 1. BUD-03 kind 10063 server list: reactive live view + edit preserving unknown tags.
+print!("1. Publishing and editing Alice's kind 10063 Blossom server list…") // output=true
+$servers = $fava.blossom_servers($alice) // output=true
+assert_eq!($servers.snapshot(), null)
+
+$seed = EventBuilder::new().kind(10063).created_at(1700000001).tag(["server", $srv_503.address]).tag(["client", "legacy-media-app"])
+$seed_pub = $fava.publication($fava.publish($seed).start())
+wait!($seed_pub.snapshot().finished() == true)
+$seed_pub.snapshot().require_accepted($relay)
+
+wait!($servers.snapshot() != null)
+assert_eq!($servers.snapshot().servers().count, 1)
+assert_eq!($servers.snapshot().servers().0.as_str(), $srv_503.address)
+
+# Read the raw event and edit via ServerList::from(&Event): unrelated tags survive unchanged.
+$raw_list = $fava.subscribe({ kinds: 10063, authors: $alice }).only_on_relays([$relay]).start()
+wait!($raw_list.event_count == 1)
+
+$edited = ServerList::from($raw_list.events.0).add_server($srv_primary.address).add_server($srv_backup.address).remove_server($srv_503.address).created_at(1700000002)
+$edit_pub = $fava.publication($fava.publish($edited).start())
+wait!($edit_pub.snapshot().finished() == true)
+$edit_pub.snapshot().require_accepted($relay)
+
+wait!($servers.snapshot().servers().count == 2)
+assert_eq!($servers.snapshot().servers().0.as_str(), $srv_primary.address)
+assert_eq!($servers.snapshot().servers().1.as_str(), $srv_backup.address)
+assert_eq!($servers.snapshot().tags.0, ["client", "legacy-media-app"])
+drop($raw_list)
+server_list_card($servers) // output=true
+
+# 2. Upload Bytes and File, then publish a Nostr note referencing the uploaded blob URL.
+print!("2. Uploading in-memory Bytes and a file from disk…") // output=true
+$payload = Bytes::from("hello blossom bytes")
+assert_eq!($payload.len(), 19)
+assert_eq!($payload.is_empty(), false)
+
+$bytes_blob = $fava.blossom_upload($srv_primary.address, $payload).content_type("text/plain").send()
+assert_eq!($bytes_blob.sha256, BlobHash::sha256("hello blossom bytes"))
+assert_eq!($bytes_blob.mime_type, "text/plain")
+assert_eq!($bytes_blob.size, 19)
+
+$tmp_dir = cmd!("mktemp -d")
+$tmp_file = "${tmp_dir}/sample.txt"
+$ignored = cmd!("printf 'blossom file payload 12345' > '${tmp_file}'")
+
+$file_blob = $fava.blossom_upload($srv_primary.address, UploadSource::file($tmp_file)).content_type("text/plain").send()
+assert_eq!($file_blob.sha256, BlobHash::sha256("blossom file payload 12345"))
+blob_card($file_blob) // output=true
+
+# Mirror the same file on backup, corrupt, and auth-required servers for fallback tests.
+$backup_blob = $fava.blossom_upload($srv_backup.address, UploadSource::file($tmp_file)).content_type("text/plain").send()
+$corrupt_blob = $fava.blossom_upload($srv_corrupt.address, UploadSource::file($tmp_file)).content_type("text/plain").send()
+$auth_blob = $fava.blossom_upload($srv_auth.address, UploadSource::file($tmp_file)).content_type("text/plain").send()
+assert_eq!($backup_blob.sha256, $file_blob.sha256)
+assert_eq!($corrupt_blob.sha256, $file_blob.sha256)
+assert_eq!($auth_blob.sha256, $file_blob.sha256)
+
+# Publish a Nostr kind-1 note referencing the uploaded blob URL and verify relay readback.
+$note_draft = EventBuilder::new().kind(1).set_content("Uploaded media: ${file_blob.url}")
+$note_pub = $fava.publication($fava.publish($note_draft).start())
+wait!($note_pub.snapshot().finished() == true)
+$note_pub.snapshot().require_accepted($relay)
+
+$notes = $fava.subscribe({ kinds: 1, authors: $alice }).only_on_relays([$relay]).start()
+wait!($notes.event_count == 1)
+assert_eq!($notes.events.0.content, "Uploaded media: ${file_blob.url}")
+drop($notes)
+
+# 3. Listing blobs with since/until bounds and 401 auth retry.
+print!("3. Listing blobs (including since/until and auth-gated list)…") // output=true
+$listed = $fava.blossom_list($srv_primary.address, $alice).send()
+assert_eq!($listed.count, 2)
+blob_list_card($srv_primary.address, $alice, $listed) // output=true
+
+$empty_until = $fava.blossom_list($srv_primary.address, $alice).until(1).send()
+assert_eq!($empty_until.count, 0)
+$all_since = $fava.blossom_list($srv_primary.address, $alice).since(1).send()
+assert_eq!($all_since.count, 2)
+
+$auth_listed = $fava.blossom_list($srv_auth.address, $alice).send()
+assert_eq!($auth_listed.count, 1)
+assert_eq!($auth_listed.0.sha256, $file_blob.sha256)
+
+# 4. Downloads: direct, HTTP 503 fallback via lazy author kind 10063, SHA-256 corruption fallback,
+#    and 401 auth retry.
+print!("4. Testing direct download, 503 fallback, corruption fallback, and 401 auth retry…") // output=true
+$direct = $fava.blossom_download($file_blob.url).bytes()
+assert_eq!($direct.utf8, "blossom file payload 12345")
+assert_eq!($direct.sha256, $file_blob.sha256.to_hex())
+
+# HTTP 503 on URL server -> falls back lazily to Alice's kind 10063 server list ($srv_primary).
+$failing_url = BlossomUrl::new($srv_503.address, $file_blob.sha256, "txt")
+assert_eq!($failing_url.extension(), "txt")
+assert_eq!($failing_url.server().as_str(), $srv_503.address)
+$recovered_503 = $fava.blossom_download($failing_url).author($alice).bytes()
+assert_eq!($recovered_503.utf8, "blossom file payload 12345")
+
+# SHA-256 corruption on primary -> DownloadStream yields corrupt chunk, then Reset to backup, then clean data.
+$stream = $fava.blossom_download($corrupt_blob.url).servers([$srv_backup.address]).stream()
+assert_eq!($stream.sha256(), $file_blob.sha256)
+assert_eq!($stream.server().as_str(), $srv_corrupt.address)
+$chunk_corrupt = $stream.next()
+assert_eq!($chunk_corrupt.Data.len, 26)
+$chunk_reset = $stream.next()
+assert_eq!($chunk_reset.Reset.server, $srv_backup.address)
+assert_eq!($stream.server().as_str(), $srv_backup.address)
+$collected_after_reset = $stream.collect()
+assert_eq!($collected_after_reset.utf8, "blossom file payload 12345")
+
+# download_to_file handles Reset by truncating the output file to 0 before writing clean bytes.
+$dest_file = "${tmp_dir}/recovered.txt"
+$saved = download_to_file(
+    $fava.blossom_download($corrupt_blob.url).servers([$srv_backup.address]),
+    $dest_file,
+)
+assert_eq!($saved.server, $srv_backup.address)
+assert_eq!($saved.size, 26)
+assert_eq!($saved.sha256, $file_blob.sha256.to_hex())
+$disk_text = cmd!("cat '${dest_file}'")
+assert_eq!($disk_text, "blossom file payload 12345")
+
+# 401 auth retry on GET.
+$auth_data = $fava.blossom_download($auth_blob.url).bytes()
+assert_eq!($auth_data.utf8, "blossom file payload 12345")
+
+# 5. CancellationToken cancels a download cleanly.
+print!("5. Verifying CancellationToken cancels requests…") // output=true
+$token = CancellationToken::new()
+assert_eq!($token.is_cancelled(), false)
+$token.cancel()
+assert_eq!($token.is_cancelled(), true)
+$cancelled = $fava.blossom_download($file_blob.url).cancel_token($token).bytes()
+assert_eq!($cancelled.error, true)
+assert_eq!($cancelled.message, "Cancelled")
+
+# 6. Delete removes the blob from the server.
+print!("6. Deleting a blob and verifying removal…") // output=true
+$fava.blossom_delete($srv_primary.address, $bytes_blob.sha256).send()
+$after_delete = $fava.blossom_list($srv_primary.address, $alice).send()
+assert_eq!($after_delete.count, 1)
+$missing = $fava.blossom_download($bytes_blob.url).bytes()
+assert_eq!($missing.error, true)
+
+# 7. Explicit kind 24242 auth_event drafts.
+print!("7. Constructing explicit kind 24242 auth_event drafts…") // output=true
+$list_auth = auth_event(AuthAction::List, 1900000000)
+assert_eq!($list_auth.kind, 24242)
+assert_eq!($list_auth.tags.0, ["t", "list"])
+assert_eq!($list_auth.tags.1, ["expiration", "1900000000"])
+
+$upload_auth = auth_event(AuthAction::Upload($file_blob.sha256), 1900000000)
+assert_eq!($upload_auth.kind, 24242)
+assert_eq!($upload_auth.tags.0, ["t", "upload"])
+assert_eq!($upload_auth.tags.2, ["x", $file_blob.sha256.to_hex()])
+
+$ignored = cmd!("rm -rf '${tmp_dir}'")
+print!({text: "Blossom media showcase passed.", color: "green"}) // output=true

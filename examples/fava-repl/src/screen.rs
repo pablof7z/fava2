@@ -579,7 +579,7 @@ fn hint(hint: &Hint<'_>) -> Line<'static> {
 }
 
 enum Question {
-    Entry(Entry),
+    Entry(Box<Entry>),
     Form(Form),
 }
 
@@ -902,12 +902,16 @@ impl Screen {
                         Some(draft) => entry.with_text(&draft),
                         None => entry,
                     };
-                    self.question = Some(Question::Entry(entry));
+                    self.question = Some(Question::Entry(Box::new(entry)));
                 }
             }
             Ask::ModeLine { prompt, reply } => {
                 self.flush_ended();
-                self.question = Some(Question::Entry(Entry::new(Kind::Literal, prompt, reply)));
+                self.question = Some(Question::Entry(Box::new(Entry::new(
+                    Kind::Literal,
+                    prompt,
+                    reply,
+                ))));
             }
             Ask::ShowMode(view) => {
                 self.focus = None;
@@ -920,7 +924,7 @@ impl Screen {
             Ask::Commands(commands) => self.completer.commands(commands),
             Ask::Answer { name, reply } => {
                 let entry = Entry::new(Kind::Answer, format!("{name}> "), reply);
-                self.question = Some(Question::Entry(entry));
+                self.question = Some(Question::Entry(Box::new(entry)));
             }
             Ask::Form { fields, reply } => {
                 self.focus = None;
@@ -928,7 +932,7 @@ impl Screen {
             }
             Ask::Password { reply } => {
                 let entry = Entry::new(Kind::Password, "Password: ".to_owned(), reply);
-                self.question = Some(Question::Entry(entry));
+                self.question = Some(Question::Entry(Box::new(entry)));
             }
             Ask::Print(printed) => self.print(printed),
             Ask::Show(shown) => self.show(shown),

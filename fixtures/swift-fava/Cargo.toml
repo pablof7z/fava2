@@ -12,6 +12,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 fava = { workspace = true, features = ["uniffi"] }
+fava-blossom = { workspace = true, features = ["uniffi"] }
 fava-event-builder = { workspace = true, features = ["uniffi"] }
 fava-event-store-sqlite = { workspace = true, features = ["uniffi"] }
 fava-feed = { workspace = true, features = ["uniffi"] }

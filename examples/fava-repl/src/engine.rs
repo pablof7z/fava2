@@ -555,10 +555,11 @@ impl Engine {
                             function.signature
                         ))
                     })?;
-                    Ok(Evaluated::of(Value::Native(match named {
-                        Named::Mapping(mapping) => Native::Mapping(mapping),
-                        Named::Order(by) => Native::Order(by),
-                    })))
+                    Ok(Evaluated::of(match named {
+                        Named::Mapping(mapping) => Value::Native(Native::Mapping(mapping)),
+                        Named::Order(by) => Value::Native(Native::Order(by)),
+                        Named::Value(value) => value,
+                    }))
                 }
                 Expr::Call { path, args } => {
                     if path.as_slice() == ["drop"] {

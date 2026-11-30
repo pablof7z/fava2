@@ -3,6 +3,7 @@
 //! show a feed and its authors' names, and publish.
 
 pub use fava;
+pub use fava_blossom;
 pub use fava_event_builder;
 pub use fava_event_store_sqlite;
 pub use fava_feed;

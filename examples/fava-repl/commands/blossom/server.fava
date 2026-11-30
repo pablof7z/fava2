@@ -1,0 +1,6 @@
+# One independent disposable Blossom server. Its owner bounds lifetime even after abrupt REPL death.
+$__blossom_ttl = $blossom_ttl ?? 180
+$__blossom_extra = $1 ?? ""
+$blossom_server = cmd!("python3 \"$FAVA_E2E_SUPPORT/run-blossom-server.py\" --start --ttl ${__blossom_ttl} ${__blossom_extra}")
+hook!("on_exit", "pid_cleanup", $blossom_server.pid)
+$blossom_server

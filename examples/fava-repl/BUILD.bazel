@@ -7,6 +7,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 LOCAL_DEPS = [
     "//crates/publications-store/memory:lib",
     "//crates/fava-signer:lib",
+    "//crates/fava-blossom:lib",
     "//crates/fava-event-builder:lib",
     "//crates/fava-event-model:lib",
     "//crates/fava-feed:lib",
@@ -200,6 +201,21 @@ sh_test(
 )
 
 sh_test(
+    name = "blossom_client_terminal",
+    srcs = ["tests/blossom-client.py"],
+    args = [
+        "$(rootpath :fava-repl)",
+        "$(rootpath showcase/blossom-client/blossom-client.fava)",
+    ],
+    data = [
+        ":fava-repl",
+        "tests/terminal_pty.py",
+    ] + glob(["showcase/blossom-client/*.fava"]) + FIXTURE,
+    env_inherit = ["PATH"],
+    timeout = "moderate",
+)
+
+sh_test(
     name = "history_terminal",
     srcs = ["tests/history-terminal.py"],
     args = ["$(rootpath :fava-repl)"],
@@ -307,6 +323,7 @@ rust_test(
         "fava": "subscriptions-*",
         "fava_feed": "feed-*",
         "fava_follows": "replaceable-update",
+        "fava_blossom": "blossom-media",
         "network": "offline-first",
         "fava_relay": "relays-*",
         "fava_router_outbox": "routing",

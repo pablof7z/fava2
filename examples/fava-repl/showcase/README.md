@@ -39,6 +39,8 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 | [`account-accounts`](account-accounts/) | A new user gets a key, backs it up, signs in and adds a second account; no relay. |
 | [`account-events`](account-events/) | A "my posts" column that follows the selected account across a switch. Needs the test harness's relay. |
 | [`account-publish`](account-publish/) | Signing is separate from publishing; a publish with no signer sends the event as it is. Needs the test harness's relay. |
+| [`blossom-client`](blossom-client/) | Interactive terminal Blossom client with slash commands, live kind-10063 status-bar chip, and disposable local relay + Blossom server. |
+| [`blossom-media`](blossom-media/) | Self-contained BUD-01/02/03 walkthrough: kind 10063 reactive list & tag-preserving edits, Bytes/File upload, listing, 503/corruption/401 download fallback, streaming, cancellation, deletion, and auth drafts. |
 | [`event-builder-comment`](event-builder-comment/) | `EventBuilder::reply` under an article gives a NIP-22 comment; no relay. |
 | [`event-builder-drafts`](event-builder-drafts/) | A saved JSON draft restored, then the language on a draft; no relay. |
 | [`event-builder-objects`](event-builder-objects/) | Two accounts sign two notes in one client; no relay. |

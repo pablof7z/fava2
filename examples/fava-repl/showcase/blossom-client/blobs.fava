@@ -1,0 +1,4 @@
+command::usage("/blobs [pubkey]", [], $2)
+$__who = $1 ?? $me
+$__blobs = $fava.blossom_list($blossom, $__who).send()
+blob_list_card($blossom, $__who, $__blobs) // output=true

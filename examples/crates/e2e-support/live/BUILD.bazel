@@ -1,5 +1,6 @@
 exports_files(
     [
+        "run-blossom-server.py",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
         "run-post-handshake-close.py",
@@ -20,6 +21,7 @@ filegroup(
     name = "fixture_files",
     srcs = [
         "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
+        "run-blossom-server.py",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
         "run-post-handshake-close.py",

@@ -1368,7 +1368,35 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-11-25, current conversation (exact UTC message time and session id unavailable).
 
+> great, and once youre done ensure we have some proper and well thought out fava-repl stuff that makes it useful, with showcases, commands, whatever makes sense -- dedicate an agent to review existing fava-repl stuff and digdig stuff to understand the reasoning and how I think about it and have an agent decide the scope of what should be done here
+
+2026-11-30 16:10 UTC, Antigravity session `728f8477-45a2-4260-b006-aa7aebf65cb6`.
+
 ## Assumptions
+
+- A143. **`fava_blossom` REPL module, live server-list widget, disposable Blossom fixture, and
+  showcases (2026-11-30, agent design).** `examples/crates/e2e-support/live/run-blossom-server.py`
+  provides a zero-dependency Python 3 stdlib loopback BUD-01/BUD-02 server (`127.0.0.1:0`) with
+  `--start --ttl <secs>` detached daemon startup (printing `{"address", "pid"}` and closing
+  caller stdio pipes) plus deterministic fault flags (`--require-auth-get`, `--require-auth-list`,
+  `--corrupt-get`, `--status-get <code>`). The `fava_blossom` module in `examples/fava-repl` binds
+  the `fava-blossom` public surface 1-to-1 via `AppObject` (no new `Native` variants; `Named::Value`
+  in `module.rs` supports unit enum variants such as `AuthAction::List`): `Fava` extension methods
+  (`blossom_servers`, `blossom_upload`, `blossom_download`, `blossom_list`, `blossom_delete`),
+  `auth_event`, `ServerUrl`, `BlobHash`, `BlossomUrl`, `ServerList`, `AuthAction`, `UploadSource`,
+  `UploadBuilder`, `DownloadBuilder`, `DownloadStream`, `DownloadChunk`, `ListBuilder`,
+  `DeleteBuilder`, `BlobDescriptor`, `Bytes`, and `CancellationToken`, plus clearly marked
+  `REPL only:` helpers (`blob_card`, `blob_list_card`, `server_list_card`, `download_to_file`).
+  `Fava::blossom_servers(author)` attaches a per-instance `LiveServerListCard` holding only a
+  `Weak<Live<Option<ServerList>>>` (`ends_when_dropped` true) with status-bar chip (`◌ <short npub>`
+  waiting -> `● <host> +N` or `● 0 servers` loaded) and expanded card listing numbered server URLs
+  (`#1 primary`) with `d drop` and `x hide`; static `ServerList` values share `ServerListCard`.
+  Bundled commands add `blossom` (interactive server picker) and `blossom/server` (starts a
+  TTL-owned disposable Blossom server and registers `hook!("on_exit", "pid_cleanup", pid)`).
+  Showcases include `blossom-media` (self-contained BUD-01/02/03 E2E script tested by
+  `//examples/fava-repl:fava_blossom_scripts`) and `blossom-client` (interactive terminal Blossom
+  client with eight flat slash commands, live status-bar server list, colored cards with zero JSON
+  dumps, tested by `//examples/fava-repl:blossom_client_terminal`).
 
 - A142. **Profile display widget and full `Profile` bindings in `fava-repl` (2026-11-25, agent
   design).** `LiveView` carries an optional per-instance widget (`with_widget`) checked by

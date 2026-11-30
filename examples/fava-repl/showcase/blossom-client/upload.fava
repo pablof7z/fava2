@@ -1,0 +1,5 @@
+command::usage("/upload <file-path> [content-type]", [$1], $3)
+$__ct = $2 ?? "application/octet-stream"
+print!("Uploading ", {text: $1, color: "cyan"}, " to ", {text: $blossom.as_str(), color: "yellow"}, "…") // output=true
+$__blob = $fava.blossom_upload($blossom, UploadSource::file($1)).content_type($__ct).send()
+blob_card($__blob) // output=true

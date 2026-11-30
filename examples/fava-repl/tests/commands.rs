@@ -47,7 +47,12 @@ fn relay_keeps_a_bound_relay_and_fails_in_a_script_with_none() {
     let bound = "run!(\"relay\")
 assert_eq!($relay, \"ws://127.0.0.1:7777\")
 ";
-    let run = support::fixture_run("ordinary", bound, &["relay=ws://127.0.0.1:7777"], Some(&config));
+    let run = support::fixture_run(
+        "ordinary",
+        bound,
+        &["relay=ws://127.0.0.1:7777"],
+        Some(&config),
+    );
     support::assert_script(&run, "relay-bound", bound);
     let unbound = support::run_with_config(&config, "run!(\"relay\")\n");
     assert_ne!(unbound.status, Some(0));

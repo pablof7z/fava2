@@ -3,6 +3,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library", "rust_static_library")
 
 _DEPS = [
     "//crates/fava:lib",
+    "//crates/fava-blossom:lib",
     "//crates/fava-event-builder:lib",
     "//crates/event-store/sqlite:lib",
     "//crates/fava-feed:lib",

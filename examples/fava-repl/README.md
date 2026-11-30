@@ -103,6 +103,7 @@ Two directories document what the REPL does with fava.
 | [`fava_event_builder`](modules/fava_event_builder/README.md) | `EventBuilder`; notes, replies, comments, tagging, drafts, verification. |
 | [`fava_nip19`](modules/fava_nip19/README.md) | `encode`, `decode`, `Nip19`; shareable links. |
 | [`fava_follows`](modules/fava_follows/README.md) | `follows`, `FollowList`; editing a replaceable list. |
+| [`fava_blossom`](modules/fava_blossom/README.md) | `blossom_servers`, `ServerList`, upload/download/list/delete, auth drafts, server-list & blob cards. |
 | [`fava_feed`](modules/fava_feed/README.md) | `Feed`, `load_older`, per-relay paging, the feed card. |
 | [`fava_publications`](modules/fava_publications/README.md) | `PublicationState`; progress, retry, cancel, the publication card. |
 | [`fava_relay`](modules/fava_relay/README.md) | `Relay`, `FavaRelayPools`; the pool, NIP-11, raw traffic, their cards. |
@@ -332,6 +333,7 @@ fava>
 | started query | `● {12}` | a `ValueSubscription`: `◐◓◑◒` waiting for EOSE, `●` EOSE received, `○` no relay requests; how many values |
 | hashtag ranking | `#170` | a `TagMapWidget`: how many hashtags it ranks |
 | profile | `◌ npub1…`, `● Alice` | `Fava::profile(key)` (`◌` waiting for kind 0, `●` loaded with name or short npub) or a static `Profile` value |
+| blossom servers | `◌ npub1…`, `● host +N`, `● 0 servers` | `Fava::blossom_servers(author)` (`◌` waiting for kind 10063, `●` loaded with primary host and remaining count) or a static `ServerList` value |
 
 Option+Down moves into the bar (iTerm2 works with defaults; Terminal.app needs Settings > Profiles
 > Keyboard > "Use Option as Meta key"). There ←/→ move between chips (the focused one shows its
@@ -490,6 +492,7 @@ is from.
 | `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `Fava::follows` (`$fava.follows(authors)`, a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`; `$fava.publish` takes it) |
 | `fava_profile` | `Fava::profile` (`$fava.profile(key)`, a `Live<Option<Profile>>` with its live card), `Fava::profile_for_edit`, `Profile` (`new`, `from`, `name_to_show`, `name`, `display_name`, `about`, `picture`, `banner`, `website`, `nip05`, `lud16`, `get`, `set_name`, `set_display_name`, `set_about`, `set_picture`, `set_banner`, `set_website`, `set_nip05`, `set_lud16`, `set`, `set_fields`, `pubkey`, `created_at`, its card; `$fava.publish` takes it) |
+| `fava_blossom` | `Fava::blossom_servers` (a `Live<Option<ServerList>>` with its live card), `Fava::blossom_upload`, `Fava::blossom_download`, `Fava::blossom_list`, `Fava::blossom_delete`, `auth_event`, `ServerUrl`, `BlobHash`, `BlossomUrl`, `ServerList` (its card; `$fava.publish` takes it), `AuthAction`, `UploadSource`, `UploadBuilder`, `DownloadBuilder`, `DownloadStream`, `DownloadChunk`, `ListBuilder`, `DeleteBuilder`, `BlobDescriptor`, `Bytes`, `CancellationToken`, and REPL-only `blob_card`, `blob_list_card`, `server_list_card`, `download_to_file` |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |

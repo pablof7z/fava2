@@ -11,6 +11,11 @@ change).
   its own notes, publishes a note, and waits to be pushed that note into the feed and the relay's
   `OK` into the publication's state; a second `Fava` with a cache of its own is then sent the note
   by the relay.
+- `BlossomTests` (local loopback HTTP server, no external dependencies): `ServerList` editing and
+  reactive `blossomServers(for:)` observation, `Data` and file uploads with progress and BUD-02
+  kind `24242` auth, streaming and collected downloads with 401 auth retry, automatic fallback on
+  404 / corrupt SHA-256 / mid-stream TCP drop (`.reset`) / author kind `10063`, `blossomList` with
+  `since`/`until` and 401 retry, `blossomDelete`, and prompt mid-transfer Swift `Task` cancellation.
 - `FeedRowsTests` (no relay): `FeedRows` applies a scripted run of insertions at every position,
   same-id upgrades, a deletion and two refilters, and ends equal to the feed's list, which the
   test reads with `listOfFeed(feed:)`, a function of this crate (`src/lib.rs`) and not product API.

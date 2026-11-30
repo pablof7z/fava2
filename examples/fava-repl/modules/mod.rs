@@ -14,6 +14,7 @@
 pub(crate) mod card;
 mod command;
 mod fava;
+mod fava_blossom;
 mod fava_event_builder;
 mod fava_event_store;
 mod fava_event_store_memory;
@@ -41,6 +42,7 @@ mod relay_list;
 
 pub(crate) use fava::Ending;
 pub use fava::fava;
+pub use fava_blossom::fava_blossom;
 pub use fava_event_builder::fava_event_builder;
 pub use fava_event_store::fava_event_store;
 pub use fava_event_store_memory::fava_event_store_memory;
@@ -77,6 +79,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_signer_local(),
         fava_follows(),
         fava_profile(),
+        fava_blossom(),
         fava_simple_groups(),
         fava_feed(),
         fava_event_builder(),

@@ -25,7 +25,8 @@ fn generated_swift_hides_the_package_functions() {
     std::fs::write(
         &config,
         format!(
-            "[crate-roots]\n\"fava_profile\" = \"{}\"\n\"fava_follows\" = \"{}\"\n",
+            "[crate-roots]\n\"fava_blossom\" = \"{}\"\n\"fava_profile\" = \"{}\"\n\"fava_follows\" = \"{}\"\n",
+            crate_root(&env_path("FAVA_BLOSSOM_TOML")),
             crate_root(&env_path("FAVA_PROFILE_TOML")),
             crate_root(&env_path("FAVA_FOLLOWS_TOML")),
         ),
@@ -44,6 +45,21 @@ fn generated_swift_hides_the_package_functions() {
 
     let swift =
         |module: &str| std::fs::read_to_string(out.path().join(format!("{module}.swift"))).unwrap();
+    let blossom = swift("fava_blossom");
+    for function in [
+        "packageBlossomServers",
+        "packageBlossomUploadBytes",
+        "packageBlossomUploadFile",
+        "packageBlossomDownloadStream",
+        "packageBlossomDownloadBytes",
+        "packageBlossomList",
+        "packageBlossomDelete",
+    ] {
+        assert!(
+            blossom.contains(&format!("package func {function}(")),
+            "fava_blossom.swift must declare `package func {function}(`"
+        );
+    }
     assert!(swift("fava_profile").contains("package func packageProfile("));
     assert!(swift("fava_follows").contains("package func packageFollows("));
 

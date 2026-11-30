@@ -1,0 +1,5 @@
+command::usage("/download <url-or-sha256> <dest-path> [author]", [$1, $2], $4)
+$__author = $3 ?? $me
+print!("Downloading ", {text: $1, color: "cyan"}, "…") // output=true
+$__saved = download_to_file($fava.blossom_download($1).author($__author), $2)
+print!("Saved ", {text: $__saved.size, color: "green"}, " bytes to ", {text: $__saved.path, color: "cyan"}, " from ", {text: $__saved.server, color: "yellow"}) // output=true

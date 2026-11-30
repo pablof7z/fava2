@@ -1,0 +1,5 @@
+command::usage("/delete <sha256>", [$1], $2)
+$__hash = BlobHash::from_hex($1)
+print!("Deleting ", {text: $__hash.to_hex(), color: "yellow"}, " from ", {text: $blossom.as_str(), color: "cyan"}, "…") // output=true
+$fava.blossom_delete($blossom, $__hash).send()
+print!("Deleted ", {text: $__hash.to_hex(), color: "green"}) // output=true

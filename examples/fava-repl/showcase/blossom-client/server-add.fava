@@ -1,0 +1,8 @@
+command::usage("/server-add <url>", [$1], $2)
+$__url = ServerUrl::parse($1)
+$__next = $servers.snapshot().add_server($__url)
+print!("Publishing server list with ", {text: $__url.as_str(), color: "cyan"}, "…") // output=true
+$__pub = $fava.publication($fava.publish($__next).start())
+wait!($__pub.snapshot().finished() == true)
+$__pub.snapshot().require_accepted($relay)
+print!("Added ", {text: $__url.as_str(), color: "green"}, " to your kind 10063 server list") // output=true

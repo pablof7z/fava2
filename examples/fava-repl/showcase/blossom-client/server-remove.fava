@@ -1,0 +1,8 @@
+command::usage("/server-remove <url>", [$1], $2)
+$__url = ServerUrl::parse($1)
+$__next = $servers.snapshot().remove_server($__url)
+print!("Publishing server list without ", {text: $__url.as_str(), color: "yellow"}, "…") // output=true
+$__pub = $fava.publication($fava.publish($__next).start())
+wait!($__pub.snapshot().finished() == true)
+$__pub.snapshot().require_accepted($relay)
+print!("Removed ", {text: $__url.as_str(), color: "green"}, " from your kind 10063 server list") // output=true

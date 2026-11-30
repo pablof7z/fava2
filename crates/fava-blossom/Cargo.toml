@@ -1,0 +1,49 @@
+[package]
+name = "fava-blossom"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Blossom media support for fava2: kind 10063 server lists, kind 24242 auth, and streaming blob HTTP operations"
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+fava.workspace = true
+fava-event-builder.workspace = true
+fava-live.workspace = true
+fava-nip51.workspace = true
+fava-primitives.workspace = true
+fava-signer.workspace = true
+http-body.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = [
+    "dep:uniffi",
+    "dep:fava-uniffi",
+    "fava/uniffi",
+    "fava-event-builder/uniffi",
+    "fava-primitives/uniffi",
+    "fava-signer/uniffi",
+]
+
+[dev-dependencies]
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
+fava-publications.workspace = true
+fava-relay-pools.workspace = true
+fava-routing.workspace = true
+fava-signer-local.workspace = true
+fava-test-support.workspace = true
+fava-transport-mock.workspace = true
+tempfile.workspace = true

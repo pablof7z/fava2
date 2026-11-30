@@ -1,0 +1,5 @@
+# Makes sure $blossom is defined. Keeps it when it is already bound (`--var blossom=..` or an earlier
+# statement); otherwise asks for it: pick a listed server or type another URL. In a script with
+# nobody to ask it fails. Touches nothing else and returns the server URL.
+$blossom = $blossom ?? input!("Blossom server to be used", [ ["Primal Blossom", "https://blossom.primal.net"], ["Blossom Band", "https://blossom.band"] ])
+$blossom

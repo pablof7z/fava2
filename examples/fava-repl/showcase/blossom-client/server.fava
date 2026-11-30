@@ -1,0 +1,3 @@
+command::usage("/server <url>", [$1], $2)
+$blossom = ServerUrl::parse($1)
+print!("Active Blossom server: ", {text: $blossom.as_str(), color: "cyan"}) // output=true

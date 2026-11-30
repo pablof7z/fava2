@@ -109,6 +109,8 @@ pub enum Named {
     Mapping(Mapping),
     /// A unit variant of `By`, which `sorted` takes.
     Order(By),
+    /// A unit variant of a module-defined enum, such as `AuthAction::List`.
+    Value(Value),
 }
 
 impl Function {
@@ -195,6 +197,23 @@ impl Function {
             ..Self::sync(name, None, &[], signature, doc, move |_| {
                 Err(Failure::repl(format!(
                     "`By::{name}` is a unit variant, written without `(`"
+                )))
+            })
+        }
+    }
+
+    /// A unit variant of a bound enum, written without `(` (such as `AuthAction::List`).
+    pub fn unit(
+        name: &'static str,
+        signature: &'static str,
+        doc: &'static str,
+        value: Value,
+    ) -> Self {
+        Self {
+            named: Some(Named::Value(value)),
+            ..Self::sync(name, None, &[], signature, doc, move |_| {
+                Err(Failure::repl(format!(
+                    "`{signature}` is a unit variant, written without `(`"
                 )))
             })
         }

@@ -1,0 +1,15 @@
+# Options for the Swift that UniFFI generates for this crate; `fava-cli swift` applies them.
+# The live server list's `listen(_:)` is the shape `LiveSource` requires, as in `fava`.
+[bindings.swift]
+omit_argument_labels = true
+# The functions behind `Fava`'s Blossom methods (swift/FavaBlossom.swift) are visible to the
+# package's `Fava` target and to no app.
+package_functions = [
+    "packageBlossomServers",
+    "packageBlossomUploadBytes",
+    "packageBlossomUploadFile",
+    "packageBlossomDownloadStream",
+    "packageBlossomDownloadBytes",
+    "packageBlossomList",
+    "packageBlossomDelete",
+]

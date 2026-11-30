@@ -53,6 +53,10 @@ name = "fava_follows_scripts"
 path = "modules/fava_follows/tests/scripts.rs"
 
 [[test]]
+name = "fava_blossom_scripts"
+path = "modules/fava_blossom/tests/scripts.rs"
+
+[[test]]
 name = "fava_simple_groups_scripts"
 path = "modules/fava_simple_groups/tests/scripts.rs"
 
@@ -76,6 +80,8 @@ crossterm.workspace = true
 libc.workspace = true
 fava-event-builder.workspace = true
 fava-event-model.workspace = true
+fava-blossom.workspace = true
+bytes.workspace = true
 fava-feed.workspace = true
 fava-follows.workspace = true
 fava-profile.workspace = true
