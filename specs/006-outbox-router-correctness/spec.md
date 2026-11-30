@@ -1,0 +1,143 @@
+# Feature Specification: Outbox Router Correctness and Routing Hygiene
+
+- **Feature Branch**: `006-outbox-router-correctness`
+- **Created**: 2026-12-01
+- **Status**: Draft
+- **Audit Reference**: [NMP vs `fava2` Architectural Audit](../../docs/notes/nmp-audit/README.md) (Plan `006-outbox-router-correctness` and Part 4 verification log)
+- **Specs Affected**: [`docs/specs/routing.md`](../../docs/specs/routing.md), [`docs/specs/fava.md`](../../docs/specs/fava.md)
+
+## Problem & Goal
+
+`fava-router-outbox`, `fava-routing`, `fava-router-fallback`, and `fava` currently contain ten verified routing and lifecycle bugs plus one inaccurate doc claim in `fava-profile`:
+
+1. **Strong ownership cycle leaking threads and tasks**: `Fava` -> `Arc<fava::Inner>` -> `FavaRouting` -> `Routers` -> `Arc<OutboxRouter>` -> `Arc<outbox::Shared>` -> `Fava` is a closed strong cycle. Dropping an app's `Fava` handle never drops `FavaEvents`'s OS worker thread, `EventStore`'s OS writer thread, `fava-relay`'s tasks, or `OutboxRouter`'s held cache-watch tasks.
+2. **List and high-fan-out `p`-tag inbox storms on publish**: `fava-routing::recipients` extracts every lowercase `p` tag regardless of event kind or tag count. Publishing a 500-follow kind-3 contact list or a kind `10000..=19999` list spawns 500 cache-only subscriptions and tasks in `fava-router-outbox`, queries indexers for all 500 pubkeys, routes the list to 500 recipients' read relays, and triggers `fava-router-fallback` for every uncovered `p` tag.
+3. **Nested NIP-22 replies miss the root author's inbox**: `fava-event-builder`'s NIP-22 reply builder puts the root author exclusively in uppercase `"P"` on nested kind-1111 comments, but `fava-routing::recipients` reads only lowercase `"p"`.
+4. **Cold-start indexer queries fire before local cache backfill**: `OutboxRouter::open_for` starts network indexer `REQ`s before draining local cache backfill, wasting indexer traffic on every restart (contravening `docs/specs/routing.md` A15) while holding the `entries` mutex across `.start()` calls.
+5. **LRU eviction strands active routes**: `evict_unused` checks only `entry.lookup.strong_count() == 0`. Once an earlier route's `Arc<Lookup>` drops, a cached entry can be evicted out from under a newly opened or concurrent live route, leaving `entries.peek(&key) == None` and `finished == false` forever with zero outbox relays for that key.
+6. **Live kind-10002 replacement ignored on open routes**: `pick_relays` counts retired relays still present in `picked` against `RELAYS_PER_AUTHOR`, so when an author replaces `[r1, r2]` with `[r3, r4]` (or `[r1, r3]`) while a route is open, the newly declared relays are never added.
+7. **Duplicate `r` tags consume `author_max_write_relays` slots**: `RelayList::parse` pushes duplicate `r` tags (including trailing-slash variants normalized by `RelayUrl`) without deduplication before `writes()` applies `.take(maximum)`, silently dropping later write relays.
+8. **Indexer `CLOSED` permanently poisons the LRU with `State::NoList`**: `on_closed` calls the same `answered()` path as `on_eose`, writing `State::NoList` permanently into the LRU so later routes and newly added indexers never retry (contravening `docs/specs/routing.md` A15 and A27).
+9. **Broken `#p`-only read handoff to `fava-router-fallback`**: `fava-router-outbox` narrows `#p` reads per relay while emitting `covers: BTreeSet::new()`, so a multi-pubkey `#p` read fully covered across disjoint relays unconditionally triggers `fava-router-fallback` (and `fava-router-app` suppresses `fava-router-fallback` even for completely uncovered `#p` pubkeys).
+10. **Limited filters skip author/`#p` narrowing**: `filter.limit.is_none()` skips narrowing in both `fava-router-outbox` and `fava-router-fallback`, sending all ~1,000 authors of a paginated `fava-feed` subscription to every relay and letting unrelated authors crowd out assigned authors' `limit` slots.
+11. **Stale `fava-profile` documentation**: `crates/fava-profile/src/lib.rs` and `crates/fava-profile/README.md` falsely claim `fava.profile(key)` queries indexers for kind `0`, contradicting `fava-router-outbox`, `docs/specs/routing.md`, and the 2026-11-06 user ruling.
+
+This feature fixes all eleven items in one pragmatically small, independently landable change across `fava`, `fava-routing`, `fava-router-outbox`, `fava-router-fallback`, `fava-subscriptions`, and `fava-profile` docs.
+
+### Out of Scope
+
+- **Reading kinds `0`, `3`, or `10000..=19999` from indexers**: Explicitly deferred by the user's 2026-11-06 ruling (`docs/EXPLICIT_REQUIREMENTS.md:5264`) and `docs/specs/routing.md:1127-1128`. Only `fava-profile`'s inaccurate docs are fixed here.
+- **Empty-indexer `routing_finished` behavior (`OutboxRouter::build([])`)**: Intentionally specified in `docs/specs/routing.md` A27/A29/A31 so `outbox.add(indexer)` works after startup; changing it requires an owner product decision.
+- **Collapsing per-pubkey held kind-10002 cache watches into a single shared watch**: Deferred performance optimization tracked separately in Audit Part 2C.
+- **Restoring `fava-router-hints`**: Tracked separately in Plan `007-restore-router-hints`.
+- **App-facing kind-10002 read/edit API (`fava-relay-list`), passive connected-relay preference, and runtime pick reasons**: Tracked separately in Audit Part 2.
+
+## User Scenarios & Testing
+
+### User Story 1 — Dropping `Fava` Releases All Outbox Resources (Priority: P1)
+
+An application constructs `Fava` with `OutboxRouter::build([indexer])`, opens and drops routed reads or publications, and then drops its `Fava` handle. All internal owners — `fava::Inner`, `FavaRouting`, `OutboxRouter`, held per-pubkey cache-watch tasks, `FavaEvents`'s worker thread, `EventStore`'s writer thread, and `fava-relay` tasks — tear down cleanly without leaking.
+
+**Why this priority**: A closed strong `Arc` cycle leaks OS threads, tasks, file descriptors, and memory for the lifetime of the process whenever a `Fava` instance is torn down or replaced.
+
+**Independent Test**: Build `Fava` with `OutboxRouter::build([indexer])`, open and drop a routed subscription that spawns held per-pubkey tasks, take a `WeakFava` via `fava.downgrade()`, drop `fava`, and verify `weak.upgrade().is_none()` and that held tasks terminate cleanly.
+
+**Acceptance Scenarios**:
+
+1. **Given** a `Fava` instance with `OutboxRouter` installed and cached relay-list entries holding per-pubkey cache-watch tasks, **When** all app `Fava` handles and active routes/subscriptions are dropped, **Then** `fava::Inner` drops immediately, `OutboxRouter`'s `Shared::drop` aborts every held task, and no strong reference cycle remains.
+2. **Given** an `OutboxRouter` clone held after its `Fava` handle has already dropped, **When** `open` or `add` is called on that orphaned router, **Then** it does not panic and continues serving any already-cached entries without attempting to subscribe through a dropped `Fava`.
+
+---
+
+### User Story 2 — Accurate Publication Recipient Routing Without List Fan-Out Storms (Priority: P1)
+
+When an application publishes events through `fava-router-outbox` and `fava-router-fallback`, contact lists (`kind:3`), replaceable lists (`10000..=19999`), and events carrying more than 10 distinct `p`-tagged pubkeys do not fan out to recipients' inbox relays or trigger `fava-router-fallback` for those `p` tags; meanwhile, nested NIP-22 comments (`kind:1111`) include the root author's uppercase `"P"` tag so the root author receives the reply on their inbox relays.
+
+**Why this priority**: Publishing a 500-follow kind-3 contact list currently triggers a 500-pubkey indexer and task storm and floods `fava-router-fallback`, while nested NIP-22 comments silently fail to reach the root author's read relays.
+
+**Independent Test**: Unit-test `fava_routing::recipients`, `fava-router-outbox`, and `fava-router-fallback` with kind `3`, kind `10000`–`19999`, kind `1` with 10 vs 11 distinct `p` tags, kind `1111` with uppercase `"P"` + lowercase `"p"`, and kind `1` / kind `9735` with uppercase `"P"`.
+
+**Acceptance Scenarios**:
+
+1. **Given** a `kind:3` contact list or any `kind:10000..=19999` event carrying `p` tags, **When** routed for publication through `fava-router-outbox` and `fava-router-fallback`, **Then** `fava_routing::recipients` returns an empty set; `fava-router-outbox` routes only to the author's write relays and configured indexers, spawns zero recipient lookups, and `fava-router-fallback` stays silent once the author's write relays are covered.
+2. **Given** a `kind:1` event with 10 distinct valid `p` tags, **When** `recipients(&event)` is called, **Then** all 10 pubkeys are returned; **Given** 11 distinct valid `p` tags, **Then** `recipients(&event)` returns an empty set (skipping inbox fan-out across both `fava-router-outbox` and `fava-router-fallback`).
+3. **Given** a `kind:1111` (`KIND_COMMENT`) event carrying `["P", root_author]` and `["p", parent_author]`, **When** `recipients(&event)` is called, **Then** both `root_author` and `parent_author` are returned.
+4. **Given** a `kind:1` text note or `kind:9735` zap receipt carrying `["P", sender]`, **When** `recipients(&event)` is called, **Then** uppercase `"P"` is ignored.
+
+---
+
+### User Story 3 — Reliable Outbox Cache, Backfill, Replacement, and Indexer `CLOSED` Handling (Priority: P1)
+
+`fava-router-outbox` serves cached relay lists without firing redundant cold-start indexer queries, never evicts a pubkey needed by an open route, adds newly declared relays when an author updates their kind-10002 list while a route is open, deduplicates duplicate `r` tags before enforcing `author_max_write_relays`, and finishes the current route on indexer `CLOSED` without poisoning future routes with `State::NoList`.
+
+**Why this priority**: Each of these five defects causes either silent routing failure (stranded `finished == false`, missing relays on replacement, permanently dropped write relays, permanent `NoList` poison after a transient `CLOSED`) or unnecessary indexer load on every startup.
+
+**Independent Test**: Targeted async unit tests in `crates/routers/outbox/src/lib.rs` over `MockTransport` covering each of the five scenarios independently.
+
+**Acceptance Scenarios**:
+
+1. **Given** an author's kind-10002 relay list already stored in the local event cache before `OutboxRouter` has seen that pubkey, **When** a route opens for that author, **Then** `fava-router-outbox` resolves the relays synchronously from cache, fires zero indexer `REQ`s for that author, and pins the entry against LRU eviction while the route is open.
+2. **Given** an `OutboxRouter` with capacity `N` holding a cached entry `key_a` whose earlier `Lookup` has dropped, **When** a new route opens naming `{key_a}` plus `N` unknown keys — OR a live route holds `key_a` while a concurrent route opens `N` other keys — **Then** `key_a` is never evicted while any open route names it, its relays remain emitted, and `finished` transitions normally.
+3. **Given** an open route where Alice's kind-10002 list initially declares `[r1, r2]`, **When** Alice publishes a newer kind-10002 declaring `[r3, r4]` (full replacement) or `[r1, r3]` (partial replacement), **Then** the open route keeps earlier relays (grow-only) and adds `r3` and `r4` (or `r3`).
+4. **Given** an author's kind-10002 containing `["r", "wss://a.example"]`, `["r", "wss://a.example/", "write"]`, and `["r", "wss://b.example", "write"]` with `author_max_write_relays(Some(2))`, **When** a publication by that author is routed, **Then** both `wss://a.example` and `wss://b.example` are selected.
+5. **Given** an indexer that answers a kind-10002 lookup with `CLOSED`, **When** the open route observes that settlement, **Then** the open route transitions to `finished == true` with empty destinations, **And** `State::NoList` is not persisted in the LRU so a later route (after the indexer stops refusing) retries the indexer and resolves the list — whereas an indexer answering `EOSE` with no list does persist `State::NoList` and is not re-queried on the next route.
+
+---
+
+### User Story 4 — Consistent `#p` Read Handoff, Limited-Filter Narrowing, and Accurate `fava-profile` Docs (Priority: P2)
+
+`fava-router-outbox` and `fava-router-fallback` cooperate cleanly on `#p`-only reads and limited filters, and `fava-profile` accurately describes where kind-0 reads are routed.
+
+**Why this priority**: Eliminates redundant fallback traffic on covered `#p` reads, prevents `AppRouter` from silently suppressing fallback for uncovered `#p` pubkeys, prevents 1,000-author ~67 KB filters on paginated `fava-feed` requests, and removes a misleading doc claim in `fava-profile`.
+
+**Independent Test**: Router composition tests pairing `fava-router-outbox`, `fava-router-app`, and `fava-router-fallback` for multi-pubkey `#p` reads and limited `authors`/`#p` reads, plus doc inspection / doctests in `fava-profile`.
+
+**Acceptance Scenarios**:
+
+1. **Given** `OutboxRouter` + `FallbackRouter` and a `#p:[alice, bob]` read where Alice and Bob have disjoint read relays, **When** both relay lists are resolved, **Then** `OutboxRouter` populates `covers` with the `#p` pubkeys each relay serves and `FallbackRouter` emits no destination.
+2. **Given** `AppRouter` + `OutboxRouter` + `FallbackRouter` and a `#p:[alice, bob]` read where only Alice has a relay list, **When** routed, **Then** `FallbackRouter` covers only `bob` (with `#p:[bob]`), even though `AppRouter` emitted the full original filter with empty `covers`.
+3. **Given** a read filter carrying `.limit(20)` and authors `[alice, bob]` (or `#p:[alice, bob]`) where `OutboxRouter` assigns `alice` to `r1` and leaves `bob` uncovered, **When** routed through `OutboxRouter` and `FallbackRouter`, **Then** `r1` receives `authors:[alice], limit:20` and `FallbackRouter` receives `authors:[bob], limit:20`.
+4. **Given** `crates/fava-profile/src/lib.rs` and `crates/fava-profile/README.md`, **When** a developer reads the `fava.profile(key)` documentation, **Then** it accurately states that `fava-router-outbox` uses indexers to resolve the author's relay list and reads kind `0` from the author's own write relays.
+
+---
+
+### Edge Cases
+
+- **Duplicate `p` tags on the same event**: 11 identical `["p", alice]` tags represent 1 distinct recipient (`<= 10`), so Alice is still returned; 11 distinct valid `p` pubkeys exceed the threshold and return an empty set.
+- **Invalid or malformed `#p` filter values**: An authorless filter whose `#p` tag contains no valid hex `PublicKey` values falls through to `FallbackRouter`'s existing authorless branch (`!earlier.iter().any(|d| d.filters.contains(filter))`).
+- **Concurrent `open_for` on the same unknown pubkey**: Because the `entries` lock is released while starting cache-only subscriptions, a second concurrent `open_for` re-checks `entries` after re-acquiring the lock so it does not overwrite an entry inserted in the meantime or leak a duplicate held task.
+- **Concurrent `OutboxRouter::add(indexer)` during `open_for`**: Snapshotting `indexers` under the `entries` lock after installing `entry.lookup` and deduplicating relay URLs inside `Lookup::search` ensures an indexer added concurrently is asked at most once and never missed.
+- **Partial `CLOSED` + `EOSE` across multiple indexers**: If indexer A answers `EOSE` (no list) and indexer B answers `CLOSED`, the combined lookup did not achieve full `EOSE`; the open route finishes (`finished: true`), `State::NoList` is not cached, and removing indexer B leaves only indexer A (`EOSE`) which concludes `State::NoList`.
+- **A new route opens while a prior `CLOSED`-concluded route is still open**: If `entry.state` is `State::Pending` and its attached `Lookup` has already concluded via `CLOSED`, a newly opened route starts a fresh `Lookup` rather than inheriting the concluded failed lookup, and dropping the older `Lookup` does not pop `Pending` if `entry.lookup` now points to the newer lookup.
+- **Unrouted subscription in `fava-subscriptions`**: When `scope.uses_routers()` is `false` (as in `OutboxRouter`'s `.only_on_relays([indexer])` lookups), `FavaSubscriptions::subscribe`'s refilter task does not capture a strong `FavaRouting` clone.
+
+## Requirements
+
+### Functional Requirements
+
+- **FR-001**: `fava` MUST provide `Fava::downgrade(&self) -> WeakFava` and `WeakFava::upgrade(&self) -> Option<Fava>` backed by a single `Arc<Inner>` (moving `subscriptions`, `publications`, and `encryption_store` inside `fava::Inner`), and `fava-router-outbox` MUST store `WeakFava` instead of a strong `Fava` so dropping all `Fava` handles breaks the ownership cycle and terminates all internal tasks and worker threads.
+- **FR-002**: `fava-subscriptions` MUST avoid capturing a strong `FavaRouting` handle in its refilter task when `!scope.uses_routers()`.
+- **FR-003**: `fava-routing::recipients(event)` MUST return an empty `BTreeSet<PublicKey>` for `event.kind == KIND_CONTACT_LIST` (`3`) and `10_000..=19_999`, and MUST return an empty `BTreeSet<PublicKey>` when an event carries more than 10 distinct valid recipient pubkeys.
+- **FR-004**: `fava-routing::recipients(event)` MUST include valid hex pubkeys from uppercase `"P"` tags when and only when `event.kind == KIND_COMMENT` (`1111`), while continuing to ignore `"P"` for all other kinds.
+- **FR-005**: `fava-router-outbox` MUST drain synchronous local cache backfill for unknown pubkeys before opening network indexer subscriptions, querying indexers only for keys that remain `State::Pending` after cache backfill, and MUST NOT hold the `entries` mutex across `fava.subscribe(...).start()` calls.
+- **FR-006**: `fava-router-outbox` MUST pin every pubkey referenced by any open `OutboxWork` (via an active-route pin count released on `OutboxWork` drop) so `evict_unused` never evicts an entry named by an open route, whether resolved from cache, resolved earlier, or pending.
+- **FR-007**: `fava-router-outbox`'s `pick_relays` MUST count only still-valid relays (`authors.contains(author) && relays.contains(relay)`) against `RELAYS_PER_AUTHOR`, adding newly declared relays on full or partial kind-10002 replacement while retaining previously picked relays (grow-only).
+- **FR-008**: `fava-router-outbox`'s `RelayList::parse` MUST deduplicate `read` and `write` relay lists in first-seen order using `RelayUrl` equality before `author_max_write_relays` truncation is applied.
+- **FR-009**: `fava-router-outbox` MUST distinguish indexer `EOSE` from `CLOSED`: the active route MUST still become `finished == true` once every current indexer has answered (by `EOSE` or `CLOSED`), `State::NoList` MUST be recorded only when every current indexer answered with `EOSE`, and a `CLOSED`-settled lookup MUST leave still-pending pubkeys unresolved so a later route or added indexer retries.
+- **FR-010**: `fava-router-outbox` MUST populate `Destination.covers` for `#p`-only reads identically to `authors` reads, and `fava-router-fallback` MUST subtract `earlier` `covers` from `#p` pubkeys and narrow `#p` to uncovered pubkeys when a read filter has no `authors` and at least one valid `#p` pubkey.
+- **FR-011**: Both `fava-router-outbox` and `fava-router-fallback` MUST narrow `authors` and `#p` pubkey sets on read filters regardless of whether `filter.limit` is `Some(_)` or `None`.
+- **FR-012**: `crates/fava-profile/src/lib.rs` and `crates/fava-profile/README.md` MUST accurately document that `fava-router-outbox` reads kind `0` from the author's own write relays once resolved (not from indexers).
+
+### Key Entities
+
+- **`WeakFava`** (`fava`): Non-owning `Clone` handle (`Weak<fava::Inner>`) returned by `Fava::downgrade(&self)` with `upgrade(&self) -> Option<Fava>`.
+- **`RoutePins`** (`fava-router-outbox`): Drop guard held by `OutboxWork` that increments per-entry `active_routes` on route open and decrements via `entries.peek_mut` on drop.
+- **`IndexerAnswer`** (`fava-router-outbox`): Per-indexer lookup settlement outcome (`Eose` vs `Closed`) tracked inside `Searches` alongside `concluded: bool`.
+
+## Success Criteria
+
+- **SC-001**: Dropping `Fava` after opening and dropping routed reads/publications with `OutboxRouter` installed immediately drops `fava::Inner` (`weak.upgrade().is_none()`) and aborts all held outbox tasks.
+- **SC-002**: Publishing a `kind:3` or `kind:10000..=19999` event with `p` tags (or a `kind:1` with `>10` distinct `p` tags) produces zero recipient lookups in `fava-router-outbox` and zero recipient fallback destinations in `fava-router-fallback`, while a nested `kind:1111` reply routes to both `"P"` and `"p"` recipients.
+- **SC-003**: Cold-start routes for already-cached relay lists fire 0 indexer `REQ`s; LRU eviction never strands an open route under same-route or concurrent-route overflow; live kind-10002 replacement adds newly declared relays on open routes; duplicate `r` tags never consume `author_max_write_relays` slots; and indexer `CLOSED` finishes the active route without poisoning later retries.
+- **SC-004**: `#p`-only reads hand off coverage cleanly between `fava-router-outbox`, `fava-router-app`, and `fava-router-fallback`, and limited filters narrow `authors`/`#p` in both `fava-router-outbox` and `fava-router-fallback`.
+- **SC-005**: All affected crate test and doctest suites (`fava`, `fava-routing`, `fava-router-outbox`, `fava-router-fallback`, `fava-subscriptions`, `fava-profile`) pass cleanly under both `tools/bazelw test` and `cargo test`, and `docs/specs/routing.md` and `docs/specs/fava.md` are reconciled.

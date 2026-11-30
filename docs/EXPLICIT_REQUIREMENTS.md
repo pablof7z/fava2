@@ -923,6 +923,13 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   connection is ready at the deadline, the REQ is sent at once (2026-09-09). The debounce length is
   not the user's: "a few millisecond debounce" (2026-09-14); "I think the debounce is one frame,
   16ms?" was a question (2026-08-31).
+- On 2026-12-01, answering an agent proposal to absorb `{kinds:[1], authors:[a]}` into a
+  subsequently arriving `{kinds:[1]}` during the debounce window, the user rejected merging them
+  (narrowing the 2026-08-17 `"= or a superset"` wording above):
+
+  > "Absorb strictly contained unwritten pending REQs during the 5 ms debounce window so {kinds:[1], authors:[a]} followed by {kinds:[1]} sends one REQ instead of two (no live-REQ regrouping)."
+  >
+  > that's incorrect; those two REQs shouldn't merge into one. (otherwise the one that asked for kinds:1 of author a will potentially get less events than it expected
 - On 2026-11-09, Codex session `01a1bfe2-05e1-7f43-96de-4f4dfe7d6518`, the user requested
   crate-level BDD for request sharing:
 

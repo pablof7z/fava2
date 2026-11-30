@@ -1136,6 +1136,18 @@ the request handle, without adding `.close()`. The user approved:
 through the `fava-relay` public API. The user then authorized implementation: "implement".
 Executable coverage is described in [Verification](verification.md) A18.
 
+### Narrower filters do not merge into broader unconstrained filters
+
+> "Absorb strictly contained unwritten pending REQs during the 5 ms debounce window so {kinds:[1], authors:[a]} followed by {kinds:[1]} sends one REQ instead of two (no live-REQ regrouping)."
+>
+> that's incorrect; those two REQs shouldn't merge into one. (otherwise the one that asked for kinds:1 of author a will potentially get less events than it expected
+
+2026-12-01, current conversation; exact UTC message time unavailable. Answering an agent's proposal
+to absorb unwritten pending REQs into a subsequently arriving broader filter. Even without an
+explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which can starve
+`{kinds:[1], authors:[a]}` of author `a`'s events. Narrows the 2026-08-17 `"= or a superset"` rule
+(A7, A8, A31).
+
 ## Assumptions
 
 - A63. **Raw traffic is a connection callback (2026-11-04, approved agent design).**
@@ -1211,13 +1223,22 @@ Executable coverage is described in [Verification](verification.md) A18.
 - A7. While relay subscriptions are pending, a new filter joins a pending filter that is equal to
   it or differs only in the values of one set field (`ids`, `authors`, `kinds`, or one
   single-letter tag); the values are unioned. A filter with `limit` joins only an equal filter.
-  Anything else becomes another pending relay subscription. Each relay subscription is written as
+  Anything else becomes another pending relay subscription — in particular, a pending narrower
+  filter such as `{kinds:[1], authors:[a]}` is NOT absorbed into a later broader filter such as
+  `{kinds:[1]}` (user ruling, 2026-12-01). Each relay subscription is written as
   its own `REQ` message under its own id. Once written, a relay subscription is never
   merged, narrowed, widened or replaced.
 - A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
-  pending. One covers all of it when every field it constrains (`ids`, `authors`, `kinds`, each
-  single-letter tag) is constrained by the new filter to a subset of its values, so `kinds:[1]`
-  covers `kinds:[1], authors:[a]` and `kinds:[0,1], authors:[a,b]` covers `kinds:[1], authors:[a]`.
+  pending. On current master (`crates/fava-relay/src/cover.rs:117-137, 397-403` and
+  `crates/fava-relay/src/requests.rs:196-205, 256-286`), one covers all of it when every field it
+  constrains (`ids`, `authors`, `kinds`, each single-letter tag) is constrained by the new filter
+  to a subset of its values, so `kinds:[1]` covers `kinds:[1], authors:[a]` and
+  `kinds:[0,1], authors:[a,b]` covers `kinds:[1], authors:[a]`. **Open follow-up (2026-12-01):**
+  On 2026-12-01 the user ruled that `{kinds:[1], authors:[a]}` and `{kinds:[1]}` must not merge
+  into one REQ because `{kinds:[1]}` can return fewer events for author `a` (under relay default
+  limits). Existing reverse-order covering in `cover::covers` (`cover.rs:117-137, 397-403`) does
+  exactly that when `{kinds:[1]}` arrives first (pending or open) and `{kinds:[1], authors:[a]}`
+  arrives second; reconciling `cover::covers` against the 2026-12-01 ruling is an open follow-up.
   It covers part of it when exactly one such field overlaps only partly and the rest are subsets;
   the shared values of that field are removed from the new filter. The REQ holds a reference to
   each covering relay subscription. What remains is joined to a pending relay subscription (A7)
@@ -1323,10 +1344,12 @@ Executable coverage is described in [Verification](verification.md) A18.
   limit (A4, A16); the user said otherwise
   ([Requested, not met by master](#requested-not-met-by-master)). How long "a while" is was never
   said.
-- A31. Coverage is containment, as the user's "= or a superset" (2026-08-17 20:27) says; the
-  partial case is his "b,c - a,b = [c]" (2026-09-14 12:17). The `since`/`until` rule is his
-  (2026-08-15 11:07); the `limit` rule is the agent's (a covering REQ may have left events out at
-  its limit).
+- A31. Coverage was originally built as set containment, from the user's "= or a superset"
+  (2026-08-17 20:27); the partial case is his "b,c - a,b = [c]" (2026-09-14 12:17). The
+  `since`/`until` rule is his (2026-08-15 11:07); the `limit` rule is the agent's (a covering REQ
+  may have left events out at its limit). On 2026-12-01 the user rejected merging
+  `{kinds:[1], authors:[a]}` into `{kinds:[1]}` for the same event-starvation reason; see the open
+  follow-up in A8 for existing reverse-order covering in `crates/fava-relay/src/cover.rs`.
 - A32. Open: what a relay does at its subscription limit (NIP-11 `max_subscriptions`, or refusals
   as `NOTICE` or `CLOSED`): hold new REQs pending until a relay subscription closes, or send the
   whole filter as one REQ and close older ones. Neither is built; asked whether to build it now,
