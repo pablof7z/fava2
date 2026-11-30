@@ -12,6 +12,7 @@ fava-primitives.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-event-builder.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true

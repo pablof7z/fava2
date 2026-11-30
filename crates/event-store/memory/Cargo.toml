@@ -13,6 +13,7 @@ fava-event-store.workspace = true
 lru.workspace = true
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-event-builder.workspace = true
 fava-test-support.workspace = true
 tokio.workspace = true

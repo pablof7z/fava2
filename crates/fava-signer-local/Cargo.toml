@@ -27,6 +27,7 @@ uniffi = { workspace = true, optional = true }
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-nip19/uniffi", "fava-primitives/uniffi", "fava-signer/uniffi"]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-event-builder.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -21,6 +21,7 @@ uniffi = { workspace = true, optional = true }
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-event-store/uniffi", "fava-primitives/uniffi"]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-event-builder.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }
 fava-test-support.workspace = true

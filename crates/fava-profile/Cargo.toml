@@ -26,6 +26,7 @@ uniffi = [
 ]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications.workspace = true

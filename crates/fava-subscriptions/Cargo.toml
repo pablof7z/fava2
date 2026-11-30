@@ -17,6 +17,7 @@ lru.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-test-support.workspace = true
 fava-transport-mock.workspace = true
 serde_json.workspace = true

@@ -10,3 +10,7 @@ description = "Decrypted payloads as files in one directory, an EncryptionStore 
 fava-encryption-store.workspace = true
 fava-primitives.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+cucumber.workspace = true
+tokio.workspace = true

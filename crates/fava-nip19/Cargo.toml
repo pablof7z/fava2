@@ -15,3 +15,7 @@ uniffi = { workspace = true, optional = true }
 [features]
 # Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi"]
+
+[dev-dependencies]
+cucumber.workspace = true
+tokio.workspace = true

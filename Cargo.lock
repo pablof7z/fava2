@@ -912,6 +912,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "fava"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-encryption-store",
  "fava-event-builder",
  "fava-event-model",
@@ -946,6 +947,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -981,8 +983,10 @@ dependencies = [
  "camino",
  "cargo_metadata",
  "clap",
+ "cucumber",
  "serde_json",
  "tempfile",
+ "tokio",
  "uniffi_bindgen",
 ]
 
@@ -1014,9 +1018,11 @@ dependencies = [
 name = "fava-encryption-store-fs"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-encryption-store",
  "fava-primitives",
  "sha2 0.11.1",
+ "tokio",
 ]
 
 [[package]]
@@ -1063,6 +1069,7 @@ dependencies = [
 name = "fava-event-store-memory"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -1076,6 +1083,7 @@ dependencies = [
 name = "fava-event-store-sqlite"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -1107,6 +1115,7 @@ name = "fava-feed"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1126,6 +1135,7 @@ dependencies = [
 name = "fava-follows"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1165,6 +1175,7 @@ dependencies = [
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "tokio",
 ]
 
@@ -1172,6 +1183,7 @@ dependencies = [
 name = "fava-napplets"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1193,8 +1205,10 @@ name = "fava-nip19"
 version = "0.1.0"
 dependencies = [
  "bech32",
+ "cucumber",
  "fava-primitives",
  "fava-uniffi",
+ "tokio",
  "uniffi",
 ]
 
@@ -1204,9 +1218,11 @@ version = "0.1.0"
 dependencies = [
  "bech32",
  "chacha20poly1305",
+ "cucumber",
  "fava-signer-local",
  "getrandom 0.4.3",
  "scrypt",
+ "tokio",
  "unicode-normalization",
 ]
 
@@ -1225,6 +1241,7 @@ dependencies = [
 name = "fava-observations"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -1241,11 +1258,13 @@ dependencies = [
 name = "fava-primitives"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-uniffi",
  "secp256k1",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tokio",
  "uniffi",
  "url",
 ]
@@ -1254,6 +1273,7 @@ dependencies = [
 name = "fava-profile"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1276,6 +1296,7 @@ dependencies = [
 name = "fava-publications"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-event-model",
  "fava-live",
@@ -1298,6 +1319,7 @@ dependencies = [
 name = "fava-publications-store-json"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-event-model",
  "fava-primitives",
@@ -1342,6 +1364,7 @@ dependencies = [
 name = "fava-relay-pools"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-model",
  "fava-live",
  "fava-primitives",
@@ -1402,6 +1425,7 @@ dependencies = [
 name = "fava-router-app"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1424,6 +1448,7 @@ dependencies = [
 name = "fava-router-fallback"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1446,6 +1471,7 @@ dependencies = [
 name = "fava-router-outbox"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava",
  "fava-event-builder",
  "fava-event-store",
@@ -1470,6 +1496,7 @@ dependencies = [
 name = "fava-routing"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-live",
  "fava-primitives",
@@ -1481,10 +1508,12 @@ dependencies = [
 name = "fava-scope"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-primitives",
  "fava-signer",
  "fava-test-support",
  "fava-uniffi",
+ "tokio",
  "uniffi",
 ]
 
@@ -1514,9 +1543,11 @@ dependencies = [
 name = "fava-signer"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-builder",
  "fava-primitives",
  "fava-uniffi",
+ "tokio",
  "uniffi",
 ]
 
@@ -1528,6 +1559,7 @@ dependencies = [
  "base64 0.23.1",
  "cbc",
  "chacha20",
+ "cucumber",
  "fava-event-builder",
  "fava-nip19",
  "fava-primitives",
@@ -1572,6 +1604,7 @@ dependencies = [
 name = "fava-subscriptions"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-model",
  "fava-live",
  "fava-primitives",
@@ -1611,6 +1644,7 @@ dependencies = [
 name = "fava-transport-websocket"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-model",
  "fava-primitives",
  "fava-relay",

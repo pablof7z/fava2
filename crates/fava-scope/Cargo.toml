@@ -17,4 +17,6 @@ uniffi = { workspace = true, optional = true }
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi", "fava-signer/uniffi"]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-test-support.workspace = true
+tokio.workspace = true

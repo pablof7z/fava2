@@ -19,6 +19,7 @@ uniffi = { workspace = true, optional = true }
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi", "fava-relay/uniffi"]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-transport-mock.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

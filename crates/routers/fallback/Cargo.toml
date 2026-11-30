@@ -19,6 +19,7 @@ uniffi = { workspace = true, optional = true }
 uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava/uniffi"]
 
 [dev-dependencies]
+cucumber.workspace = true
 fava-event-builder.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
