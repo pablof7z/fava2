@@ -5,8 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "The NIP-51 list primitive that typed list crates build on"
+autotests = false
 
 [dependencies]
 fava-event-builder.workspace = true
 fava-primitives.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+cucumber.workspace = true
+tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false
