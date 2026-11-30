@@ -1,0 +1,122 @@
+# Interactive terminal NIP-5D napplet explorer over a disposable local relay and Blossom server.
+$__local_relay = run!("relays/ordinary")
+$relay = $__local_relay.address
+$__local_blossom = run!("blossom/server")
+$blossom = ServerUrl::parse($__local_blossom.address)
+
+$fava = Fava::new(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+    [AppRouter::build([$relay])],
+)
+$napplets_signer = $napplets_signer ?? LocalSigner::generate()
+$fava.log_in($napplets_signer)
+$me = $napplets_signer.public_key()
+
+# Publish kind 10063 Blossom server list and upload real /index.html blobs for seeded napplets.
+$__srv_pub = $fava.publication($fava.publish(ServerList::new().add_server($blossom)).start())
+wait!($__srv_pub.snapshot().finished() == true)
+$__srv_pub.snapshot().require_accepted($relay)
+
+$__notes_html = $fava.blossom_upload($blossom, Bytes::from("<!doctype html><title>Notes Studio</title><h1>Notes Studio</h1>")).content_type("text/html").send()
+$__home_html = $fava.blossom_upload($blossom, Bytes::from("<!doctype html><title>Personal Home</title><h1>Personal Home</h1>")).content_type("text/html").send()
+$__icon_hash = BlobHash::sha256("notes-icon").to_hex()
+$__shot_hash = BlobHash::sha256("notes-shot").to_hex()
+$__preview_hash = BlobHash::sha256("notes-preview").to_hex()
+$__archive_hash = BlobHash::sha256("notes-archive").to_hex()
+
+# Seed 1: 35129 named napplet ("Notes Studio") with full NIP-5D metadata.
+$__named_event = $napplets_signer.sign(
+    EventBuilder::new()
+        .kind(35129)
+        .created_at(1700000100)
+        .set_content("A collaborative Nostr notes workspace")
+        .tag(["d", "notes"])
+        .tag(["x", $__notes_html.sha256.to_hex()])
+        .tag(["title", "Notes Studio"])
+        .tag(["R", "relay"])
+        .tag(["R", "signer"])
+        .tag(["O", "theme"])
+        .tag(["O", "intent"])
+        .tag(["z", "notes"])
+        .tag(["i", "napplet:notes/open", "id"])
+        .tag(["server", $blossom.as_str()])
+        .tag(["icon", $__icon_hash, "image/png"])
+        .tag(["screenshot", "x ${__shot_hash}", "m image/png", "dim 1280x720", "size 16384", "alt Editor canvas"])
+        .tag(["preview", "x ${__preview_hash}", "m video/webm", "duration 8.0", "alt Walkthrough"])
+        .tag(["source", "https://git.example.com/demo/notes-studio.git"])
+        .tag(["source-commit", "0123456789abcdef0123456789abcdef01234567"])
+        .tag(["source-archive", "https://releases.example.com/notes-1.0.tar.gz", $__archive_hash, "application/gzip"])
+        .tag(["x-studio-channel", "stable"]),
+)
+$__p1 = $fava.publication($fava.publish($__named_event).start())
+wait!($__p1.snapshot().finished() == true)
+$__p1.snapshot().require_accepted($relay)
+
+# Seed 2: 15129 replaceable root napplet ("Personal Home").
+$__root_event = $napplets_signer.sign(
+    EventBuilder::new()
+        .kind(15129)
+        .created_at(1700000090)
+        .set_content("Publisher root landing napplet")
+        .tag(["x", $__home_html.sha256.to_hex()])
+        .tag(["title", "Personal Home"])
+        .tag(["R", "relay"])
+        .tag(["z", "home"])
+        .tag(["server", $blossom.as_str()]),
+)
+$__p2 = $fava.publication($fava.publish($__root_event).start())
+wait!($__p2.snapshot().finished() == true)
+$__p2.snapshot().require_accepted($relay)
+
+# Seed 3: 5129 pinned snapshot with a/A lineage pointing to Notes Studio and Personal Home.
+$__snap_event = $napplets_signer.sign(
+    EventBuilder::new()
+        .kind(5129)
+        .created_at(1700000110)
+        .set_content("Pinned release snapshot of Notes Studio")
+        .tag(["x", $__notes_html.sha256.to_hex()])
+        .tag(["title", "Notes Studio v1.0"])
+        .tag(["R", "relay"])
+        .tag(["R", "signer"])
+        .tag(["z", "notes"])
+        .tag(["server", $blossom.as_str()])
+        .tag(["a", "35129:${me}:notes"])
+        .tag(["A", "15129:${me}:"]),
+)
+$__p3 = $fava.publication($fava.publish($__snap_event).start())
+wait!($__p3.snapshot().finished() == true)
+$__p3.snapshot().require_accepted($relay)
+
+# Convenient NIP-19 links for immediate testing via /open.
+$sample_naddr = Nip19::encode_event($__named_event, [$relay])
+$sample_nevent = Nip19::encode_event($__snap_event, [$relay])
+$sample_npub = encode(Nip19::Npub($me))
+
+# Default simulated shell capabilities and live catalog widget.
+$shell_caps = ["relay", "theme"]
+$active = null
+$active_widget = null
+$catalog_title = "Relay catalog (${relay})"
+$catalog = $fava.napplets(napplets_filter()).only_on_relays([$relay]).start()
+$catalog_widget = NappletWidget::new($catalog) // output=true
+wait!($catalog.live.count == 2)
+
+command!("relay", "relay.fava", "Switch active relay and restart live napplet discovery")
+command!("open", "open.fava", "Open a napplet by naddr1, nevent1, note1, npub1, nprofile1, or coordinate")
+command!("by", "by.fava", "Discover living napplets (15129/35129) published by an author")
+command!("find", "find.fava", "Discover living napplets matching a z archetype tag")
+command!("list", "list.fava", "Show the current napplet catalog with shell compatibility badges")
+command!("inspect", "inspect.fava", "Show all NIP-5D fields of the currently opened napplet")
+command!("check", "check.fava", "Check the opened napplet's R/O capabilities against shell caps")
+command!("caps", "caps.fava", "Show the simulated shell's available NAP capability domains")
+command!("caps-set", "caps-set.fava", "Set simulated shell capabilities (comma-separated, or `none`)")
+command!("fetch", "fetch.fava", "Download and SHA-256-verify the opened napplet's /index.html via Blossom")
+
+print!({text: "Napplets Explorer Client", color: "cyan"}) // output=true
+print!("  Relay:   ", {text: $relay, color: "yellow"}) // output=true
+print!("  Blossom: ", {text: $blossom.as_str(), color: "green"}) // output=true
+print!("  Caps:    ", {text: "relay, theme", color: "cyan"}) // output=true
+print!("  Samples: ", {text: "$sample_naddr", color: "yellow"}, ", ", {text: "$sample_nevent", color: "yellow"}, ", ", {text: "$sample_npub", color: "yellow"}) // output=true
+print!("Type ", {text: "/help", color: "cyan"}, " to see available commands.") // output=true

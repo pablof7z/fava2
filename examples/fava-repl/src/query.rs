@@ -3,9 +3,9 @@
 use std::any::Any;
 use std::sync::{Arc, Weak};
 
-use fava::{By, LiveQuery, RelayRequest, ValueSubscription};
+use fava::{By, LiveQuery, RelayRequest, Session, ValueSubscription};
 use fava_live::{Changes, Live};
-use fava_primitives::{Event, EventId, PublicKey};
+use fava_primitives::{Event, EventId, PublicKey, RelayUrl};
 
 use crate::convert;
 use crate::value::{LiveView, Native, Value};
@@ -39,6 +39,11 @@ trait Description: Send + Sync {
     fn start(&self, by: Option<By>) -> Started;
     fn union(&self, other: &Query) -> Result<Query, String>;
     fn select(&self, other: &Value, without: bool) -> Result<Query, String>;
+    fn on_relays(&self, relays: Vec<RelayUrl>) -> Query;
+    fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Query;
+    fn use_relays(&self, use_relays: bool) -> Query;
+    fn with_session(&self, session: Session) -> Query;
+    fn skip_cache(&self) -> Query;
 }
 struct TypedQuery<T> {
     query: LiveQuery<T>,
@@ -87,6 +92,21 @@ impl Query {
     }
     pub(crate) fn select(&self, other: &Value, without: bool) -> Result<Self, String> {
         self.0.select(other, without)
+    }
+    pub(crate) fn on_relays(&self, relays: Vec<RelayUrl>) -> Self {
+        self.0.on_relays(relays)
+    }
+    pub(crate) fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Self {
+        self.0.only_on_relays(relays)
+    }
+    pub(crate) fn use_relays(&self, use_relays: bool) -> Self {
+        self.0.use_relays(use_relays)
+    }
+    pub(crate) fn with_session(&self, session: Session) -> Self {
+        self.0.with_session(session)
+    }
+    pub(crate) fn skip_cache(&self) -> Self {
+        self.0.skip_cache()
     }
 }
 impl<T: Ord + Clone + Send + Sync + 'static> Description for TypedQuery<T> {
@@ -172,6 +192,41 @@ impl<T: Ord + Clone + Send + Sync + 'static> Description for TypedQuery<T> {
             convert: self.convert.clone(),
         })))
     }
+    fn on_relays(&self, relays: Vec<RelayUrl>) -> Query {
+        Query(Arc::new(Self {
+            query: self.query.clone().on_relays(relays),
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        }))
+    }
+    fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Query {
+        Query(Arc::new(Self {
+            query: self.query.clone().only_on_relays(relays),
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        }))
+    }
+    fn use_relays(&self, use_relays: bool) -> Query {
+        Query(Arc::new(Self {
+            query: self.query.clone().use_relays(use_relays),
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        }))
+    }
+    fn with_session(&self, session: Session) -> Query {
+        Query(Arc::new(Self {
+            query: self.query.clone().with_session(session),
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        }))
+    }
+    fn skip_cache(&self) -> Query {
+        Query(Arc::new(Self {
+            query: self.query.clone().skip_cache(),
+            render: self.render.clone(),
+            convert: self.convert.clone(),
+        }))
+    }
 }
 
 #[derive(Clone)]
@@ -239,14 +294,19 @@ impl Started {
         };
         rows.iter()
             .map(|value| {
-                let json = value.to_json();
                 if self.0.sorted() {
-                    (
-                        display(&json["value"]),
-                        json["events"].as_u64().map(|count| count as usize),
-                    )
+                    let item = value.field("value").ok();
+                    let label = item
+                        .as_ref()
+                        .map_or_else(|| display_value(value), display_value);
+                    let count = value
+                        .field("events")
+                        .ok()
+                        .and_then(|count| count.to_json().as_u64())
+                        .map(|count| count as usize);
+                    (label, count)
                 } else {
-                    (display(&json), None)
+                    (display_value(value), None)
                 }
             })
             .collect()
@@ -270,15 +330,41 @@ impl WeakStarted {
         self.0.upgrade().map(Started)
     }
 }
-fn display(value: &serde_json::Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
+fn display_value(value: &Value) -> String {
+    if let Value::Native(Native::App(object)) = value
+        && let Some(line) = object.summary_line()
+    {
+        return line;
+    }
+    let json = value.to_json();
+    json.as_str()
+        .map_or_else(|| json.to_string(), str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::AppObject;
+
+    struct Summarized(String);
+
+    impl AppObject for Summarized {
+        fn type_name(&self) -> &'static str {
+            "Summarized"
+        }
+
+        fn render(&self) -> serde_json::Value {
+            serde_json::json!({ "raw": self.0 })
+        }
+
+        fn summary_line(&self) -> Option<String> {
+            Some(format!("summary: {}", self.0))
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
 
     #[tokio::test]
     async fn erased_queries_preserve_typed_values_and_weak_widget_ownership() {
@@ -290,7 +376,18 @@ mod tests {
         assert!(query.get::<(String, u16)>().is_some());
         assert!(query.get::<String>().is_none());
         assert!(query.union(&Query::texts(LiveQuery::empty())).is_err());
-        let started = query.union(&query).unwrap().sorted(By::Newest).start();
+
+        // Relay/session/cache settings preserve typed identity.
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let configured = query
+            .on_relays(vec![relay.clone()])
+            .only_on_relays(vec![relay])
+            .use_relays(false)
+            .with_session(Session::from(PublicKey::from_byte_array([1; 32])))
+            .skip_cache();
+        assert!(configured.get::<(String, u16)>().is_some());
+
+        let started = configured.union(&query).unwrap().sorted(By::Newest).start();
         let weak = started.downgrade();
         let live = started.set_view();
         assert!(
@@ -301,5 +398,11 @@ mod tests {
         drop(started);
         assert!(weak.upgrade().is_none());
         assert_eq!(live.read().to_json(), serde_json::json!([]));
+    }
+
+    #[test]
+    fn display_value_prefers_app_object_summary_line() {
+        let value = Value::Native(Native::App(Arc::new(Summarized("demo".to_owned()))));
+        assert_eq!(display_value(&value), "summary: demo");
     }
 }

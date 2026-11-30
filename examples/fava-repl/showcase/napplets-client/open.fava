@@ -1,0 +1,8 @@
+command::usage("/open <naddr|nevent|note|npub|nprofile|coord>", [$1], $2)
+$__target = parse_napplet_target($1)
+$__next = $fava.napplet($__target.reference).on_relays($__target.relays).start()
+print!("Resolving ", {text: $__target.kind, color: "yellow"}, " manifest…") // output=true
+$active = $__next
+$active_widget = NappletWidget::new($active) // output=true
+$__initial = await_napplet($active)
+napplet_card($__initial) // output=true

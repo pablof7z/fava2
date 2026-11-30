@@ -1,0 +1,8 @@
+command::usage("/find <archetype>", [$1], $2)
+$__next = $fava.napplets(napplets_filter().archetypes($1)).only_on_relays([$relay]).start()
+$catalog_title = "Archetype z=${1}"
+$catalog = $__next
+$catalog_widget = NappletWidget::new($catalog) // output=true
+print!("Finding napplets with archetype ", {text: $1, color: "cyan"}, "…") // output=true
+$__rows = await_napplets($catalog)
+napplet_list_card($catalog_title, $__rows, $shell_caps) // output=true

@@ -1,0 +1,3 @@
+command::usage("/caps", [], $1)
+$caps_label = format_capabilities($shell_caps)
+print!("Simulated shell capabilities: ", {text: $caps_label, color: "cyan"}) // output=true

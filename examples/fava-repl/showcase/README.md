@@ -56,6 +56,8 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 | [`feed-relay-cases`](feed-relay-cases/) | A feed with an offline relay, `CLOSED`, reversed order, a capped `limit` and an ended history. Needs the harness's `feed` profile. |
 | [`nip19-decode`](nip19-decode/) | Decoding pasted NIP-19 text and rejecting what is not; no relay. |
 | [`nip19-events`](nip19-events/) | Encoding a profile, note and article as NIP-19 links that decode back; no relay. |
+| [`napplets-client`](napplets-client/) | Interactive terminal NIP-5D napplet explorer with slash commands, live status-bar widgets, capability checking, and verified Blossom HTML fetch. |
+| [`napplets-resolve`](napplets-resolve/) | Self-contained NIP-5D walkthrough: decoding, hardening, NAP-INTENT helpers, live `nevent` relay-hint resolution, replacement, NIP-09 deletion, lineage, composable discovery, follow-graph discovery, and Blossom 503->10063 fallback. |
 | [`offline-first`](offline-first/) | Existing and new relay-specific reads show a pending note offline; delivery follows when the network returns. Needs the test harness's relay. |
 | [`publication-progress`](publication-progress/) | A post's progress: each relay's answer, a retry, routed targets, a cancel. Needs the harness's `publication-progress` profile. |
 | [`relays-pool`](relays-pool/) | The relay pool and the REQs a relay has on the wire. Needs the test harness's relay. |

@@ -187,6 +187,10 @@ pub trait AppObject: Send + Sync + 'static {
     }
     /// The value as one JSON value.
     fn render(&self) -> serde_json::Value;
+    /// Optional single-line human summary used by generic list widgets such as `ValueSubscriptionCard`.
+    fn summary_line(&self) -> Option<String> {
+        None
+    }
     /// `.name`: the Rust value of a public field, if the type has one by that name; else
     /// the field of the rendering is read.
     fn field(&self, _name: &str) -> Option<Value> {

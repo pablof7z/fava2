@@ -1,0 +1,3 @@
+command::usage("/list", [], $1)
+command::required($catalog, "Start discovery with /relay <url>, /by <author>, or /find <archetype> first.")
+napplet_list_card($catalog_title, $catalog, $shell_caps) // output=true

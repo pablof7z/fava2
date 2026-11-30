@@ -288,6 +288,69 @@ fn live_query_type() -> TypeBinding {
         widget: None,
         functions: vec![
             Function::sync(
+                "on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> LiveQuery<V>",
+                "Relays to ask in addition to the destinations routers discover, for this query. Ignored when only_on_relays applies.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(LiveQuery, this!(call, LiveQuery).on_relays(relays)))
+                },
+            ),
+            Function::sync(
+                "only_on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn only_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> LiveQuery<V>",
+                "The only relays to ask, and the only relays whose events the query admits.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        LiveQuery,
+                        this!(call, LiveQuery).only_on_relays(relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "use_relays",
+                Some(Receiver::Value),
+                params![("use_relays", "bool")],
+                "pub fn use_relays(self, use_relays: bool) -> LiveQuery<V>",
+                "Turns relay work on or off for this query.",
+                |call| {
+                    let use_relays = call.convert(0, convert::boolean)?;
+                    Ok(native!(
+                        LiveQuery,
+                        this!(call, LiveQuery).use_relays(use_relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "with_session",
+                Some(Receiver::Value),
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(self, session: impl Into<Session>) -> LiveQuery<V>",
+                "Runs this query as `session` instead of the inherited one.",
+                |call| {
+                    let session = call.convert(0, convert::session)?;
+                    Ok(native!(
+                        LiveQuery,
+                        this!(call, LiveQuery).with_session(session)
+                    ))
+                },
+            ),
+            Function::sync(
+                "skip_cache",
+                Some(Receiver::Value),
+                params![],
+                "pub fn skip_cache(self) -> LiveQuery<V>",
+                "Reads nothing stored for this query, starting empty and receiving only later arrivals.",
+                |call| Ok(native!(LiveQuery, this!(call, LiveQuery).skip_cache())),
+            ),
+            Function::sync(
                 "union",
                 Some(Receiver::Value),
                 params![("other", "LiveQuery<V>")],

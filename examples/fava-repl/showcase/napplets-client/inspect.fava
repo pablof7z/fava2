@@ -1,0 +1,5 @@
+command::usage("/inspect", [], $1)
+command::required($active, "Open a napplet with /open <naddr|nevent|npub|coord> first.")
+$__current = latest_napplet($active)
+command::required($__current, "No manifest received yet for the active napplet.")
+napplet_card($__current) // output=true

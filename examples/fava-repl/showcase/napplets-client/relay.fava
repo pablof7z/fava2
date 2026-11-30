@@ -1,0 +1,9 @@
+command::usage("/relay <relay-url>", [$1], $2)
+$fava.router("AppRouter").set([$1])
+$relay = $1
+$catalog_title = "Relay catalog (${relay})"
+$catalog = $fava.napplets(napplets_filter()).only_on_relays([$relay]).start()
+$catalog_widget = NappletWidget::new($catalog) // output=true
+print!("Active relay set to ", {text: $relay, color: "cyan"}, "; discovering living napplets…") // output=true
+$__rows = await_napplets($catalog)
+napplet_list_card($catalog_title, $__rows, $shell_caps) // output=true

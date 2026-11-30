@@ -1,0 +1,5 @@
+command::usage("/check", [], $1)
+command::required($active, "Open a napplet with /open <naddr|nevent|npub|coord> first.")
+$__current = latest_napplet($active)
+command::required($__current, "No manifest received yet for the active napplet.")
+napplet_check_card($__current, $shell_caps) // output=true

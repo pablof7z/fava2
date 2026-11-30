@@ -1367,6 +1367,7 @@ dependencies = [
  "fava-feed",
  "fava-follows",
  "fava-live",
+ "fava-napplets",
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",

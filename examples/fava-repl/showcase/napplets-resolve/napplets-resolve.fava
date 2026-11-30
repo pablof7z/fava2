@@ -1,0 +1,296 @@
+# End-to-end NIP-5D napplets showcase: decoding, hardening, NAP-INTENT helpers, live resolution
+# with NIP-19 relay hints, replacement, NIP-09 deletion, lineage, composable discovery, reactive
+# follow-graph discovery, and Blossom artifact download with 503 -> kind 10063 fallback.
+
+print!("Starting disposable local relays and Blossom servers…") // output=true
+$local_relay = run!("relays/ordinary")
+$relay = $local_relay.address
+$local_hint_relay = run!("relays/ordinary")
+$hint_relay = $local_hint_relay.address
+
+$srv_primary = run!("blossom/server")
+$srv_backup = run!("blossom/server")
+$srv_503 = run!("blossom/server", "--status-get 503")
+
+$fava = Fava::new(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+    [AppRouter::build([$relay])],
+)
+run!("alice")
+
+# 1. Pure decoding, hardening, and NAP-INTENT / capability policy helpers.
+print!("1. Verifying pure NIP-5D decoding, hardening, and capability/intent helpers…") // output=true
+$sample_hash = BlobHash::sha256("<!doctype html><title>Sample</title>").to_hex()
+$icon_hash = BlobHash::sha256("fake-png-icon").to_hex()
+$shot_hash = BlobHash::sha256("fake-screenshot").to_hex()
+$preview_hash = BlobHash::sha256("fake-preview").to_hex()
+$archive_hash = BlobHash::sha256("fake-archive").to_hex()
+$commit = "0123456789abcdef0123456789abcdef01234567"
+
+$rich_event = $alice_signer.sign(
+    EventBuilder::new()
+        .kind(35129)
+        .created_at(1700000001)
+        .set_content("A collaborative notes napplet")
+        .tag(["d", "notes-studio"])
+        .tag(["x", $sample_hash])
+        .tag(["title", "Notes Studio"])
+        .tag(["R", "relay"])
+        .tag(["R", "signer"])
+        .tag(["O", "theme"])
+        .tag(["O", "intent"])
+        .tag(["z", "notes"])
+        .tag(["i", "napplet:notes/open", "id"])
+        .tag(["i", "napplet:calendar/open"])
+        .tag(["server", "${srv_primary.address}/"])
+        .tag(["server", "file:///ignored/non-origin"])
+        .tag(["icon", $icon_hash, "image/png"])
+        .tag(["screenshot", "x ${shot_hash}", "m image/png", "dim 1280x720", "size 24576", "alt Editor view"])
+        .tag(["preview", "x ${preview_hash}", "m video/webm", "duration 6.5", "alt Quick tour"])
+        .tag(["source", "https://git.example.com/alice/notes.git"])
+        .tag(["source-commit", $commit])
+        .tag(["source-archive", "https://releases.example.com/notes.tar.gz", $archive_hash, "application/gzip"])
+        .tag(["x-custom", "kept-verbatim"]),
+)
+
+$decoded = NappletManifest::from_event($rich_event)
+assert_eq!($decoded.kind, "Named")
+assert_eq!($decoded.kind, NappletKind::try_from(35129))
+assert_eq!($decoded.kind.as_u16(), 35129)
+assert_eq!($decoded.display_title(), "Notes Studio")
+assert_eq!($decoded.d_tag(), "notes-studio")
+assert_eq!($decoded.artifact_hash, $sample_hash)
+assert_eq!($decoded.servers, [$srv_primary.address])
+assert_eq!($decoded.icon.extension, "png")
+assert_eq!($decoded.screenshots.count, 1)
+assert_eq!($decoded.preview.duration, 6.5)
+assert_eq!($decoded.source_commit, $commit)
+assert_eq!($decoded.source_archive.mime_type, "application/gzip")
+
+# NAP-INTENT conventions & capability policy checks
+$conv = NappletConvention::parse("napplet:notes/open")
+assert_eq!($conv.as_identity(), "napplet:notes/open")
+assert_eq!($conv.archetype, "notes")
+assert_eq!($conv.action, "open")
+assert_eq!(NappletConvention::new("notes", "open").as_identity(), "napplet:notes/open")
+
+assert_eq!($decoded.eligible_intents().count, 1)
+assert_eq!($decoded.supports_intent("napplet:notes/open"), true)
+assert_eq!($decoded.supports_intent("napplet:calendar/open"), false)
+assert_eq!($decoded.is_supported_by(["relay", "theme"]), false)
+assert_eq!($decoded.missing_capabilities(["relay", "theme"]), ["signer"])
+assert_eq!($decoded.exposed_capabilities(["relay", "theme"]), ["relay", "theme"])
+assert_eq!($decoded.is_intent_handler_for(["relay", "signer"]), false)
+assert_eq!($decoded.is_intent_handler_for(["relay", "signer", "intent"]), true)
+
+# Hard rejections: wrong kind, NIP-5A aggregate x marker, missing d on 35129, d on 15129.
+$bad_agg_event = $alice_signer.sign(
+    EventBuilder::new().kind(15129).tag(["x", $sample_hash, "aggregate"]),
+)
+$err_agg = NappletManifest::from_event($bad_agg_event)
+assert_eq!($err_agg.error, true)
+
+$bad_named_event = $alice_signer.sign(EventBuilder::new().kind(35129).tag(["x", $sample_hash]))
+$err_named = NappletManifest::from_event($bad_named_event)
+assert_eq!($err_named.error, true)
+
+$bad_root_event = $alice_signer.sign(
+    EventBuilder::new().kind(15129).tag(["x", $sample_hash]).tag(["d", "forbidden"]),
+)
+$err_root = NappletManifest::from_event($bad_root_event)
+assert_eq!($err_root.error, true)
+
+assert_eq!(NappletKind::Named.as_u16(), 35129)
+assert_eq!(NappletKind::try_from(5129).as_u16(), 5129)
+napplet_card($decoded) // output=true
+napplet_check_card($decoded, ["relay", "theme"]) // output=true
+
+# 2. Upload real HTML artifacts to Blossom + publish Alice's kind 10063 backup server list.
+print!("2. Uploading napplet HTML artifacts and publishing Alice's kind 10063 server list…") // output=true
+$html_v1_text = "<!doctype html><title>Notes v1</title><h1>Notes v1</h1>"
+$html_v2_text = "<!doctype html><title>Notes v2</title><h1>Notes v2</h1>"
+$html_v1 = $fava.blossom_upload($srv_primary.address, Bytes::from($html_v1_text)).content_type("text/html").send()
+$html_v2 = $fava.blossom_upload($srv_backup.address, Bytes::from($html_v2_text)).content_type("text/html").send()
+
+$alice_servers_pub = $fava.publication($fava.publish(ServerList::new().add_server($srv_backup.address)).start())
+wait!($alice_servers_pub.snapshot().finished() == true)
+$alice_servers_pub.snapshot().require_accepted($relay)
+
+# 3. Live resolution, replacement (v1 -> v2), and NIP-09 deletion retraction.
+print!("3. Testing live resolution, 35129 replacement, and NIP-09 deletion retraction…") // output=true
+$notes_ref = NappletRef::named($alice, "notes")
+assert_eq!($notes_ref.kind().as_u16(), 35129)
+$notes_sub = $fava.napplet($notes_ref).only_on_relays([$relay]).start()
+$notes_widget = NappletWidget::new($notes_sub) // output=true
+
+$notes_v1_pub = $fava.publication(
+    $fava.publish(
+        EventBuilder::new()
+            .kind(35129)
+            .created_at(1700000100)
+            .set_content("Notes v1")
+            .tag(["d", "notes"])
+            .tag(["x", $html_v1.sha256.to_hex()])
+            .tag(["title", "Notes"])
+            .tag(["z", "notes"])
+            .tag(["i", "napplet:notes/open"])
+            .tag(["R", "relay"])
+            .tag(["O", "intent"])
+            .tag(["server", $srv_primary.address]),
+    ).start(),
+)
+wait!($notes_v1_pub.snapshot().finished() == true)
+$notes_v1_pub.snapshot().require_accepted($relay)
+
+wait!($notes_sub.live.count == 1)
+assert_eq!($notes_sub.live.0.artifact_hash, $html_v1.sha256.to_hex())
+
+# Newer v2 replaces v1 live (pointing at $srv_503 so Blossom download later exercises 10063 fallback).
+$notes_v2_pub = $fava.publication(
+    $fava.publish(
+        EventBuilder::new()
+            .kind(35129)
+            .created_at(1700000200)
+            .set_content("Notes v2 with fallback server hint")
+            .tag(["d", "notes"])
+            .tag(["x", $html_v2.sha256.to_hex()])
+            .tag(["title", "Notes v2"])
+            .tag(["z", "notes"])
+            .tag(["i", "napplet:notes/open"])
+            .tag(["R", "relay"])
+            .tag(["O", "intent"])
+            .tag(["server", $srv_503.address]),
+    ).start(),
+)
+wait!($notes_v2_pub.snapshot().finished() == true)
+$notes_v2_pub.snapshot().require_accepted($relay)
+wait!($notes_sub.live.0.artifact_hash == $html_v2.sha256.to_hex())
+$notes_manifest = $notes_sub.live.0
+$notes_coord = $notes_manifest.coordinate()
+assert_eq!(NappletRef::try_from($notes_coord), $notes_ref)
+
+# NIP-09 kind 5 deletion retracts a separate named manifest cleanly.
+$temp_ref = NappletRef::named($alice, "ephemeral")
+$temp_sub = $fava.napplet($temp_ref).only_on_relays([$relay]).start()
+$temp_pub = $fava.publication(
+    $fava.publish(
+        EventBuilder::new()
+            .kind(35129)
+            .created_at(1700000150)
+            .tag(["d", "ephemeral"])
+            .tag(["x", $html_v1.sha256.to_hex()])
+            .tag(["title", "Temporary"]),
+    ).start(),
+)
+wait!($temp_pub.snapshot().finished() == true)
+wait!($temp_sub.live.count == 1)
+$temp_event_id = $temp_sub.live.0.id
+$temp_coord = $temp_sub.live.0.coordinate()
+
+$del_pub = $fava.publication(
+    $fava.publish(
+        EventBuilder::new()
+            .kind(5)
+            .created_at(1700000300)
+            .tag(["e", $temp_event_id])
+            .tag(["a", $temp_coord]),
+    ).start(),
+)
+wait!($del_pub.snapshot().finished() == true)
+wait!($temp_sub.live.count == 0)
+drop($temp_sub)
+
+# 4. Root 15129 + pinned 5129 snapshot on a hint-only relay (resolved via nevent hints) + lineage.
+print!("4. Resolving 5129 snapshot via nevent relay hints and verifying lineage queries…") // output=true
+$root_pub = $fava.publication(
+    $fava.publish(
+        EventBuilder::new()
+            .kind(15129)
+            .created_at(1700000180)
+            .set_content("Alice's root napplet")
+            .tag(["x", $html_v1.sha256.to_hex()])
+            .tag(["title", "Alice Home"]),
+    ).start(),
+)
+wait!($root_pub.snapshot().finished() == true)
+$root_pub.snapshot().require_accepted($relay)
+$root_coord = "15129:${alice}:"
+
+# Publish 5129 snapshot ONLY to $hint_relay (not in AppRouter!) via nak so cache doesn't already have it.
+$html_v2_hex = $html_v2.sha256.to_hex()
+$snap_json = cmd!("nak event --sec ${alice_signer} -k 5129 -c 'Pinned release v2' --ts 1700000250 -t x=${html_v2_hex} -t title='Notes Release' -t a=${notes_coord} -t A=${root_coord} ${hint_relay}")
+$snap_nevent = encode(Nip19::Nevent { id: $snap_json.id, relays: [$hint_relay], author: $alice, kind: 5129 })
+$parsed_snap = parse_napplet_target($snap_nevent)
+assert_eq!($parsed_snap.kind, "Snapshot")
+assert_eq!($parsed_snap.relays, [$hint_relay])
+
+$snap_sub = $fava.napplet($parsed_snap.reference).on_relays($parsed_snap.relays).start()
+wait!($snap_sub.live.count == 1)
+assert_eq!($snap_sub.live.0.id, $snap_json.id)
+assert_eq!($snap_sub.live.0.parent, $notes_coord)
+assert_eq!($snap_sub.live.0.root, $root_coord)
+drop($snap_sub)
+
+# Parent (#a) and root lineage (#A) queries.
+$snaps_by_parent = $fava.napplet_snapshots($notes_coord).only_on_relays([$hint_relay]).start()
+wait!($snaps_by_parent.live.count == 1)
+assert_eq!($snaps_by_parent.live.0.id, $snap_json.id)
+drop($snaps_by_parent)
+
+$snaps_by_root = $fava.napplet_lineage($root_coord).only_on_relays([$hint_relay]).start()
+wait!($snaps_by_root.live.count == 1)
+assert_eq!($snaps_by_root.live.0.id, $snap_json.id)
+drop($snaps_by_root)
+
+# 5. Composable NappletFilterExt discovery, napplets_by vs manifest_filter, reactive follows, and cache query.
+print!("5. Testing composable discovery, reactive follows, and local cache query…") // output=true
+$living_by_alice = $fava.napplets_by($alice).only_on_relays([$relay, $hint_relay]).sorted(By::Newest).start()
+wait!($living_by_alice.live.count == 2)
+drop($living_by_alice)
+
+$all_by_alice = $fava.napplets(manifest_filter().authors($alice)).only_on_relays([$relay, $hint_relay]).start()
+wait!($all_by_alice.live.count == 3)
+drop($all_by_alice)
+
+$filtered = $fava.napplets(
+    napplets_filter()
+        .archetypes("notes")
+        .intents("napplet:notes/open")
+        .required_capabilities("relay")
+        .optional_capabilities("intent"),
+).only_on_relays([$relay]).start()
+wait!($filtered.live.count == 1)
+assert_eq!($filtered.live.0.d_tag(), "notes")
+napplet_list_card("Matching notes napplets", $filtered, ["relay", "intent"]) // output=true
+drop($filtered)
+
+# Reactive follow-graph discovery: Bob follows Alice -> sees Alice's living apps -> unfollows -> empty.
+run!("bob")
+$followed_apps = $fava.napplets_by($fava.follows($bob)).only_on_relays([$relay]).start()
+assert_eq!($followed_apps.live.count, 0)
+
+$follow_pub = $fava.publication($fava.publish(FollowList::new().follow($alice).created_at(1700000400)).start())
+wait!($follow_pub.snapshot().finished() == true)
+wait!($followed_apps.live.count == 2)
+
+$unfollow_pub = $fava.publication($fava.publish(FollowList::new().created_at(1700000500)).start())
+wait!($unfollow_pub.snapshot().finished() == true)
+wait!($followed_apps.live.count == 0)
+drop($followed_apps)
+
+# Local cache-only read via NappletRef::filter().
+$cached_events = $fava.query($notes_ref.filter()).get()
+assert_eq!($cached_events.count, 1)
+assert_eq!(NappletManifest::from_event($cached_events.0).artifact_hash, $html_v2.sha256.to_hex())
+
+# 6. Blossom artifact handoff: manifest server returns 503 -> automatic fallback to Alice's kind 10063 server!
+print!("6. Downloading and verifying /index.html via Blossom (503 -> kind 10063 fallback)…") // output=true
+$downloaded = $fava.blossom_download($notes_manifest.artifact_hash).servers($notes_manifest.servers).author($notes_manifest.pubkey).bytes()
+assert_eq!($downloaded.utf8, $html_v2_text)
+assert_eq!($downloaded.sha256, $notes_manifest.artifact_hash)
+
+drop($notes_widget)
+drop($notes_sub)
+print!({text: "Napplets resolution showcase passed.", color: "green"}) // output=true

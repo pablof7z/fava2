@@ -1,0 +1,4 @@
+command::usage("/caps-set <comma-separated-domains|none>", [$1], $2)
+$shell_caps = parse_capabilities($1)
+$caps_label = format_capabilities($shell_caps)
+print!("Updated shell capabilities: ", {text: $caps_label, color: "green"}) // output=true

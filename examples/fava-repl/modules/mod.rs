@@ -21,6 +21,7 @@ mod fava_event_store_memory;
 mod fava_event_store_sqlite;
 mod fava_feed;
 mod fava_follows;
+mod fava_napplets;
 mod fava_nip19;
 mod fava_profile;
 mod fava_publications;
@@ -49,6 +50,7 @@ pub use fava_event_store_memory::fava_event_store_memory;
 pub use fava_event_store_sqlite::fava_event_store_sqlite;
 pub use fava_feed::fava_feed;
 pub use fava_follows::fava_follows;
+pub use fava_napplets::fava_napplets;
 pub use fava_nip19::fava_nip19;
 pub(crate) use fava_nip19::render as render_nip19;
 pub use fava_profile::fava_profile;
@@ -80,6 +82,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_follows(),
         fava_profile(),
         fava_blossom(),
+        fava_napplets(),
         fava_simple_groups(),
         fava_feed(),
         fava_event_builder(),

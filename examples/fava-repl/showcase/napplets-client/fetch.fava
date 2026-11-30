@@ -1,0 +1,7 @@
+command::usage("/fetch <dest-path>", [$1], $2)
+command::required($active, "Open a napplet with /open <naddr|nevent|npub|coord> first.")
+$__current = latest_napplet($active)
+command::required($__current, "No manifest received yet for the active napplet.")
+print!("Downloading verified /index.html (", {text: $__current.artifact_hash, color: "cyan"}, ")…") // output=true
+$__saved = download_to_file($fava.blossom_download($__current.artifact_hash).servers($__current.servers).author($__current.pubkey), $1)
+print!("Saved ", {text: $__saved.size, color: "green"}, " bytes to ", {text: $__saved.path, color: "cyan"}, " from ", {text: $__saved.server, color: "yellow"}) // output=true

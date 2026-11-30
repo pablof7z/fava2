@@ -1374,6 +1374,28 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
 
+- A144. **`fava_napplets` REPL module, `LiveQuery` relay methods, live manifest widget, and
+  showcases (2026-11-30, agent design).** `examples/fava-repl/src/query.rs` and `modules/fava/mod.rs`
+  bind `LiveQuery::{on_relays, only_on_relays, use_relays, with_session, skip_cache}` (mirroring
+  `fava::LiveQuery`) and `AppObject::summary_line` so generic `ValueSubscriptionCard` lists render
+  one-line summaries instead of raw JSON. The `fava_napplets` module binds `fava-napplets` 1-to-1
+  via `AppObject`: `Fava` extension methods (`napplet`, `napplets`, `napplets_by`,
+  `napplet_snapshots`, `napplet_lineage`), `Filter` extension methods (`archetypes`, `intents`,
+  `required_capabilities`, `optional_capabilities`), `napplets_filter`, `manifest_filter`,
+  `snapshots_of_filter`, `lineage_of_filter`, `NappletKind`, `NappletRef`, `NappletConvention`, and
+  `NappletManifest` (with static `NappletManifestCard`). REPL-only helpers provide the NIP-19 CLI
+  boundary (`parse_napplet_target` rejecting ambiguous bare 64-hex input and filtering invalid TLV
+  relay hints, `parse_capabilities`, `format_capabilities`), live inspection and non-polling
+  reactive settlement on an existing subscription (`latest_napplet`, `await_napplet`,
+  `await_napplets`), the widget-owned weak `NappletWidget` status-bar chip and card
+  (`ends_when_dropped` true), and detached colored cards (`napplet_card`, `napplet_check_card`,
+  `napplet_list_card`). Showcases
+  include `napplets-resolve` (self-contained NIP-5D + NIP-19 + `fava-blossom` 503->10063 fallback
+  E2E walkthrough tested by `//examples/fava-repl:fava_napplets_scripts`) and `napplets-client`
+  (interactive terminal napplet explorer with flat slash commands, live status-bar widgets,
+  capability checks, and verified Blossom HTML fetch, tested by
+  `//examples/fava-repl:napplets_client_terminal`).
+
 - A143. **`fava_blossom` REPL module, live server-list widget, disposable Blossom fixture, and
   showcases (2026-11-30, agent design).** `examples/crates/e2e-support/live/run-blossom-server.py`
   provides a zero-dependency Python 3 stdlib loopback BUD-01/BUD-02 server (`127.0.0.1:0`) with
