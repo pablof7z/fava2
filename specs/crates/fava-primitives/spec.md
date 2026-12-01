@@ -118,7 +118,7 @@ A caller constructs a `FilterSnapshot` using plain `u16` kinds, hex authors/ids,
 **Acceptance Scenarios** (`crates/fava-primitives/tests/features/filters_and_relay_urls.feature`):
 
 1. **Given** an unsigned event of kind `1` by `alice` at creation time `1500` with content `"hi"` and tag `["t", "nostr"]`, **When** matched against a filter with kinds `[1, 6]`, author `alice`, hashtag `"nostr"`, since `1000`, until `2000`, and limit `0`, **Then** it matches via both `matches_filter` and `PreparedEvent::matches`, serializes to NIP-01 JSON with hex authors, numeric kinds, and `"#t"`, and fails to match filters with kind `7`, author `bob`, or since `1501`. *(Maps to `FR-007`)*
-2. **Given** an unsigned event of kind `1` by `alice` at creation time `1500`, **When** matched against a filter with kind `1` and an empty authors list, **Then** the filter reports `matches_nothing` and does not match the event. *(Maps to `FR-007`)*
+2. **Given** an unsigned event of kind `1` by `alice` at creation time `1500`, **When** matched against a filter with kind `1` and an empty authors list, **Then** the filter does not match the event directly or via `PreparedEvent`. *(Maps to `FR-007`)*
 3. **When** `"wss://relay.example"`, `"WSS://Relay.Example:443/"`, and `"wss://relay.example/"` are parsed as `RelayUrl`, **Then** all three compare equal and deduplicate to `1` unique relay; `"https://relay.example"` fails to parse; and `"ws://127.0.0.1:7777"` parses successfully. *(Maps to `FR-009`)*
 
 ---
@@ -187,7 +187,7 @@ A caller constructs a `FilterSnapshot` using plain `u16` kinds, hex authors/ids,
     *(2026-11-02 08:39 UTC, `digdig` `48909/transcript^1802`)*
     > "let filter = Filter::new().kinds(1).authors(current_account_follows)"
     *(2026-11-02, `digdig` `48999/transcript^112`)*
-    *(Empty author set never acting as an unrestricted wildcard aligns with the 2026-09-06 no-selected-account agreement referenced in `docs/specs/primitives.md` A19 and `17541/transcript^10934`.)*
+    *(Empty author set never acting as an unrestricted wildcard comes from the 2026-09-06 user agreement in `docs/EXPLICIT_REQUIREMENTS.md` L611–613: "no selected account means no matching authors, never an unrestricted query".)*
 
 - **FR-008 (`Coordinate` addressing for replaceable and addressable events)**: `Event::coordinate()` MUST produce `<kind>:<pubkey>:<identifier>` for replaceable (empty identifier) and addressable (first `d` tag value, or empty) events and `None` for ordinary/ephemeral events, and `Coordinate` MUST parse and format `<kind>:<pubkey>:<identifier>` using plain `u16` kind and hex `PublicKey`.
   - Grounded in `FR-001`, `FR-003`, `FR-004` (`48301/transcript^107`, `48739/transcript^214`, `docs/specs/primitives.md` L68–70 & A7/A21).
@@ -237,9 +237,9 @@ The following behaviors currently exist in `crates/fava-primitives/src/` and are
 2. **Name `FilterSnapshot` (`docs/specs/primitives.md` A20)**:
    - *Current code*: Renamed from `Filter` to `FilterSnapshot` on 2026-11-02 (`48994/transcript^665`) so app-facing reactive `Filter` takes the name `Filter`.
    - *Provenance*: Pablo questioned the name on 2026-11-03 (`48999/transcript^224`: *"why do we need this FilterSnapshot thing at all?"*) and said `"go"` (`^313`) when told it stays unexported from `fava`; still marked open in A20.
-3. **Empty `ids`, `kinds`, and tag sets matching nothing (`docs/specs/primitives.md` A19)**:
+3. **Empty `ids`, `kinds`, and tag sets & `FilterSnapshot::matches_nothing()` (`docs/specs/primitives.md` A19)**:
    - *Current code*: `FilterSnapshot::matches_nothing()` returns `true` when any of `ids`, `authors`, `kinds`, or a `generic_tags` entry is present and empty; `matches_filter` returns `false` for all of them.
-   - *Provenance*: Empty `authors` matching nothing follows Pablo's 2026-09-06 no-selected-account agreement (covered in BDD); generalizing the same rule to `ids: []`, `kinds: []`, and `matches_nothing()` was proposed by an agent in A19 and marked awaiting the user.
+   - *Provenance*: Empty `authors` matching nothing follows Pablo's 2026-09-06 no-selected-account agreement (`docs/EXPLICIT_REQUIREMENTS.md` L611–613, covered in BDD via `matches_filter` / `PreparedEvent::matches`); generalizing the same rule to `ids: []`, `kinds: []`, and the `matches_nothing()` helper itself were proposed by an agent in A19 and are excluded from BDD.
 4. **Unknown / custom keys in filters (`48994/transcript^1598`, `^1659`)**:
    - *Current code*: `FilterSnapshot` supports only NIP-01 standard fields plus `#<single-ascii-letter>` tags.
    - *Provenance*: On 2026-11-02 Pablo asked whether an app can pass custom keys like `{ some_made_up_filter: "..." }` and deferred it: *"re: unknown keys in filters: ok, that's fine; jot down as something to revisit in the future because we will need it."*

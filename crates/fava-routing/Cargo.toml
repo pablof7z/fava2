@@ -18,3 +18,8 @@ tokio.workspace = true
 cucumber.workspace = true
 fava-event-builder.workspace = true
 fava-test-support.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

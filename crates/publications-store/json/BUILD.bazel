@@ -36,3 +36,24 @@ rust_library(
     compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
 )
+
+rust_test(
+    name = "bdd",
+    crate_name = "fava_publications_store_json_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = without_uniffi(all_crate_deps(normal = True, normal_dev = True)) + [
+        ":lib",
+        "//crates/fava-event-builder:lib",
+        "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
+        "//crates/fava-publications:lib",
+        "//crates/fava-scope:lib",
+        "//crates/fava-test-support:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    data = glob(["tests/features/**/*.feature"]),
+)

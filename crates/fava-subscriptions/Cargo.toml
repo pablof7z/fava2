@@ -22,3 +22,8 @@ fava-test-support.workspace = true
 fava-transport-mock.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

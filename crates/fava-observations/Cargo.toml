@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Live filtered event observations backfilled from fava-events"
+autotests = false
 
 [dependencies]
 fava-primitives.workspace = true
@@ -20,3 +21,8 @@ fava-event-builder.workspace = true
 fava-event-store.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-test-support.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

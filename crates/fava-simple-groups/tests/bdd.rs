@@ -958,10 +958,7 @@ async fn decrypt_preserves_unknown_row(w: &mut W, row_json: String) {
     let rows: serde_json::Value = serde_json::from_str(&decrypted.plaintext).unwrap();
     let expected: serde_json::Value = serde_json::from_str(&row_json).unwrap();
     assert!(
-        rows.as_array()
-            .expect("JSON array")
-            .iter()
-            .any(|item| *item == expected),
+        rows.as_array().expect("JSON array").contains(&expected),
         "expected {expected} in {rows}"
     );
     w.existing_decrypted_list = Some(decrypted);

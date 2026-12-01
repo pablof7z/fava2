@@ -58,4 +58,31 @@ rust_test(
     compile_data = ["Cargo.toml", "README.md"],
 )
 
+rust_test(
+    name = "bdd",
+    crate_name = "fava_profile_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = without_uniffi(all_crate_deps(normal = True, normal_dev = True)) + [
+        ":lib",
+        "//crates/fava:lib",
+        "//crates/fava-event-builder:lib",
+        "//crates/fava-event-store:lib",
+        "//crates/event-store/memory:lib",
+        "//crates/fava-live:lib",
+        "//crates/fava-primitives:lib",
+        "//crates/fava-publications:lib",
+        "//crates/fava-relay:lib",
+        "//crates/fava-relay-pools:lib",
+        "//crates/fava-routing:lib",
+        "//crates/fava-test-support:lib",
+        "//crates/fava-transport-mock:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    data = glob(["tests/features/**/*.feature"]),
+)
+
 exports_files(["uniffi.toml"], visibility = ["//crates/fava-cli:__pkg__"])

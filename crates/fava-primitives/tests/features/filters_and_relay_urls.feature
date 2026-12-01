@@ -17,13 +17,12 @@ Feature: Filter matching, NIP-01 serialization, and RelayUrl normalization
     When matched against a filter with since 1501
     Then the filter does not match directly or via PreparedEvent
 
-  # FR-007: 17541/transcript^10934 (2026-08-12), docs/specs/primitives.md A19 (2026-09-06 / 2026-11-02)
+  # FR-007: docs/EXPLICIT_REQUIREMENTS.md L611-613 (2026-09-06)
   @FR-007
   Scenario: An empty author set matches no events instead of acting as an unrestricted wildcard
     Given an unsigned event of kind 1 by alice at creation time 1500 with content "hi" and tag '["t", "nostr"]'
     When matched against a filter with kind 1 and an empty authors list
-    Then the filter reports matches_nothing
-    And the filter does not match directly or via PreparedEvent
+    Then the filter does not match directly or via PreparedEvent
 
   # FR-009: 019ff067 (2026-08-12)
   @FR-009

@@ -19,6 +19,7 @@ const DEBOUNCE: Duration = Duration::from_millis(5);
 const PROBE_KIND: u16 = u16::MAX;
 
 type SettledQueue = Arc<Mutex<VecDeque<Box<dyn FnOnce() + Send>>>>;
+type SettledRunner = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 type DocumentLive = Live<Option<Result<RelayDocument, String>>>;
 
 #[derive(Default, World)]
@@ -219,17 +220,16 @@ impl W {
         }
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let recorded_sink = Arc::clone(&recorded);
-        let (settled, held_queue): (Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>, _) =
-            if hold_settled {
-                let queue: SettledQueue = Arc::new(Mutex::new(VecDeque::new()));
-                let q = Arc::clone(&queue);
-                (
-                    Arc::new(move |task| q.lock().unwrap().push_back(task)),
-                    Some(queue),
-                )
-            } else {
-                (Arc::new(|task| task()), None)
-            };
+        let (settled, held_queue): (SettledRunner, _) = if hold_settled {
+            let queue: SettledQueue = Arc::new(Mutex::new(VecDeque::new()));
+            let q = Arc::clone(&queue);
+            (
+                Arc::new(move |task| q.lock().unwrap().push_back(task)),
+                Some(queue),
+            )
+        } else {
+            (Arc::new(|task| task()), None)
+        };
         let relay = Relay::with_req_debounce(
             url,
             Arc::new(transport.clone()),

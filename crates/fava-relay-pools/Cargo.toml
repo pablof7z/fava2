@@ -23,3 +23,8 @@ cucumber.workspace = true
 fava-transport-mock.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

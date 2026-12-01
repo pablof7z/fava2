@@ -11,3 +11,8 @@ tokio.workspace = true
 
 [dev-dependencies]
 cucumber.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

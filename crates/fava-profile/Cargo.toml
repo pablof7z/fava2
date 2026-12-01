@@ -35,3 +35,8 @@ fava-routing.workspace = true
 fava-test-support.workspace = true
 fava-transport-mock.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

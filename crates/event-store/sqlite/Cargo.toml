@@ -26,3 +26,8 @@ fava-event-builder.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }
 fava-test-support.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

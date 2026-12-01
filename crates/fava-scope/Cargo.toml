@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Immutable operation policy composition for fava2"
+autotests = false
 
 [dependencies]
 fava-primitives.workspace = true
@@ -20,3 +21,8 @@ uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi", "fava-signe
 cucumber.workspace = true
 fava-test-support.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

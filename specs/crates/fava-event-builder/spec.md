@@ -20,7 +20,7 @@
 - **Does NOT own**:
   - Canonical id calculation, `Event`, or primitive Nostr types (`fava-primitives` owns them).
   - JSON text parsing (the caller parses JSON text and passes a `serde_json::Value` object to `EventBuilder::try_from`).
-  - Signing, secret keys, or any cipher implementation (`fava-signer` and `fava` own signing and NIP-04/NIP-44 crypto; `finalize` never signs).
+  - Signing, private keys, or any cipher implementation (`fava-signer` and `fava` own signing and NIP-04/NIP-44 crypto; `finalize` never signs).
   - NIP-51 list semantics, profile fields, NIP-29 group `h` tags/relays, routing, or publishing (`fava-nip51`, `fava-profile`, `fava-simple-groups`, `fava-routing`, `fava-publications`).
 
 ### Chronological Rulings & Quote Provenance

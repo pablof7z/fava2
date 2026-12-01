@@ -20,6 +20,22 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )
 
+rust_test(
+    name = "bdd",
+    crate_name = "fava_cli_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    data = [":fava-cli"] + glob(["tests/features/**/*.feature"]),
+    env = {
+        "FAVA_CLI_BIN": "$(rootpath :fava-cli)",
+    },
+)
+
 # UniFFI cannot make a top-level function package-visible, so the repository's patched
 # `uniffi_bindgen` does (swift-bindings A20). This test generates the Swift of
 # `fixtures/swift-fava` and fails if the patch is gone, or a crate's `uniffi.toml` no longer

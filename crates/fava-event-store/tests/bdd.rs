@@ -335,6 +335,7 @@ async fn gated_cache_with_note(w: &mut W, label: String, author: String, at: u64
 #[given(
     expr = "a gated cache with persisted profile {word} at time {int}, profile {word} at time {int}, and a deletion event {word} at time {int} marking {word} and {word}'s kind {int} coordinate at cutoff {int}"
 )]
+#[allow(clippy::too_many_arguments)]
 async fn gated_cache_with_persisted_stop_fixture(
     w: &mut W,
     v1_label: String,
@@ -416,6 +417,7 @@ async fn cache_storing_many_notes(w: &mut W, count: u64, author: String, start: 
 #[given(
     expr = "a cache whose backend directly holds expired note {word} at time {int} expiring at {int}, live note {word} at time {int}, and older live note {word} at time {int}"
 )]
+#[allow(clippy::too_many_arguments)]
 async fn backend_holds_expired_and_live_notes(
     w: &mut W,
     expired_label: String,

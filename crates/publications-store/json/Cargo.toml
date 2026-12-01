@@ -24,3 +24,8 @@ fava-event-model.workspace = true
 fava-scope.workspace = true
 fava-test-support.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

@@ -203,6 +203,7 @@ fn parse_string_as_pubkey(w: &mut W, text: String) {
 #[when(
     expr = "standard tags are constructed for {word}, {word}, identifier {string}, hashtag {string}, expiration {int}, and coordinate {string} with relay {string}"
 )]
+#[allow(clippy::too_many_arguments)]
 fn construct_standard_tags(
     w: &mut W,
     ev_name: String,
@@ -415,7 +416,10 @@ fn check_preserves_tags(w: &mut W, count: usize) {
 
 #[then(expr = "extracting public_keys yields {word} and {word}")]
 fn check_extract_public_keys(w: &mut W, first: String, second: String) {
-    assert_eq!(public_keys(current_event(w)), vec![key(&first), key(&second)]);
+    assert_eq!(
+        public_keys(current_event(w)),
+        vec![key(&first), key(&second)]
+    );
 }
 
 #[then(expr = "extracting event_ids yields {word}")]
@@ -505,11 +509,6 @@ fn check_filter_json(w: &mut W, author: String, kinds_csv: String, hashtag: Stri
     assert_eq!(value["authors"], serde_json::json!([key(&author).to_hex()]));
     assert_eq!(value["kinds"], serde_json::json!(expected_kinds));
     assert_eq!(value["#t"], serde_json::json!([hashtag]));
-}
-
-#[then("the filter reports matches_nothing")]
-fn check_matches_nothing(w: &mut W) {
-    assert!(w.filter.as_ref().expect("filter").matches_nothing());
 }
 
 #[then(expr = "all parsed relay URLs compare equal and deduplicate to {int} unique relay")]

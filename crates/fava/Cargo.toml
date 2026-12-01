@@ -49,3 +49,8 @@ fava-signer-local.workspace = true
 fava-test-support.workspace = true
 fava-transport-mock.workspace = true
 serde_json.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false
