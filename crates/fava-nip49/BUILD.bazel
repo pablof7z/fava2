@@ -23,3 +23,19 @@ rust_test(
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + ["//crates/fava-signer-local:lib"],
 )
+
+rust_test(
+    name = "bdd",
+    crate_name = "fava_nip49_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [
+        ":lib",
+        "//crates/fava-signer-local:lib",
+    ],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    data = glob(["tests/features/**/*.feature"]),
+)

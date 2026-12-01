@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "NIP-49 encryption and decryption of Nostr private keys with a password"
+autotests = false
 
 [dependencies]
 bech32.workspace = true
@@ -17,3 +18,8 @@ unicode-normalization.workspace = true
 cucumber.workspace = true
 fava-signer-local.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

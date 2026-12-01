@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Nostr's values and the pure rules over them, shared by every fava2 crate"
+autotests = false
 
 [dependencies]
 serde.workspace = true
@@ -22,3 +23,8 @@ uniffi = ["dep:uniffi", "dep:fava-uniffi"]
 [dev-dependencies]
 cucumber.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

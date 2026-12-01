@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "NIP-19 encoding and decoding of Nostr keys, ids and shareable references"
+autotests = false
 
 [dependencies]
 bech32.workspace = true
@@ -19,3 +20,8 @@ uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-primitives/uniffi"]
 [dev-dependencies]
 cucumber.workspace = true
 tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

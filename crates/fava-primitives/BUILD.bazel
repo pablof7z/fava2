@@ -34,3 +34,17 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml", "README.md", "tests/corpus.jsonl"],
 )
+
+rust_test(
+    name = "bdd",
+    crate_name = "fava_primitives_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = without_uniffi(all_crate_deps(normal = True, normal_dev = True)) + [":lib"],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    compile_data = ["tests/corpus.jsonl"],
+    data = glob(["tests/features/**/*.feature"]),
+)

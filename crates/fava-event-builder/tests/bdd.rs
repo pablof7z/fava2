@@ -1,11 +1,64 @@
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{Draft, EventBuilder, Mention, content};
+use fava_event_builder::{
+    BuildError, Draft, Encrypted, Encryptor, EventBuilder, Mention, Publishable, content,
+};
 use fava_nip19::Nip19;
-use fava_primitives::{Event, PublicKey, Tag, Timestamp};
+use fava_primitives::{Event, EventId, PublicKey, Signature, Tag, Timestamp, VerifyError};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 const NAMES: [&str; 5] = ["alice", "bob", "carol", "dave", "erin"];
+
+/// Minimal wrapper verifying that any type implementing [`Draft`] inherits builder setters and
+/// converts into [`Publishable`].
+#[derive(Clone, Debug, Default)]
+struct Wrapper(EventBuilder);
+
+impl Draft for Wrapper {
+    fn draft(&mut self) -> &mut EventBuilder {
+        &mut self.0
+    }
+
+    fn draft_ref(&self) -> &EventBuilder {
+        &self.0
+    }
+}
+
+impl From<Wrapper> for EventBuilder {
+    fn from(wrapper: Wrapper) -> Self {
+        wrapper.0
+    }
+}
+
+/// Deterministic test encryptor recording the peers it was asked to encrypt for.
+struct TestEncryptor {
+    author: PublicKey,
+    calls: Mutex<Vec<Option<PublicKey>>>,
+}
+
+impl TestEncryptor {
+    fn new(author: PublicKey) -> Self {
+        Self {
+            author,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Encryptor for TestEncryptor {
+    type Error = &'static str;
+
+    async fn encrypt(
+        &self,
+        peer: Option<PublicKey>,
+        plaintext: &str,
+    ) -> Result<(PublicKey, String), &'static str> {
+        self.calls.lock().unwrap().push(peer);
+        let target = peer.as_ref().map_or("self", key_name);
+        Ok((self.author, format!("sealed({target}):{plaintext}")))
+    }
+}
 
 /// The draft under test and the named events it can tag. Named keys in step arguments and table
 /// cells (`alice`, `{alice}`) are deterministic public keys; `{note.id}` is the id of the event
@@ -13,9 +66,15 @@ const NAMES: [&str; 5] = ["alice", "bob", "carol", "dave", "erin"];
 #[derive(Debug, Default, World)]
 struct W {
     draft: EventBuilder,
+    wrapper: Option<Wrapper>,
     events: BTreeMap<String, Event>,
     finalized: Option<Event>,
+    finalize_result: Option<Result<Event, BuildError>>,
+    before_finalize: Option<Timestamp>,
+    after_finalize: Option<Timestamp>,
     error: Option<fava_nip19::Error>,
+    json_error: Option<serde_json::Error>,
+    encryptor_calls: Vec<Option<PublicKey>>,
 }
 
 /// A named event or else a named key, as a mention.
@@ -298,6 +357,308 @@ fn finalized_has(w: &mut W, author: String, kind: u16, content: String) {
 fn finalized_created_at(w: &mut W, seconds: u64) {
     let event = w.finalized.as_ref().expect("finalize the draft first");
     assert_eq!(event.created_at, Timestamp::from_secs(seconds));
+}
+
+fn preset_sig() -> Signature {
+    Signature::from_byte_array([7; 64])
+}
+
+fn finalized_event(w: &W) -> &Event {
+    w.finalized.as_ref().expect("finalize the draft first")
+}
+
+fn record_finalize(w: &mut W, result: Result<Event, BuildError>) {
+    w.finalized = result.as_ref().ok().cloned();
+    w.finalize_result = Some(result);
+}
+
+#[given("a custom Draft wrapper")]
+fn custom_wrapper(w: &mut W) {
+    w.wrapper = Some(Wrapper::default());
+}
+
+#[given(
+    expr = "the signed event {word} of kind {int} by {word} at creation time {int} with content {string} and the tags"
+)]
+fn signed_event(
+    w: &mut W,
+    name: String,
+    kind: u16,
+    author: String,
+    seconds: u64,
+    content: String,
+    step: &Step,
+) {
+    let tags = rows(w, step)
+        .into_iter()
+        .map(|row| Tag::parse(row).unwrap());
+    let event = EventBuilder::new()
+        .kind(kind)
+        .set_content(content)
+        .add_tags(tags)
+        .created_at(Timestamp::from_secs(seconds))
+        .sig(preset_sig())
+        .finalize(key(&author))
+        .unwrap();
+    w.events.insert(name, event);
+}
+
+#[given("a draft loaded from the JSON value:")]
+fn draft_loaded_from_json_value(w: &mut W, step: &Step) {
+    let raw = step.docstring.as_ref().expect("the step needs a docstring");
+    let value: serde_json::Value = serde_json::from_str(raw).expect("valid JSON literal");
+    w.draft = EventBuilder::try_from(value).expect("valid JSON draft object");
+}
+
+#[when("loading a draft from the JSON value:")]
+fn loading_draft_from_json_value(w: &mut W, step: &Step) {
+    let raw = step.docstring.as_ref().expect("the step needs a docstring");
+    let value: serde_json::Value = serde_json::from_str(raw).expect("valid JSON literal");
+    match EventBuilder::try_from(value) {
+        Ok(draft) => {
+            w.draft = draft;
+            w.json_error = None;
+        }
+        Err(error) => w.json_error = Some(error),
+    }
+}
+
+#[when(expr = "a draft starts from the event {word}")]
+fn draft_from_event(w: &mut W, name: String) {
+    w.draft = EventBuilder::from(named_event(&w.events, &name));
+}
+
+#[when(expr = "the draft removes tags whose first value is {string}")]
+fn remove_tags_by_value(w: &mut W, value: String) {
+    w.draft = std::mem::take(&mut w.draft).retain_tags(|tag| tag.content() != Some(value.as_str()));
+}
+
+#[when(expr = "the wrapper sets kind {int}, content {string}, and tag {string}")]
+fn wrapper_sets_fields(w: &mut W, kind: u16, content: String, tag_json: String) {
+    let raw: Vec<String> = serde_json::from_str(&resolve(&tag_json, &w.events)).unwrap();
+    let tag = Tag::parse(raw).unwrap();
+    let wrapper = w
+        .wrapper
+        .take()
+        .expect("create a custom Draft wrapper first");
+    w.wrapper = Some(wrapper.kind(kind).set_content(content).tag(tag));
+}
+
+#[when(expr = "the wrapper converts into Publishable and finalizes for {word}")]
+fn wrapper_publishable_finalize(w: &mut W, author: String) {
+    let wrapper = w
+        .wrapper
+        .take()
+        .expect("create a custom Draft wrapper first");
+    let publishable = Publishable::from(wrapper);
+    let Publishable::Builder(builder) = publishable else {
+        panic!("expected Publishable::Builder");
+    };
+    let result = builder.finalize(key(&author));
+    record_finalize(w, result);
+}
+
+#[when("the draft's id is set to all zeros")]
+fn set_zero_id(w: &mut W) {
+    w.draft = std::mem::take(&mut w.draft).id(EventId::from_byte_array([0; 32]));
+}
+
+#[when("the draft's signature is set to a preset signature")]
+fn set_preset_sig(w: &mut W) {
+    w.draft = std::mem::take(&mut w.draft).sig(preset_sig());
+}
+
+#[when(expr = "the draft's pubkey is set to {word}")]
+fn set_pubkey(w: &mut W, author: String) {
+    w.draft = std::mem::take(&mut w.draft).pubkey(key(&author));
+}
+
+#[when(expr = "the draft's content is set to self-encrypted {string}")]
+fn set_self_encrypted(w: &mut W, plaintext: String) {
+    w.draft = std::mem::take(&mut w.draft).set_content(Encrypted::to_self(plaintext));
+}
+
+#[when(expr = "the draft's content is set to encrypted for {word} {string}")]
+fn set_peer_encrypted(w: &mut W, peer: String, plaintext: String) {
+    w.draft = std::mem::take(&mut w.draft).set_content(Encrypted::to(key(&peer), plaintext));
+}
+
+#[when(expr = "the draft is encrypted with {word}'s encryptor")]
+async fn encrypt_draft(w: &mut W, author: String) {
+    let encryptor = TestEncryptor::new(key(&author));
+    w.draft = std::mem::take(&mut w.draft)
+        .encrypt(&encryptor)
+        .await
+        .expect("test encryptor succeeds");
+    w.encryptor_calls
+        .extend(encryptor.calls.lock().unwrap().iter().copied());
+}
+
+#[when(expr = "the draft is finalized for {word}")]
+fn finalize_draft(w: &mut W, author: String) {
+    let before = Timestamp::now();
+    let result = w.draft.finalize(key(&author));
+    let after = Timestamp::now();
+    w.before_finalize = Some(before);
+    w.after_finalize = Some(after);
+    record_finalize(w, result);
+}
+
+#[then("finalizing succeeds")]
+fn finalizing_succeeds(w: &mut W) {
+    let result = w
+        .finalize_result
+        .as_ref()
+        .expect("finalize the draft first");
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+}
+
+#[then("finalizing fails with missing kind")]
+fn finalizing_fails_missing_kind(w: &mut W) {
+    let result = w
+        .finalize_result
+        .as_ref()
+        .expect("finalize the draft first");
+    assert_eq!(result, &Err(BuildError::MissingKind));
+}
+
+#[then("finalizing fails as unencrypted")]
+fn finalizing_fails_unencrypted(w: &mut W) {
+    let result = w
+        .finalize_result
+        .as_ref()
+        .expect("finalize the draft first");
+    assert_eq!(result, &Err(BuildError::Unencrypted));
+}
+
+#[then("loading from JSON fails")]
+fn loading_from_json_fails(w: &mut W) {
+    assert!(w.json_error.take().is_some(), "expected JSON error");
+}
+
+#[then(expr = "the finalized event has kind {int}, author {word}, and content {string}")]
+fn finalized_kind_author_content(w: &mut W, kind: u16, author: String, content: String) {
+    let event = finalized_event(w);
+    assert_eq!(event.kind, kind);
+    assert_eq!(event.pubkey, key(&author));
+    assert_eq!(event.content, content);
+}
+
+#[then("the finalized event has a current creation time")]
+fn finalized_current_time(w: &mut W) {
+    let event = finalized_event(w);
+    let before = w.before_finalize.expect("finalize the draft first");
+    let after = w.after_finalize.expect("finalize the draft first");
+    assert!(
+        event.created_at >= before && event.created_at <= after,
+        "created_at {:?} not within [{:?}, {:?}]",
+        event.created_at,
+        before,
+        after
+    );
+}
+
+#[then("the finalized event has its computed id and no signature")]
+fn finalized_computed_id_unsigned(w: &mut W) {
+    let event = finalized_event(w);
+    assert_eq!(event.id, event.compute_id());
+    assert_eq!(event.sig, None);
+}
+
+#[then("the finalized event has its computed id and the preset signature")]
+fn finalized_computed_id_preset_sig(w: &mut W) {
+    let event = finalized_event(w);
+    assert_eq!(event.id, event.compute_id());
+    assert_eq!(event.sig, Some(preset_sig()));
+}
+
+#[then("the finalized event has the all-zero id")]
+fn finalized_zero_id(w: &mut W) {
+    assert_eq!(finalized_event(w).id, EventId::from_byte_array([0; 32]));
+}
+
+#[then("the finalized event's tags are")]
+fn finalized_tags_are(w: &mut W, step: &Step) {
+    let actual: Vec<Vec<String>> = finalized_event(w)
+        .tags
+        .iter()
+        .map(|tag| tag.as_slice().to_vec())
+        .collect();
+    assert_eq!(actual, rows(w, step));
+}
+
+#[then(expr = "the finalized event has a different id and creation time from the event {word}")]
+fn finalized_differs_from_event(w: &mut W, name: String) {
+    let original = named_event(&w.events, &name);
+    let event = finalized_event(w);
+    assert_ne!(event.id, original.id);
+    assert_ne!(event.created_at, original.created_at);
+}
+
+#[then("verifying the finalized event fails with id mismatch")]
+fn verify_fails_id(w: &mut W) {
+    assert_eq!(finalized_event(w).verify(), Err(VerifyError::Id));
+}
+
+#[then("verifying the finalized event fails with invalid signature")]
+fn verify_fails_sig(w: &mut W) {
+    assert_eq!(finalized_event(w).verify(), Err(VerifyError::Signature));
+}
+
+#[then(expr = "reading the draft's content returns {string}")]
+fn draft_reads_content(w: &mut W, expected: String) {
+    assert_eq!(w.draft.content(), expected);
+}
+
+#[then("reading the draft's tags returns")]
+fn draft_reads_tags(w: &mut W, step: &Step) {
+    let actual: Vec<Vec<String>> = w
+        .draft
+        .tags()
+        .iter()
+        .map(|tag| tag.as_slice().to_vec())
+        .collect();
+    assert_eq!(actual, rows(w, step));
+}
+
+#[then("serializing the draft produces the JSON:")]
+fn serialize_draft_json(w: &mut W, step: &Step) {
+    let raw = step.docstring.as_ref().expect("the step needs a docstring");
+    let expected: serde_json::Value = serde_json::from_str(raw).expect("valid JSON literal");
+    let actual = serde_json::to_value(&w.draft).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[then(
+    expr = "reloading the serialized draft and finalizing for {word} matches finalizing the draft for {word}"
+)]
+fn reload_serialized_matches(w: &mut W, first: String, second: String) {
+    let value = serde_json::to_value(&w.draft).unwrap();
+    let reloaded = EventBuilder::try_from(value).unwrap();
+    assert_eq!(
+        reloaded.finalize(key(&first)),
+        w.draft.finalize(key(&second))
+    );
+}
+
+#[then(expr = "the encryptor was called {int} time with peer {word}")]
+fn encryptor_called_with_peer(w: &mut W, count: usize, peer: String) {
+    let expected_peer = if peer == "self" {
+        None
+    } else {
+        Some(key(&peer))
+    };
+    assert_eq!(w.encryptor_calls.len(), count);
+    assert!(w.encryptor_calls.iter().all(|call| *call == expected_peer));
+}
+
+#[then("the encryptor was not called")]
+fn encryptor_not_called(w: &mut W) {
+    assert!(
+        w.encryptor_calls.is_empty(),
+        "expected no encryptor calls, got {:?}",
+        w.encryptor_calls
+    );
 }
 
 #[tokio::main]
