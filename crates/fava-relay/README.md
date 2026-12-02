@@ -12,7 +12,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 
 ## State
 
-- `Relay::new` must be called from inside a Tokio runtime: it spawns one background task (via
+- `RelayBuilder::build` must be called from inside a Tokio runtime: it spawns one background task (via
   `tokio::spawn`) that drives the relay for as long as any strong handle to its shared state
   exists — a `Relay` clone, a retained `Req`, or an unreleased `SendHandle` (a `SendReply` from
   `release()` does not count; see [Connection and sends](#connection-and-sends)). The task itself
@@ -30,7 +30,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   entry and one wire write, but each caller's own `SendHandle` keeps an independent `SendProgress`.
 - A `Req` references the relay subscriptions (`REQ` messages) that serve its filters; a relay
   subscription's `holders` are the `Req`s that reference it. New relay subscriptions wait about
-  5 ms (`DEFAULT_REQ_DEBOUNCE`, or the length `Relay::with_req_debounce` takes) for others (the first one sets the deadline) and, while they wait, filters that are equal or
+  5 ms (`DEFAULT_REQ_DEBOUNCE`, or the length `RelayBuilder::req_debounce` takes) for others (the first one sets the deadline) and, while they wait, filters that are equal or
   differ in the values of one field become one. A new filter is compared with every relay
   subscription already on the relay, sent or waiting: the `Req` references each one that covers
   all or part of it (same `since` and `until`, no `limit` unless equal, every field the open
@@ -91,7 +91,7 @@ covered writes nothing. It is a no-op only when called with filters that already
 equal what this exact `Req` currently has. The same `progress()` `Live` keeps working across any number
 of `set_filters()` calls; it closes only when this `Req` itself drops. `eose` is a plain flag, not a
 state: it becomes `true` once the relay's `EOSE` arrives, after the events the relay sent before it
-have been delivered or rejected (`Relay::new` takes `EventInput { record, settled }` from one
+have been delivered or rejected (`Relay::builder` takes `EventInput { record, settled }` from one
 `FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events.
 `relay.request(filters, options)` takes `ReqOptions`: three optional callbacks, one per kind of frame,
@@ -133,7 +133,7 @@ not awaited here. Both it and `nip11()` close only when the relay's whole shared
 
 ## Accepted events
 
-`Relay::new` takes a `fava_event_model::EventInput`, whose `record` is a `fava_event_model::EventRecorder` (`Arc<dyn Fn(EventWithRelays, Option<EventContinuation>) + std::marker::Send + Sync>`), as its sink for
+`Relay::builder` takes a `fava_event_model::EventInput`, whose `record` is a `fava_event_model::EventRecorder` (`Arc<dyn Fn(EventWithRelays, Option<EventContinuation>) + std::marker::Send + Sync>`), as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
@@ -218,7 +218,7 @@ failure.
 
 ```text
 impl Relay {
-    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Relay
+    fn builder(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> RelayBuilder
     fn url(&self) -> &RelayUrl
     fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<FilterSnapshot>, options: ReqOptions) -> Req
@@ -226,6 +226,10 @@ impl Relay {
     fn connect_error(&self) -> Live<Option<TransportError>>
     fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
+}
+impl RelayBuilder {
+    fn req_debounce(self, req_debounce: Duration) -> Self
+    fn build(self) -> Relay
 }
 // Relay: Clone
 
@@ -325,11 +329,12 @@ async fn main() {
     let records: fava_event_model::EventRecorder = Arc::new(move |record, _| {
         let _ = sunk.send(record);
     });
-    let relay = Relay::new(
+    let relay = Relay::builder(
         url,
         Arc::new(transport),
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
-    );
+    )
+    .build();
     let mut connection = relay.connection();
     assert_eq!(*connection.snapshot(), Connection::Disconnected);
 
@@ -386,11 +391,12 @@ async fn main() {
     let mock = transport.relay(&url);
     mock.stepped(true);
     let records: fava_event_model::EventRecorder = Arc::new(|_record: fava_event_model::EventWithRelays, _then| {});
-    let relay = Relay::new(
+    let relay = Relay::builder(
         url,
         Arc::new(transport),
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
-    );
+    )
+    .build();
 
     let notes = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)];
     let first = relay.request(notes.clone(), Default::default());
@@ -506,11 +512,12 @@ async fn main() {
     let mock = transport.relay(&url);
     mock.stepped(true);
     let records: fava_event_model::EventRecorder = Arc::new(|_record: fava_event_model::EventWithRelays, _then| {});
-    let relay = Relay::new(
+    let relay = Relay::builder(
         url,
         Arc::new(transport),
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
-    );
+    )
+    .build();
 
     // This `Req` is the *other* demand that will keep the connection open
     // long enough, after release below, for the in-flight answer to arrive.
@@ -573,11 +580,12 @@ async fn main() {
         .relay(&url)
         .document(serde_json::json!({ "name": "fixture relay", "self": self_key.to_hex() }));
 
-    let relay = Relay::new(
+    let relay = Relay::builder(
         url,
         Arc::new(transport),
         fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
-    );
+    )
+    .build();
 
     let mut document = relay.nip11();
     while document.snapshot().is_none() {

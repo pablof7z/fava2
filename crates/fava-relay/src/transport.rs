@@ -110,7 +110,7 @@ pub type TrafficCallback = Arc<dyn for<'a> Fn(&RelayUrl, Traffic<'a>) + Send + S
 /// socket; a crate such as `fava-transport-websocket` implements this over a
 /// real WebSocket.
 ///
-/// See [`Relay::new`](crate::Relay::new)'s example, which drives a relay over
+/// See [`Relay::builder`](crate::Relay::builder)'s example, which drives a relay over
 /// `fava-transport-mock`, and [`Relay::nip11`](crate::Relay::nip11)'s example,
 /// which reads the document that transport serves.
 pub trait Transport: Send + Sync + 'static {

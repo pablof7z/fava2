@@ -776,7 +776,7 @@ mod tests {
     }
 
     fn relay_over(transport: &MockTransport) -> Relay {
-        Relay::new(
+        Relay::builder(
             url(),
             Arc::new(transport.clone()),
             EventInput {
@@ -784,6 +784,7 @@ mod tests {
                 settled: Arc::new(|task| task()),
             },
         )
+        .build()
     }
 
     async fn until(mut done: impl FnMut() -> bool) {
@@ -839,7 +840,7 @@ mod tests {
         mock.store(events);
         let heard = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&heard);
-        let relay = Relay::new(
+        let relay = Relay::builder(
             url(),
             Arc::new(transport.clone()),
             EventInput {
@@ -848,7 +849,8 @@ mod tests {
                 }),
                 settled: Arc::new(|task| task()),
             },
-        );
+        )
+        .build();
         let req = relay.request(notes(), ReqOptions::default());
         let mut progress = req.progress();
         while !progress.snapshot().eose {

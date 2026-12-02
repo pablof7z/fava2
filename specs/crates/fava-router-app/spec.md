@@ -48,7 +48,7 @@ Only behaviors explicitly described by Pablo are encoded in the executable BDD s
 
 ### User Story 1 - Always include configured app relays on reads and publications (Priority: P1)
 
-An app configures `AppRouter::build(relays)` in `Fava::new`'s router list so every routed read queries all configured app relays with every filter unnarrowed, every routed publication delivers to all configured app relays with no read filters, and an empty starting relay set adds nothing while finishing immediately.
+An app configures `AppRouter::build(relays)` in `FavaBuilder::routers` so every routed read queries all configured app relays with every filter unnarrowed, every routed publication delivers to all configured app relays with no read filters, and an empty starting relay set adds nothing while finishing immediately.
 
 **Why this priority**: Always including the app's configured relays on every routed read and publication — replacing any separate "app-wide relay default" — is the core purpose of `fava-router-app`.
 
@@ -128,7 +128,7 @@ An app retrieves its installed `AppRouter` handle from `fava.router::<AppRouter>
     > "add as a note: \"Fallback\" is not a special exception; it's just he last router."
     *(2026-09-10 10:50 UTC, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`, `docs/specs/routing.md` L473)*
 
-- **FR-004 (Prepared via `AppRouter::build(relays)` for `Fava::new` and retrieved via `Fava::router::<AppRouter>()`)**: `AppRouter::build(relays)` MUST accept the starting relay list (including an empty list, which routes nothing) and return a `PreparedRouter` for `Fava::new`; `fava.router::<AppRouter>()` MUST hand back the installed `AppRouter` handle so the app needs no separate reference.
+- **FR-004 (Prepared via `AppRouter::build(relays)` for `FavaBuilder::routers` and retrieved via `Fava::router::<AppRouter>()`)**: `AppRouter::build(relays)` MUST accept the starting relay list (including an empty list, which routes nothing) and return a `PreparedRouter` for `FavaBuilder::routers`; `fava.router::<AppRouter>()` MUST hand back the installed `AppRouter` handle so the app needs no separate reference.
   - Verbatim quotes:
     > "3. that's ok, if app relays is empty fuck it."
     *(2026-05-18 15:34 UTC, `digdig` `10391/transcript^16`)*
@@ -162,9 +162,9 @@ An app retrieves its installed `AppRouter` handle from `fava.router::<AppRouter>
 
 ### Key Entities
 
-- **`AppRouter`**: Cloneable handle wrapping a shared live set of `RelayUrl`s (`Arc<Value<BTreeSet<RelayUrl>>>`). Implements `fava_routing::Router` and is prepared for `Fava::new` via `AppRouter::build(relays) -> PreparedRouter`.
+- **`AppRouter`**: Cloneable handle wrapping a shared live set of `RelayUrl`s (`Arc<Value<BTreeSet<RelayUrl>>>`). Implements `fava_routing::Router` and is prepared for `FavaBuilder::routers` via `AppRouter::build(relays) -> PreparedRouter`.
 - **`Destination`** (`fava-routing`): `{ relay, filters, covers }` emitted by `AppRouter` for each configured relay with all read filters (or none for publications) and empty `covers`.
-- **`PreparedRouter`** (`fava`): Concrete cloneable recipe returned by `AppRouter::build(relays)` so heterogeneous routers can be listed together in `Fava::new`.
+- **`PreparedRouter`** (`fava`): Concrete cloneable recipe returned by `AppRouter::build(relays)` so heterogeneous routers can be listed together in `FavaBuilder::routers`.
 
 ---
 

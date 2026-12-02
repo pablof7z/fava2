@@ -20,7 +20,7 @@
   - Persisting recorded plaintexts across reopening the same directory in a fresh `FsEncryptionStore`.
 - **Does NOT own**:
   - The `EncryptionStore` trait definition (`fava-encryption-store` owns the trait).
-  - Decryption, encryption, signer calls, peer resolution, or wiring the store into `Fava` (`fava` owns `Fava::with_encryption_store`, `fava.decrypt`, `fava.encrypt`, and `Encryptor for Fava`; `fava-signer` and `fava-signer-local` own NIP-04/NIP-44 crypto).
+  - Decryption, encryption, signer calls, peer resolution, or wiring the store into `Fava` (`fava` owns `FavaBuilder::encryption_store`, `fava.decrypt`, `fava.encrypt`, and `Encryptor for Fava`; `fava-signer` and `fava-signer-local` own NIP-04/NIP-44 crypto).
   - Encryption at rest, keychain storage, or device-biometric unlocking (separate adapters live beside this crate under `crates/encryption-store/<adapter>`; protecting the directory is the app's concern).
   - Event caching (`fava-event-store`), mutating `Event::content`, or list decryption (`fava-nip51`).
 
@@ -131,7 +131,7 @@ These items MUST NOT be implemented in `fava-encryption-store-fs` or encoded in 
 - **Storing decrypted payloads inside `fava-event-store` or mutating `Event::content`**: Superseded 2026-11-06 (`49962/transcript^890`, `^962`) in favor of a separate `EncryptionStore` with its own backing so apps can protect decrypted text independently from public event caches.
 - **Crate name `fava-plaintext`**: Explicitly rejected 2026-11-06 (`49962/transcript^915`: `"fava-plaintext is a bad name"`).
 - **Mandatory encryption at rest or biometric unlocking inside `fava-encryption-store-fs`**: Biometric/keychain protection belongs in separate adapters under `crates/encryption-store/<adapter>` (`49962/transcript^890`, `^983`); `fava-encryption-store-fs` stores raw plaintexts on disk (KISS, `49962/transcript^962`, consistent with `17539/transcript^12336`).
-- **`fava.decrypt`, `fava.encrypt`, signer fallback, and `Fava::with_encryption_store` wiring**: Owned by `fava` (`docs/specs/fava.md` A50) and `fava-signer` / `fava-signer-local`, not `fava-encryption-store-fs`.
+- **`fava.decrypt`, `fava.encrypt`, signer fallback, and `FavaBuilder::encryption_store` wiring**: Owned by `fava` (`docs/specs/fava.md` A51, A56) and `fava-signer` / `fava-signer-local`, not `fava-encryption-store-fs`.
 - **`EncryptionStore` trait contract**: Owned by `fava-encryption-store`.
 - **Decryption inside `fava-nip51` or other protocol crates**: Explicitly excluded 2026-11-06 (`49962/transcript^718`).
 

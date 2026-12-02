@@ -13,39 +13,40 @@ arrivals and publication updates enter one event input; queries and live subscri
 its results. `query`, `subscribe` and `publish` return builders that carry the operation's relay
 settings and, for `subscribe` and `publish`, the session it runs as; the operation resolves them
 when it starts. There are no app-wide relay settings: relays an app always wants are an `AppRouter`
-router (`fava-router-app`) listed in `Fava::new`, and `fava.router::<AppRouter>()` hands back
+router (`fava-router-app`) listed in `FavaBuilder::routers`, and `fava.router::<AppRouter>()` hands back
 the installed router as a handle.
 
 ## Construct the SDK
 
-`Fava::new(publication_store, event_cache, pool, routers)` takes four application-supplied
-arguments and does all the setup before it returns:
+`Fava::builder(publication_store, event_cache, pool)` takes three required application-supplied
+arguments, chains optional setup (`.routers(...)`, `.encryption_store(...)`,
+`.recent_check_capacity(...)`), and completes all setup in `.build()?`:
 
 - `PublicationStore` persists publication intent: event, publishing session, destinations and answers.
 - `Arc<dyn EventCache>` supplies stored events and accepts interpreted event changes.
 - `FavaRelayPoolsBuilder` (`FavaRelayPools::builder(transport)`, from `fava-relay-pools`) holds the
   `Arc<dyn Transport>` that supplies relay connections and relay-information documents.
-- The routers, in the order they run: any `IntoIterator<Item = PreparedRouter>`. `[]` routes
-  nothing; only explicit relays and the cache serve.
+- `.routers(...)` lists the routers in the order they run: any `IntoIterator<Item = PreparedRouter>`.
+  Omitting it (or passing `[]`) routes nothing; only explicit relays and the cache serve.
+- `.encryption_store(store)` installs the decryption cache before routers are built.
+- `.recent_check_capacity(capacity)` sizes the in-memory recent-check cache (default 100,000 keys)
+  before routers are built.
 
 ```rust,ignore
-let fava = Fava::new(
-    store,
-    cache,
-    pool,
-    routers,
-)?;
+let fava = Fava::builder(store, cache, pool)
+    .routers(routers)
+    .build()?;
 ```
 
 A relay waits 5 ms after the first new subscription for others to join it before it writes the
 REQ. The supplied pool builder carries the caller's setup-time wait.
 
-A router crate's `build` returns a `PreparedRouter`. An app's own router is
+A router crate's `build` (or `builder(...).build()`) returns a `PreparedRouter`. An app's own router is
 `PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once for each `Fava` the
 value is listed for (the value is `Clone`: a recipe, not a router), in list order, before the
-routers are installed, so `fava.router::<R>()` returns `None` inside it. A router that
-took a `Fava` clone there keeps the default recent-check memory that `with_recent_check_capacity`
-does not reach.
+routers are installed, so `fava.router::<R>()` returns `None` inside it. Because all builder options
+are applied before routers are built, every `Fava` clone (including one captured by a router) shares
+the same `encryption_store` and `recent_check_capacity`.
 
 Construction loads retained publications silently, connects their event and stop callbacks,
 completes the pool, builds and installs the routers, then starts delivery of the restored and new
@@ -74,7 +75,7 @@ knows and offers is app state: the app holds its signers.
 Totals are plain reads taken when called, not live values:
 
 ```rust,ignore
-cache.count();                        // events stored: the cache passed to Fava::new
+cache.count();                        // events stored: the cache passed to Fava::builder
 fava.subscriptions_open();            // subscriptions the app opened and has not stopped or dropped
 let relays = fava.pool().relays().snapshot();
 relays.len();                         // known relays: every relay the pool created
@@ -149,8 +150,10 @@ future returns one result; dropping it abandons the request.
 ## Encrypt and decrypt
 
 ```rust,ignore
-let fava = Fava::new(publications, cache, pool, routers)?
-    .with_encryption_store(encryption_store);
+let fava = Fava::builder(publications, cache, pool)
+    .routers(routers)
+    .encryption_store(encryption_store)
+    .build()?;
 
 let Decrypted { event, plaintext } = fava.decrypt(&received).await?;
 let ciphertext = fava.encrypt(bob, "raw text").await?;
@@ -288,7 +291,7 @@ the cache.
 `accepted_staleness(d)` asks each relay only for the authors of replaceable events (`kind:author`,
 or `kind:author:d` with `#d`) not checked there within `d`; other filters are sent whole. Checks
 come from earlier subscriptions' REQs that had EOSE, are kept in memory (100,000 keys, set with
-`Fava::with_recent_check_capacity`) and are lost on restart.
+`FavaBuilder::recent_check_capacity`) and are lost on restart.
 
 The whole initial backfill arrives as one change before `start()` returns. Later event
 membership and signature changes use the same callback, one change per store step (a replacement
@@ -472,7 +475,8 @@ governs children it starts from the returned builders.
 
 ## Swift
 
-With the `uniffi` feature the crate projects `Fava` (construction, `logIn`, `logOut`,
+With the `uniffi` feature the crate projects `FavaBuilder` (`FavaBuilder(store, cache, pool)`,
+`routers`, `recentCheckCapacity`, `build`), `Fava` (`logIn`, `logOut`,
 `currentPubkey`, `subscribe`, `publish`, `publication`, `stopPublication`), `Filter`, the subscribe
 and publish builders for Swift through `fava-uniffi`, and `swift/` holds the `@Held` and `@Live`
 property wrappers. Swift calls are unlabeled (`Filter().kinds([1]).limit(50)`, `uniffi.toml`).

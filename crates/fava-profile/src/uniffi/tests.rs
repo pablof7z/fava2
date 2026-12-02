@@ -21,7 +21,7 @@ impl PublicationStore for NoStore {
 #[tokio::test]
 async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_nothing() {
     let fava = Arc::new(
-        Fava::new(
+        Fava::builder(
             NoStore,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -29,8 +29,8 @@ async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_
                 ),
             )),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .unwrap(),
     );
     let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));

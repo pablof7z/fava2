@@ -238,7 +238,7 @@ Dropping the last `Route`/`Live` handle that retains a route's registration drop
 router work (and aborts its background wake task, if it has one); routing does not own relay
 connections.
 
-An app does not construct or install a `FavaRouting`: `Fava::new` owns one and installs the
+An app does not construct or install a `FavaRouting`: `Fava::builder` owns one and installs the
 app's `PreparedRouter` list into it.
 
 `FavaRouting::router::<R>()` (and `Fava::router::<R>()`) returns `Some` clone of the installed router
@@ -248,7 +248,7 @@ keeps none of its own. `R` must be `Router + Clone`. It returns `None` when no r
 installed, routers not installed yet included.
 
 `FavaRouting::install(routers)` installs the routers exactly once; it **panics** if called twice.
-`Fava::new` calls it after building every router. Routes opened earlier, by a subscription a router
+`FavaBuilder::build` calls it after building every router. Routes opened earlier, by a subscription a router
 started while being built, stay unrouted until install runs.
 
 ## API

@@ -1,3 +1,3 @@
 # Binds $fava: an in-memory event cache and no router, so a read or a publication reaches only the
 # relays the script names.
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()

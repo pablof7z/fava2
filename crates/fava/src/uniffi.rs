@@ -9,6 +9,7 @@
 //! ([`PublicKeyValues`], [`PublicKeyQuery`], [`LiveCurrentPubkey`]); the exported items stay
 //! private to it.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +24,9 @@ use fava_relay_pools::FavaRelayPoolsBuilder;
 use fava_scope::Session;
 
 use crate::filter::FieldValue;
-use crate::{Fava, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Values};
+use crate::{
+    Fava, FavaBuilder, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Values,
+};
 
 fava_uniffi::live!(
     /// The logged-in key, live: `nil` when nobody is logged in.
@@ -83,27 +86,51 @@ impl Values<PublicKey> for PublicKeyValues {
 }
 
 #[fava_uniffi::export]
-impl Fava {
-    /// Assembles the owners behind reads, signing and publication.
+impl FavaBuilder {
+    /// Begins configuring a `Fava` instance over `publication_store`, `event_cache` and `pool`.
     #[uniffi::constructor(name = "new")]
     fn uniffi_new(
         publication_store: Arc<dyn AnyPublicationStore>,
         event_cache: Arc<dyn AnyEventCache>,
         pool: &Arc<FavaRelayPoolsBuilder>,
-        routers: Vec<Arc<PreparedRouter>>,
-    ) -> Result<Arc<Self>, Arc<StoreFailure>> {
+    ) -> Arc<Self> {
         let publication_store: Arc<dyn PublicationStore> = publication_store;
         let event_cache: Arc<dyn EventCache> = event_cache;
-        Self::new(
+        Arc::new(Fava::builder(
             publication_store,
             event_cache,
             FavaRelayPoolsBuilder::clone(pool),
-            routers.iter().map(|router| PreparedRouter::clone(router)),
-        )
-        .map(Arc::new)
-        .map_err(Arc::new)
+        ))
     }
 
+    /// Sets the routers to install in the order given.
+    #[uniffi::method(name = "routers")]
+    fn uniffi_routers(&self, routers: Vec<Arc<PreparedRouter>>) -> Arc<Self> {
+        Arc::new(
+            self.clone()
+                .routers(routers.iter().map(|router| PreparedRouter::clone(router))),
+        )
+    }
+
+    /// Sets how many recent relay checks subscriptions remember (must be greater than zero).
+    #[uniffi::method(name = "recentCheckCapacity")]
+    fn uniffi_recent_check_capacity(&self, capacity: u64) -> Arc<Self> {
+        let capacity = usize::try_from(capacity)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .expect("recent_check_capacity must be greater than zero");
+        Arc::new(self.clone().recent_check_capacity(capacity))
+    }
+
+    /// Assembles the owners behind reads, signing and publication.
+    #[uniffi::method(name = "build")]
+    fn uniffi_build(&self) -> Result<Arc<Fava>, Arc<StoreFailure>> {
+        self.clone().build().map(Arc::new).map_err(Arc::new)
+    }
+}
+
+#[fava_uniffi::export]
+impl Fava {
     /// Acts as `session` from now on.
     #[uniffi::method(name = "logIn")]
     fn uniffi_log_in(&self, session: &Arc<Session>) {

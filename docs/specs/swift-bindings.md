@@ -983,6 +983,14 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   it reads an app post from the relay and publishes an event the running app displays. The
   test report records the relay policy and the result of each exercised operation.
 
+- A33. **Copy-builders for `FavaBuilder` and `OutboxRouterBuilder` (2026-12-02, [fava](fava.md)
+  A56).** `FavaBuilder` replaces `Fava::uniffi_new`: `FavaBuilder(store, cache, pool)` chains
+  `.routers(_:)` and `.recentCheckCapacity(_:)` (each returning a cloned copy, leaving the base
+  untouched) and finishes with `try .build() -> Fava`. `OutboxRouterBuilder(indexers:)` replaces
+  `outboxRouter(indexers:)`, chains `.authorMaxWriteRelays(max:)` (copy-builder), and finishes
+  with `.build() -> PreparedRouter`. `fallbackRouter(relays:)` forwards directly to Rust's
+  `FallbackRouter::build(relays)`.
+
 ## Design
 
 ### What crosses, and how
@@ -993,7 +1001,7 @@ Rust surface (A2):
 
 | Rust | Swift |
 |---|---|
-| `Fava::new(store, cache, pool, routers)` | `try Fava(store, cache, pool, routers)`, from `jsonPublicationStore(directory:)`, `try sqliteEventStore(path:)`, `FavaRelayPoolsBuilder(transport: webSocketTransport())`, `[outboxRouter(indexers:), fallbackRouter()]` (A17, A21) |
+| `Fava::builder(store, cache, pool).routers(routers).build()?` | `try FavaBuilder(store, cache, pool).routers(routers).build()`, from `jsonPublicationStore(directory:)`, `try sqliteEventStore(path:)`, `FavaRelayPoolsBuilder(transport: webSocketTransport())`, `[OutboxRouterBuilder(indexers:).build(), fallbackRouter(relays:)]` (A17, A21, A33) |
 | `fava.log_in(session)`, `fava.log_out()` | `fava.logIn(.signer(signer: local.signer()))` or `.readOnly(key:)`, `fava.logOut()` (A9) |
 | `fava.current_pubkey() -> Live<Option<PublicKey>>` | `fava.currentPubkey()`, a live object |
 | `Filter::new().kinds([1]).authors(fava.current_pubkey())` | `Filter().kinds([1]).authors(.live(fava.currentPubkey()))` |
@@ -1065,11 +1073,13 @@ struct ShowcaseApp: App {
     let fava: Fava = {
         let dir = URL.applicationSupportDirectory
         let indexers = ["wss://purplepag.es", "wss://relay.primal.net"].map { try! RelayUrl.parse(text: $0) }
-        let fava = try! Fava(
+        let fava = try! FavaBuilder(
             jsonPublicationStore(directory: dir.appending(path: "publications").path),
             try! sqliteEventStore(path: dir.appending(path: "events.sqlite").path),
-            FavaRelayPoolsBuilder(transport: webSocketTransport()),
-            [outboxRouter(indexers: indexers), fallbackRouter()])
+            FavaRelayPoolsBuilder(transport: webSocketTransport())
+        )
+        .routers([OutboxRouterBuilder(indexers: indexers).build(), fallbackRouter(relays: [])])
+        .build()
         if let key = try? Data(contentsOf: dir.appending(path: "private-key")) {
             fava.logIn(.signer(signer: try! LocalSigner.fromPrivateKeyBytes(bytes: key).signer()))
         } else if case .npub(let seed) = try! decode(text: seedNpub) {   // a real npub, hardcoded

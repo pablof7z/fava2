@@ -711,7 +711,7 @@ mod tests {
     /// A relay over a mock transport that answers nothing by itself.
     fn relay(transport: &MockTransport) -> Relay {
         transport.relay(&url()).silent(true);
-        Relay::new(
+        Relay::builder(
             url(),
             Arc::new(transport.clone()),
             fava_event_model::EventInput {
@@ -719,6 +719,7 @@ mod tests {
                 settled: Arc::new(|task| task()),
             },
         )
+        .build()
     }
 
     async fn until(mut done: impl FnMut() -> bool) {

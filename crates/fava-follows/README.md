@@ -60,12 +60,12 @@ let notes = fava
 # }
 # #[tokio::main]
 # async fn main() {
-# let fava = Fava::new(
+# let fava = Fava::builder(
 #     MemoryStore::default(),
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-#     [],
 # )
+# .build()
 # .unwrap();
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();

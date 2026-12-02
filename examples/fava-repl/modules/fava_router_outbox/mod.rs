@@ -1,27 +1,32 @@
 //! `fava_router_outbox`: `OutboxRouter` (`docs/specs/routing.md`). A script builds it with
-//! `build` and hands it to `Fava.new` in a list.
+//! `OutboxRouter::builder(indexers).build()` and hands it to `Fava::builder(...).routers([...])`.
 
-use fava_router_outbox::OutboxRouter;
+use fava_router_outbox::{OutboxRouter, OutboxRouterBuilder};
 
-use super::objects::prepared_router;
+use super::objects::{Once, app, moved_object, prepared_router, take};
 use super::relay_list::{relay_list_methods, relay_set_view};
 use super::{native, params, this};
 use crate::convert;
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::Value;
+use crate::value::{AppObject, Value};
+
+struct OutboxRouterBuilderObject(Once<OutboxRouterBuilder>);
+moved_object!(OutboxRouterBuilderObject, "OutboxRouterBuilder");
 
 pub fn fava_router_outbox() -> Module {
     let mut functions = Vec::from(relay_list_methods!(OutboxRouter, "indexers"));
     functions.extend([
         Function::sync(
-            "build",
+            "builder",
             None,
             params![("indexers", "impl IntoIterator<Item = RelayUrl>")],
-            "pub fn build(indexers: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter",
-            "A router that sends to the write relays of the authors it routes for, learned from their relay lists on its indexers (`add` gives it more later). It reads them through the Fava that takes it.",
+            "pub fn builder(indexers: impl IntoIterator<Item = RelayUrl>) -> OutboxRouterBuilder",
+            "Begins configuring an outbox router that learns authors' relay lists from these indexers (`add` gives it more later). Chain `.author_max_write_relays(...)` and finish with `.build()`.",
             |call| {
                 let indexers = call.convert(0, |value| convert::list(value, convert::relay_url))?;
-                Ok(prepared_router(OutboxRouter::build(indexers)))
+                Ok(app(OutboxRouterBuilderObject(Once::new(
+                    OutboxRouter::builder(indexers),
+                ))))
             },
         ),
         Function::sync(
@@ -53,5 +58,41 @@ pub fn fava_router_outbox() -> Module {
             },
         ),
     ]);
-    Module::new("fava_router_outbox").with_type(TypeBinding::new("OutboxRouter", functions))
+    let builder_type = TypeBinding::new(
+        "OutboxRouterBuilder",
+        vec![
+            Function::sync(
+                "author_max_write_relays",
+                Some(Receiver::Value),
+                params![("max", "Option<usize>")],
+                "pub fn author_max_write_relays(self, max: Option<usize>) -> Self",
+                "Limits an author's write relays for publications (null: every one) before installation.",
+                |call| {
+                    let max = call.convert(0, |value| {
+                        convert::optional(value, |value| {
+                            convert::unsigned_32(value).map(|max| max as usize)
+                        })
+                    })?;
+                    let builder = take(call.app::<OutboxRouterBuilderObject>()?.0.take())?;
+                    Ok(app(OutboxRouterBuilderObject(Once::new(
+                        builder.author_max_write_relays(max),
+                    ))))
+                },
+            ),
+            Function::sync(
+                "build",
+                Some(Receiver::Value),
+                params![],
+                "pub fn build(self) -> PreparedRouter",
+                "Completes the outbox router recipe for `FavaBuilder::routers`.",
+                |call| {
+                    let builder = take(call.app::<OutboxRouterBuilderObject>()?.0.take())?;
+                    Ok(prepared_router(builder.build()))
+                },
+            ),
+        ],
+    );
+    Module::new("fava_router_outbox")
+        .with_type(TypeBinding::new("OutboxRouter", functions))
+        .with_type(builder_type)
 }

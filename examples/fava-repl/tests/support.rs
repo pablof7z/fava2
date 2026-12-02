@@ -178,7 +178,7 @@ pub fn config_dir(name: &str) -> PathBuf {
 
 /// The statement that gives a script a `$fava` over an in-memory cache, for scripts that run
 /// with no init file.
-pub const ASSEMBLE_FAVA: &str = "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])";
+pub const ASSEMBLE_FAVA: &str = "$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()";
 
 /// An init file of its own for one run, with `text`: pass it as `-c <path>`.
 pub fn init_file(name: &str, text: &str) -> PathBuf {

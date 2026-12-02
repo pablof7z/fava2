@@ -98,12 +98,12 @@ struct GroupConnection {
 
         let signer = try Self.signer(directory: directory, testSigner: testRun == nil ? nil : testSigner)
         account = signer.publicKey()
-        fava = try Fava(
+        fava = try FavaBuilder(
             jsonPublicationStore(directory: directory.appending(path: "publications").path),
             sqliteEventStore(path: directory.appending(path: "events.sqlite").path),
-            FavaRelayPoolsBuilder(transport: webSocketTransport()),
-            []
+            FavaRelayPoolsBuilder(transport: webSocketTransport())
         )
+        .build()
         fava.logIn(.signer(signer: signer.signer()))
     }
 

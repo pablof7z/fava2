@@ -147,9 +147,12 @@ fn setup(w: &mut W, with_earlier: bool) {
             EarlierRouter(Arc::clone(&shared))
         }));
     }
-    prepared.push(FallbackRouter::build());
+    prepared.push(FallbackRouter::build([]));
 
-    let fava = Fava::new(store, cache, pool, prepared).expect("build Fava with FallbackRouter");
+    let fava = Fava::builder(store, cache, pool)
+        .routers(prepared)
+        .build()
+        .expect("build Fava with FallbackRouter");
     let fallback = fava
         .router::<FallbackRouter>()
         .expect("Fava::router::<FallbackRouter>() should return installed router");

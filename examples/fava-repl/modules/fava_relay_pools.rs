@@ -1,4 +1,4 @@
-//! `fava_relay_pools`: `FavaRelayPools` and its `RelayMap`, and the builder `Fava.new` takes. A
+//! `fava_relay_pools`: `FavaRelayPools` and its `RelayMap`, and the builder `Fava::builder` takes. A
 //! live `RelayMap` is drawn as a card (A85, A86).
 
 use std::sync::Arc;
@@ -70,7 +70,7 @@ fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
     })
 }
 
-/// A `FavaRelayPoolsBuilder`: not `Clone`, so `Fava.new` and `req_debounce` move it.
+/// A `FavaRelayPoolsBuilder`: not `Clone`, so `Fava::builder` and `req_debounce` move it.
 pub(super) struct PoolBuilderObject(pub(super) Once<FavaRelayPoolsBuilder>);
 moved_object!(PoolBuilderObject, "FavaRelayPoolsBuilder");
 
@@ -81,7 +81,7 @@ pub(super) fn pool_builder() -> Function {
         None,
         params![("transport", "Arc<dyn Transport>")],
         "pub fn builder(transport: Arc<dyn Transport>) -> FavaRelayPoolsBuilder",
-        "The configuration of a relay pool over this transport, which `Fava.new` completes.",
+        "The configuration of a relay pool over this transport, which `FavaBuilder::build` completes.",
         |call| {
             let transport = call.convert(0, |value| {
                 convert::app_object::<NetworkObject>(value, "WebSocketTransport or Network")

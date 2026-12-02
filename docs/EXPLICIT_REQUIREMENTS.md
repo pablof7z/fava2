@@ -3178,6 +3178,24 @@ fava-scope).
   construction itself; the user agreed: "sounds good to me". The `Fava::builder(...).routers(..)`
   line is the user's sketch; `AppRelaysRouter` is the user's name for the app router. Recorded as
   fava A49 and routing A34.
+
+- Builder consistency across `fava`, `fava-subscriptions`, `fava-relay`, `fava-router-outbox`, and
+  `fava-router-fallback` (2026-12-02, superseding A49's positional `Fava::new`). Reviewing the
+  proposed 5th constructor argument for NIP-42 auth policies, the user asked:
+
+  > can't we add a fava.start() to make assembling these things less chaotic instead of a 5th arg?
+
+  and, on adopting the same builder pattern across other configured constructors:
+
+  > I think this would make sense; it's the same pattern we have in other places, right? any other thing that should be made to adopt this pattern?
+
+  Asked to confirm the terminal verb (`.build()?` vs `.start()?`) and whether to land the builder
+  refactoring standalone before NIP-42 and lazy single-entity reads, the user answered:
+
+  > 1. yes, build()
+  > 2. yes, land this build stuff first completly unrelated to nip-42 or anything else
+
+  Recorded as `fava` A56, `fava-relay` A65, and `swift-bindings` A33.
 - `Fava`'s own methods are the handle's with the default values, one path for both (see fava-scope).
   Since 2026-11-02 `fava.subscribe()` and `fava.publish()` exist and equal `fava.default().subscribe()`
   and `fava.default().publish()`; `fava.default()` is still the factory for everything else.

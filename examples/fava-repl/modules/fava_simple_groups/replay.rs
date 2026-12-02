@@ -70,16 +70,17 @@ async fn replay(view_as: &str, person: &str, id: &str, host: &str, post: &str) {
             .relay(&RelayUrl::parse(host).unwrap())
             .store([event]);
     }
-    let fava = Fava::new(
+    let fava = Fava::builder(
         MemoryPublicationStore::new(),
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             NonZeroUsize::new(20000).unwrap(),
         ))),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [AppRouter::build([
-            RelayUrl::parse("wss://purplepag.es").unwrap()
-        ])],
     )
+    .routers([AppRouter::build([
+        RelayUrl::parse("wss://purplepag.es").unwrap()
+    ])])
+    .build()
     .unwrap();
     let bindings = Bindings::default();
     bindings.bind("fava", Value::Native(Native::Fava(fava)));
@@ -243,14 +244,15 @@ async fn absent_view_input_uses_live_current_account_across_login_logout_and_swi
             .unwrap();
         transport.relay(&host).store([person.sign(post).await]);
     }
-    let fava = Fava::new(
+    let fava = Fava::builder(
         MemoryPublicationStore::new(),
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             NonZeroUsize::new(1000).unwrap(),
         ))),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [AppRouter::build([indexer])],
     )
+    .routers([AppRouter::build([indexer])])
+    .build()
     .unwrap();
     let bindings = Bindings::default();
     bindings.bind("fava", Value::Native(Native::Fava(fava)));

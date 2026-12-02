@@ -9,7 +9,7 @@ relays included, usually first.
 - It **covers no one**, so a later router such as `fava-router-fallback` still covers the authors
   and recipients nothing else covers.
 - `AppRouter::build(relays)` gives the starting list and returns the `PreparedRouter` that goes in
-  `Fava::new`'s router list. `AppRouter` is a cheap handle: clones share one list, and
+  `FavaBuilder::routers`. `AppRouter` is a cheap handle: clones share one list, and
   `fava.router::<AppRouter>()` returns the installed handle.
   `relays()` reads the list (`Live<BTreeSet<RelayUrl>>`); `add(relay)`, `remove(&relay)` and
   `set(relays)` change it.
@@ -33,14 +33,15 @@ use fava_test_support::TestAccount;
 use fava_transport_mock::MockTransport;
 
 let app: RelayUrl = "wss://app.example".parse().unwrap();
-let fava = Fava::new(
+let fava = Fava::builder(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-app-doctest")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
         std::num::NonZeroUsize::new(1000).unwrap(),
     ))),
     FavaRelayPools::builder(Arc::new(MockTransport::new())),
-    [AppRouter::build([app.clone()])],
 )
+.routers([AppRouter::build([app.clone()])])
+.build()
 .unwrap();
 
 let alice = TestAccount::new("alice").public_key();
@@ -85,5 +86,5 @@ See [fava-routing](../../docs/specs/routing.md) (A11) for the built-in router ta
 
 ## Swift
 
-With the `uniffi` feature `appRouter(relays:)` returns the router for `Fava`'s router list. See
+With the `uniffi` feature `appRouter(relays:)` returns the router for `FavaBuilder`'s router list. See
 [Swift bindings](../../../docs/specs/swift-bindings.md).

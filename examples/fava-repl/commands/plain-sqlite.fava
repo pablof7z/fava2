@@ -1,2 +1,2 @@
 # Binds $fava like `plain`, with the event cache in the SQLite file $1.
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(SqliteStoreBackend::open($1)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(SqliteStoreBackend::open($1)), FavaRelayPools::builder(WebSocketTransport::new())).build()

@@ -1,8 +1,9 @@
 //! `fava`: `Fava` and the builders of its operations.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use fava::{Fava, Filter};
+use fava::{Fava, FavaBuilder, Filter};
 use fava_primitives::RelayUrl;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
@@ -16,13 +17,13 @@ mod value_subscription_card;
 use super::fava_event_store::EventCacheObject;
 use super::fava_publications_store_memory::PublicationStoreObject;
 use super::fava_relay_pools::PoolBuilderObject;
-use super::objects::{PreparedRouterObject, take};
+use super::objects::{Once, PreparedRouterObject, app, moved_object, take};
 use super::{native, params, this};
 use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::{Mapping, Query};
-use crate::value::{Collected, LiveView, Native, Value, request_json};
+use crate::value::{AppObject, Collected, LiveView, Native, Value, request_json};
 pub(crate) use subscription_card::{Ending, SubscriptionCard};
 
 pub fn fava() -> Module {
@@ -31,6 +32,7 @@ pub fn fava() -> Module {
         extensions: Vec::new(),
         types: vec![
             fava_type(),
+            fava_builder_type(),
             TypeBinding::new("PreparedRouter", Vec::new()),
             subscribe_builder_type(),
             publish_builder_type(),
@@ -580,7 +582,7 @@ fn fava_type() -> TypeBinding {
         name: "Fava",
         widget: None,
         functions: vec![
-            fava_new(),
+            fava_builder(),
             Function::sync(
                 "log_in",
                 Some(Receiver::Ref),
@@ -806,19 +808,85 @@ fn query_builder_type() -> TypeBinding {
     }
 }
 
-/// `Fava::new`, a function of the `fava` module's `Fava`.
-pub(super) fn fava_new() -> Function {
+/// A `FavaBuilder`: moved through `.routers(...)`, `.recent_check_capacity(...)` and `.build()`.
+struct FavaBuilderObject(Once<FavaBuilder>);
+moved_object!(FavaBuilderObject, "FavaBuilder");
+
+fn fava_builder_type() -> TypeBinding {
+    TypeBinding::new(
+        "FavaBuilder",
+        vec![
+            Function::sync(
+                "routers",
+                Some(Receiver::Value),
+                params![("routers", "impl IntoIterator<Item = PreparedRouter>")],
+                "pub fn routers(self, routers: impl IntoIterator<Item = PreparedRouter>) -> Self",
+                "Sets the routers to build and install in the order listed (`[]` for none). Consumes the routers.",
+                |call| {
+                    let routers = call.convert(0, |value| {
+                        convert::list(value, |router| {
+                            convert::app_object::<PreparedRouterObject>(router, "PreparedRouter")
+                        })
+                    })?;
+                    let builder = take(call.app::<FavaBuilderObject>()?.0.take())?;
+                    let routers = routers
+                        .into_iter()
+                        .map(|router| take(router.0.take()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(app(FavaBuilderObject(Once::new(builder.routers(routers)))))
+                },
+            ),
+            Function::sync(
+                "recent_check_capacity",
+                Some(Receiver::Value),
+                params![("capacity", "NonZeroUsize")],
+                "pub fn recent_check_capacity(self, capacity: NonZeroUsize) -> Self",
+                "Sets how many recent relay checks subscriptions remember (default 100,000 keys).",
+                |call| {
+                    let capacity = call.convert(0, |value| match value {
+                        Value::Number(number) => number
+                            .as_u64()
+                            .and_then(|number| usize::try_from(number).ok())
+                            .and_then(NonZeroUsize::new)
+                            .ok_or_else(|| format!("expected a number above 0, got {number}")),
+                        other => Err(format!("expected a number, got {}", other.type_name())),
+                    })?;
+                    let builder = take(call.app::<FavaBuilderObject>()?.0.take())?;
+                    Ok(app(FavaBuilderObject(Once::new(
+                        builder.recent_check_capacity(capacity),
+                    ))))
+                },
+            ),
+            Function::sync(
+                "build",
+                Some(Receiver::Value),
+                params![],
+                "pub fn build(self) -> Result<Fava, StoreFailure>",
+                "Assembles a Fava: completes the relay pool, builds and installs the routers in the order listed, and starts delivering restored publications. Nobody is logged in.",
+                |call| {
+                    let builder = take(call.app::<FavaBuilderObject>()?.0.take())?;
+                    builder
+                        .build()
+                        .map(|fava| Value::Native(Native::Fava(fava)))
+                        .map_err(|error| Failure::call(&error))
+                },
+            ),
+        ],
+    )
+}
+
+/// `Fava::builder`, a function of the `fava` module's `Fava`.
+pub(super) fn fava_builder() -> Function {
     Function::sync(
-        "new",
+        "builder",
         None,
         params![
             ("publication_store", "impl PublicationStore"),
             ("event_cache", "Arc<dyn EventCache>"),
-            ("pool", "FavaRelayPoolsBuilder"),
-            ("routers", "impl IntoIterator<Item = PreparedRouter>")
+            ("pool", "FavaRelayPoolsBuilder")
         ],
-        "pub fn new(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, pool: FavaRelayPoolsBuilder, routers: impl IntoIterator<Item = PreparedRouter>) -> Result<Fava, StoreFailure>",
-        "Assembles a Fava: the relay pool, then the routers in the order listed (`[]` for none), then it starts delivering the restored publications. Nobody is logged in. It consumes the publication store, the pool builder and the routers; the event cache can serve another Fava.",
+        "pub fn builder(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, pool: FavaRelayPoolsBuilder) -> FavaBuilder",
+        "Begins assembling a Fava over this publication store, event cache and relay pool builder. Chain `.routers(...)` or `.recent_check_capacity(...)` and finish with `.build()`. Consumes the pool builder; the event cache can serve another Fava.",
         |call| {
             let store = call
                 .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?
@@ -826,20 +894,10 @@ pub(super) fn fava_new() -> Function {
                 .clone();
             let cache = Arc::clone(&call.app_arg::<EventCacheObject>(1, "EventStore")?.0);
             let pool = call.app_arg::<PoolBuilderObject>(2, "FavaRelayPoolsBuilder")?;
-            let routers = call.convert(3, |value| {
-                convert::list(value, |router| {
-                    convert::app_object::<PreparedRouterObject>(router, "PreparedRouter")
-                })
-            })?;
-            // Every argument converted: the call runs, and moves what it takes.
             let pool = take(pool.0.take())?;
-            let routers = routers
-                .into_iter()
-                .map(|router| take(router.0.take()))
-                .collect::<Result<Vec<_>, _>>()?;
-            fava::Fava::new(store, cache, pool, routers)
-                .map(|fava| Value::Native(Native::Fava(fava)))
-                .map_err(|error| Failure::call(&error))
+            Ok(app(FavaBuilderObject(Once::new(fava::Fava::builder(
+                store, cache, pool,
+            )))))
         },
     )
 }

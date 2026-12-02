@@ -838,9 +838,9 @@ mod tests {
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(entry.text(), "$x = fava::Fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.text(), "$x = fava::PreparedRouter::");
+        assert_eq!(entry.text(), "$x = fava::FavaBuilder::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.text(), "$x = fava::SubscribeBuilder::");
+        assert_eq!(entry.text(), "$x = fava::PreparedRouter::");
         // Enter accepts the choice; the next Enter submits.
         assert!(matches!(enter(&mut entry), Step::Stay));
         assert_eq!(entry.menu_rows(), 0);

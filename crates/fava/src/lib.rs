@@ -17,6 +17,7 @@ pub mod uniffi;
 mod values;
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use fava_encryption_store::EncryptionStore;
@@ -51,6 +52,9 @@ struct Inner {
     observations: FavaObservations,
     routing: FavaRouting,
     relays: FavaRelayPools,
+    subscriptions: FavaSubscriptions,
+    publications: FavaPublications,
+    encryption_store: Option<Arc<dyn EncryptionStore>>,
     /// The logged-in session. Changes go through `session_lock`.
     session: Value<Option<Session>>,
     /// The logged-in session's key. Set only when it changes, so it wakes only on log-in and
@@ -109,10 +113,13 @@ impl Settings {
 }
 
 /// A router whose construction waits for the `Fava` it is installed on. A router crate's
-/// `build` returns one, so routers of different types make one list for [`Fava::new`].
+/// `build` or `builder(...).build()` returns one, so routers of different types make one list for
+/// [`FavaBuilder::routers`].
 ///
 /// ```text
-/// let fava = Fava::new(store, cache, pool, [AppRouter::build([a]), OutboxRouter::build([idx])])?;
+/// let fava = Fava::builder(store, cache, pool)
+///     .routers([AppRouter::build([a]), OutboxRouter::builder([idx]).build()])
+///     .build()?;
 /// ```
 ///
 /// An app's own router is `PreparedRouter::new(|_| MyRouter::default())`; a router that reads
@@ -129,60 +136,66 @@ pub struct PreparedRouter(Build);
 type Build = Arc<dyn Fn(&Fava, Routers) -> Routers + Send + Sync>;
 
 impl PreparedRouter {
-    /// Builds the router when `Fava::new` assembles, with the `Fava` it will run on, once for
-    /// each `Fava` this value is listed for. The routers are installed after every one is built,
-    /// so `fava.router::<R>()` inside `build` panics; a subscription started there gets its route
-    /// when the routers are installed.
+    /// Builds the router when [`FavaBuilder::build`] assembles, with the `Fava` it will run on,
+    /// once for each `Fava` this value is listed for. The routers are installed after every one is
+    /// built, so `fava.router::<R>()` inside `build` panics; a subscription started there gets its
+    /// route when the routers are installed.
     pub fn new<R: Router>(build: impl Fn(&Fava) -> R + Send + Sync + 'static) -> Self {
         Self(Arc::new(move |fava, routers| routers.with(build(fava))))
     }
 }
 
-/// Assembles existing owners and only forwards full relay records to fava-events.
+/// Configuration for a [`Fava`] instance, completed by [`build`](Self::build).
 ///
-/// All app operations enter here: [`query`](Self::query), [`subscribe`](Self::subscribe),
-/// [`sign`](Self::sign), [`publish`](Self::publish) and [`publication`](Self::publication). Each
-/// of `query`, `subscribe` and `publish` returns a builder whose relay settings are chained on it.
-/// There are no app-wide relay settings: an app's own relays are an `AppRouter` router listed
-/// passed to [`Fava::new`].
-///
-/// See the [crate-level example](crate) for the operations used together in one flow.
+/// All optional setup (routers, encryption store, recent-check capacity) is applied before any
+/// router is constructed and before restored publication delivery starts, so every `Fava` clone
+/// and router sees the exact same configuration.
 #[derive(Clone)]
+#[must_use = "a Fava instance is not assembled until `.build()`"]
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
-pub struct Fava {
-    inner: Arc<Inner>,
-    subscriptions: FavaSubscriptions,
-    publications: FavaPublications,
+pub struct FavaBuilder {
+    publication_store: Arc<dyn PublicationStore>,
+    event_cache: Arc<dyn EventCache>,
+    pool: FavaRelayPoolsBuilder,
+    routers: Vec<PreparedRouter>,
     encryption_store: Option<Arc<dyn EncryptionStore>>,
+    recent_check_capacity: Option<NonZeroUsize>,
 }
 
-impl Fava {
+impl FavaBuilder {
+    /// Sets the routers to build and install in the order given. An empty list (the default)
+    /// routes nothing, so only explicit relays and the cache serve. Replaces an earlier call.
+    pub fn routers(mut self, routers: impl IntoIterator<Item = PreparedRouter>) -> Self {
+        self.routers = routers.into_iter().collect();
+        self
+    }
+
+    /// Keeps decrypted payloads in `store`: [`Fava::decrypt`] reads it before asking the signer
+    /// and records what the signer decrypted, and [`Fava::encrypt`] records what it encrypted.
+    /// Without one, every decryption asks the signer.
+    pub fn encryption_store(mut self, store: impl EncryptionStore) -> Self {
+        self.encryption_store = Some(Arc::new(store));
+        self
+    }
+
+    /// Sets how many recent relay checks subscriptions remember (default 100,000 keys).
+    pub fn recent_check_capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.recent_check_capacity = Some(capacity);
+        self
+    }
+
     /// Assembles the owners behind reads, signing and publication.
     ///
     /// Nobody is logged in: unsigned publications restored from `publication_store` wait with
-    /// `SignerUnavailable` until [`log_in`](Self::log_in) provides their author's signer.
+    /// `SignerUnavailable` until [`Fava::log_in`] provides their author's signer.
     ///
     /// Everything is set up before it returns: `pool` is completed with the event input,
-    /// `routers` are built and installed in the order given (an empty list routes nothing, so
-    /// only explicit relays and the cache serve), and delivery of the restored and new
-    /// publications starts last.
-    ///
-    /// ```text
-    /// let fava = Fava::new(
-    ///     store,
-    ///     cache,
-    ///     FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60)),
-    ///     [AppRouter::build([app_relay]), OutboxRouter::build([indexer])],
-    /// )?;
-    /// ```
-    pub fn new(
-        publication_store: impl PublicationStore,
-        event_cache: Arc<dyn EventCache>,
-        pool: FavaRelayPoolsBuilder,
-        routers: impl IntoIterator<Item = PreparedRouter>,
-    ) -> Result<Self, StoreFailure> {
-        let publications = FavaPublications::open(publication_store)?;
-        let events = FavaEvents::new(event_cache);
+    /// `subscriptions` is configured with `recent_check_capacity`, `encryption_store` is stored
+    /// immutably, `routers` are built and installed in the order given, and delivery of restored
+    /// and new publications starts last.
+    pub fn build(self) -> Result<Fava, StoreFailure> {
+        let publications = FavaPublications::open(self.publication_store)?;
+        let events = FavaEvents::new(self.event_cache);
         let observations = FavaObservations::new(events.clone());
         let input = events.input();
         let settled = Arc::clone(&input.settled);
@@ -197,43 +210,84 @@ impl Fava {
                 .expect("startup waits for restored events")
         }));
         ready.recv().expect("restored events reach the cache");
-        let relays = pool.build(input);
-        let inner = Arc::new(Inner {
-            observations,
-            routing: FavaRouting::new(),
-            relays: relays.clone(),
-            session: Value::new(None),
-            current_pubkey: Value::new(None),
-            session_lock: Mutex::new(()),
-        });
+        let relays = self.pool.build(input);
+        let routing = FavaRouting::new();
         let relay_for = {
             let relays = relays.clone();
             Arc::new(move |url: &RelayUrl| relays.relay(url.clone()))
         };
-        let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for, settled);
-        let fava = Self {
-            inner,
+        let mut subscriptions = FavaSubscriptions::builder(routing.clone(), relay_for, settled);
+        if let Some(capacity) = self.recent_check_capacity {
+            subscriptions = subscriptions.recent_check_capacity(capacity);
+        }
+        let subscriptions = subscriptions.build();
+        let inner = Arc::new(Inner {
+            observations,
+            routing,
+            relays: relays.clone(),
             subscriptions,
             publications,
-            encryption_store: None,
-        };
-        let routers = routers
+            encryption_store: self.encryption_store,
+            session: Value::new(None),
+            current_pubkey: Value::new(None),
+            session_lock: Mutex::new(()),
+        });
+        let fava = Fava { inner };
+        let routers = self
+            .routers
             .into_iter()
             .fold(Routers::new(), |routers, router| (router.0)(&fava, routers));
         fava.inner.routing.install(routers);
         let relay_for = move |url| relays.relay(url);
-        fava.publications
+        fava.inner
+            .publications
             .start_delivery(fava.inner.routing.clone(), relay_for);
         Ok(fava)
     }
+}
 
-    /// Sets how many recent relay checks subscriptions remember (default 100,000 keys). Call it
-    /// right after construction: it starts an empty memory. A router that took a `Fava` clone while
-    /// `new` built it keeps the default memory.
-    #[must_use]
-    pub fn with_recent_check_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
-        self.subscriptions = self.subscriptions.with_recent_check_capacity(capacity);
-        self
+/// Assembles existing owners and only forwards full relay records to fava-events.
+///
+/// All app operations enter here: [`query`](Self::query), [`subscribe`](Self::subscribe),
+/// [`sign`](Self::sign), [`publish`](Self::publish) and [`publication`](Self::publication). Each
+/// of `query`, `subscribe` and `publish` returns a builder whose relay settings are chained on it.
+/// There are no app-wide relay settings: an app's own relays are an `AppRouter` router passed to
+/// [`FavaBuilder::routers`].
+///
+/// See the [crate-level example](crate) for the operations used together in one flow.
+#[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
+pub struct Fava {
+    inner: Arc<Inner>,
+}
+
+impl Fava {
+    /// Begins configuring a `Fava` instance over `publication_store`, `event_cache` and `pool`.
+    /// Chain optional setup (`.routers(...)`, `.encryption_store(...)`,
+    /// `.recent_check_capacity(...)`) and finish with [`.build()`](FavaBuilder::build).
+    ///
+    /// ```text
+    /// let fava = Fava::builder(
+    ///     store,
+    ///     cache,
+    ///     FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60)),
+    /// )
+    /// .routers([AppRouter::build([app_relay]), OutboxRouter::builder([indexer]).build()])
+    /// .build()?;
+    /// ```
+    pub fn builder(
+        publication_store: impl PublicationStore,
+        event_cache: Arc<dyn EventCache>,
+        pool: FavaRelayPoolsBuilder,
+    ) -> FavaBuilder {
+        FavaBuilder {
+            publication_store: Arc::new(publication_store),
+            event_cache,
+            pool,
+            routers: Vec::new(),
+            encryption_store: None,
+            recent_check_capacity: None,
+        }
     }
 
     /// The router of type `R` (the first one, in routing order) as a clone of its handle, so the
@@ -263,7 +317,7 @@ impl Fava {
             self.set_session(Some(session.clone()));
         }
         if let Session::Signer(signer) = session {
-            self.publications.bind_signer(signer);
+            self.inner.publications.bind_signer(signer);
         }
     }
     /// Logs out. Nothing is taken back: a publication already bound to a signer keeps it and
@@ -306,9 +360,9 @@ impl Fava {
 
     fn ops(&self) -> Ops {
         Ops {
-            subscriptions: self.subscriptions.clone(),
+            subscriptions: self.inner.subscriptions.clone(),
             observations: self.inner.observations.clone(),
-            publications: self.publications.clone(),
+            publications: self.inner.publications.clone(),
             session: self.inner.session.clone(),
         }
     }
@@ -369,15 +423,6 @@ impl Fava {
         let draft = draft.into();
         async move { signer.ok_or(SignError::NoSigner)?.sign(draft).await }
     }
-    /// Keeps decrypted payloads in `store`: [`decrypt`](Self::decrypt) reads it before asking the
-    /// signer and records what the signer decrypted, and [`encrypt`](Self::encrypt) records what
-    /// it encrypted. Without one, every decryption asks the signer. Call it right after
-    /// construction: a router that took a `Fava` clone while `new` built it has no store.
-    #[must_use]
-    pub fn with_encryption_store(mut self, store: impl EncryptionStore) -> Self {
-        self.encryption_store = Some(Arc::new(store));
-        self
-    }
     /// The plaintext of `event`'s encrypted content for the logged-in session, beside the event,
     /// which is left as it is. The other party is [`fava_signer::peer`]'s; the encryption store
     /// answers first, so a payload it holds needs no signer (a read-only session reads it too);
@@ -391,7 +436,7 @@ impl Fava {
     {
         let event = event.clone();
         let session = (*self.inner.session.snapshot()).clone();
-        let store = self.encryption_store.clone();
+        let store = self.inner.encryption_store.clone();
         async move {
             if event.content.is_empty() {
                 return Ok(Decrypted {
@@ -441,7 +486,7 @@ impl Fava {
             .as_ref()
             .and_then(Session::signer)
             .cloned();
-        let store = self.encryption_store.clone();
+        let store = self.inner.encryption_store.clone();
         let plaintext = plaintext.to_owned();
         async move {
             let signer = signer.ok_or(EncryptionError::NoSigner)?;
@@ -465,11 +510,11 @@ impl Fava {
     }
     /// The current state of a publication, by its id.
     pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>> {
-        self.publications.publication(id)
+        self.inner.publications.publication(id)
     }
     /// Stops this publication's remaining delivery work, retaining its readable progress.
     pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure> {
-        self.publications.stop(id)
+        self.inner.publications.stop(id)
     }
 }
 
@@ -1213,7 +1258,10 @@ mod tests {
     #[tokio::test]
     async fn the_store_answers_before_the_signer_and_keeps_what_was_decrypted_or_encrypted() {
         let kept = MemoryEncryptionStore::default();
-        let fava = quiet_fava().with_encryption_store(kept.clone());
+        let fava = Fava::builder(MemoryStore::default(), cache(), pool())
+            .encryption_store(kept.clone())
+            .build()
+            .unwrap();
         let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
         let sent = message(&fava, &alice, bob.public_key(), "hi bob").await;
         let by_alice = (alice.public_key(), bob.public_key(), sent.content.clone());
@@ -1430,7 +1478,9 @@ mod tests {
                 .finalize(alice.public_key())
                 .unwrap(),
         );
-        let first = Fava::new(store.clone(), cache(), pool(), []).unwrap();
+        let first = Fava::builder(store.clone(), cache(), pool())
+            .build()
+            .unwrap();
         first.log_in(alice.signer());
         let id = first
             .publish(unsigned)
@@ -1439,7 +1489,7 @@ mod tests {
             .unwrap();
         drop(first);
 
-        let fava = Fava::new(store, cache(), pool(), []).unwrap();
+        let fava = Fava::builder(store, cache(), pool()).build().unwrap();
         let mut progress = fava.publication(id).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while progress.snapshot().signing_error.is_none() {
@@ -1473,7 +1523,7 @@ mod tests {
                 let _ = output.send(change);
             })
             .start();
-        let producer = fava.publications.clone();
+        let producer = fava.inner.publications.clone();
         drop(fava);
         let event = TestAccount::new("alice").note("still observed", 1).await;
         let id = event.id;
@@ -1510,7 +1560,9 @@ mod tests {
     #[tokio::test]
     async fn publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
-        let fava = Fava::new(store.clone(), cache(), pool(), []).unwrap();
+        let fava = Fava::builder(store.clone(), cache(), pool())
+            .build()
+            .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
@@ -1635,7 +1687,10 @@ mod tests {
     }
 
     fn fava_with(routers: impl IntoIterator<Item = PreparedRouter>) -> Fava {
-        Fava::new(MemoryStore::default(), cache(), pool(), routers).unwrap()
+        Fava::builder(MemoryStore::default(), cache(), pool())
+            .routers(routers)
+            .build()
+            .unwrap()
     }
 
     #[tokio::test]
@@ -1763,5 +1818,97 @@ mod tests {
         let requests = subscription.requests().snapshot();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].relay.url(), &relay);
+    }
+
+    #[tokio::test]
+    async fn builder_shares_encryption_store_and_recent_check_capacity_with_router_clones() {
+        let kept = MemoryEncryptionStore::default();
+        let transport = MockTransport::new();
+        let captured = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&captured);
+
+        let fava = Fava::builder(
+            MemoryStore::default(),
+            cache(),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .encryption_store(kept.clone())
+        .recent_check_capacity(NonZeroUsize::new(1).unwrap())
+        .routers([PreparedRouter::new(move |fava| {
+            *capture.lock().unwrap() = Some(fava.clone());
+            Marked::default()
+        })])
+        .build()
+        .unwrap();
+
+        let router_fava = captured
+            .lock()
+            .unwrap()
+            .take()
+            .expect("router captured a Fava clone");
+
+        // Both the outer Fava and the router's clone share the immutable encryption store.
+        let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
+        let sent = message(&fava, &alice, bob.public_key(), "shared secret").await;
+        let by_bob = (bob.public_key(), alice.public_key(), sent.content.clone());
+        kept.0
+            .lock()
+            .unwrap()
+            .insert(by_bob, "cached for router".to_owned());
+        fava.log_in(bob.public_key());
+        assert_eq!(
+            fava.decrypt(&sent).await.unwrap().plaintext,
+            "cached for router"
+        );
+        assert_eq!(
+            router_fava.decrypt(&sent).await.unwrap().plaintext,
+            "cached for router"
+        );
+
+        // Both share the same recent-check memory sized to 1 entry: checking `bob` on `router_fava`
+        // evicts `alice`, so `fava` asks the relay again for `alice` while skipping `bob`.
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let check = |handle: &Fava, author: PublicKey| {
+            let handle = handle.clone();
+            let relay = relay.clone();
+            async move {
+                let sub = handle
+                    .subscribe(Filter::new().kinds(0).authors(author))
+                    .only_on_relays([relay])
+                    .start();
+                let mut progress = sub.requests().snapshot()[0].progress.clone();
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    while !progress.snapshot().eose {
+                        progress.changed().await.unwrap();
+                    }
+                })
+                .await
+                .unwrap();
+                sub.stop();
+            }
+        };
+        check(&router_fava, alice.public_key()).await;
+        check(&router_fava, bob.public_key()).await;
+
+        let skipped_bob = fava
+            .subscribe(Filter::new().kinds(0).authors(bob.public_key()))
+            .only_on_relays([relay.clone()])
+            .accepted_staleness(std::time::Duration::from_secs(3600))
+            .start();
+        assert!(
+            skipped_bob.requests().snapshot().is_empty(),
+            "bob's check from router_fava is still in the shared 1-entry cache"
+        );
+
+        let evicted_alice = fava
+            .subscribe(Filter::new().kinds(0).authors(alice.public_key()))
+            .only_on_relays([relay])
+            .accepted_staleness(std::time::Duration::from_secs(3600))
+            .start();
+        assert_eq!(
+            evicted_alice.requests().snapshot().len(),
+            1,
+            "alice was evicted because the shared capacity is 1"
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 How long a relay holds a new subscription for others to join before it writes the REQ.
 `FavaRelayPools::builder(..)` uses 5 ms; `.req_debounce(seconds)` on it sets another, once, at
-setup, in the pool `Fava::new` takes. The module is
+setup, in the pool `Fava::builder` takes. The module is
 [`fava`](../../modules/fava/README.md#many-subscriptions-few-reqs).
 
 ## How it works

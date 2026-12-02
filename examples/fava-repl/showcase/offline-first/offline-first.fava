@@ -8,7 +8,7 @@ run!("relay")
 
 # A Network wraps the transport; the pool connects through it.
 $net = Network::new(WebSocketTransport::new())
-$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder($net), [])
+$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder($net)).build()
 run!("alice")
 
 # Online first: a read on the relay connects it.
@@ -60,7 +60,7 @@ assert_eq!($mine.event_count, 1)
 assert_eq!($mine.events.0.id, $note.id)
 
 # A second client with its own cache finds the note on the relay.
-$other = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$other = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()
 $found = $other.subscribe({ authors: $alice, kinds: 1 }).only_on_relays([$relay]).start()
 wait!($found.event_count == 1)
 assert_eq!($found.events.0.id, $note.id)

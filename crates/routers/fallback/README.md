@@ -1,8 +1,8 @@
 # fava-router-fallback
 
 `FallbackRouter` is a `fava_routing::Router` (see that crate for the `Router`/`RouterWork` contract) that
-covers whoever earlier routers in the same pass left uncovered. List it **last** in `Fava::new`'s
-router list.
+covers whoever earlier routers in the same pass left uncovered. List it **last** in
+`FavaBuilder::routers`.
 
 ## What it picks
 
@@ -62,16 +62,19 @@ let earlier = RouterObservation {
     }],
     finished: true,
 };
-let fava = Fava::new(
+let fava = Fava::builder(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-fallback-doctest")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
         std::num::NonZeroUsize::new(1000).unwrap(),
     ))),
     FavaRelayPools::builder(Arc::new(MockTransport::new())),
-    [PreparedRouter::new(move |_| Stub(earlier.clone())), FallbackRouter::build()],
 )
+.routers([
+    PreparedRouter::new(move |_| Stub(earlier.clone())),
+    FallbackRouter::build([fallback_relay.clone()]),
+])
+.build()
 .unwrap();
-fava.router::<FallbackRouter>().unwrap().add(fallback_relay.clone());
 
 let subscription = fava
     .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors([alice, bob]))
@@ -92,13 +95,15 @@ assert_eq!(picked.filters[0].authors, Some(BTreeSet::from([bob])));
 # }
 ```
 
-`FallbackRouter::build()` returns the `PreparedRouter` for the list; it starts with no relays and
-picks nothing until the app gives it some:
+`FallbackRouter::build(relays)` takes the starting relays and returns the `PreparedRouter` for
+`FavaBuilder::routers`; passing `[]` starts with no relays until the app adds some:
 
 ```text
-let fava = Fava::new(store, cache, pool, [OutboxRouter::build([indexer]), FallbackRouter::build()])?;
+let fava = Fava::builder(store, cache, pool)
+    .routers([OutboxRouter::builder([indexer]).build(), FallbackRouter::build([relay])])
+    .build()?;
 let fallback = fava.router::<FallbackRouter>().unwrap();
-fallback.add(relay);        // open routes gain it on their next pass
+fallback.add(other);        // open routes gain it on their next pass
 fallback.relays()           // Live<BTreeSet<RelayUrl>>
 fallback.remove(&relay);    // later routes lack it; open routes keep it
 fallback.set([a, b]);       // replaces the list
@@ -122,7 +127,7 @@ before it, if the app wants destinations found before `FallbackRouter` has to co
 
 ```text
 impl FallbackRouter {
-    fn build() -> PreparedRouter              // no relays; for Fava::new's router list
+    fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter // starting relays; for FavaBuilder::routers
     fn add(&self, relay: RelayUrl)            // open routes gain it
     fn remove(&self, relay: &RelayUrl)        // only later routes lack it
     fn set(&self, relays: impl IntoIterator<Item = RelayUrl>) // open routes gain the new ones
@@ -137,6 +142,5 @@ including the worked example of it running alongside `OutboxRouter`.
 
 ## Swift
 
-With the `uniffi` feature `fallbackRouter(relays:)` returns the router for `Fava`'s router list
-with those relays as its list (Swift cannot ask `Fava` for the installed router to `add` to). See
-[Swift bindings](../../../docs/specs/swift-bindings.md).
+With the `uniffi` feature `fallbackRouter(relays:)` returns the router for `FavaBuilder`'s router
+list with those starting relays. See [Swift bindings](../../../docs/specs/swift-bindings.md).

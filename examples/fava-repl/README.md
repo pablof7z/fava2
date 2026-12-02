@@ -52,9 +52,9 @@ runs the [`init.fava`](init.fava) it ships:
 $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
 # $event_cache = EventStore::new(SqliteStoreBackend::open("/tmp/fava-repl.db"))
 $app_router = AppRouter::build(["wss://relay.primal.net"])
-$outbox_router = OutboxRouter::build(["wss://purplepag.es"])
+$outbox_router = OutboxRouter::builder(["wss://purplepag.es"]).build()
 $net = Network::new(WebSocketTransport::new())
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net), [$app_router, $outbox_router])
+$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net)).routers([$app_router, $outbox_router]).build()
 # $me = LocalSigner::try_from("nsec1...")
 # $fava.log_in($me)
 ```
@@ -65,7 +65,7 @@ and its chip on the status bar shows which; it is how you play with fava's offli
 
 There is no `if` and no list to push to: you choose by commenting a whole statement in or out
 (`#` comments a whole statement, not a line inside brackets, so each choice is a statement of
-its own). `Fava::new` takes its routers, in the order listed, and each is moved into it;
+its own). `FavaBuilder::routers` takes its routers, in the order listed, and each is moved into it;
 `$fava.router("AppRouter")` reads an installed one.
 Two `Fava`s can coexist, and they can share an event cache.
 
@@ -166,7 +166,7 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   while the statement is unfinished. A chain broken over lines continues only inside an open
   bracket or after a `\`. An error points at the line the statement starts on.
 - **`$fava`** is an ordinary variable: the init file binds it to a `Fava` built with
-  `Fava::new(..)`, and a statement may bind it again. A session starts with no name but the
+  `Fava::builder(..).build()`, and a statement may bind it again. A session starts with no name but the
   `$names` that `--var` bound. `drop($x)` ends a value.
 - **Printing.** With output enabled, an expression statement prints its value. A call that returns `Ok(x)`
   gives `x`, `Err(e)` fails the line, `Some(x)` gives `x`, `None` and `()` give `null`.
@@ -282,7 +282,7 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 published as it is; it takes the same relay settings and `.with_session(..)`, and `$fava.query(filters)` takes `.only_on_relays([..])`.
 A statement whose value is a query runs it: `$fava.query({ kinds: 1 })` shows the known events and
 `$events = $fava.query($f)` binds them. `.get()` does the same, as in Rust. There is no relay default: a relay is chained on each, or routers choose it,
-and an `AppRouter` listed in `Fava::new` adds its relays to every one ([`fava_router_outbox`](modules/fava_router_outbox/README.md)). The REPL has no closures, so the callbacks are the collector
+and an `AppRouter` listed in `FavaBuilder::routers` adds its relays to every one ([`fava_router_outbox`](modules/fava_router_outbox/README.md)). The REPL has no closures, so the callbacks are the collector
 `.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
@@ -468,7 +468,7 @@ and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `cal
 `Fava` or the event cache takes it as an argument. A value of a
 type the module defines is an `AppObject`, whose methods are its `TypeBinding`;
 `modules/fava_feed/mod.rs`'s `FeedObject` is the example, and `modules/objects.rs` defines the values
-`Fava::new` is built from the same way.
+`Fava::builder` is built from the same way.
 
 ## Modules
 
@@ -484,7 +484,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`new`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `PreparedRouter` (what a router's `build` returns; `Fava::new` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `skip_cache`, `union`, `start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`, its card; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `close_on_eose`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card), and the REPL's own `TagMapWidget` (`new($tags)`: a query of hashtags started sorted by `By::Count`, drawn as a ranking card) |
+| `fava` | `Fava` (`builder`, `log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`, `router`), `FavaBuilder` (`routers`, `recent_check_capacity`, `build`), `PreparedRouter` (what a router's `build` returns; `FavaBuilder::routers` moves it), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list, a `Live` or a `LiveQuery`), `LiveQuery` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `skip_cache`, `union`, `start`, `sorted`, `without`, `intersect`), `SortedQuery` (`start`), `By` (`Count`, `Newest`, `Oldest`: named, not called), `ValueSubscription` (`live`, `set`, `requests`, `close`, `stop`, its card; a sorted one's `live` is a list of `{ value, events, newest, oldest }` and its `set` is the values alone, the one a filter field takes), `SubscribeBuilder` (`flat_map`, `on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `close_on_eose`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card), and the REPL's own `TagMapWidget` (`new($tags)`: a query of hashtags started sorted by `By::Count`, drawn as a ranking card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), and the functions `ids`, `authors`, `event_ids`, `public_keys`, `identifier` (to name, not call, for `flat_map`) |
@@ -498,8 +498,8 @@ is from.
 | `fava_napplets` | `Fava::napplet`, `Fava::napplets`, `Fava::napplets_by`, `Fava::napplet_snapshots`, `Fava::napplet_lineage`, `Filter::{archetypes, intents, required_capabilities, optional_capabilities}`, `napplets_filter`, `manifest_filter`, `snapshots_of_filter`, `lineage_of_filter`, `NappletKind`, `NappletRef`, `NappletConvention`, `NappletManifest` (with its static card), and REPL-only `NappletWidget`, `parse_napplet_target`, `parse_capabilities`, `format_capabilities`, `latest_napplet`, `await_napplet`, `await_napplets`, `napplet_card`, `napplet_check_card`, `napplet_list_card` |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
-| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::build(indexers)` and `FallbackRouter::build()`, each a `PreparedRouter` that `Fava::new` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
-| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `fava_publications_store_memory` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::new` is built from, with `FavaRelayPools::builder(transport)` |
+| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRouter::build(relays)`, `OutboxRouter::builder(indexers)` (`OutboxRouterBuilder` with `author_max_write_relays`, `build`) and `FallbackRouter::build(relays)`, each producing a `PreparedRouter` that `FavaBuilder::routers` moves in, in the order listed; on each installed router `relays`, `add`, `remove`, `set`; `OutboxRouter` also `author_max_write_relays`, `set_author_max_write_relays`. `$fava.router("AppRouter")` (or `"OutboxRouter"`, `"FallbackRouter"`) gives the installed one |
+| `fava_event_store`, `fava_event_store_memory`, `fava_event_store_sqlite`, `fava_transport_websocket`, `fava_publications_store_memory` | `EventStore::new(backend)`, `MemoryStoreBackend::new(capacity)`, `SqliteStoreBackend::open(path)`, `WebSocketTransport::new()`, `MemoryPublicationStore::new()`: what `Fava::builder` is built from, with `FavaRelayPools::builder(transport)` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
 bare or after `Path::`. The prompt shows the current account (shortened

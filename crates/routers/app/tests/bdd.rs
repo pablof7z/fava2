@@ -212,13 +212,14 @@ fn build_app_router(w: &mut W, initial: Vec<RelayUrl>) {
     let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
         NonZeroUsize::new(1000).unwrap(),
     )));
-    let fava = Fava::new(
+    let fava = Fava::builder(
         JsonPublicationStore::new(dir.clone()),
         cache,
         FavaRelayPools::builder(Arc::new(MockTransport::new())),
-        [AppRouter::build(initial)],
     )
-    .expect("Fava::new with AppRouter::build succeeds");
+    .routers([AppRouter::build(initial)])
+    .build()
+    .expect("Fava::builder with AppRouter::build succeeds");
     let handle = fava
         .router::<AppRouter>()
         .expect("Fava::router::<AppRouter>() returns the installed handle");

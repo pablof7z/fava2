@@ -1707,12 +1707,19 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   The full frame logs and holders tables of three timed scenarios with three relays are in
   `crates/fava-relay/scenarios/` (asserted by `crates/fava-relay/src/relay.rs`).
 
+- A65. **`Relay::builder` replaces `Relay::new` and `Relay::with_req_debounce` (2026-12-02,
+  [fava](fava.md) A56).** `Relay::builder(relay, transport, input) -> RelayBuilder` (`#[must_use]`)
+  chains `.req_debounce(duration)` (default `DEFAULT_REQ_DEBOUNCE`) and finishes in `.build() ->
+  Relay`. `Relay::new` and `Relay::with_req_debounce` are deleted so there is one construction door.
+  `fava-relay-pools`' `FavaRelayPools::relay` calls
+  `Relay::builder(url, transport, input).req_debounce(self.req_debounce).build()`.
+
 - A62. **The debounce length is a setup value (2026-11-04, the user's "provided at fava builder or
-  something", quoted in Requested).** A6's 5 ms is `fava_relay::DEFAULT_REQ_DEBOUNCE`, defined
-  once. `Relay::new` uses it; `Relay::with_req_debounce(url, transport, input, duration)` takes
-  another. `FavaRelayPools::builder(transport).req_debounce(duration)` holds the duration; the
-  `build(input)` that `Fava::new` calls gives it to every relay the pool creates
-  ([fava](fava.md) A49, which replaced A46's `Fava::builder`). It is one
+  something", quoted in Requested; constructor unified by A65).** A6's 5 ms is `fava_relay::DEFAULT_REQ_DEBOUNCE`, defined
+  once. `Relay::builder(url, transport, input)` defaults to it, and `.req_debounce(duration)` sets
+  another before `.build()`. `FavaRelayPools::builder(transport).req_debounce(duration)` holds the
+  duration; the `build(input)` that `FavaBuilder::build` calls gives it to every relay the pool
+  creates ([fava](fava.md) A56). It is one
   immutable value per relay: nothing changes it after the relay exists, and the first pending
   relay subscription still sets the deadline (A6). Any duration is accepted: zero writes at the
   next pass of the relay's task, and a large one holds every new REQ that long. There is no cap.
@@ -1777,7 +1784,7 @@ through `FavaRelayPools::relay(url)` (A38). fava assembles the registry with
 its transport and event callback.
 
 ```rust,ignore
-let pools = FavaRelayPools::builder(transport).build(input); // Fava::new does this
+let pools = FavaRelayPools::builder(transport).build(input); // FavaBuilder::build does this
 let relay = pools.relay("wss://relay.example".parse()?);
 let req = relay.request(vec![FilterSnapshot::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>

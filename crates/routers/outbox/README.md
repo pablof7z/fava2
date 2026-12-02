@@ -47,22 +47,23 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 # use std::sync::Arc;
 # let indexer: RelayUrl = "wss://indexer.example".parse()?;
 # let later_indexer: RelayUrl = "wss://later-indexer.example".parse()?;
-let fava = Fava::new(
+let fava = Fava::builder(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     FavaRelayPools::builder(Arc::new(MockTransport::new())),
-    [fava_router_outbox::OutboxRouter::build([indexer])],
-)?;
+)
+.routers([fava_router_outbox::OutboxRouter::builder([indexer]).author_max_write_relays(Some(3)).build()])
+.build()?;
 let outbox = fava.router::<fava_router_outbox::OutboxRouter>().unwrap();
-outbox.set_author_max_write_relays(Some(3));
 outbox.add(later_indexer); // indexers can be added at any time after construction
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Indexers
 
-`OutboxRouter::build(indexers)` takes the starting indexers, the relays asked for authors' relay
-lists, and returns the `PreparedRouter` that goes in `Fava::new`'s router list. Later `outbox.add(relay)`
+`OutboxRouter::builder(indexers)` takes the starting indexers, the relays asked for authors' relay
+lists, optionally chains `.author_max_write_relays(max)`, and `.build()` returns the
+`PreparedRouter` that goes in `FavaBuilder::routers`. Later `outbox.add(relay)`
 adds one and `outbox.relays()` lists them (`Live<BTreeSet<RelayUrl>>`). `OutboxRouter` is cloneable
 and clones share one state; `fava.router::<OutboxRouter>()` returns the installed handle.
 
@@ -151,12 +152,13 @@ let list = EventBuilder::new().kind(KIND_RELAY_LIST)
     .finalize(author.public_key()).unwrap();
 transport.relay(&indexer).store([author.sign(list).await]);
 
-let fava = Fava::new(
+let fava = Fava::builder(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest-learn")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     FavaRelayPools::builder(Arc::new(transport.clone())),
-    [fava_router_outbox::OutboxRouter::build([indexer.clone()])],
 )
+.routers([fava_router_outbox::OutboxRouter::builder([indexer.clone()]).build()])
+.build()
 .unwrap();
 
 // Subscribing to an unknown author makes OutboxRouter ask the indexer for the author's relay list.
@@ -177,5 +179,6 @@ while !requests
 
 ## Swift
 
-With the `uniffi` feature `outboxRouter(indexers:)` returns the router for `Fava`'s router list.
+With the `uniffi` feature `OutboxRouterBuilder(indexers:)` (with `.authorMaxWriteRelays(max:)` and
+`.build()`) returns the router for `FavaBuilder`'s router list.
 See [Swift bindings](../../../docs/specs/swift-bindings.md).

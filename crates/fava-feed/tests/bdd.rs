@@ -115,14 +115,14 @@ impl fmt::Debug for W {
 impl Default for W {
     fn default() -> Self {
         let transport = MockTransport::new();
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryStore::default(),
             Arc::new(EventStore::new(MemoryStoreBackend::new(
                 NonZeroUsize::new(1000).unwrap(),
             ))),
             FavaRelayPools::builder(Arc::new(transport.clone())),
-            [],
         )
+        .build()
         .unwrap();
         let mut accounts = BTreeMap::new();
         accounts.insert("alice".to_owned(), TestAccount::new("alice"));

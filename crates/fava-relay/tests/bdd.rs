@@ -230,7 +230,7 @@ impl W {
         } else {
             (Arc::new(|task| task()), None)
         };
-        let relay = Relay::with_req_debounce(
+        let relay = Relay::builder(
             url,
             Arc::new(transport.clone()),
             EventInput {
@@ -243,8 +243,9 @@ impl W {
                 }),
                 settled,
             },
-            DEBOUNCE,
-        );
+        )
+        .req_debounce(DEBOUNCE)
+        .build();
         self.relay = Some(relay);
         self.transport = Some(transport);
         self.mock = Some(mock);
@@ -335,15 +336,16 @@ impl W {
 #[given("relay1 is connected")]
 async fn connected(w: &mut W) {
     let transport = MockTransport::new();
-    let relay = Relay::with_req_debounce(
+    let relay = Relay::builder(
         RelayUrl::parse("wss://relay1.example").unwrap(),
         Arc::new(transport.clone()),
         EventInput {
             record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
         },
-        DEBOUNCE,
-    );
+    )
+    .req_debounce(DEBOUNCE)
+    .build();
     let setup = relay.request(vec![FilterSnapshot::new().kind(0)], Default::default());
     eose(&setup).await;
     assert_eq!(*relay.connection().snapshot(), Connection::Connected);

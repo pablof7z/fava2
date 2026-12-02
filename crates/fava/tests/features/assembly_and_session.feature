@@ -1,9 +1,9 @@
-Feature: Assembly via Fava::new and live session management
-  Fava assembles the domain owners in one Fava::new call with ordered PreparedRouter
+Feature: Assembly via Fava::builder and live session management
+  Fava assembles the domain owners in one Fava::builder(...).build() call with ordered PreparedRouter
   recipes, starts restored publication delivery after routers are installed, and owns
   the live logged-in session (log_in, log_out, current_pubkey, can_sign).
 
-  Scenario: Fava::new builds routers in order and starts restored publication delivery last
+  Scenario: Fava::builder builds routers in order and starts restored publication delivery last
     Given a publication store with a pre-signed note "restored" by alice
     And ordered prepared routers "first" and "second" routing to relay "r1"
     When Fava is assembled with those routers

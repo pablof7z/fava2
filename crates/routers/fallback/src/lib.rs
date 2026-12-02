@@ -11,8 +11,9 @@ use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterW
 
 /// Covers request pubkeys no earlier router covers. List it last.
 ///
-/// Starts with no relays; [`FallbackRouter::add`] gives it some. Clones share one relay set, so the
-/// app asks `Fava::router::<FallbackRouter>()` after installing the router.
+/// Initial relays are given to [`FallbackRouter::build`], and [`FallbackRouter::add`],
+/// [`FallbackRouter::remove`] and [`FallbackRouter::set`] change them later. Clones share one
+/// relay set, so the app asks `Fava::router::<FallbackRouter>()` after installing the router.
 #[derive(Clone)]
 pub struct FallbackRouter {
     relays: Arc<Value<BTreeSet<RelayUrl>>>,
@@ -20,15 +21,17 @@ pub struct FallbackRouter {
 }
 
 impl FallbackRouter {
-    /// A fallback with no relays, for [`Fava::new`](fava::Fava::new)'s router list. Give it relays
-    /// through `fava.router::<FallbackRouter>()` and [`add`](Self::add).
-    pub fn build() -> PreparedRouter {
-        PreparedRouter::new(|_| Self::new())
+    /// A fallback with these relays as its starting list, for
+    /// [`FavaBuilder::routers`](fava::FavaBuilder::routers). `fava.router::<FallbackRouter>()`
+    /// hands back the installed handle.
+    pub fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter {
+        let relays: Vec<_> = relays.into_iter().collect();
+        PreparedRouter::new(move |_| Self::new(relays.clone()))
     }
 
-    fn new() -> Self {
+    fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         Self {
-            relays: Arc::new(Value::new(BTreeSet::new())),
+            relays: Arc::new(Value::new(relays.into_iter().collect())),
             adding: Arc::new(Mutex::new(())),
         }
     }

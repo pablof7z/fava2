@@ -996,7 +996,7 @@ is unchanged.
   receive their reads through a trait so they stop depending on `fava`, which would allow
   `fava::routers::..`. Nothing builds toward it until he picks it up. The REPL names are
   `$fava.router("AppRouter")`, `("OutboxRouter")` and `("FallbackRouter")` (A31).
-- A34. **Routers are listed in `Fava::new` and built by `build` (2026-11-04).** The user's words
+- A34. **Routers are listed at `Fava` construction and built by `build` (2026-11-04; updated 2026-12-02 by A35).** The user's words
   are in [the ledger](../EXPLICIT_REQUIREMENTS.md), fava, "Construction does all the setup":
   `OutboxRouter::build([ "wss://relay1", "wss://relay2" ])`, `AppRelaysRouter::build([ .. ])`
   and a list of both in the `Fava` setup. Decisions, the agent's, checked by an Opus review:
@@ -1034,6 +1034,17 @@ is unchanged.
   (`showcase/routing`: app, outbox and fallback; `showcase/publication-progress`: outbox and fallback), and add relays
   through the variables.
 
+- A35. **Router builder consistency (2026-12-02; built).** Following [fava](fava.md) A56, every
+  built-in router whose options or initial relays need to exist before installation uses the same
+  pre-build pattern so restored publications see the configured router on their first route:
+  - `fava-router-outbox` replaces `OutboxRouter::build(indexers)` with
+    `OutboxRouter::builder(indexers).author_max_write_relays(Option<usize>).build()` returning
+    `PreparedRouter` (and UniFFI `OutboxRouterBuilder(indexers:)` replacing `outboxRouter(indexers:)`).
+    Runtime `add`, `remove`, `set`, and `set_author_max_write_relays` remain unchanged.
+  - `fava-router-fallback` takes initial relays in `FallbackRouter::build(relays)` (matching
+    `AppRouter::build(relays)` and UniFFI `fallbackRouter(relays:)`). Passing an empty iterator
+    `FallbackRouter::build([])` starts with no relays.
+
 ## Design
 
 A read or publication is routed when relay work is enabled and no exclusive set is supplied
@@ -1046,19 +1057,18 @@ exist. Local and private relay URLs are routed like any other (A25).
 
 ### Routers
 
-The app lists its routers, in the order they run, in `Fava::new` (A34):
+The app lists its routers, in the order they run, on `Fava::builder(..).routers(..)` ([fava](fava.md) A56, A34, A35):
 
 ```rust
-let fava = Fava::new(
-    store,
-    cache,
-    FavaRelayPools::builder(transport),
-    [
-        OutboxRouter::build([indexer]),
-        FallbackRouter::build(),
-    ],
-)?;
-fava.router::<FallbackRouter>().unwrap().add(fallback_relay); // open routes gain it (A29)
+let fava = Fava::builder(store, cache, FavaRelayPools::builder(transport))
+    .routers([
+        OutboxRouter::builder([indexer])
+            .author_max_write_relays(Some(2))
+            .build(),
+        FallbackRouter::build([fallback_relay]),
+    ])
+    .build()?;
+fava.router::<FallbackRouter>().unwrap().add(extra_fallback_relay); // open routes gain it (A29)
 ```
 
 A router uses existing public owners, with no router-only lookup interface. fava-router-outbox uses `&Fava`
@@ -1116,8 +1126,8 @@ through `Publication::route()` when it is routed.
 | --- | --- | --- | --- | --- |
 | `AppRouter::build(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
 | `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
-| `OutboxRouter::build(indexers)`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
-| `FallbackRouter::build()`, relays by `add`, `remove`, `set` (A29, A31) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
+| `OutboxRouter::builder(indexers)` with `.author_max_write_relays(Option<usize>).build()`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31, A35) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `FallbackRouter::build(relays)`, relays by `add`, `remove`, `set` (A29, A31, A35) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
 
 `FallbackRouter` is the last router, not a role (A19).
 

@@ -263,16 +263,15 @@ impl W {
             std::num::NonZeroUsize::new(1_000).unwrap(),
         )));
         let transport = MockTransport::new();
-        let mut fava = Fava::new(
+        let mut builder = Fava::builder(
             self.pub_store.clone(),
             Arc::clone(&cache) as Arc<dyn EventCache>,
             FavaRelayPools::builder(Arc::new(transport.clone())),
-            [],
-        )
-        .expect("Fava::new succeeds");
+        );
         if with_encryption_store {
-            fava = fava.with_encryption_store(MemoryEncryptionStore::default());
+            builder = builder.encryption_store(MemoryEncryptionStore::default());
         }
+        let fava = builder.build().expect("Fava::builder succeeds");
         self.cache = Some(cache);
         self.transport = Some(transport);
         self.fava = Some(fava);
@@ -405,13 +404,14 @@ fn assemble_with_routers(w: &mut W) {
     )));
     let transport = MockTransport::new();
     let routers = std::mem::take(&mut w.prepared_routers);
-    let fava = Fava::new(
+    let fava = Fava::builder(
         w.pub_store.clone(),
         Arc::clone(&cache) as Arc<dyn EventCache>,
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        routers,
     )
-    .expect("Fava::new succeeds");
+    .routers(routers)
+    .build()
+    .expect("Fava::builder succeeds");
     w.cache = Some(cache);
     w.transport = Some(transport);
     w.fava = Some(fava);

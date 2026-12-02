@@ -50,6 +50,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-10-28 & 2026-11-03 | `digdig` `48790/transcript^473`, `^537`, `48994/transcript^1219`, `^1260`, `^1283`, `^1410`, `^1429` | `fava-new` | Runtime indexer configuration via `relays()`, `add`, `remove`, `set` and `Fava::router::<OutboxRouter>()`; crate lives at `crates/routers/outbox` with type `OutboxRouter`, imported directly (option `b`). |
 | 2026-11-04 16:14 | `digdig` `50706/transcript^1467` | `fava-new` | Construct with `OutboxRouter::build([indexers...])` and pass directly in `Fava::new`'s router list. |
 | 2026-11-06 14:23 | Claude archive `9417d933` line 1360 (`docs/EXPLICIT_REQUIREMENTS.md` L5271) | `fava-new` | Keep reading `kind:1xxxx` events from normal relays (not indexers) for now. |
+| 2026-12-02 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava`, "Builder consistency") | `fava-new` | Replace `OutboxRouter::build(indexers)` with `OutboxRouter::builder(indexers).author_max_write_relays(...).build()` (and UniFFI `OutboxRouterBuilder`) so author write limits apply before installation and restored publication delivery. |
 
 ---
 
@@ -59,11 +60,11 @@ Only behaviors grounded in Pablo's verified requirements and unaffected by open 
 
 ### User Story 1 - Route reads through NIP-65 relay lists with 2-relay overlap minimization (Priority: P1)
 
-An app installs `OutboxRouter::build([indexer])` into `Fava::new`. When a read filter names `authors`, `fava-router-outbox` queries the indexer via ordinary `fava.subscribe(...)` for those authors' `kind:10002` relay lists, routes the read to their write relays using overlap-minimizing selection (at most 2 relays per author), and narrows each picked relay's filter to the authors it serves. When a read filter has no `authors` and names `#p` pubkeys, `fava-router-outbox` routes to those tagged pubkeys' read relays and narrows `#p` per relay. Reads of `kind:10000` and `kind:0` route to normal author write relays rather than indexers.
+An app installs `OutboxRouter::builder([indexer]).build()` into `FavaBuilder::routers`. When a read filter names `authors`, `fava-router-outbox` queries the indexer via ordinary `fava.subscribe(...)` for those authors' `kind:10002` relay lists, routes the read to their write relays using overlap-minimizing selection (at most 2 relays per author), and narrows each picked relay's filter to the authors it serves. When a read filter has no `authors` and names `#p` pubkeys, `fava-router-outbox` routes to those tagged pubkeys' read relays and narrows `#p` per relay. Reads of `kind:10000` and `kind:0` route to normal author write relays rather than indexers.
 
 **Why this priority**: Discovering `kind:10002` relay lists and minimizing relay fan-out while serving reads from authors' write relays (and `#p` reads from tagged pubkeys' read relays) is the core purpose of `fava-router-outbox`.
 
-**Independent Test**: Install `OutboxRouter::build([indexer])` via `Fava::new` over `MockTransport`, store signed `kind:10002` relay lists on the indexer, open routed reads for single authors, overlapping multi-author lists, `#p`-only filters, and `kind:10000`/`kind:0` filters, and verify indexer `REQ`s plus selected relays and narrowed filters.
+**Independent Test**: Install `OutboxRouter::builder([indexer]).build()` via `Fava::builder`, store signed `kind:10002` relay lists on the indexer, open routed reads for single authors, overlapping multi-author lists, `#p`-only filters, and `kind:10000`/`kind:0` filters, and verify indexer `REQ`s plus selected relays and narrowed filters.
 
 **Acceptance Scenarios** (`crates/routers/outbox/tests/features/read_routing.feature`):
 
@@ -109,15 +110,15 @@ When an app routes a publication, `fava-router-outbox` sends to every write rela
 
 ### User Story 4 - Configure indexers at runtime via `relays()`, `add`, `remove`, and `set` (Priority: P2)
 
-An app can install `OutboxRouter::build([])` with no initial indexers and configure indexers at runtime through `fava.router::<OutboxRouter>()`. Unknown authors stay pending until an indexer is added; adding an indexer queries pending authors and adds the indexer to open `kind:0`/`3`/`1xxxx` publications; removing an unanswered indexer concludes discovery when all remaining indexers have answered; and replacing indexers via `set` grows open routes while applying removals to routes opened later.
+An app can install `OutboxRouter::builder([]).build()` with no initial indexers and configure indexers at runtime through `fava.router::<OutboxRouter>()`. Unknown authors stay pending until an indexer is added; adding an indexer queries pending authors and adds the indexer to open `kind:0`/`3`/`1xxxx` publications; removing an unanswered indexer concludes discovery when all remaining indexers have answered; and replacing indexers via `set` grows open routes while applying removals to routes opened later.
 
 **Why this priority**: Runtime indexer configuration was explicitly requested for the REPL and apps so `Fava` can be built with routers installed empty and configured dynamically.
 
-**Independent Test**: Build `Fava` with `OutboxRouter::build([])` and with starting indexers, manipulate indexers via `add`, `remove`, and `set`, and observe live `relays()`, pending lookup resolution, and open-vs-later `kind:0` publication routes.
+**Independent Test**: Build `Fava` with `OutboxRouter::builder([]).build()` and with starting indexers, manipulate indexers via `add`, `remove`, and `set`, and observe live `relays()`, pending lookup resolution, and open-vs-later `kind:0` publication routes.
 
 **Acceptance Scenarios** (`crates/routers/outbox/tests/features/runtime_indexers.feature`):
 
-1. **Given** `OutboxRouter::build([])` installed with no indexers and `"wss://indexer.example"` holding `alice`'s write relay `w1`, **When** a routed read opens for `alice`, **Then** `relays()` is empty, no indexer `REQ` is sent, and discovery stays unfinished; **When** `"wss://indexer.example"` is added via `add`, **Then** `relays()` contains `"wss://indexer.example"`, the indexer is queried, and the open route resolves `w1` and finishes. *(Maps to `FR-001`, `FR-008`)*
+1. **Given** `OutboxRouter::builder([]).build()` installed with no indexers and `"wss://indexer.example"` holding `alice`'s write relay `w1`, **When** a routed read opens for `alice`, **Then** `relays()` is empty, no indexer `REQ` is sent, and discovery stays unfinished; **When** `"wss://indexer.example"` is added via `add`, **Then** `relays()` contains `"wss://indexer.example"`, the indexer is queried, and the open route resolves `w1` and finishes. *(Maps to `FR-001`, `FR-008`)*
 2. **Given** `OutboxRouter` with empty `"wss://idx-a.example"` (answers `EOSE`) and silent `"wss://idx-b.example"`, **When** a routed read opens for unknown `alice`, **Then** both indexers are asked and discovery stays unfinished; **When** `"wss://idx-b.example"` is removed via `remove`, **Then** `relays()` contains only `"wss://idx-a.example"` and discovery finishes. *(Maps to `FR-008`)*
 3. **Given** `OutboxRouter` with `"wss://idx-a.example"` and `alice`'s write relay `w1`, **When** a `kind:0` publication by `alice` opens, indexers are replaced with `["wss://idx-b.example"]` via `set`, and a second `kind:0` publication by `alice` opens, **Then** `relays()` contains only `"wss://idx-b.example"`, the first open publication selects `w1`, `"wss://idx-a.example"`, and `"wss://idx-b.example"`, and the second selects only `w1` and `"wss://idx-b.example"`. *(Maps to `FR-005`, `FR-008`)*
 
@@ -127,7 +128,7 @@ An app can install `OutboxRouter::build([])` with no initial indexers and config
 
 ### Functional Requirements (Verified User-Described Behaviors)
 
-- **FR-001 (`OutboxRouter::build` and ordinary `fava.subscribe(...)` lookup on indexers)**: `OutboxRouter::build(indexers)` MUST install into `Fava::new`'s router list, be retrievable via `Fava::router::<OutboxRouter>()`, and query configured indexer relays for unknown pubkeys' `kind:10002` relay lists using ordinary `fava.subscribe(...)` calls (never direct `fava-events` access or router-only query APIs).
+- **FR-001 (`OutboxRouter::builder` and ordinary `fava.subscribe(...)` lookup on indexers)**: `OutboxRouter::builder(indexers).author_max_write_relays(...).build()` MUST install into `FavaBuilder::routers`, be retrievable via `Fava::router::<OutboxRouter>()`, and query configured indexer relays for unknown pubkeys' `kind:10002` relay lists using ordinary `fava.subscribe(...)` calls (never direct `fava-events` access or router-only query APIs).
   - Verbatim quotes:
     > "why cant I just fucking do let outbox = OutboxRouter::build([ \"wss://relay1\", \"wss://relay2\" ])"
     *(2026-11-04 16:14 UTC, `digdig` `50706/transcript^1467`)*
@@ -195,7 +196,7 @@ An app can install `OutboxRouter::build([])` with no initial indexers and config
 
 ### Key Entities
 
-- **`OutboxRouter`**: `Clone` handle sharing one indexer set (`Value<BTreeSet<RelayUrl>>`), optional `author_max_write_relays`, bounded `LruCache<PublicKey, Entry>` (capacity 1,000), and change notifier. Built via `OutboxRouter::build(indexers) -> PreparedRouter` and retrieved via `Fava::router::<OutboxRouter>()`.
+- **`OutboxRouter`**: `Clone` handle sharing one indexer set (`Value<BTreeSet<RelayUrl>>`), optional `author_max_write_relays`, bounded `LruCache<PublicKey, Entry>` (capacity 1,000), and change notifier. Built via `OutboxRouter::builder(indexers).author_max_write_relays(...).build() -> PreparedRouter` (and `OutboxRouterBuilder` under UniFFI) and retrieved via `Fava::router::<OutboxRouter>()`.
 - **`RelayList`**: Parsed NIP-65 `kind:10002` `read` and `write` relay lists tied to the selected event's `EventId`.
 - **`Lookup`**: Shared per-unknown-set indexer query handle holding one unrouted `.only_on_relays([indexer])` subscription per configured indexer and tracking which indexers have answered.
 - **`OutboxWork`**: Per-route `RouterWork` retaining active `Lookup` handles and cumulative per-filter relay picks (`picked`).
@@ -246,7 +247,7 @@ The following verified bugs (tracked in Plan `006-outbox-router-correctness`) an
    - *Current code*: `OutboxWork::routes` emits empty `covers` for `#p` reads (`crates/routers/outbox/src/lib.rs:531-533`) and `narrow` skips narrowing whenever `filter.limit.is_some()` (`:634`).
    - *BDD stance*: `#p` read scenarios assert selected relays and narrowed `#p` filters without asserting `covers.is_empty()`, and read scenarios omit `.limit(...)`.
 9. **Agent-chosen tie-breaking and empty-indexer behavior (`docs/specs/routing.md` A13, A27, A29)**:
-   - Lexicographic relay URL tie-breaking inside `pick_relays` and keeping `finished == false` forever when `OutboxRouter::build([])` has zero indexers are agent-chosen details documented in `docs/specs/routing.md`.
+   - Lexicographic relay URL tie-breaking inside `pick_relays` and keeping `finished == false` forever when `OutboxRouter::builder([]).build()` has zero indexers are agent-chosen details documented in `docs/specs/routing.md`.
 
 ---
 

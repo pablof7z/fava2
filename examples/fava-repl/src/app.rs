@@ -315,14 +315,14 @@ pub(crate) mod tests {
             fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(
                 std::num::NonZeroUsize::new(1000).unwrap(),
             ));
-        let fava = fava::Fava::new(
+        let fava = fava::Fava::builder(
             fava_publications_store_memory::MemoryPublicationStore::new(),
             Arc::new(cache),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(
                 fava_transport_websocket::WebSocketTransport::new(),
             )),
-            [],
         )
+        .build()
         .unwrap();
         Value::Native(crate::value::Native::Fava(fava))
     }
@@ -540,7 +540,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_module_that_is_not_mounted_is_unreachable() {
-        let outcome = script(&["$x = fava_nope::OutboxRouter::build([])"]).await;
+        let outcome = script(&["$x = fava_nope::OutboxRouter::builder([]).build()"]).await;
         assert!(!outcome.passed);
         assert!(
             outcome
@@ -1459,7 +1459,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_installed_routers_are_handles_the_session_changes_at_runtime() {
         const INSTALL: [&str; 1] = [
-            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [AppRouter::build([]), OutboxRouter::build([]), FallbackRouter::build()])",
+            "$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).routers([AppRouter::build([]), OutboxRouter::builder([]).build(), FallbackRouter::build([])]).build()",
         ];
         async fn repl(lines: &[&str]) -> Outcome {
             let mut all = INSTALL.to_vec();
@@ -1503,7 +1503,7 @@ pub(crate) mod tests {
     async fn a_router_that_was_not_listed_is_null_and_listed_ones_are_moved_into_the_fava() {
         let outcome = script(&[
             "$app = AppRouter::build([])",
-            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [$app])",
+            "$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).routers([$app]).build()",
             "assert_eq!($fava.router(\"AppRouter\").relays(), [])",
             "assert_eq!($fava.router(\"FallbackRouter\"), null)",
             "$app",
@@ -1516,7 +1516,7 @@ pub(crate) mod tests {
             outcome.err
         );
         let outcome = script(&[
-            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])",
+            "$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()",
             "assert_eq!($fava.router(\"AppRouter\"), null)",
         ])
         .await;
@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
     async fn consuming_a_part_of_an_array_moves_the_array() {
         let outcome = script(&[
             "$routers = [AppRouter::build([])]",
-            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [$routers.0])",
+            "$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).routers([$routers.0]).build()",
             "$routers",
         ])
         .await;
@@ -1584,22 +1584,24 @@ pub(crate) mod tests {
     /// The new `Fava` over `pool` and `routers`.
     fn fava_over(pool: &str, routers: &str) -> String {
         format!(
-            "$made = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), {pool}, {routers})"
+            "$made = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), {pool}).routers({routers}).build()"
         )
     }
 
     #[tokio::test]
     async fn a_value_moved_twice_on_a_line_moves_nothing() {
         let build = "FavaRelayPools::builder(WebSocketTransport::new())";
-        // The same router twice in one list is refused before the call takes the pool or either
-        // router: both are still usable.
+        // The same router twice in one list is refused before `.routers(...)` takes the builder
+        // or the router: both are still usable.
         let outcome = play(
             true,
             &[
-                &format!("$pool = {build}"),
+                &format!(
+                    "$builder = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), {build})"
+                ),
                 "$app = AppRouter::build([])",
-                &fava_over("$pool", "[$app, $app]"),
-                &fava_over("$pool", "[$app]"),
+                "$made = $builder.routers([$app, $app]).build()",
+                "$made = $builder.routers([$app]).build()",
                 "assert_eq!($made.router(\"AppRouter\").relays(), [])",
             ],
             &[],
@@ -1715,7 +1717,7 @@ pub(crate) mod tests {
     async fn an_init_file_builds_fava_before_the_first_line_and_shows_nothing() {
         let text = format!(
             "# the session\n\n{}\n$x = [\n  1\n]\n",
-            "$fava = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])"
+            "$fava = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()"
         );
         let outcome = play_init::<Mounts>(
             init(&text),
@@ -1787,14 +1789,14 @@ pub(crate) mod tests {
     /// The lines that assemble `$name`, a `Fava` over an in-memory cache.
     fn assemble(name: &str) -> String {
         format!(
-            "${name} = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])"
+            "${name} = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()"
         )
     }
 
     #[tokio::test]
     async fn a_fava_is_built_from_its_constructors_and_its_routers() {
         let outcome = script(&[
-            "$other = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(0), [AppRouter::build([\"wss://a.example\"]), OutboxRouter::build([]), FallbackRouter::build()])",
+            "$other = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(0)).routers([AppRouter::build([\"wss://a.example\"]), OutboxRouter::builder([]).build(), FallbackRouter::build([])]).build()",
             // The handles are the installed routers.
             "$other.router(\"AppRouter\").add(\"wss://b.example\")",
             "assert_eq!($other.router(\"AppRouter\").relays(), [\"wss://a.example\", \"wss://b.example\"])",

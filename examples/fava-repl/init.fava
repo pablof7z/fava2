@@ -10,14 +10,14 @@ $event_cache = EventStore::new(MemoryStoreBackend::new(1000))
 # The routers choose the relays of every read and publication. They run in the order they are
 # listed.
 $app_router = AppRouter::build(["wss://relay.primal.net"])
-$outbox_router = OutboxRouter::build(["wss://purplepag.es"])
+$outbox_router = OutboxRouter::builder(["wss://purplepag.es"]).build()
 
 # The network is the transport with a switch: `$net.offline()` closes every connection and makes
 # every new one fail until `$net.online()`. Its chip on the status bar shows which. To use the real
 # network only, give `FavaRelayPools::builder` a `WebSocketTransport::new()` in place of `$net`.
 $net = Network::new(WebSocketTransport::new())
 
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net), [$app_router, $outbox_router])
+$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net)).routers([$app_router, $outbox_router]).build()
 
 # Sign in, so publications are signed and `authors` follows you. A key is hex, an nsec or an
 # ncryptsec (it asks for its password).

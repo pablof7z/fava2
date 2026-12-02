@@ -1498,11 +1498,12 @@ mod tests {
         let store = MemoryStore::default();
         let relay_url = RelayUrl::parse("wss://failure.example").unwrap();
         let transport = MockTransport::new();
-        let relay = Relay::new(
+        let relay = Relay::builder(
             relay_url.clone(),
             Arc::new(transport.clone()),
             relay_input(discarded()),
-        );
+        )
+        .build();
         let publications = open_with_delivery(
             store.clone(),
             FavaRouting::new(),
@@ -2135,11 +2136,12 @@ mod tests {
 
         let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(
+        let relay = Relay::builder(
             relay_url.clone(),
             Arc::new(transport.clone()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let publications = open_with_delivery(
             store,
             FavaRouting::new(),
@@ -2285,11 +2287,12 @@ mod tests {
             .unwrap();
         drop(saved);
 
-        let relay = Relay::new(
+        let relay = Relay::builder(
             relay_url,
             Arc::new(MockTransport::new()),
             relay_input(discarded()),
-        );
+        )
+        .build();
         let publications = open_with_delivery(
             store.clone(),
             FavaRouting::new(),
@@ -2344,11 +2347,12 @@ mod tests {
             )
             .unwrap();
         drop(saved);
-        let relay = Relay::new(
+        let relay = Relay::builder(
             relay_url,
             Arc::new(MockTransport::new()),
             relay_input(discarded()),
-        );
+        )
+        .build();
         let publications = open_with_delivery(
             store.clone(),
             FavaRouting::new(),
@@ -2418,11 +2422,12 @@ mod tests {
 
         let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(
+        let relay = Relay::builder(
             relay_url.clone(),
             Arc::new(transport.clone()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let publications = open_with_delivery(
             store,
             FavaRouting::new(),
@@ -2456,11 +2461,12 @@ mod tests {
         let relay = RelayUrl::parse("wss://route.example").unwrap();
         let routing = FavaRouting::new();
         let (records, _) = mpsc::unbounded_channel();
-        let runtime = Relay::new(
+        let runtime = Relay::builder(
             relay.clone(),
             Arc::new(MockTransport::new()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let first_runtime = runtime.clone();
         let publications = open_with_delivery(
             MemoryStore::default(),
@@ -2548,11 +2554,12 @@ mod tests {
         };
         let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let runtime = Relay::new(
+        let runtime = Relay::builder(
             direct.clone(),
             Arc::new(transport.clone()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let publications =
             open_with_delivery(store, routing, move |_| runtime.clone(), discarded()).unwrap();
         let id = publications
@@ -2613,11 +2620,12 @@ mod tests {
                     .entry(url.clone())
                     .or_insert_with(|| {
                         let (records, _) = mpsc::unbounded_channel();
-                        Relay::new(
+                        Relay::builder(
                             url,
                             Arc::new(transport_for_delivery.clone()),
                             relay_input(sink(records)),
                         )
+                        .build()
                     })
                     .clone()
             },
@@ -2660,17 +2668,19 @@ mod tests {
         let unreachable = transport.relay(&unreachable_relay);
         unreachable.silent(true);
         let (records, _) = mpsc::unbounded_channel();
-        let accepted_runtime = Relay::new(
+        let accepted_runtime = Relay::builder(
             accepted_relay.clone(),
             Arc::new(transport.clone()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let (records, _) = mpsc::unbounded_channel();
-        let unreachable_runtime = Relay::new(
+        let unreachable_runtime = Relay::builder(
             unreachable_relay.clone(),
             Arc::new(transport.clone()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let accepted_for_delivery = accepted_relay.clone();
         let unreachable_for_delivery = unreachable_runtime.clone();
         let store = MemoryStore::default();
@@ -2805,11 +2815,12 @@ mod tests {
         let relay_url = RelayUrl::parse("wss://stop.example").unwrap();
         let transport = MockTransport::new();
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(
+        let relay = Relay::builder(
             relay_url.clone(),
             Arc::new(transport.clone()),
             relay_input(sink(records)),
-        );
+        )
+        .build();
         let publications = open_with_delivery(
             MemoryStore::default(),
             FavaRouting::new(),

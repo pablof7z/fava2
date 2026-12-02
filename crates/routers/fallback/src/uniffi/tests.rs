@@ -19,14 +19,15 @@ async fn the_installed_fallback_router_holds_the_relays_swift_listed() {
     ];
     let directory =
         std::env::temp_dir().join(format!("fallback-projection-{}", std::process::id()));
-    let fava = Fava::new(
+    let fava = Fava::builder(
         JsonPublicationStore::new(directory),
         std::sync::Arc::new(EventStore::new(MemoryStoreBackend::new(
             NonZeroUsize::new(100).unwrap(),
         ))),
         FavaRelayPools::builder(std::sync::Arc::new(MockTransport::new())),
-        [uniffi_fallback_router(relays.to_vec()).as_ref().clone()],
     )
+    .routers([uniffi_fallback_router(relays.to_vec()).as_ref().clone()])
+    .build()
     .unwrap();
 
     let installed = fava

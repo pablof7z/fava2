@@ -7,19 +7,11 @@ use fava_primitives::RelayUrl;
 
 use crate::FallbackRouter;
 
-/// The router for `Fava`'s router list that covers what earlier routers leave uncovered, with
-/// these relays as its relay list.
-///
-/// Swift cannot ask `Fava` for the installed router to `add` relays to (`Fava::router` is generic,
-/// A19), so the projection gives the starting list: it is `FallbackRouter::build()` followed by
-/// `set(relays)` on the router the installed list holds.
+/// The router for `FavaBuilder`'s router list that covers what earlier routers leave uncovered,
+/// with these relays as its starting relay list: `FallbackRouter::build(relays)`.
 #[fava_uniffi::export(name = "fallbackRouter")]
 fn uniffi_fallback_router(relays: Vec<RelayUrl>) -> Arc<PreparedRouter> {
-    Arc::new(PreparedRouter::new(move |_| {
-        let router = FallbackRouter::new();
-        router.set(relays.clone());
-        router
-    }))
+    Arc::new(FallbackRouter::build(relays))
 }
 
 #[cfg(test)]

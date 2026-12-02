@@ -1,7 +1,7 @@
 # Options for the Swift that UniFFI generates for this crate; `fava-cli swift` applies them.
 # Almost every function here takes one value that its name already describes (`kinds([1])`,
 # `limit(50)`, `subscribe([filter])`, `logIn(session)`), so Swift's API Design Guidelines leave
-# the label off. The one exception is the `Fava` initializer, whose four arguments are told apart
-# by their types.
+# the label off. The one exception is the `FavaBuilder` initializer, whose three arguments are
+# told apart by their types.
 [bindings.swift]
 omit_argument_labels = true

@@ -28,7 +28,7 @@ impl PublicationStore for NoStore {
 #[tokio::test]
 async fn a_follows_query_filters_by_the_keys_the_logged_in_contact_list_names() {
     let fava = Arc::new(
-        Fava::new(
+        Fava::builder(
             NoStore,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -36,8 +36,8 @@ async fn a_follows_query_filters_by_the_keys_the_logged_in_contact_list_names() 
                 ),
             )),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .unwrap(),
     );
     let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));

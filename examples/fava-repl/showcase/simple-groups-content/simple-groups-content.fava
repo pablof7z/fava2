@@ -4,7 +4,7 @@ run!("relay")
 run!("plain")
 run!("alice")
 # A separate empty-cache reader proves relay readback instead of optimistic local delivery.
-$reader = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$reader = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()
 $metadata_file = $metadata_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/metadata.json"
 $content_file = $content_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/content.json"
 $thread_file = $thread_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/thread.json"

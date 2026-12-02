@@ -174,7 +174,7 @@ impl W {
         let refusing_relays = Arc::clone(&self.refusing_relays);
         let factory_calls = Arc::clone(&self.factory_calls);
         let pool = Arc::clone(&self.pool);
-        let mut owner = FavaSubscriptions::new(
+        let mut builder = FavaSubscriptions::builder(
             self.routing.clone(),
             Arc::new(move |url| {
                 factory_calls.fetch_add(1, Ordering::AcqRel);
@@ -187,7 +187,7 @@ impl W {
                         } else {
                             transport.clone()
                         };
-                        Relay::new(
+                        Relay::builder(
                             url.clone(),
                             Arc::new(chosen),
                             EventInput {
@@ -199,14 +199,16 @@ impl W {
                                 settled: Arc::new(|task| task()),
                             },
                         )
+                        .build()
                     })
                     .clone()
             }),
             Arc::new(|task| task()),
         );
         if let Some(capacity) = self.recent_check_capacity {
-            owner = owner.with_recent_check_capacity(capacity);
+            builder = builder.recent_check_capacity(capacity);
         }
+        let owner = builder.build();
         self.owner = Some(owner.clone());
         owner
     }

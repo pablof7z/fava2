@@ -12,12 +12,11 @@ $srv_primary = run!("blossom/server")
 $srv_backup = run!("blossom/server")
 $srv_503 = run!("blossom/server", "--status-get 503")
 
-$fava = Fava::new(
+$fava = Fava::builder(
     MemoryPublicationStore::new(),
     EventStore::new(MemoryStoreBackend::new(1000)),
     FavaRelayPools::builder(WebSocketTransport::new()),
-    [AppRouter::build([$relay])],
-)
+).routers([AppRouter::build([$relay])]).build()
 run!("alice")
 
 # 1. Pure decoding, hardening, and NAP-INTENT / capability policy helpers.

@@ -10,7 +10,7 @@ takes its ordinary code paths; nothing in fava2 knows about the switch. Script t
 
 ```text
 $net = Network::new(WebSocketTransport::new())
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net), [$app_router, $outbox_router])
+$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder($net)).routers([$app_router, $outbox_router]).build()
 $net.offline()        # the pool's relays go to Retrying, "offline"
 $net.online()         # they reconnect, rewrite their REQs and send what is still held
 $net.online           # true or false

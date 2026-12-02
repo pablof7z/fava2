@@ -100,7 +100,7 @@ fn transport() -> (Arc<MockTransport>, Dial) {
 /// A relay whose connections, writes and replies the test steps through.
 fn stepped(input: EventInput) -> (Relay, Dial) {
     let (transport, dial) = transport();
-    (Relay::new(url(), transport, input), dial)
+    (Relay::builder(url(), transport, input).build(), dial)
 }
 
 fn immediate(record: EventRecorder) -> EventInput {
@@ -291,10 +291,10 @@ async fn subscriptions_follow_requests_holders_progress_and_close() {
 async fn req_delay(req_debounce: Option<Duration>) -> Duration {
     let (transport, mut dial) = transport();
     let relay = match req_debounce {
-        Some(req_debounce) => {
-            Relay::with_req_debounce(url(), transport, discarded_records(), req_debounce)
-        }
-        None => Relay::new(url(), transport, discarded_records()),
+        Some(req_debounce) => Relay::builder(url(), transport, discarded_records())
+            .req_debounce(req_debounce)
+            .build(),
+        None => Relay::builder(url(), transport, discarded_records()).build(),
     };
     let started = tokio::time::Instant::now();
     let _first = relay.request(
@@ -2657,7 +2657,7 @@ async fn a_reconnect_drops_an_unfinished_fold_and_folds_again() {
 async fn an_idle_relay_lets_go_of_its_transport_after_the_last_handle_drops() {
     let transport = Arc::new(MockTransport::new());
     let mock = transport.relay(&url());
-    let relay = Relay::new(url(), transport.clone(), discarded_records());
+    let relay = Relay::builder(url(), transport.clone(), discarded_records()).build();
     let request = relay.request(
         vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
         Default::default(),

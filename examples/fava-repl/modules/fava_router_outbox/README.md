@@ -14,30 +14,27 @@ router covers authors meanwhile; the app router puts its relays in every read an
 
 ## Install the routers
 
-`Fava::new` takes the routers, in the order listed, and moves each into the `Fava`; `[]` installs
+`FavaBuilder::routers` takes the routers, in the order listed, and moves each into the `Fava`; `[]` installs
 none. The fallback covers what the earlier routers leave, so it goes last. The shipped
 [`init.fava`](../../init.fava) installs an app router and an outbox router this way
-([the init file](../../README.md#the-init-file)). `AppRouter::build(..)` returns a `PreparedRouter`,
-which is what `Fava::new` takes.
+([the init file](../../README.md#the-init-file)). `AppRouter::build(..)`, `OutboxRouter::builder(..).build()`,
+and `FallbackRouter::build(..)` return a `PreparedRouter`, which is what `FavaBuilder::routers` takes.
 
 ```text
 $app_router = AppRouter::build(["wss://a", "wss://b"])
-$outbox_router = OutboxRouter::build(["wss://i"])
-$fallback_router = FallbackRouter::build()
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()), [$app_router, $outbox_router, $fallback_router])
+$outbox_router = OutboxRouter::builder(["wss://i"]).build()
+$fallback_router = FallbackRouter::build([])
+$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new())).routers([$app_router, $outbox_router, $fallback_router]).build()
 ```
 
 ```rust,ignore
-let fava = Fava::new(
-    store,
-    cache,
-    FavaRelayPools::builder(transport),
-    [
+let fava = Fava::builder(store, cache, FavaRelayPools::builder(transport))
+    .routers([
         AppRouter::build(app_relays),       // the app router's relays, empty by default
-        OutboxRouter::build(indexers),
-        FallbackRouter::build(),            // then fava.router::<FallbackRouter>()?.add(relay)
-    ],
-)?;
+        OutboxRouter::builder(indexers).build(),
+        FallbackRouter::build([]),          // or initial relays; then fava.router::<FallbackRouter>()?.add(relay)
+    ])
+    .build()?;
 ```
 
 ## Read with no relay named

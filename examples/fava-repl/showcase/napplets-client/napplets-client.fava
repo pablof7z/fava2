@@ -4,12 +4,11 @@ $relay = $__local_relay.address
 $__local_blossom = run!("blossom/server")
 $blossom = ServerUrl::parse($__local_blossom.address)
 
-$fava = Fava::new(
+$fava = Fava::builder(
     MemoryPublicationStore::new(),
     EventStore::new(MemoryStoreBackend::new(1000)),
     FavaRelayPools::builder(WebSocketTransport::new()),
-    [AppRouter::build([$relay])],
-)
+).routers([AppRouter::build([$relay])]).build()
 $napplets_signer = $napplets_signer ?? LocalSigner::generate()
 $fava.log_in($napplets_signer)
 $me = $napplets_signer.public_key()

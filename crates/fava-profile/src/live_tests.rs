@@ -53,7 +53,7 @@ impl fava_routing::RouterWork for FixedRelayWork {
 fn fava(relay: &RelayUrl) -> (Fava, MockTransport) {
     let transport = MockTransport::new();
     let relay = relay.clone();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         NoStore,
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
@@ -61,8 +61,9 @@ fn fava(relay: &RelayUrl) -> (Fava, MockTransport) {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-        [PreparedRouter::new(move |_| FixedRelay(relay.clone()))],
     )
+    .routers([PreparedRouter::new(move |_| FixedRelay(relay.clone()))])
+    .build()
     .unwrap();
     (fava, transport)
 }
@@ -181,7 +182,7 @@ async fn empty_profile_waits_for_route_completion_after_eose() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let discovery = fava_live::Value::new(false);
     let transport = MockTransport::new();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         NoStore,
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
@@ -189,11 +190,12 @@ async fn empty_profile_waits_for_route_completion_after_eose() {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-        [PreparedRouter::new({
-            let route = discovery.live();
-            move |_| DiscoveringRelay(FixedRelay(relay.clone()), route.clone())
-        })],
     )
+    .routers([PreparedRouter::new({
+        let route = discovery.live();
+        move |_| DiscoveringRelay(FixedRelay(relay.clone()), route.clone())
+    })])
+    .build()
     .unwrap();
     let alice = TestAccount::new("alice");
     let key = alice.public_key();

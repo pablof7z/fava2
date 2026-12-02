@@ -20,7 +20,7 @@ use crate::{
 /// The relay's own answer to one published event, carried in its `OK`
 /// message.
 ///
-/// See [`Relay::new`]'s example, which awaits a [`SendHandle`] to this value.
+/// See [`Relay::builder`]'s example, which awaits a [`SendHandle`] to this value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendOutcome {
     /// The relay stored the event.
@@ -56,7 +56,7 @@ type DocumentState = Option<Result<RelayDocument, String>>;
 /// A connect that fails, or a connection that never gets to write the
 /// event, still counts. A second `SendHandle` for the same event, made after the
 /// first one already wrote it, starts its own count at zero. See
-/// [`Relay::new`]'s example, which reads `attempts` right after the event
+/// [`Relay::builder`]'s example, which reads `attempts` right after the event
 /// is first written, and [`SendHandle::release`]'s example, which reads it again
 /// across a reconnect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -233,7 +233,7 @@ impl Drop for Req {
 /// (from another `Relay::send` call) keeps it retried until that one, too,
 /// drops or releases.
 ///
-/// See [`Relay::new`]'s example, which sends an event through a real sink
+/// See [`Relay::builder`]'s example, which sends an event through a real sink
 /// and awaits this value.
 pub struct SendHandle {
     answer: Option<oneshot::Receiver<SendOutcome>>,
@@ -245,7 +245,7 @@ pub struct SendHandle {
 
 impl SendHandle {
     /// Actual connection attempts made while this `SendHandle` is retained. See
-    /// [`Relay::new`]'s example, which reads this right after the event is
+    /// [`Relay::builder`]'s example, which reads this right after the event is
     /// first written.
     pub fn progress(&self) -> Live<SendProgress> {
         self.progress.live()
@@ -272,14 +272,15 @@ impl SendHandle {
     /// let transport = MockTransport::new();
     /// let mock = transport.relay(&url);
     /// mock.stepped(true);
-    /// let relay = Relay::new(
+    /// let relay = Relay::builder(
     ///     url,
     ///     Arc::new(transport),
     ///     fava_event_model::EventInput {
     ///         record: Arc::new(|_, _| {}),
     ///         settled: Arc::new(|task| task()),
     ///     },
-    /// );
+    /// )
+    /// .build();
     ///
     /// // This `Req` is the *other* demand that keeps the connection open
     /// // long enough, after release below, for the in-flight answer to arrive.
@@ -463,18 +464,63 @@ impl Drop for Inner {
 /// shared state: cloning it does not add or remove demand, it is another
 /// handle to the same connection, the same pending sends and the same REQs.
 ///
-/// See [`Relay::new`]'s example, which constructs one.
+/// See [`Relay::builder`]'s example, which constructs one.
 #[derive(Clone)]
 pub struct Relay(Arc<Inner>);
 
+/// Configuration for a [`Relay`], completed by [`build`](Self::build).
+#[must_use = "a relay is not started until `.build()`"]
+pub struct RelayBuilder {
+    relay: RelayUrl,
+    transport: Arc<dyn Transport>,
+    input: EventInput,
+    req_debounce: Duration,
+}
+
+impl RelayBuilder {
+    /// Sets how long new relay subscriptions wait for others to join them before they are written,
+    /// instead of [`DEFAULT_REQ_DEBOUNCE`]. The first waiting subscription sets the deadline;
+    /// later ones do not move it. Zero writes at the next pass of the relay's task; a large value
+    /// holds every new subscription that long.
+    pub fn req_debounce(mut self, req_debounce: Duration) -> Self {
+        self.req_debounce = req_debounce;
+        self
+    }
+
+    /// Starts the relay runtime. Must be called from inside a Tokio runtime: it spawns one
+    /// background task that drives the relay for as long as any strong handle to its shared state
+    /// exists (a `Relay` clone, a retained `Req`, or an unreleased `SendHandle`), and ends on its
+    /// own once the last one drops.
+    pub fn build(self) -> Relay {
+        let wake = Arc::new(Wake {
+            notify: Notify::new(),
+        });
+        let relay = Relay(Arc::new(Inner {
+            relay: self.relay,
+            transport: self.transport,
+            active_transport: Mutex::new(None),
+            input: self.input,
+            pending: Mutex::new(BTreeMap::new()),
+            requests: Mutex::new(Requests::new(self.req_debounce)),
+            next_demand: AtomicU64::new(1),
+            document: Value::new(None),
+            document_requested: AtomicBool::new(false),
+            document_fetch_order: Mutex::new(0),
+            connection: Value::new(Connection::Disconnected),
+            connect_error: Value::new(None),
+            subscriptions: Value::new(Arc::from([])),
+            wake: Arc::clone(&wake),
+        }));
+        tokio::spawn(run(Arc::downgrade(&relay.0), wake));
+        relay
+    }
+}
+
 impl Relay {
-    /// Creates a relay runtime for `relay`, talking over `transport`, and
+    /// Begins configuring a relay runtime for `relay`, talking over `transport`, and
     /// calling `input.record` for every event it accepts, and `input.settled` to apply `EOSE`/`CLOSED`
-    /// after the events sent before them. Must be called from
-    /// inside a Tokio runtime: it spawns one background task that drives
-    /// the relay for as long as any strong handle to its shared state
-    /// exists (a `Relay` clone, a retained `Req`, or an unreleased `SendHandle`),
-    /// and ends on its own once the last one drops.
+    /// after the events sent before them. Call [`RelayBuilder::build`] from inside a Tokio
+    /// runtime to start it.
     ///
     /// # Examples
     ///
@@ -501,11 +547,12 @@ impl Relay {
     /// let records: fava_event_model::EventRecorder = Arc::new(move |record, _| {
     ///     let _ = sunk.send(record);
     /// });
-    /// let relay = Relay::new(
+    /// let relay = Relay::builder(
     ///     url,
     ///     Arc::new(transport),
     ///     fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
-    /// );
+    /// )
+    /// .build();
     /// let mut connection = relay.connection();
     /// assert_eq!(*connection.snapshot(), fava_relay::Connection::Disconnected);
     ///
@@ -542,47 +589,23 @@ impl Relay {
     /// }
     /// # }
     /// ```
-    pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Self {
-        Self::with_req_debounce(relay, transport, input, DEFAULT_REQ_DEBOUNCE)
-    }
-
-    /// [`Relay::new`] with `req_debounce` as how long new relay subscriptions wait for others to
-    /// join them before they are written, instead of [`DEFAULT_REQ_DEBOUNCE`]. The first waiting
-    /// subscription sets the deadline; later ones do not move it. Zero writes at the next pass of
-    /// the relay's task; a large value holds every new subscription that long.
-    pub fn with_req_debounce(
+    pub fn builder(
         relay: RelayUrl,
         transport: Arc<dyn Transport>,
         input: EventInput,
-        req_debounce: Duration,
-    ) -> Self {
-        let wake = Arc::new(Wake {
-            notify: Notify::new(),
-        });
-        let relay = Self(Arc::new(Inner {
+    ) -> RelayBuilder {
+        RelayBuilder {
             relay,
             transport,
-            active_transport: Mutex::new(None),
             input,
-            pending: Mutex::new(BTreeMap::new()),
-            requests: Mutex::new(Requests::new(req_debounce)),
-            next_demand: AtomicU64::new(1),
-            document: Value::new(None),
-            document_requested: AtomicBool::new(false),
-            document_fetch_order: Mutex::new(0),
-            connection: Value::new(Connection::Disconnected),
-            connect_error: Value::new(None),
-            subscriptions: Value::new(Arc::from([])),
-            wake: Arc::clone(&wake),
-        }));
-        tokio::spawn(run(Arc::downgrade(&relay.0), wake));
-        relay
+            req_debounce: DEFAULT_REQ_DEBOUNCE,
+        }
     }
 
     /// Retains a request to publish `event` (already signed). Returns a
     /// [`SendHandle`] at once; two `send()` calls for the same event share one
     /// tracked entry and one wire write, but each caller's own `SendHandle` keeps
-    /// an independent [`SendProgress`]. See [`Relay::new`]'s example, which
+    /// an independent [`SendProgress`]. See [`Relay::builder`]'s example, which
     /// sends an event through a real sink and awaits the answer, and
     /// [`SendHandle::release`]'s example, which releases one while another demand
     /// keeps the connection reachable.
@@ -660,14 +683,15 @@ impl Relay {
     /// let transport = MockTransport::new();
     /// let mock = transport.relay(&url);
     /// mock.stepped(true);
-    /// let relay = Relay::new(
+    /// let relay = Relay::builder(
     ///     url,
     ///     Arc::new(transport),
     ///     fava_event_model::EventInput {
     ///         record: Arc::new(|_, _| {}),
     ///         settled: Arc::new(|task| task()),
     ///     },
-    /// );
+    /// )
+    /// .build();
     ///
     /// let notes = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)];
     /// let first = relay.request(notes.clone(), Default::default());
@@ -766,11 +790,12 @@ impl Relay {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
-    /// let relay = Relay::new(
-    /// url.clone(),
-    /// Arc::new(MockTransport::new()),
-    /// fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
-    /// );
+    /// let relay = Relay::builder(
+    ///     url.clone(),
+    ///     Arc::new(MockTransport::new()),
+    ///     fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) },
+    /// )
+    /// .build();
     /// assert_eq!(relay.url(), &url);
     /// # }
     /// ```
@@ -783,7 +808,7 @@ impl Relay {
     /// from the moment a transport session is acquired until it ends (a failed initial write, no
     /// work, or a read failure); [`Connection::Retrying`] after a failed attempt while it waits to
     /// try again. A session that ends with demand left goes back through `Connecting`. Observing
-    /// it opens no connection. See [`Relay::new`]'s example, which reads this before any demand
+    /// it opens no connection. See [`Relay::builder`]'s example, which reads this before any demand
     /// exists and after the relay disconnects on its own.
     pub fn connection(&self) -> Live<Connection> {
         self.0.connection.live()
@@ -828,14 +853,15 @@ impl Relay {
     ///     .relay(&url)
     ///     .document(serde_json::json!({ "name": "fixture relay", "self": self_key.to_hex() }));
     ///
-    /// let relay = Relay::new(
+    /// let relay = Relay::builder(
     ///     url,
     ///     Arc::new(transport),
     ///     fava_event_model::EventInput {
     ///         record: Arc::new(|_, _| {}),
     ///         settled: Arc::new(|task| task()),
     ///     },
-    /// );
+    /// )
+    /// .build();
     ///
     /// let mut document = relay.nip11();
     /// while document.snapshot().is_none() {

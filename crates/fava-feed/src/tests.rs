@@ -75,7 +75,7 @@ pub(crate) struct Harness {
 impl Harness {
     pub(crate) fn new() -> Self {
         let transport = MockTransport::new();
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryStore::default(),
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -83,8 +83,8 @@ impl Harness {
                 ),
             )),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-            [],
         )
+        .build()
         .unwrap();
         Self {
             fava,

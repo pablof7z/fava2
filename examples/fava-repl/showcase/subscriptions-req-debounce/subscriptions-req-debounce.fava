@@ -10,17 +10,17 @@ $on_relay = [$relay]
 
 # A long wait: the REQ is not written for 5 seconds, so right after start the relay has sent no
 # EOSE; once the wait is over it does.
-$slow = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(5), [])
+$slow = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(5)).build()
 $waiting = $slow.subscribe({ kinds: 1 }).only_on_relays($on_relay).start()
 assert_eq!($waiting.heard.eose, [])
 wait!($waiting.heard.eose == [$relay])
 
 # No wait: the REQ is written at once, as in the default.
-$quick = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(0), [])
+$quick = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(0)).build()
 $now = $quick.subscribe({ kinds: 1 }).only_on_relays($on_relay).start()
 wait!($now.heard.eose == [$relay])
 
 # The default, written out.
-$usual = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(0.005), [])
+$usual = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(0.005)).build()
 $soon = $usual.subscribe({ kinds: 1 }).only_on_relays($on_relay).start()
 wait!($soon.heard.eose == [$relay])

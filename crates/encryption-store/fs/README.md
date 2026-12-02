@@ -5,8 +5,10 @@ An `EncryptionStore` that keeps each decrypted payload as a file in one director
 ```rust,ignore
 use fava_encryption_store_fs::FsEncryptionStore;
 
-let fava = Fava::new(publications, cache, pool, routers)?
-    .with_encryption_store(FsEncryptionStore::new(app_dir.join("decrypted")));
+let fava = Fava::builder(publications, cache, pool)
+    .routers(routers)
+    .encryption_store(FsEncryptionStore::new(app_dir.join("decrypted")))
+    .build()?;
 ```
 
 - A payload is `<directory>/<hash>.raw` holding the plaintext as it is. The hash is the lowercase

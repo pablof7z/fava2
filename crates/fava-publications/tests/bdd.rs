@@ -299,7 +299,9 @@ impl W {
         self.pubs().start_delivery(routing, move |url| {
             let mut map = relays.lock().unwrap();
             map.entry(url.clone())
-                .or_insert_with(|| Relay::new(url, Arc::new(transport.clone()), relay_input()))
+                .or_insert_with(|| {
+                    Relay::builder(url, Arc::new(transport.clone()), relay_input()).build()
+                })
                 .clone()
         });
     }

@@ -31,7 +31,7 @@ struct Inner {
 /// Every relay a pool holds, keyed by URL. Equal URLs share one `Relay`.
 pub type RelayMap = BTreeMap<RelayUrl, Relay>;
 
-/// A pool's configuration, completed by [`build`](Self::build) when `Fava::new` assembles. It
+/// A pool's configuration, completed by [`build`](Self::build) when `Fava::builder` assembles. It
 /// holds the transport and the setup choices, and nothing else.
 ///
 /// ```text
@@ -71,7 +71,7 @@ impl FavaRelayPoolsBuilder {
 }
 
 impl FavaRelayPools {
-    /// Begins a pool over `transport`, which supplies every relay's connection. `Fava::new` takes
+    /// Begins a pool over `transport`, which supplies every relay's connection. `Fava::builder` takes
     /// the builder and completes it.
     pub fn builder(transport: Arc<dyn Transport>) -> FavaRelayPoolsBuilder {
         FavaRelayPoolsBuilder {
@@ -115,12 +115,13 @@ impl FavaRelayPools {
         if let Some(relay) = held.get(&url) {
             return relay.clone();
         }
-        let relay = Relay::with_req_debounce(
+        let relay = Relay::builder(
             url.clone(),
             Arc::clone(&self.inner.transport),
             self.inner.input.clone(),
-            self.inner.req_debounce,
-        );
+        )
+        .req_debounce(self.inner.req_debounce)
+        .build();
         let mut grown = RelayMap::clone(&held);
         grown.insert(url, relay.clone());
         let _ = self.inner.relays.set(Arc::new(grown));

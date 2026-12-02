@@ -5,8 +5,10 @@ each payload once, and `fava.encrypt` records what it encrypted. Give one to `Fa
 every decryption asks the signer.
 
 ```rust,ignore
-let fava = Fava::new(publications, cache, pool, routers)?
-    .with_encryption_store(FsEncryptionStore::new(app_dir.join("decrypted")));
+let fava = Fava::builder(publications, cache, pool)
+    .routers(routers)
+    .encryption_store(FsEncryptionStore::new(app_dir.join("decrypted")))
+    .build()?;
 ```
 
 `fava-encryption-store-fs` is the file adapter. Implement the trait to keep payloads elsewhere, such

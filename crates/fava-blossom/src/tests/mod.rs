@@ -59,7 +59,7 @@ impl fava_routing::RouterWork for FixedRelayWork {
 
 pub(crate) fn test_fava() -> Fava {
     let transport = MockTransport::new();
-    Fava::new(
+    Fava::builder(
         NoStore,
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
@@ -67,15 +67,15 @@ pub(crate) fn test_fava() -> Fava {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport)),
-        [],
     )
+    .build()
     .unwrap()
 }
 
 pub(crate) fn test_fava_with_relay(relay: &RelayUrl) -> (Fava, MockTransport) {
     let transport = MockTransport::new();
     let relay = relay.clone();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         NoStore,
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
@@ -83,8 +83,9 @@ pub(crate) fn test_fava_with_relay(relay: &RelayUrl) -> (Fava, MockTransport) {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-        [PreparedRouter::new(move |_| FixedRelay(relay.clone()))],
     )
+    .routers([PreparedRouter::new(move |_| FixedRelay(relay.clone()))])
+    .build()
     .unwrap();
     (fava, transport)
 }

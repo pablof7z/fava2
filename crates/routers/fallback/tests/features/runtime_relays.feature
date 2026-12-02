@@ -1,5 +1,5 @@
 Feature: Runtime fallback relay configuration
-  FallbackRouter starts empty when built for Fava::new, exposes its live relay set through
+  FallbackRouter accepts initial relays in FallbackRouter::build(relays), exposes its live relay set through
   Fava::router::<FallbackRouter>(), and supports runtime add, remove, and set. Additions wake open
   routes; removals and replaced-away relays affect only routes opened later because routes only
   grow.

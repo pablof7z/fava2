@@ -10,8 +10,8 @@ mod uniffi;
 mod wire;
 
 pub use relay::{
-    Connection, Relay, RelayDocument, RelaySubscription, Req, ReqOptions, ReqProgress, ReqState,
-    SendHandle, SendOutcome, SendProgress, SendReply,
+    Connection, Relay, RelayBuilder, RelayDocument, RelaySubscription, Req, ReqOptions,
+    ReqProgress, ReqState, SendHandle, SendOutcome, SendProgress, SendReply,
 };
 pub use requests::DEFAULT_REQ_DEBOUNCE;
 pub use transport::{

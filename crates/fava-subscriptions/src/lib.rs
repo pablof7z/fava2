@@ -31,7 +31,7 @@ pub type ClosedHook = Arc<dyn Fn(&RelayRequests, &RelayUrl, &str) + Send + Sync>
 
 /// The conversation callbacks of one subscription. All run on the event worker (`on_event_seen`
 /// as the continuation of its event, the others through the `settled` input of
-/// [`FavaSubscriptions::new`]), so they arrive in one order with its work, and never under a
+/// [`FavaSubscriptions::builder`]), so they arrive in one order with its work, and never under a
 /// lock of this crate. They live on the subscription's demand and are not called after it
 /// closes.
 #[derive(Clone, Default)]
@@ -498,35 +498,54 @@ pub struct FavaSubscriptions {
     checks: Arc<Checks>,
 }
 
+/// Configuration for [`FavaSubscriptions`], completed by [`build`](Self::build).
+#[must_use = "a subscription owner is not created until `.build()`"]
+pub struct FavaSubscriptionsBuilder {
+    routing: FavaRouting,
+    relay_for: Arc<RelayFor>,
+    settled: EventSettledCallback,
+    recent_check_capacity: NonZeroUsize,
+}
+
+impl FavaSubscriptionsBuilder {
+    /// Sets how many recent relay checks are remembered (default
+    /// [`DEFAULT_RECENT_CHECK_CAPACITY`]); the least recently used is forgotten first.
+    pub fn recent_check_capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.recent_check_capacity = capacity;
+        self
+    }
+
+    /// Completes the subscription owner.
+    pub fn build(self) -> FavaSubscriptions {
+        FavaSubscriptions {
+            routing: self.routing,
+            relay_for: self.relay_for,
+            settled: self.settled,
+            checks: Arc::new(Checks::new(self.recent_check_capacity)),
+        }
+    }
+}
+
 impl FavaSubscriptions {
-    /// Creates a subscription owner over `routing` (shared across every subscription it opens),
-    /// `relay_for`, called to get or create the `fava_relay::Relay` for one relay URL
+    /// Begins configuring a subscription owner over `routing` (shared across every subscription
+    /// it opens), `relay_for`, called to get or create the `fava_relay::Relay` for one relay URL
     /// whenever a subscription actually needs to ask that relay for something, and `settled`,
     /// which orders a skipped relay's hook after the event worker's work, like the relays' own
     /// `EventInput::settled`.
     ///
     /// See [`FavaSubscriptions::subscribe`]'s example, which constructs a `FavaSubscriptions` this way
     /// before using it.
-    pub fn new(
+    pub fn builder(
         routing: FavaRouting,
         relay_for: Arc<RelayFor>,
         settled: EventSettledCallback,
-    ) -> Self {
-        Self {
+    ) -> FavaSubscriptionsBuilder {
+        FavaSubscriptionsBuilder {
             routing,
             relay_for,
             settled,
-            checks: Arc::new(Checks::new(DEFAULT_RECENT_CHECK_CAPACITY)),
+            recent_check_capacity: DEFAULT_RECENT_CHECK_CAPACITY,
         }
-    }
-
-    /// Sets how many recent relay checks are remembered (default
-    /// [`DEFAULT_RECENT_CHECK_CAPACITY`]); the least recently used is forgotten first. Call it
-    /// before opening subscriptions: it starts an empty memory.
-    #[must_use]
-    pub fn with_recent_check_capacity(mut self, capacity: NonZeroUsize) -> Self {
-        self.checks = Arc::new(Checks::new(capacity));
-        self
     }
 
     /// Opens relay demand for `filters` under `scope`, returning the `RelayRequests` handle that
@@ -553,11 +572,12 @@ impl FavaSubscriptions {
     /// # use fava_transport_mock::MockTransport;
     /// #
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    /// let subscriptions = FavaSubscriptions::new(
+    /// let subscriptions = FavaSubscriptions::builder(
     ///     FavaRouting::new(),
-    ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
+    ///     Arc::new(|url| Relay::builder(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) }).build()),
     ///     Arc::new(|task| task()),
-    /// );
+    /// )
+    /// .build();
     /// let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     /// let scope = Scope::default().with_exclusive_relays([relay.clone()]);
     ///
@@ -993,7 +1013,7 @@ mod tests {
     fn relays_over(transport: &MockTransport) -> Arc<dyn Fn(&RelayUrl) -> Relay + Send + Sync> {
         let transport = transport.clone();
         Arc::new(move |url| {
-            Relay::new(
+            Relay::builder(
                 url.clone(),
                 Arc::new(transport.clone()),
                 fava_event_model::EventInput {
@@ -1001,16 +1021,18 @@ mod tests {
                     settled: Arc::new(|task| task()),
                 },
             )
+            .build()
         })
     }
 
     #[test]
     fn local_only_filters_need_neither_relay_nor_tokio_runtime() {
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new(|_| panic!("local read created relay")),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_use_relays(false);
         assert!(
@@ -1025,20 +1047,22 @@ mod tests {
     #[tokio::test]
     async fn request_names_the_connection_the_factory_returned() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let made = Relay::new(
+        let made = Relay::builder(
             relay.clone(),
             Arc::new(MockTransport::new()),
             fava_event_model::EventInput {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
             },
-        );
+        )
+        .build();
         let handed_out = made.clone();
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new(move |_| handed_out.clone()),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
@@ -1056,10 +1080,10 @@ mod tests {
     #[tokio::test]
     async fn refilter_moves_held_req_and_empty_filters_release_demand() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new(|url| {
-                Relay::new(
+                Relay::builder(
                     url.clone(),
                     Arc::new(MockTransport::new()),
                     fava_event_model::EventInput {
@@ -1067,9 +1091,11 @@ mod tests {
                         settled: Arc::new(|task| task()),
                     },
                 )
+                .build()
             }),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
@@ -1117,10 +1143,10 @@ mod tests {
     #[tokio::test]
     async fn a_filter_that_matches_nothing_is_not_sent() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new(|url| {
-                Relay::new(
+                Relay::builder(
                     url.clone(),
                     Arc::new(MockTransport::new()),
                     fava_event_model::EventInput {
@@ -1128,9 +1154,11 @@ mod tests {
                         settled: Arc::new(|task| task()),
                     },
                 )
+                .build()
             }),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let mut nobody = FilterSnapshot::new().kind(KIND_TEXT_NOTE);
         nobody.authors = Some(Default::default());
         let filters = Value::new(vec![nobody.clone()]);
@@ -1209,13 +1237,13 @@ mod tests {
             .note("hi", 1)
             .await;
         answering.relay(&first).store([note.clone()]);
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new({
                 let (first, answering, refusing) = (first.clone(), answering, refusing);
                 move |url| {
                     let transport = if *url == first { &answering } else { &refusing };
-                    Relay::new(
+                    Relay::builder(
                         url.clone(),
                         Arc::new(transport.clone()),
                         fava_event_model::EventInput {
@@ -1228,10 +1256,12 @@ mod tests {
                             settled: Arc::new(|task| task()),
                         },
                     )
+                    .build()
                 }
             }),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([first.clone(), second.clone()]);
         let (heard, hooks) = listening();
@@ -1263,11 +1293,12 @@ mod tests {
     #[tokio::test]
     async fn a_hook_can_close_the_subscription_and_the_check_is_still_recorded() {
         let transport = MockTransport::new();
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             relays_over(&transport),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let profile = Value::new(vec![
@@ -1302,7 +1333,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_late_joiners_inline_on_eose_can_close_while_the_subscription_opens() {
-        let relay = Relay::new(
+        let relay = Relay::builder(
             url("r1"),
             Arc::new(MockTransport::new()),
             fava_event_model::EventInput {
@@ -1310,12 +1341,14 @@ mod tests {
                 // Inline: a late joiner's `on_eose` runs inside `Relay::request`.
                 settled: Arc::new(|task| task()),
             },
-        );
-        let owner = FavaSubscriptions::new(
+        )
+        .build();
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new(move |_| relay.clone()),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let scope = Scope::default().with_exclusive_relays([url("r1")]);
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
@@ -1346,11 +1379,12 @@ mod tests {
     #[tokio::test]
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
         let transport = MockTransport::new();
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             relays_over(&transport),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
@@ -1451,7 +1485,8 @@ mod tests {
         let transport = MockTransport::new();
         transport.silent(true);
         let owner =
-            FavaSubscriptions::new(routing, relays_over(&transport), Arc::new(|task| task()));
+            FavaSubscriptions::builder(routing, relays_over(&transport), Arc::new(|task| task()))
+                .build();
         let profile = |author| FilterSnapshot::new().kind(KIND_METADATA).author(author);
         let check = |relay: &RelayUrl, author| {
             owner
@@ -1490,11 +1525,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_released_req_with_eose_is_a_check_and_a_covered_relay_is_skipped() {
         let transport = MockTransport::new();
-        let owner = FavaSubscriptions::new(
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             relays_over(&transport),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let alice = key(1);
@@ -1656,14 +1692,14 @@ mod tests {
             };
             let pool = Mutex::new(BTreeMap::<RelayUrl, Relay>::new());
             let (shared, relays) = (transport.clone(), Arc::clone(&settled));
-            let owner = FavaSubscriptions::new(
+            let owner = FavaSubscriptions::builder(
                 routing,
                 Arc::new(move |url| {
                     pool.lock()
                         .unwrap()
                         .entry(url.clone())
                         .or_insert_with(|| {
-                            Relay::new(
+                            Relay::builder(
                                 url.clone(),
                                 Arc::new(shared.clone()),
                                 fava_event_model::EventInput {
@@ -1671,11 +1707,13 @@ mod tests {
                                     settled: Arc::clone(&relays),
                                 },
                             )
+                            .build()
                         })
                         .clone()
                 }),
                 settled,
-            );
+            )
+            .build();
             Self {
                 transport,
                 owner,
@@ -2217,19 +2255,21 @@ mod tests {
         let mock = transport.relay(&relay);
         mock.silent(true);
         // One connection both subscriptions share.
-        let shared = Relay::new(
+        let shared = Relay::builder(
             relay.clone(),
             Arc::new(transport.clone()),
             fava_event_model::EventInput {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
             },
-        );
-        let owner = FavaSubscriptions::new(
+        )
+        .build();
+        let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
             Arc::new(move |_| shared.clone()),
             Arc::new(|task| task()),
-        );
+        )
+        .build();
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let notes = notes();
         let metadata = Value::new(vec![FilterSnapshot::new().kind(KIND_METADATA)]);

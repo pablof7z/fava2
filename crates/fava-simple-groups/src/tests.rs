@@ -31,14 +31,14 @@ fn row(values: &[&str]) -> Tag {
 }
 
 fn fava(transport: &MockTransport) -> Fava {
-    Fava::new(
+    Fava::builder(
         MemoryPublicationStore::new(),
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(NonZeroUsize::new(1000).unwrap()),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap()
 }
 

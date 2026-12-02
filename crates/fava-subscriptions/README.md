@@ -6,7 +6,7 @@ handle drops, deciding which relay gets asked for a filter and with what.
 
 ## State and ownership
 
-- `FavaSubscriptions::new(routing, relay_for, settled)` takes a relay factory that supplies the
+- `FavaSubscriptions::builder(routing, relay_for, settled)` takes a relay factory that supplies the
   `fava_relay::Relay` for one relay URL, and the `settled` input of the event worker
   (`fava_event_model::EventInput::settled`), which orders a subscription's `on_skipped` after the
   worker's own work. Every hook of a subscription is called through the same worker, so they arrive
@@ -65,12 +65,16 @@ the hooks hold the handle weakly, so they keep nothing alive.
 
 ```text
 impl FavaSubscriptions { // Clone
-    fn new(
+    fn builder(
         routing: FavaRouting,
         relay_for: Arc<dyn Fn(&RelayUrl) -> Relay + Send + Sync>,
         settled: EventSettledCallback,
-    ) -> Self
+    ) -> FavaSubscriptionsBuilder
     fn subscribe(&self, input: SubscribeInput) -> RelayRequests
+}
+impl FavaSubscriptionsBuilder {
+    fn recent_check_capacity(self, capacity: NonZeroUsize) -> Self // default 100,000 keys
+    fn build(self) -> FavaSubscriptions
 }
 pub struct SubscribeInput {
     filters: Live<Vec<FilterSnapshot>>,
@@ -104,8 +108,8 @@ On the calling thread, `subscribe`:
    relay set is in play) and the current filters are non-empty, opens one fresh
    `fava_routing::Route` for this subscription alone via `FavaRouting::route`.
 2. Computes the initial demand synchronously (see Routing below), on the calling thread; if the
-   factory constructs a new `Relay` here with `Relay::new`, that call needs a Tokio runtime
-   available already, since `Relay::new` always spawns its own connection task.
+   factory constructs a new `Relay` here with `Relay::builder(...).build()`, that call needs a
+   Tokio runtime available already, since `RelayBuilder::build` always spawns its own connection task.
 3. When `scope.uses_relays()` is true, spawns one background `tokio::task` that loops on whichever
    changes first, the live filters or the route's own live state, and recomputes demand each time;
    a route, once opened, is re-opened from inside this task whenever the filters change and the
@@ -114,8 +118,8 @@ On the calling thread, `subscribe`:
 ## Recent relay checks: `accepted_staleness`
 
 ```text
-impl FavaSubscriptions {
-    fn with_recent_check_capacity(self, capacity: NonZeroUsize) -> Self // default 100,000 keys
+impl FavaSubscriptionsBuilder {
+    fn recent_check_capacity(self, capacity: NonZeroUsize) -> Self // default 100,000 keys
 }
 ```
 
@@ -188,11 +192,12 @@ use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 
 // A local-only scope never calls the relay factory.
-let subscriptions = FavaSubscriptions::new(
+let subscriptions = FavaSubscriptions::builder(
     FavaRouting::new(),
     Arc::new(|_| unreachable!("local-only scope must not create a relay")),
     Arc::new(|task| task()),
-);
+)
+.build();
 let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
 let local = Scope::default().with_use_relays(false);
 let demand = subscriptions.subscribe(SubscribeInput::new(filters.live(), local));
@@ -212,11 +217,12 @@ use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
 use fava_transport_mock::MockTransport;
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let owner = FavaSubscriptions::new(
+let owner = FavaSubscriptions::builder(
     FavaRouting::new(),
-    Arc::new(|url| Relay::new(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
+    Arc::new(|url| Relay::builder(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) }).build()),
     Arc::new(|task| task()),
-);
+)
+.build();
 let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
 let scope = Scope::default().with_exclusive_relays([relay.clone()]);
 

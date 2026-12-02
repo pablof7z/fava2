@@ -265,14 +265,15 @@ fn show(name: &str, cost: &Cost) {
 }
 
 fn fava_over(transport: &Recording, routers: impl IntoIterator<Item = PreparedRouter>) -> Fava {
-    Fava::new(
+    Fava::builder(
         NoPublications,
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             std::num::NonZeroUsize::new(10_000).unwrap(),
         ))),
         FavaRelayPools::builder(Arc::new(transport.mock.clone())),
-        routers,
     )
+    .routers(routers)
+    .build()
     .unwrap()
 }
 
@@ -435,7 +436,7 @@ async fn a_thousand_key_list_arriving_gaining_and_losing_a_key_on_outbox_relays(
     }
     let indexers = vec![relay("indexer")];
     let transport = Recording::new(indexers.clone(), lists.into_values());
-    let fava = fava_over(&transport, [OutboxRouter::build(indexers)]);
+    let fava = fava_over(&transport, [OutboxRouter::builder(indexers).build()]);
 
     let me = TestAccount::new("cost-me");
     let home = relay("home");

@@ -22,7 +22,7 @@ impl PublicationStore for NoStore {
 #[tokio::test]
 async fn server_list_projection_edits_and_live_servers_track_published_kind_10063() {
     let fava = Arc::new(
-        Fava::new(
+        Fava::builder(
             NoStore,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -30,8 +30,8 @@ async fn server_list_projection_edits_and_live_servers_track_published_kind_1006
                 ),
             )),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .unwrap(),
     );
     let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
@@ -70,7 +70,7 @@ async fn server_list_projection_edits_and_live_servers_track_published_kind_1006
 #[tokio::test]
 async fn transfer_cancel_stops_blossom_calls_immediately() {
     let fava = Arc::new(
-        Fava::new(
+        Fava::builder(
             NoStore,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -78,8 +78,8 @@ async fn transfer_cancel_stops_blossom_calls_immediately() {
                 ),
             )),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .unwrap(),
     );
     let server = ServerUrl::uniffi_parse("http://127.0.0.1:9".to_owned()).unwrap();

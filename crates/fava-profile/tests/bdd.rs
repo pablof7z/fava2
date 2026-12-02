@@ -122,16 +122,17 @@ fn finalized_event(w: &W) -> &Event {
 fn build_fava(relay: &RelayUrl) -> (Fava, MockTransport) {
     let transport = MockTransport::new();
     let routed_relay = relay.clone();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         NoStore,
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             NonZeroUsize::new(1000).unwrap(),
         ))),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [PreparedRouter::new(move |_| {
-            FixedRelay(routed_relay.clone())
-        })],
     )
+    .routers([PreparedRouter::new(move |_| {
+        FixedRelay(routed_relay.clone())
+    })])
+    .build()
     .expect("build Fava instance");
     (fava, transport)
 }

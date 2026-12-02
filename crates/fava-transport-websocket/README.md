@@ -199,14 +199,15 @@ async fn main() {
         while let Some(Ok(_)) = socket.next().await {}
     });
 
-    let relay = Relay::new(
+    let relay = Relay::builder(
         format!("ws://{address}").parse().unwrap(),
         Arc::new(WebSocketTransport::new()),
         fava_event_model::EventInput {
             record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
         },
-    );
+    )
+    .build();
     // The REQ crosses the socket and the answer comes back as an inbound message.
     let req = relay.request(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)], Default::default());
     let mut progress = req.progress();

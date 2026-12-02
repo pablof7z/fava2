@@ -14,7 +14,7 @@ final class AppFlowTests: XCTestCase {
     private func makeFava(indexer: RelayUrl) throws -> Fava {
         let directory = try makeDirectory()
         directories.append(directory)
-        return try appFava(in: directory, routers: [outboxRouter(indexers: [indexer]), fallbackRouter(relays: [])])
+        return try appFava(in: directory, routers: [OutboxRouterBuilder(indexers: [indexer]).build(), fallbackRouter(relays: [])])
     }
 
     private func relayUrl() throws -> RelayUrl {

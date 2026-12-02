@@ -127,14 +127,14 @@ fn fava(w: &W) -> &Fava {
 
 fn init_fava(w: &mut W) {
     let transport = MockTransport::new();
-    let instance = Fava::new(
+    let instance = Fava::builder(
         MemoryStore::default(),
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(NonZeroUsize::new(1000).unwrap()),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap();
     w.transport = Some(transport);
     w.fava = Some(instance);

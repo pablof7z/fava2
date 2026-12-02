@@ -12,12 +12,11 @@ $srv_503 = run!("blossom/server", "--status-get 503")
 $srv_corrupt = run!("blossom/server", "--corrupt-get")
 $srv_auth = run!("blossom/server", "--require-auth-get --require-auth-list")
 
-$fava = Fava::new(
+$fava = Fava::builder(
     MemoryPublicationStore::new(),
     EventStore::new(MemoryStoreBackend::new(1000)),
     FavaRelayPools::builder(WebSocketTransport::new()),
-    [AppRouter::build([$relay])],
-)
+).routers([AppRouter::build([$relay])]).build()
 run!("alice")
 
 # 1. BUD-03 kind 10063 server list: reactive live view + edit preserving unknown tags.

@@ -100,7 +100,9 @@ fn setup(w: &mut W, indexers: Vec<RelayUrl>) {
     )));
     let pool = FavaRelayPools::builder(Arc::new(transport.clone()));
 
-    let fava = Fava::new(store, cache, pool, [OutboxRouter::build(indexers)])
+    let fava = Fava::builder(store, cache, pool)
+        .routers([OutboxRouter::builder(indexers).build()])
+        .build()
         .expect("build Fava with OutboxRouter");
     let outbox = fava
         .router::<OutboxRouter>()

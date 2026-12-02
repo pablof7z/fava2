@@ -204,7 +204,7 @@ mod tests {
     /// query machinery (nesting, settings, replacement, teardown) is `fava`'s to test.
     #[tokio::test]
     async fn follows_reads_the_keys_of_kind_3_lists_only() {
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryStore::default(),
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -212,8 +212,8 @@ mod tests {
                 ),
             )),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .unwrap();
         let alice = TestAccount::new("alice");
         let (bob, carol) = (

@@ -7,7 +7,7 @@ use fava_primitives::PublicKey;
 /// payload is decrypted once and another account on the device cannot read it by decrypting the
 /// same event.
 ///
-/// An app gives one to `Fava::with_encryption_store`; without one every decryption asks the
+/// An app gives one to `FavaBuilder::encryption_store`; without one every decryption asks the
 /// signer. How the store is opened (a directory, a keychain, a store unlocked with biometrics) is
 /// the adapter's.
 pub trait EncryptionStore: Send + Sync + 'static {

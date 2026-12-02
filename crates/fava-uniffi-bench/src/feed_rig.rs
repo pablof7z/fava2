@@ -64,14 +64,14 @@ impl FeedRig {
 impl FeedRig {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
-        let fava = Fava::new(
+        let fava = Fava::builder(
             NoStore,
             Arc::new(EventStore::new(MemoryStoreBackend::new(
                 NonZeroUsize::new(100_000).expect("not zero"),
             ))),
             fava_relay_pools::FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .expect("the rig's stores open");
         let author = TestAccount::new("rig");
         fava.log_in(author.signer());

@@ -14,7 +14,7 @@ use crate::cover::{Cover, absorb, covers, subtract};
 use crate::relay::{ReqOptions, ReqProgress, ReqState};
 
 /// How long new relay subscriptions wait for others to join them before they are written, unless
-/// [`Relay::with_req_debounce`](crate::Relay::with_req_debounce) sets another (A6, A62).
+/// [`RelayBuilder::req_debounce`](crate::RelayBuilder::req_debounce) sets another (A6, A62).
 pub const DEFAULT_REQ_DEBOUNCE: Duration = Duration::from_millis(5);
 
 /// The subscription id written in a `REQ` message for the relay subscription numbered `number`.

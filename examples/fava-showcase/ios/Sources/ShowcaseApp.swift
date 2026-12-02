@@ -47,11 +47,13 @@ struct ShowcaseApp: App {
     let fava: Fava = {
         let indexers = ["wss://purplepag.es", "wss://relay.primal.net"].map { try! RelayUrl.parse(text: $0) }
         let contentRelays = ["wss://relay.damus.io", "wss://nos.lol"].map { try! RelayUrl.parse(text: $0) }
-        let fava = try! Fava(
+        let fava = try! FavaBuilder(
             jsonPublicationStore(directory: directory.appending(path: "publications").path),
             try! sqliteEventStore(path: directory.appending(path: "events.sqlite").path),
-            FavaRelayPoolsBuilder(transport: webSocketTransport()),
-            [outboxRouter(indexers: indexers), fallbackRouter(relays: contentRelays)])
+            FavaRelayPoolsBuilder(transport: webSocketTransport())
+        )
+        .routers([OutboxRouterBuilder(indexers: indexers).build(), fallbackRouter(relays: contentRelays)])
+        .build()
         if let signer = savedKey.signer {
             fava.logIn(.signer(signer: signer.signer()))
         } else {

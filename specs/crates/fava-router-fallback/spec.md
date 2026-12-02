@@ -10,7 +10,7 @@
 
 ## Crate Responsibilities & Boundaries
 
-`fava-router-fallback` provides `FallbackRouter`, an ordinary `fava_routing::Router` listed last in `Fava::new`'s router list so that reads and publications left uncovered by earlier routers (such as `fava-router-outbox` or `fava-router-hints`) still reach configured fallback relays.
+`fava-router-fallback` provides `FallbackRouter`, an ordinary `fava_routing::Router` listed last in `FavaBuilder::routers` so that reads and publications left uncovered by earlier routers (such as `fava-router-outbox` or `fava-router-hints`) still reach configured fallback relays.
 
 - **Owns**:
   - Last-router fallback selection for reads and publications based purely on the destinations emitted by earlier routers in the same pass (`earlier: &[Destination]`) and its own relay set.
@@ -38,7 +38,8 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-09-10 12:11 | `digdig` `794/transcript^1431` (`d79e31a4-8ffd-46b9-962f-8ad96cbc2317`) | `fava-new` | Rejected `people` naming in favor of `covers` pubkeys (or empty when a router like `fava-router-app` covers no one specific yet is included anyway). |
 | 2026-10-28 09:01–09:19 | `digdig` `48790/transcript^473`, `^537` | `fava-new` | Requested runtime relay configuration on indexer and fallback routers starting empty and adding relays via `.add(<relay>)`. |
 | 2026-11-03 09:36–11:08 | `digdig` `48994/transcript^1061`, `^1197`, `^1219`, `^1260`, `^1272`, `^1283`, `^1410`, `^1429`, `^1444` | `fava-new` | Approved uniform runtime `relays()`, `add`, `remove`, `set` (replace) and `Fava::router::<R>()` across all routers; moved crate to `crates/routers/fallback`, renamed type to `FallbackRouter`, imported directly from `fava-router-fallback` (option `b`). |
-| 2026-11-04 16:14 | `digdig` `50706/transcript^1467` | `fava-new` | Requested building routers with `::build(...)` and passing them as one list into `Fava` construction (`FallbackRouter::build()` returns `PreparedRouter`). |
+| 2026-11-04 16:14 | `digdig` `50706/transcript^1467` | `fava-new` | Requested building routers with `::build(...)` and passing them as one list into `Fava` construction (`FallbackRouter::build` returns `PreparedRouter`). |
+| 2026-12-02 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava`, "Builder consistency") | `fava-new` | `FallbackRouter::build(relays)` takes initial relays in Rust, matching `AppRouter::build(relays)` and UniFFI `fallbackRouter(relays:)`. |
 
 ---
 
@@ -48,11 +49,11 @@ Only behaviors grounded in Pablo's verified requirements and `fava-router-fallba
 
 ### User Story 1 - Cover uncovered read authors and uncarried authorless filters as the last router (Priority: P1)
 
-An app installs `FallbackRouter::build()` last in `Fava::new`'s router list. When a read filter names `authors`, `FallbackRouter` routes only the authors not already covered by earlier destinations' `covers` (ignoring empty-`covers` destinations such as `AppRouter`), stays silent when all authors are covered, and routes authorless filters only when no earlier destination already carries that exact filter.
+An app installs `FallbackRouter::build(relays)` last in `FavaBuilder::routers`. When a read filter names `authors`, `FallbackRouter` routes only the authors not already covered by earlier destinations' `covers` (ignoring empty-`covers` destinations such as `AppRouter`), stays silent when all authors are covered, and routes authorless filters only when no earlier destination already carries that exact filter.
 
 **Why this priority**: Falling back cleanly for uncovered read authors and unrouted filters without special engine code is the primary purpose of `fava-router-fallback`.
 
-**Independent Test**: Install an earlier router and `FallbackRouter::build()` via `Fava::new`, retrieve the live handle with `fava.router::<FallbackRouter>()`, and open routed reads covering partial authors, fully covered authors, empty-`covers` earlier destinations, and authorless filters.
+**Independent Test**: Install an earlier router and `FallbackRouter::build(relays)` via `Fava::builder`, retrieve the live handle with `fava.router::<FallbackRouter>()`, and open routed reads covering partial authors, fully covered authors, empty-`covers` earlier destinations, and authorless filters.
 
 **Acceptance Scenarios** (`crates/routers/fallback/tests/features/read_fallback.feature`):
 
@@ -83,15 +84,15 @@ When an app routes a publication, `FallbackRouter` emits its relays whenever the
 
 ### User Story 3 - Configure fallback relays at runtime via `add`, `remove`, `set`, and live `relays()` (Priority: P1)
 
-An app constructs `Fava` with `FallbackRouter::build()` starting empty, retrieves the shared live handle via `fava.router::<FallbackRouter>()`, inspects its relays through `relays()`, and updates them at runtime with `add`, `remove`, and `set`. Additions wake open routes; removals and replaced-away relays leave already-open routes growing and apply to routes opened later.
+An app constructs `Fava` with `FallbackRouter::build([])` (or initial relays), retrieves the shared live handle via `fava.router::<FallbackRouter>()`, inspects its relays through `relays()`, and updates them at runtime with `add`, `remove`, and `set`. Additions wake open routes; removals and replaced-away relays leave already-open routes growing and apply to routes opened later.
 
 **Why this priority**: Runtime relay configuration was explicitly requested for the REPL and apps so routers can be installed empty at startup and reconfigured live without rebuilding `Fava`.
 
-**Independent Test**: Install `FallbackRouter::build()` into `Fava::new`, read `relays()`, open routes before and after `add`, `remove`, and `set`, and verify both live `relays()` state and open-vs-later route behavior.
+**Independent Test**: Install `FallbackRouter::build([])` into `Fava::builder`, read `relays()`, open routes before and after `add`, `remove`, and `set`, and verify both live `relays()` state and open-vs-later route behavior.
 
 **Acceptance Scenarios** (`crates/routers/fallback/tests/features/runtime_relays.feature`):
 
-1. **Given** `Fava` with `FallbackRouter::build()` installed, **Then** `relays()` starts empty; **When** a routed read opens for kind `1` by `alice`, **Then** the route has no destinations; **When** `"wss://late.example"` is added to the fallback router, **Then** `relays()` contains `"wss://late.example"` and the open route gains `"wss://late.example"` with kind `1` for `alice`. *(Maps to `FR-001`, `FR-006`)*
+1. **Given** `Fava` with `FallbackRouter::build([])` installed, **Then** `relays()` starts empty; **When** a routed read opens for kind `1` by `alice`, **Then** the route has no destinations; **When** `"wss://late.example"` is added to the fallback router, **Then** `relays()` contains `"wss://late.example"` and the open route gains `"wss://late.example"` with kind `1` for `alice`. *(Maps to `FR-001`, `FR-006`)*
 2. **Given** `Fava` with `FallbackRouter` relays set to `"wss://a.example, wss://b.example"`, **When** a routed read opens for kind `1` by `alice`, `"wss://a.example"` is removed, and a second read opens for kind `1` by `alice`, **Then** `relays()` contains only `"wss://b.example"`, the first open route still keeps `"wss://a.example"`, and the second route selects only `"wss://b.example"`. *(Maps to `FR-006`)*
 3. **Given** `Fava` with `FallbackRouter` having `"wss://a.example"`, **When** a routed read opens for kind `1` by `alice`, the fallback router relays are replaced with `"wss://b.example"` via `set`, and a second read opens for kind `1` by `alice`, **Then** `relays()` contains only `"wss://b.example"`, the first open route gains `"wss://b.example"` while keeping `"wss://a.example"`, and the second route selects only `"wss://b.example"`. *(Maps to `FR-006`)*
 
@@ -101,7 +102,7 @@ An app constructs `Fava` with `FallbackRouter::build()` starting empty, retrieve
 
 ### Functional Requirements (Verified User-Described Behaviors)
 
-- **FR-001 (Ordinary last router in `Fava::new`, no special engine role)**: `FallbackRouter` MUST implement `fava_routing::Router` as an ordinary router listed last in `Fava::new`'s router list via `FallbackRouter::build() -> PreparedRouter`, retrievable through `Fava::router::<FallbackRouter>()`, without special fallback branches or hardcoded router names in `fava-routing`.
+- **FR-001 (Ordinary last router in `FavaBuilder::routers`, no special engine role)**: `FallbackRouter` MUST implement `fava_routing::Router` as an ordinary router listed last in `FavaBuilder::routers` via `FallbackRouter::build(relays) -> PreparedRouter`, retrievable through `Fava::router::<FallbackRouter>()`, without special fallback branches or hardcoded router names in `fava-routing`.
   - Verbatim quotes:
     > "my list of router list was not exhaustive; it was just an example"
     *(2026-09-03 20:57 UTC, `digdig` `1153/transcript^313`, `docs/specs/routing.md` L287)*
@@ -136,7 +137,7 @@ An app constructs `Fava` with `FallbackRouter::build()` starting empty, retrieve
     > "route only grows, yes, that's fine."
     *(2026-09-10 11:26 UTC, `digdig` `794/transcript^995`, `docs/specs/routing.md` L516)*
 
-- **FR-006 (Runtime relay configuration via `relays()`, `add`, `remove`, `set`)**: `FallbackRouter` MUST start empty (`FallbackRouter::build()`), share one live relay set across clones (including the handle returned by `Fava::router::<FallbackRouter>()`), expose `relays() -> Live<BTreeSet<RelayUrl>>`, and support `add(relay)`, `remove(&relay)`, and `set(relays)`. Adding relays wakes open routes via `RouterWork::changes()`; removing or replacing away relays leaves open routes untouched (routes only grow) and takes effect on routes opened later.
+- **FR-006 (Runtime relay configuration via `relays()`, `add`, `remove`, `set`)**: `FallbackRouter` MUST accept initial relays in `FallbackRouter::build(relays)` (`[]` starting empty), share one live relay set across clones (including the handle returned by `Fava::router::<FallbackRouter>()`), expose `relays() -> Live<BTreeSet<RelayUrl>>`, and support `add(relay)`, `remove(&relay)`, and `set(relays)`. Adding relays wakes open routes via `RouterWork::changes()`; removing or replacing away relays leaves open routes untouched (routes only grow) and takes effect on routes opened later.
   - Verbatim quotes:
     > "would it be possible to configure the indexer and fallback routers at runtime?"
     *(2026-10-28 09:01 UTC, `digdig` `48790/transcript^473`)*
@@ -152,7 +153,7 @@ An app constructs `Fava` with `FallbackRouter::build()` starting empty, retrieve
 
 ### Key Entities
 
-- **`FallbackRouter`**: `Clone` handle sharing `Arc<Value<BTreeSet<RelayUrl>>>` (live relay set) and implementing `fava_routing::Router`. Built via `FallbackRouter::build() -> PreparedRouter` (and `fallbackRouter(relays:)` under the `uniffi` Swift projection).
+- **`FallbackRouter`**: `Clone` handle sharing `Arc<Value<BTreeSet<RelayUrl>>>` (live relay set) and implementing `fava_routing::Router`. Built via `FallbackRouter::build(relays) -> PreparedRouter` (and `fallbackRouter(relays:)` under the `uniffi` Swift projection).
 - **`FallbackWork`**: Per-route `RouterWork` inspecting `earlier: &[Destination]`, reading the live relay snapshot, returning `RouterObservation { destinations, finished: true }`, and signaling relay-set changes via `changes()`.
 - **`Destination::covers`**: The set of `PublicKey`s an earlier destination serves (authors on reads; author/recipients on publications). Empty `covers` means the destination does not claim coverage of specific pubkeys.
 
@@ -189,8 +190,8 @@ The following gaps and agent-chosen behaviors are documented here so they are NO
    - *Current code*: `crates/routers/fallback/src/lib.rs:91-94` flattens `earlier.iter().flat_map(|d| d.covers)` into one request-wide `covered` set. If an earlier router covers `alice` only for one filter (e.g., kind `1`) in a multi-filter read, `FallbackRouter` treats `alice` as covered across the whole read and drops a separate filter (e.g., kind `7`) for `alice`.
 5. **Gap — High-fan-out `p`-tag publication fallback storms (`specs/006-outbox-router-correctness`, FR-003/FR-004, owned by `fava-routing`)**:
    - *Current code*: `FallbackRouter` reads recipients from `fava_routing::recipients(event)` (`crates/routers/fallback/src/lib.rs:134`), which currently returns all lowercase `p` tags on every kind — causing `kind:3`, `10000..=19999`, and `>10` `p`-tag publications to trigger fallback for every uncovered `p` tag, and omitting uppercase `"P"` root authors on nested NIP-22 `kind:1111` comments. Plan `006` fixes this centrally in `fava-routing::recipients`.
-6. **Agent-chosen constructor shape (`docs/specs/routing.md` A29, A34; `docs/specs/swift-bindings.md`)**:
-   - `FallbackRouter::build()` takes no initial relays (requiring `fava.router::<FallbackRouter>().unwrap().add(...)`), whereas the UniFFI projection `fallbackRouter(relays:)` accepts an initial list because Swift cannot call generic `Fava::router::<R>()`.
+6. **Resolved constructor alignment (2026-12-02, `015-builder-and-lazy-api-consistency` Slice A)**:
+   - `FallbackRouter::build(relays)` now accepts initial relays in Rust as well, matching `AppRouter::build(relays)` and the UniFFI projection `fallbackRouter(relays:)`.
 
 ---
 

@@ -149,12 +149,12 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     let cache_backend = MemoryCache::default();
     let cache = EventStore::new(cache_backend.clone());
     let transport = MockTransport::new();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         store.clone(),
         Arc::new(cache.clone()),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap();
     let signer = TestAccount::new("alice");
     let account = signer.public_key();
@@ -262,12 +262,12 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
 
     drop(subscription);
     drop(fava);
-    let reopened = Fava::new(
+    let reopened = Fava::builder(
         store.clone(),
         Arc::new(cache),
         FavaRelayPools::builder(Arc::new(MockTransport::new())),
-        [],
     )
+    .build()
     .unwrap();
     let reopened_publication = reopened.publication(id).unwrap().snapshot().record.clone();
     assert_eq!(reopened_publication, accepted);
@@ -351,12 +351,13 @@ async fn relay_scoped_optimism_follows_streamed_routes_for_existing_and_new_subs
     let destinations = fava_live::Value::new(vec![a.clone()]);
     let router = StreamingRelays(destinations.clone());
     let cache = Arc::new(EventStore::new(MemoryCache::default()));
-    let fava = Fava::new(
+    let fava = Fava::builder(
         MemoryStore::default(),
         cache.clone(),
         FavaRelayPools::builder(Arc::new(transport)),
-        [fava::PreparedRouter::new(move |_| router.clone())],
     )
+    .routers([fava::PreparedRouter::new(move |_| router.clone())])
+    .build()
     .unwrap();
     let event = Arc::new(
         TestAccount::new("streamed-intention")
@@ -452,12 +453,12 @@ async fn recovered_intentions_are_readable_before_new_returns_with_either_cache_
     for cache in caches {
         let transport = MockTransport::new();
         transport.offline(&a, true);
-        let fava = Fava::new(
+        let fava = Fava::builder(
             store.clone(),
             cache.clone(),
             FavaRelayPools::builder(Arc::new(transport)),
-            [],
         )
+        .build()
         .unwrap();
         let filter = Filter::new().ids(event.id);
         assert_eq!(
@@ -484,7 +485,7 @@ async fn recovered_intentions_are_readable_before_new_returns_with_either_cache_
     }
 }
 
-/// `Fava::new` starts delivery of a restored publication itself: with nothing called after `new`,
+/// `FavaBuilder::build` starts delivery of a restored publication itself: with nothing called after `build`,
 /// the restored publication attempts a connection to its saved target. The saved target is
 /// routing's finished answer from the first life; the second life consults no router and does not
 /// show that the relay accepted anything.
@@ -499,28 +500,29 @@ async fn a_restored_publication_starts_delivery_inside_new() {
     let first_transport = MockTransport::new();
     first_transport.relay(&routed).silent(true);
     let routed_for_router = routed.clone();
-    let first = Fava::new(
+    let first = Fava::builder(
         store.clone(),
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(first_transport.clone())),
-        [fava::PreparedRouter::new(move |_| {
-            FixedRelay(routed_for_router.clone())
-        })],
     )
+    .routers([fava::PreparedRouter::new(move |_| {
+        FixedRelay(routed_for_router.clone())
+    })])
+    .build()
     .unwrap();
     first.log_in(alice.signer());
     first.publish(event.clone()).start().unwrap();
     wait_for(|| (first_transport.relay(&routed).connects() > 0).then_some(())).await;
     drop(first);
 
-    // Second life: no routers, nothing called after `new`.
+    // Second life: no routers, nothing called after `build`.
     let second_transport = MockTransport::new();
-    let _second = Fava::new(
+    let _second = Fava::builder(
         store,
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(second_transport.clone())),
-        [],
     )
+    .build()
     .unwrap();
     wait_for(|| (second_transport.relay(&routed).connects() > 0).then_some(())).await;
 }
@@ -547,12 +549,12 @@ fn persisted_app(
 ) -> (Fava, fava_event_store_sqlite::SqliteStoreBackend) {
     let backend =
         fava_event_store_sqlite::SqliteStoreBackend::open(root.join("events.db")).unwrap();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         fava_publications_store_json::JsonPublicationStore::new(root.join("publications")),
         Arc::new(EventStore::new(backend.clone())),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap();
     fava.log_in(signer);
     (fava, backend)
@@ -739,12 +741,12 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
 }
 
 fn app() -> Fava {
-    Fava::new(
+    Fava::builder(
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(MockTransport::new())),
-        [],
     )
+    .build()
     .unwrap()
 }
 
@@ -911,12 +913,12 @@ async fn a_restart_binds_unsigned_publications_to_the_signer_logged_in() {
         .unwrap();
     drop(saved);
     let start = || {
-        Fava::new(
+        Fava::builder(
             store.clone(),
             Arc::new(EventStore::new(MemoryCache::default())),
             FavaRelayPools::builder(Arc::new(MockTransport::new())),
-            [],
         )
+        .build()
         .unwrap()
     };
 
@@ -968,12 +970,12 @@ async fn event_seen_cost_through_the_worker() {
     for round in 0..3 {
         for hooked in [false, true] {
             let transport = MockTransport::new();
-            let fava = Fava::new(
+            let fava = Fava::builder(
                 MemoryStore::default(),
                 Arc::new(EventStore::new(MemoryCache::default())),
                 FavaRelayPools::builder(Arc::new(transport.clone())),
-                [],
             )
+            .build()
             .unwrap();
             let relay = RelayUrl::parse("wss://relay.example").unwrap();
             transport.relay(&relay).store(notes.clone());
@@ -1017,12 +1019,12 @@ async fn event_seen_cost_through_the_worker() {
 #[tokio::test]
 async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let transport = MockTransport::new();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let author = TestAccount::new("author");
@@ -1079,12 +1081,12 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
 #[tokio::test]
 async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     let transport = MockTransport::new();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     let author = TestAccount::new("author");
@@ -1155,12 +1157,12 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
 async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_still_cached() {
     let cache_backend = MemoryCache::default();
     let cache = Arc::new(EventStore::new(cache_backend.clone()));
-    let fava = Fava::new(
+    let fava = Fava::builder(
         MemoryStore::default(),
         cache.clone(),
         FavaRelayPools::builder(Arc::new(MockTransport::new())),
-        [],
     )
+    .build()
     .unwrap();
     let alice = TestAccount::new("alice");
     fava.log_in(alice.signer());

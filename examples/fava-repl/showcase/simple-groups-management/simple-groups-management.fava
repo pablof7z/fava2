@@ -4,7 +4,7 @@ run!("plain")
 run!("alice")
 $fallback = $fallback ?? input!("Second relay")
 $metadata_file = $metadata_file ?? "examples/fava-repl/showcase/simple-groups-content/fixtures/metadata.json"
-$reader = Fava::new(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new()), [])
+$reader = Fava::builder(MemoryPublicationStore::new(), EventStore::new(MemoryStoreBackend::new(1000)), FavaRelayPools::builder(WebSocketTransport::new())).build()
 $reader.log_in($alice_signer)
 $bob = LocalSigner::generate().public_key()
 $music = SimpleGroup::new("goostublargh", [$relay])

@@ -65,7 +65,7 @@ fn fava_with_router(relay: Option<&RelayUrl>) -> (Fava, MockTransport) {
             vec![PreparedRouter::new(move |_| FixedRelay(url.clone()))]
         })
         .unwrap_or_default();
-    let fava = Fava::new(
+    let fava = Fava::builder(
         NoStore,
         Arc::new(fava_event_store::EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
@@ -73,8 +73,9 @@ fn fava_with_router(relay: Option<&RelayUrl>) -> (Fava, MockTransport) {
             ),
         )),
         fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
-        routers,
     )
+    .routers(routers)
+    .build()
     .unwrap();
     (fava, transport)
 }

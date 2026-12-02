@@ -94,14 +94,14 @@ that relay while slower ones stay, and the subscription stays open until `.stop(
 subscription shares stays on the wire for it.
 
 ```text
-$fava = Fava::new(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(60), [])
+$fava = Fava::builder(MemoryPublicationStore::new(), $event_cache, FavaRelayPools::builder(WebSocketTransport::new()).req_debounce(60)).build()
 $sub = $fava.subscribe({ kinds: 1 }).only_on_relays([$relay]).start()
 $fava.pool().relays().snapshot().0.subscriptions        # the REQs on the wire, with their holders
 ```
 
 ```rust,ignore
 let pool = FavaRelayPools::builder(transport).req_debounce(Duration::from_secs(60));
-let fava = Fava::new(store, cache, pool, routers)?;
+let fava = Fava::builder(store, cache, pool).routers(routers).build()?;
 ```
 
 [`subscriptions-multiplexing`](../../showcase/subscriptions-multiplexing/) opens four overlapping

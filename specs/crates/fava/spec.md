@@ -13,11 +13,11 @@
 `fava` is the thin assembly facade that constructs and connects the fava2 domain owners (`fava-events`, `fava-observations`, `fava-publications`, `fava-routing`, `fava-subscriptions`, and `fava-relay-pools`), manages the live logged-in session, hosts the app-facing live `Filter` and composable `LiveQuery<V>` surface, delegates signing/encryption/decryption with optional decrypt-once caching, and exposes one single entry point for queries, subscriptions, and publications.
 
 - **Owns**:
-  - Single-step assembly via `Fava::new(publication_store, event_cache, pool, routers)` with ordered `PreparedRouter` recipes receiving `&Fava`, installing routers before starting restored and new publication delivery last, and exposing `Fava::router::<R>()`, `Fava::pool()`, and `Fava::subscriptions_open()`.
+  - Single-step assembly via `Fava::builder(publication_store, event_cache, pool)` chaining optional `.routers(...)`, `.encryption_store(...)`, and `.recent_check_capacity(...)` and finishing in `.build()?`, with ordered `PreparedRouter` recipes receiving `&Fava`, installing routers before starting restored and new publication delivery last, and exposing `Fava::router::<R>()`, `Fava::pool()`, and `Fava::subscriptions_open()`.
   - Live session state (`log_in`, `log_out`, `current_pubkey() -> Live<Option<PublicKey>>`, `can_sign() -> Live<bool>`), including binding a logged-in signer to restored unsigned publications for that author without revoking already-bound publications on `log_out()`.
   - One-shot local cache reads via `fava.query(filters).only_on_relays(...).get()`, evaluating plain, mutable, and nested `LiveQuery` filters locally with zero relay work.
   - Live mutable `Filter` handles (`kinds`, `authors`, `ids`, `events`, `pubkeys`, `hashtags`, `identifier`, `coordinates`, `custom_tags`, `since`, `until`, `limit`), mixed value lists, and reactive `LiveQuery<V>` composition (`SubscribeBuilder::flat_map`, `LiveQuery::without`, `LiveQuery::intersect`, `LiveQuery::union`, `LiveQuery::flat_map`, `LiveQuery::intersect_by`, `LiveQuery::bind_first`, `LiveQuery::sorted(By::Count | By::Newest | By::Oldest)`, `SubscriptionSet`), including outer-to-inner setting inheritance and meeting-point consistency across account switches.
-  - Delegated signing and crypto (`sign`, `encrypt`, `decrypt`, `impl Encryptor for Fava`) with optional `with_encryption_store(...)` decrypt-once caching keyed per account.
+  - Delegated signing and crypto (`sign`, `encrypt`, `decrypt`, `impl Encryptor for Fava`) with optional `FavaBuilder::encryption_store(...)` decrypt-once caching keyed per account.
   - Explicit subscription teardown distinguishing `Subscription::close()` (releases relay REQs while keeping cache observation alive) from `Subscription::stop()` (releases relay REQs and ends observation) and drop teardown, propagated to nested queries.
   - Single-door `publish(impl Into<Publishable>)` forwarding directly to `fava-publications` without knowing about protocol crates or encryption, plus `publication(id)` and `stop_publication(id)`.
 - **Does NOT own**:
@@ -55,6 +55,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-11-05–06 | `digdig` `49962/transcript^491`, `^890`, `^915`, `^955`, `^962` | `fava-new` | Single-door `fava.publish(draft)` knows nothing of protocol drafts or encryption (`EventBuilder` refuses unencrypted content); `fava.encrypt`/`fava.decrypt` check optional `EncryptionStore` for decrypt-once caching. |
 | 2026-11-09 10:49 | `digdig` `50752/transcript^222` (`docs/specs/verification.md` L689) | `fava-new` | Do not let `fava` absorb behaviors that belong in their specific crates. |
 | 2026-11-09 15:39–15:40 | `digdig` `50739/transcript^1668`, `^1926`, `^1939` | `fava-new` | Generic reactive `LiveQuery` composition (`union` for OR selection, `intersect_by`, `bind_first`) without protocol knowledge in `fava`. |
+| 2026-12-02 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava`, "Builder consistency") | `fava-new` | Replace positional `Fava::new` and post-construction `with_*` mutators with `Fava::builder(store, cache, pool).routers(...).encryption_store(...).recent_check_capacity(...).build()?` and unify builder conventions across `fava-relay`, `fava-subscriptions`, `fava-router-outbox`, and `fava-router-fallback`. |
 
 ---
 
@@ -64,7 +65,7 @@ Only behaviors explicitly described by Pablo and owned by `fava` itself are enco
 
 ### User Story 1 - Assemble `Fava` with ordered routers and manage the live session (Priority: P1)
 
-An app builds `Fava` in one `Fava::new(publication_store, event_cache, pool, routers)` call with ordered `PreparedRouter` recipes (each receiving `&Fava` as it is constructed), retrieves installed routers via `Fava::router::<R>()`, sees restored publications begin delivery only after routers are installed, and drives the live session via `log_in` / `log_out` / `current_pubkey` / `can_sign`.
+An app builds `Fava` via `Fava::builder(publication_store, event_cache, pool).routers(routers).build()?` with ordered `PreparedRouter` recipes (each receiving `&Fava` as it is constructed), retrieves installed routers via `Fava::router::<R>()`, sees restored publications begin delivery only after routers are installed, and drives the live session via `log_in` / `log_out` / `current_pubkey` / `can_sign`.
 
 **Why this priority**: Assembly and live session ownership are the root entry points through which every router, protocol crate, and app operates.
 
@@ -72,9 +73,9 @@ An app builds `Fava` in one `Fava::new(publication_store, event_cache, pool, rou
 
 **Acceptance Scenarios** (`crates/fava/tests/features/assembly_and_session.feature`):
 
-1. **Given** a publication store holding a pre-signed unfinished note by `alice` and two prepared routers `first` and `second` routing to relay `r1`, **When** `Fava::new` assembles with `[first, second]`, **Then** the routers build in list order with `&Fava`, `fava.router::<FirstRouter>()` returns `None` inside the build closure and `Some` after construction, and the restored publication delivers to `r1`. *(Maps to `FR-001`)*
+1. **Given** a publication store holding a pre-signed unfinished note by `alice` and two prepared routers `first` and `second` routing to relay `r1`, **When** `Fava::builder(...).routers([first, second]).build()?` assembles, **Then** the routers build in list order with `&Fava`, `fava.router::<FirstRouter>()` returns `None` inside the build closure and `Some` after construction, and the restored publication delivers to `r1`. *(Maps to `FR-001`)*
 2. **Given** a fresh `Fava` instance, **When** nobody is logged in, **Then** `current_pubkey` is none and `can_sign` is false; **When** `alice` logs in with a signer, **Then** `current_pubkey` becomes `alice` and `can_sign` is true; **When** `alice` logs in again with the same signer, **Then** `current_pubkey` does not emit a duplicate change; **When** `bob` logs in read-only with a public key, **Then** `current_pubkey` becomes `bob` and `can_sign` is false; **When** `log_out` is called, **Then** `current_pubkey` becomes none and `can_sign` is false. *(Maps to `FR-002`)*
-3. **Given** a publication store holding a restored unsigned note authored by `alice` targeting relay `r1`, **When** `Fava::new` starts, **Then** the publication waits unsigned for `alice`'s signer; **When** `alice` logs in with her signer, **Then** the restored publication signs and is accepted by `r1`. *(Maps to `FR-001`, `FR-002`)*
+3. **Given** a publication store holding a restored unsigned note authored by `alice` targeting relay `r1`, **When** `Fava::builder(...).build()?` starts, **Then** the publication waits unsigned for `alice`'s signer; **When** `alice` logs in with her signer, **Then** the restored publication signs and is accepted by `r1`. *(Maps to `FR-001`, `FR-002`)*
 
 ---
 
@@ -148,7 +149,7 @@ An app explicitly releases relay `REQ`s on a held subscription via `close()` whi
 
 ### Functional Requirements (Verified User-Described Behaviors)
 
-- **FR-001 (Single-step assembly with ordered `PreparedRouter`s and startup order)**: `Fava::new(publication_store, event_cache, pool, routers)` MUST take the required router list (`[]` valid), construct each `PreparedRouter` in list order with `&Fava`, install all routers (`Fava::router::<R>()` returns `None` during build and `Some` after), and start delivery of restored and new publications last. `Fava` MUST be `Clone` with shared owners.
+- **FR-001 (Single-step builder assembly with ordered `PreparedRouter`s and startup order)**: `Fava::builder(publication_store, event_cache, pool)` MUST chain optional `.routers(...)`, `.encryption_store(...)`, and `.recent_check_capacity(...)` and finish in `.build()?`, constructing each `PreparedRouter` in list order with `&Fava` after all builder options are baked into `Arc<Inner>`, installing all routers (`Fava::router::<R>()` returns `None` during build and `Some` after), and starting delivery of restored and new publications last. `Fava` MUST be `Clone` with all owners and `encryption_store` shared via `Arc<Inner>`.
   - Verbatim quotes:
     > "why cant I just fucking do let outbox = OutboxRouter::build([ \"wss://relay1\", \"wss://relay2\" ])
     > let app_relays = AppRelaysRouter::build([ .. ])
@@ -240,7 +241,7 @@ An app explicitly releases relay `REQ`s on a held subscription via `close()` whi
 ### Key Entities
 
 - **`Fava`**: Cloneable assembly facade holding the assembled owners (`FavaObservations`, `FavaSubscriptions`, `FavaPublications`, `FavaRouting`, `FavaRelayPools`), live session state, and optional `EncryptionStore`.
-- **`PreparedRouter`**: Cloneable router recipe (`Fn(&Fava, Routers) -> Routers`) allowing heterogeneous routers to be passed as one ordered list to `Fava::new`.
+- **`PreparedRouter`**: Cloneable router recipe (`Fn(&Fava, Routers) -> Routers`) allowing heterogeneous routers to be passed as one ordered list to `FavaBuilder::routers`.
 - **`Filter`**: Shared, mutable live filter handle accepted by `Fava::query` and `Fava::subscribe`.
 - **`LiveQuery<V>` / `SortedQuery<V>` / `ValueSubscription<V, T>`**: Lazy and started reactive event-to-value queries composable via `flat_map`, `without`, `intersect`, `union`, `intersect_by`, `bind_first`, and `sorted(By)`.
 - **`Subscription`**: Handle owning an active `Observation`, its `RelayRequests`, and its `NestedQueries`, exposing `requests()`, `backfill()`, `filters()`, `close()`, and `stop()`.
@@ -257,7 +258,7 @@ These items MUST NOT be implemented in `fava` or absorbed into `fava`'s BDD suit
 - **Account registry and session persistence** (`fava-accounts`, `fava-accounts-redb`, `Fava::accounts()`, `SessionPayload`, `Fava::new(..., signers)`): Removed 2026-09-06 (`1166/transcript^31`, `^127`), 2026-10-28 (`48802/transcript^9`), and 2026-11-02 (`48994/transcript^511`).
 - **`DiagnosticsSnapshot` god-struct and store-specific metrics** (e.g. `observe_diagnostics()`, `unflushed` on `EventCache`): Rejected 2026-11-02 (`49079/transcript^342`); inspection lives directly on owners (`cache.count()`, `fava.subscriptions_open()`, `fava.pool().relays()`, `relay.nip11()`, `sub.requests()`).
 - **Relay operations on `Fava`** (`fava.relay_document`, `Fava::relays()`): Rejected 2026-09-10 (`docs/specs/fava.md` L189) and replaced by `fava.pool().relay(url)` (`docs/specs/fava.md` A52).
-- **Event counting (`Fava::count`), `FilterInput` / `FilterSnapshot` app exports, `Fava::builder()` / separate `install_routers` step, `Scoped` handle / app-wide relay defaults, `LiveQuery::combine`, and `Subscription::eose()`**: All explicitly deleted or superseded (`docs/specs/fava.md` L200, L433, L543, A40, A46, A49; `48994/transcript^550`).
+- **Event counting (`Fava::count`), `FilterInput` / `FilterSnapshot` app exports, positional `Fava::new` / post-construction `with_encryption_store` & `with_recent_check_capacity` / separate `install_routers` step, `Scoped` handle / app-wide relay defaults, `LiveQuery::combine`, and `Subscription::eose()`**: All explicitly deleted or superseded (`docs/specs/fava.md` L200, L433, L543, A40, A49, A56; `48994/transcript^550`).
 - **Behaviors owned by downstream crates**: Wire `REQ` grouping/refcounting (`fava-relay`), NIP-09 deletion and NIP-40 expiry (`fava-events`), `accepted_staleness` and `close_on_eose` wire behavior (`fava-subscriptions`), NIP-51 list editing (`fava-nip51`), and 20-attempt give-up / JSON crash durability (`fava-publications` / `fava-publications-store-json`) belong in their own crate specs and BDD suites.
 
 ---
@@ -268,7 +269,7 @@ Verified defects and open spec gaps tracked in Plans `008` and `009` (`crates/fa
 
 1. **`NestedQueries::sweep` leaks detached nested subscriptions when caller holds a `LiveQuery` clone** (Plan `009` FR-001, `crates/fava/src/live_query.rs:604-636`): `sweep()` stops a nested query only when `entry.node.strong_count() == 0`. If an app retains a clone of a `LiveQuery` after rebinding a `Filter` field away from it, the detached nested subscription stays open indefinitely.
 2. **`Subscription::requests()` hides nested query relay requests** (Plan `009` FR-003, `crates/fava/src/lib.rs:1044-1050`): `Subscription::requests()` returns only `self.owner.demand.requests()`, hiding relay requests opened by `LiveQuery` fields even though `NestedQueries::request_view()` exists for `ValueSubscription::requests()`.
-3. **Post-construction `Fava` state splits across clones and routers** (Plan `009` FR-004, `crates/fava/src/lib.rs:152-157, 234-237, 377-380`): `subscriptions`, `publications`, and `encryption_store` sit beside `Arc<Inner>` rather than inside it, so calling `with_encryption_store` or `with_recent_check_capacity` silently diverges from earlier `fava.clone()` handles and routers built inside `Fava::new`, contradicting `docs/specs/fava.md` A5.
+3. **Resolved (2026-12-02, `015-builder-and-lazy-api-consistency` Slice A)**: Post-construction `Fava` clone/router state splits (`with_encryption_store` / `with_recent_check_capacity`) are eliminated by moving `subscriptions`, `publications`, and immutable `encryption_store` into `Arc<Inner>` and configuring them on `FavaBuilder` before routers are constructed.
 4. **Inaccurate `docs/specs/fava.md` A43 cycle claim, missing re-exports, `#[must_use]`, and doc typos** (Plan `009` FR-007):
    - `docs/specs/fava.md:954-955` (A43) claims a self-referential `Filter -> LiveQuery -> Filter` cycle *"holds"*, whereas it synchronously stack-overflows at `start()`.
    - `EventBuilder`, `PublicationId`, `PublicationState`, `PublishError`, and `StoreFailure` appear in `Fava`'s public signatures but are privately imported (`docs/specs/fava.md` A11).

@@ -30,14 +30,14 @@ impl PublicationStore for NoPublications {
 }
 
 fn fava_over(transport: &MockTransport) -> Fava {
-    Fava::new(
+    Fava::builder(
         NoPublications,
         Arc::new(EventStore::new(MemoryStoreBackend::new(
             std::num::NonZeroUsize::new(10_000).unwrap(),
         ))),
         FavaRelayPools::builder(Arc::new(transport.clone())),
-        [],
     )
+    .build()
     .unwrap()
 }
 

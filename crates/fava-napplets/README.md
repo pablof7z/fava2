@@ -104,12 +104,13 @@ and `lineage_of_filter(...)`.
 #         .tag(Tag::custom("z", ["calendar"])),
 # ).await.unwrap();
 # transport.relay(&relay).store([signed]);
-# let fava = Fava::new(
+# let fava = Fava::builder(
 #     MemoryStore::default(),
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     fava_relay_pools::FavaRelayPools::builder(Arc::new(transport)),
-#     [],
-# ).unwrap();
+# )
+# .build()
+# .unwrap();
 let reference = NappletRef::named(author.public_key(), "calendar").unwrap();
 let resolved = fava.napplet(&reference).on_relays([relay.clone()]).start();
 let mut live = resolved.live();

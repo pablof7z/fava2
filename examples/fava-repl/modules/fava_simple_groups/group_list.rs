@@ -731,14 +731,15 @@ mod tests {
         let relay = transport.relay(&url);
         relay.stepped(true);
         relay.silent(true);
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryPublicationStore::new(),
             Arc::new(EventStore::new(MemoryStoreBackend::new(
                 NonZeroUsize::new(100).unwrap(),
             ))),
             FavaRelayPools::builder(Arc::new(transport)),
-            [AppRouter::build([url])],
         )
+        .routers([AppRouter::build([url])])
+        .build()
         .unwrap();
         let query = fava
             .subscribe(Filter::new().kinds(9))

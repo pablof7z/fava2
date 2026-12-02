@@ -174,14 +174,15 @@ async fn retained_active_handle_does_not_keep_an_idle_relay_socket_open() {
             assert_eq!(close[0], "CLOSE");
             assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
         });
-        let relay = Relay::new(
+        let relay = Relay::builder(
             url,
             Arc::new(crate::WebSocketTransport::new()),
             EventInput {
                 record: Arc::new(|_, _| {}),
                 settled: Arc::new(|task| task()),
             },
-        );
+        )
+        .build();
         assert!(relay.transport().is_none());
         let req = relay.request(
             vec![FilterSnapshot::new().kind(fava_primitives::KIND_TEXT_NOTE)],

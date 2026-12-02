@@ -26,38 +26,66 @@ pub struct OutboxRouter {
     shared: Arc<Shared>,
 }
 
-impl OutboxRouter {
-    /// A router for [`Fava::new`]'s router list, asking `indexers` for authors' relay lists.
-    /// `fava.router::<OutboxRouter>()` hands back the installed handle, and
-    /// [`add`](Self::add), [`remove`](Self::remove) and [`set`](Self::set) change the indexers
-    /// later.
-    ///
-    /// The router uses the ordinary subscription consumer twice: first without relay work to hold
-    /// selected relay lists, then with fixed indexers for unresolved authors. Neither
-    /// subscription can invoke routing. Without indexers an unknown author stays unresolved until
-    /// [`OutboxRouter::add`] gives one.
-    pub fn build(indexers: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter {
-        let indexers: Vec<_> = indexers.into_iter().collect();
+/// Configuration for an [`OutboxRouter`], completed by [`build`](Self::build).
+#[derive(Clone)]
+#[must_use = "an outbox router is not prepared until `.build()`"]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
+pub struct OutboxRouterBuilder {
+    indexers: Vec<RelayUrl>,
+    author_max_write_relays: Option<usize>,
+}
+
+impl OutboxRouterBuilder {
+    /// Limits an author's write candidates for publications (`None`: every one, in the selected
+    /// list's order). Applied before installation and before restored publication delivery starts.
+    pub fn author_max_write_relays(mut self, max: Option<usize>) -> Self {
+        self.author_max_write_relays = max;
+        self
+    }
+
+    /// Completes the router recipe for [`FavaBuilder::routers`](fava::FavaBuilder::routers).
+    pub fn build(self) -> PreparedRouter {
+        let indexers = self.indexers;
+        let author_max_write_relays = self.author_max_write_relays;
         PreparedRouter::new(move |fava| {
-            let router = Self::new(fava);
+            let router = OutboxRouter::with_capacity(fava, CAPACITY, author_max_write_relays);
             for indexer in &indexers {
                 router.add(indexer.clone());
             }
             router
         })
     }
+}
 
+impl OutboxRouter {
+    /// Begins configuring an outbox router for [`FavaBuilder::routers`](fava::FavaBuilder::routers),
+    /// asking `indexers` for authors' relay lists. `fava.router::<OutboxRouter>()` hands back the
+    /// installed handle, and [`add`](Self::add), [`remove`](Self::remove), [`set`](Self::set) and
+    /// [`set_author_max_write_relays`](Self::set_author_max_write_relays) change it later.
+    ///
+    /// The router uses the ordinary subscription consumer twice: first without relay work to hold
+    /// selected relay lists, then with fixed indexers for unresolved authors. Neither
+    /// subscription can invoke routing. Without indexers an unknown author stays unresolved until
+    /// [`OutboxRouter::add`] gives one.
+    pub fn builder(indexers: impl IntoIterator<Item = RelayUrl>) -> OutboxRouterBuilder {
+        OutboxRouterBuilder {
+            indexers: indexers.into_iter().collect(),
+            author_max_write_relays: None,
+        }
+    }
+
+    #[cfg(test)]
     fn new(fava: &Fava) -> Self {
-        Self::with_capacity(fava, CAPACITY)
+        Self::with_capacity(fava, CAPACITY, None)
     }
 
     /// A router that evicts relay lists no open route names once it holds more than `capacity`.
-    fn with_capacity(fava: &Fava, capacity: usize) -> Self {
+    fn with_capacity(fava: &Fava, capacity: usize, author_max_write_relays: Option<usize>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
                 indexers: Value::new(BTreeSet::new()),
-                author_max_write_relays: Mutex::new(None),
+                author_max_write_relays: Mutex::new(author_max_write_relays),
                 capacity,
                 entries: Mutex::new(LruCache::unbounded()),
                 changes: Value::new(0),
@@ -841,7 +869,7 @@ mod tests {
         transport
             .relay(&relay("indexer"))
             .store([relay_list(&author, &["one", "two", "three"]).await]);
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -849,8 +877,8 @@ mod tests {
                 ),
             )),
             FavaRelayPools::builder(Arc::new(transport.clone())),
-            [],
         )
+        .build()
         .unwrap();
         let routing = FavaRouting::new();
         let outbox = OutboxRouter::new(&fava);
@@ -1037,7 +1065,7 @@ mod tests {
 
     fn offline_fava() -> (Fava, MockTransport) {
         let transport = MockTransport::new();
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -1045,8 +1073,8 @@ mod tests {
                 ),
             )),
             FavaRelayPools::builder(Arc::new(transport.clone())),
-            [],
         )
+        .build()
         .unwrap();
         (fava, transport)
     }
@@ -1063,7 +1091,7 @@ mod tests {
     #[tokio::test]
     async fn a_route_naming_more_keys_than_the_capacity_keeps_every_key_for_the_next_route() {
         let (fava, _pending) = offline_fava();
-        let outbox = OutboxRouter::with_capacity(&fava, 2);
+        let outbox = OutboxRouter::with_capacity(&fava, 2, None);
         let authors: Vec<_> = (0..3)
             .map(|i| TestAccount::new(&format!("capacity-{i}")))
             .collect();
@@ -1127,7 +1155,7 @@ mod tests {
         // "a" answers by closing its request; "b" never answers.
         transport.relay(&relay("a")).refuse(true);
         transport.relay(&relay("b")).silent(true);
-        let fava = Fava::new(
+        let fava = Fava::builder(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -1135,8 +1163,8 @@ mod tests {
                 ),
             )),
             FavaRelayPools::builder(Arc::new(transport.clone())),
-            [],
         )
+        .build()
         .unwrap();
         let outbox = OutboxRouter::new(&fava);
         outbox.set([relay("a"), relay("b")]);
@@ -1176,5 +1204,97 @@ mod tests {
 
         assert_eq!(limited, default);
         assert_eq!(limited.len(), RELAYS_PER_AUTHOR);
+    }
+
+    #[tokio::test]
+    async fn builder_author_max_write_relays_applies_before_restored_publication_delivery_starts() {
+        #[derive(Clone, Default)]
+        struct SharedPublications(Arc<Mutex<Vec<PublicationRecord>>>);
+        impl PublicationStore for SharedPublications {
+            fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn save(&self, record: &PublicationRecord) -> Result<(), StoreFailure> {
+                let mut records = self.0.lock().unwrap();
+                records.retain(|existing| existing.id != record.id);
+                records.push(record.clone());
+                Ok(())
+            }
+        }
+
+        let author = TestAccount::new("author");
+        let note = author.note("restored with cap", 2).await;
+        let store = SharedPublications::default();
+        let make_cache = || {
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            ))
+        };
+
+        // Persist an unfinished routed publication with no routers installed yet.
+        let initial = Fava::builder(
+            store.clone(),
+            make_cache(),
+            FavaRelayPools::builder(Arc::new(MockTransport::new())),
+        )
+        .build()
+        .unwrap();
+        let id = initial.publish(note.clone()).start().unwrap();
+        drop(initial);
+
+        // Restart with OutboxRouter capped to 1 author write relay before delivery begins.
+        let transport = MockTransport::new();
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&author, &["one", "two", "three"]).await]);
+
+        let restarted = Fava::builder(
+            store,
+            make_cache(),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .routers([OutboxRouter::builder([relay("indexer")])
+            .author_max_write_relays(Some(1))
+            .build()])
+        .build()
+        .unwrap();
+
+        assert_eq!(
+            restarted
+                .router::<OutboxRouter>()
+                .unwrap()
+                .author_max_write_relays(),
+            Some(1)
+        );
+
+        let mut progress = restarted.publication(id).expect("restored publication");
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !progress
+                .snapshot()
+                .record
+                .accepted_relays()
+                .contains(&relay("one"))
+            {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("restored publication delivered to first write relay");
+
+        // Give any spurious deliveries a moment; only `one` should ever receive the note.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            progress.snapshot().record.accepted_relays(),
+            BTreeSet::from([relay("one")])
+        );
+        assert!(
+            progress
+                .snapshot()
+                .record
+                .targets
+                .eq(&BTreeSet::from([relay("one")]))
+        );
     }
 }

@@ -31,8 +31,9 @@ impl std::fmt::Debug for AppRouter {
 }
 
 impl AppRouter {
-    /// A router with these relays as its starting list, for [`Fava::new`](fava::Fava::new)'s
-    /// router list. `fava.router::<AppRouter>()` hands back the installed handle.
+    /// A router with these relays as its starting list, for
+    /// [`FavaBuilder::routers`](fava::FavaBuilder::routers). `fava.router::<AppRouter>()` hands
+    /// back the installed handle.
     pub fn build(relays: impl IntoIterator<Item = RelayUrl>) -> PreparedRouter {
         let relays: Vec<_> = relays.into_iter().collect();
         PreparedRouter::new(move |_| Self::new(relays.clone()))
