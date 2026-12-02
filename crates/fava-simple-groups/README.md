@@ -127,13 +127,14 @@ and remains eligible once a selected relay accepts or returns it.
 
 ## Read current metadata
 
-`pizza.metadata(&fava)` starts a read immediately and returns `Live<Option<SimpleGroupMetadata>>`.
-It supplies the group's metadata-kind and id filter and uses the ordinary query's newest
-`created_at` ordering. The value is `None` until matching metadata is known. Keep the live value
-or a clone while it is needed; dropping the last one releases the read.
+`pizza.metadata(&fava)` returns a lazy `LatestQuery<SimpleGroupMetadata>` (`#[must_use]`): nothing
+starts until `.start()`. It supplies the group's metadata-kind and id filter restricted to the
+group's relays and tracks the newest event by `(created_at, id)`. The live value from
+`.start().live()` is `None` until matching metadata is known. Dropping the started subscription
+keeps the read open while any clone of `.live()` is held; dropping the last one releases the read.
 
 ```rust,ignore
-let mut metadata = pizza.metadata(&fava);
+let mut metadata = pizza.metadata(&fava).start().live();
 loop {
     if let Some(current) = metadata.snapshot().as_ref() {
         println!("{:?}", current.name);

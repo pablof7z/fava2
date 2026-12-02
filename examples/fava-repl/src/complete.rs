@@ -315,6 +315,8 @@ mod tests {
                 "fava::LiveQuery::",
                 "fava::ValueSubscription::",
                 "fava::SortedQuery::",
+                "fava::LatestQuery::",
+                "fava::LatestSubscription::",
                 "fava::By::",
                 "fava::TagMapWidget::",
                 "fava::Transcript::"

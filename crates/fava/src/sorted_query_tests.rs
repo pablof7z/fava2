@@ -231,3 +231,51 @@ async fn a_public_key_query_sorts_too() {
     let keys = lists(&fava, public_keys).sorted(By::Newest).start();
     settles_to(&keys, vec![(followed, seen(1, 3, 3))]).await;
 }
+
+#[tokio::test]
+async fn sorted_query_forwards_relay_session_and_cache_settings() {
+    let transport = fava_transport_mock::MockTransport::new();
+    let cache = Arc::new(fava_event_store::EventStore::new(
+        fava_event_store_memory::MemoryStoreBackend::new(
+            std::num::NonZeroUsize::new(1000).unwrap(),
+        ),
+    ));
+    let fava = Fava::builder(
+        crate::tests::memory_publication_store(),
+        cache,
+        fava_relay_pools::FavaRelayPools::builder(Arc::new(transport.clone())),
+    )
+    .build()
+    .unwrap();
+    let author = TestAccount::new("sq-chain");
+    let target = id(9);
+    let exclusive = RelayUrl::parse("wss://sorted-only.example").unwrap();
+    let ignored = RelayUrl::parse("wss://sorted-on.example").unwrap();
+
+    // Seed cache locally (not on `exclusive`).
+    let cached = naming_events(&author, 10, &[target]).await;
+    fava.publish(Arc::clone(&cached))
+        .only_on_relays([ignored.clone()])
+        .start()
+        .unwrap();
+
+    // Chain all setters on SortedQuery before `.start()`:
+    // `only_on_relays` wins over `on_relays`, `skip_cache` skips stored events,
+    // `use_relays(true)` opens a REQ on `exclusive`, and `with_session` applies cleanly.
+    let started = fava
+        .subscribe(Filter::new().kinds(LIST))
+        .flat_map(event_ids)
+        .sorted(By::Count)
+        .on_relays([ignored.clone()])
+        .only_on_relays([exclusive.clone()])
+        .use_relays(true)
+        .with_session(author.public_key())
+        .skip_cache()
+        .start();
+
+    assert!(started.live().snapshot().is_empty());
+    wait_until(|| !transport.reqs().is_empty()).await;
+    assert!(transport.reqs().iter().all(|(url, _, _)| *url == exclusive));
+    transport.relay(&exclusive).push((*cached).clone()).await;
+    settles_to(&started, vec![(target, seen(1, 10, 10))]).await;
+}

@@ -989,7 +989,7 @@ mod tests {
         .unwrap();
 
         let key = alice_key();
-        let live = Arc::new(fava.profile(key));
+        let live = Arc::new(fava.profile(key).start().live());
         let card = LiveProfileCard::new(key, Arc::downgrade(&live));
         let Value::Native(Native::Live(view)) = card.kept(&Value::Null).unwrap() else {
             panic!("kept must return a LiveView");

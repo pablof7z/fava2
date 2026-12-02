@@ -102,20 +102,18 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
   The exit syncs the two encodings (A13).
 - A9. Not included: `lud06`, removing a key, a multi-value tag API, and presence-only tags such as
   `["bot"]` (a tag without a value is not read). A live profile query was excluded too; A15 adds it.
-- A15. `fava.profile(key) -> Live<Option<Profile>>` (the `FavaProfile` extension trait, imported
-  with `use fava_profile::FavaProfile`; it was the free function `profile(&fava, key)` until the
-  Swift review, [Swift bindings](swift-bindings.md) A20) is the key's newest kind 0 as a live value,
-  `None` until one is known. It is one `fava.subscribe` of `{kinds: [0], authors: [key]}` under the
-  routers installed on `fava`, so the load goes where they send a kind 0 for that author (with the
-  outbox router: the indexers and, once known, the author's write relays); `fava-profile` names no
-  relay. A callback keeps the newest event the subscription selects (kind 0 is replaceable, so
-  there is one), and the value maps it through `Profile::from`. The subscription is held by the
-  returned `Live` (`keep_alive`), so it ends when that value and every view derived from it are
-  dropped. Several calls for one key are separate subscriptions that `fava` groups like any
-  others. It needs a Tokio runtime and adds `fava` and `fava-live` as dependencies, as
-  `fava-follows` has `fava`. Tested in the crate against a fixed-relay router and a scripted
-  transport: the REQ carries the kind and author, the relay's answer and its replacement show, and
-  dropping the value sends CLOSE.
+- A15. **Updated 2026-12-02 ([fava](fava.md) A57).** `fava.profile(key) -> LatestQuery<Profile>`
+  (the `FavaProfile` extension trait, imported with `use fava_profile::FavaProfile`) is a lazy
+  read of `key`'s newest kind 0 built on `SubscribeBuilder::latest(|event| Some(Profile::from(event)))`.
+  Nothing starts until `.start()` (and callers can chain `.only_on_relays(...)`, `.skip_cache()`,
+  `.close_on_eose()`, etc. before starting). Calling `.start().live()` returns
+  `Live<Option<Profile>>`, `None` until one is known, and keeps the subscription open while any
+  clone or derived view is held (`fava-profile` names no relay; with `fava-router-outbox`,
+  indexers resolve the author's relay list and kind 0 is read from the author's write relays).
+  `profile_for_edit` uses `fava.profile(key).close_on_eose().start()`. UniFFI calls
+  `fava.profile(key).start().live()` so Swift `fava.profile(_:) -> LiveProfile` is unchanged for
+  `@Live`. Several started calls for one key group like any other subscriptions. Requires a Tokio
+  runtime.
 - A10. A profile edited elsewhere in the meantime is not merged: the edit is a complete builder from
   the best version known and is published like any event ([fava-publications](publications.md) A24).
   `fava-profile` builds nothing for it.

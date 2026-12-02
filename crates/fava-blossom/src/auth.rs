@@ -1,10 +1,8 @@
-use std::sync::Arc;
-
 use base64::Engine as _;
-use fava::Fava;
+use fava::{Fava, Session};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Tag, Timestamp};
-use fava_signer::Signer;
+use fava_signer::{SignError, Signer};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::cancellable;
@@ -54,7 +52,7 @@ pub fn auth_event(action: AuthAction, expiration: Timestamp) -> EventBuilder {
 
 pub(crate) async fn sign_auth_header(
     fava: &Fava,
-    signer: Option<&Arc<dyn Signer>>,
+    session: Option<&Session>,
     action: AuthAction,
     cancel: Option<&CancellationToken>,
 ) -> Result<String, BlossomError> {
@@ -65,8 +63,11 @@ pub(crate) async fn sign_auth_header(
     );
     let draft = auth_event(action, expiration);
 
-    let signed = match signer {
-        Some(signer) => cancellable(cancel, signer.sign(draft)).await??,
+    let signed = match session {
+        Some(session) => {
+            let signer = session.signer().ok_or(SignError::NoSigner)?;
+            cancellable(cancel, signer.sign(draft)).await??
+        }
         None => cancellable(cancel, fava.sign(draft)).await??,
     };
 

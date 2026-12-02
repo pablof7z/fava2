@@ -2,8 +2,12 @@
 
 use std::any::Any;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use fava::{By, LiveQuery, RelayRequest, Session, ValueSubscription};
+use fava::{
+    Backfill, By, LatestQuery, LatestSubscription, LiveQuery, RelayRequest, Session,
+    ValueSubscription,
+};
 use fava_live::{Changes, Live};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl};
 
@@ -235,8 +239,220 @@ pub struct Sorted {
     by: By,
 }
 impl Sorted {
+    pub(crate) fn on_relays(&self, relays: Vec<RelayUrl>) -> Self {
+        Self {
+            query: self.query.on_relays(relays),
+            by: self.by,
+        }
+    }
+    pub(crate) fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Self {
+        Self {
+            query: self.query.only_on_relays(relays),
+            by: self.by,
+        }
+    }
+    pub(crate) fn use_relays(&self, use_relays: bool) -> Self {
+        Self {
+            query: self.query.use_relays(use_relays),
+            by: self.by,
+        }
+    }
+    pub(crate) fn with_session(&self, session: Session) -> Self {
+        Self {
+            query: self.query.with_session(session),
+            by: self.by,
+        }
+    }
+    pub(crate) fn skip_cache(&self) -> Self {
+        Self {
+            query: self.query.skip_cache(),
+            by: self.by,
+        }
+    }
     pub(crate) fn start(&self) -> Started {
         self.query.0.start(Some(self.by))
+    }
+}
+
+#[derive(Clone)]
+pub struct Latest(Arc<dyn LatestDescription>);
+
+trait LatestDescription: Send + Sync {
+    fn on_relays(&self, relays: Vec<RelayUrl>) -> Latest;
+    fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Latest;
+    fn use_relays(&self, use_relays: bool) -> Latest;
+    fn with_session(&self, session: Session) -> Latest;
+    fn skip_cache(&self) -> Latest;
+    fn close_on_eose(&self) -> Latest;
+    fn accepted_staleness(&self, staleness: Duration) -> Latest;
+    fn without_accepted_staleness(&self) -> Latest;
+    fn groupable(&self, groupable: bool) -> Latest;
+    fn start(&self) -> StartedLatest;
+}
+
+type BuildLatestView<T> = Arc<dyn Fn(Live<Option<T>>) -> LiveView + Send + Sync>;
+
+struct TypedLatest<T> {
+    query: LatestQuery<T>,
+    build_view: BuildLatestView<T>,
+}
+
+impl Latest {
+    pub(crate) fn new<T: Send + Sync + 'static>(
+        query: LatestQuery<T>,
+        build_view: impl Fn(Live<Option<T>>) -> LiveView + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(TypedLatest {
+            query,
+            build_view: Arc::new(build_view),
+        }))
+    }
+    pub(crate) fn on_relays(&self, relays: Vec<RelayUrl>) -> Self {
+        self.0.on_relays(relays)
+    }
+    pub(crate) fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Self {
+        self.0.only_on_relays(relays)
+    }
+    pub(crate) fn use_relays(&self, use_relays: bool) -> Self {
+        self.0.use_relays(use_relays)
+    }
+    pub(crate) fn with_session(&self, session: Session) -> Self {
+        self.0.with_session(session)
+    }
+    pub(crate) fn skip_cache(&self) -> Self {
+        self.0.skip_cache()
+    }
+    pub(crate) fn close_on_eose(&self) -> Self {
+        self.0.close_on_eose()
+    }
+    pub(crate) fn accepted_staleness(&self, staleness: Duration) -> Self {
+        self.0.accepted_staleness(staleness)
+    }
+    pub(crate) fn without_accepted_staleness(&self) -> Self {
+        self.0.without_accepted_staleness()
+    }
+    pub(crate) fn groupable(&self, groupable: bool) -> Self {
+        self.0.groupable(groupable)
+    }
+    pub(crate) fn start(&self) -> StartedLatest {
+        self.0.start()
+    }
+}
+
+impl<T: Send + Sync + 'static> LatestDescription for TypedLatest<T> {
+    fn on_relays(&self, relays: Vec<RelayUrl>) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().on_relays(relays),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn only_on_relays(&self, relays: Vec<RelayUrl>) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().only_on_relays(relays),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn use_relays(&self, use_relays: bool) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().use_relays(use_relays),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn with_session(&self, session: Session) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().with_session(session),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn skip_cache(&self) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().skip_cache(),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn close_on_eose(&self) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().close_on_eose(),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn accepted_staleness(&self, staleness: Duration) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().accepted_staleness(staleness),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn without_accepted_staleness(&self) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().without_accepted_staleness(),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn groupable(&self, groupable: bool) -> Latest {
+        Latest(Arc::new(Self {
+            query: self.query.clone().groupable(groupable),
+            build_view: Arc::clone(&self.build_view),
+        }))
+    }
+    fn start(&self) -> StartedLatest {
+        let started = self.query.clone().start();
+        let view = (self.build_view)(started.live());
+        StartedLatest(Arc::new(TypedStartedLatest { started, view }))
+    }
+}
+
+#[derive(Clone)]
+pub struct StartedLatest(Arc<dyn RunningLatest>);
+
+trait RunningLatest: Send + Sync {
+    fn view(&self) -> LiveView;
+    fn requests(&self) -> Live<Arc<[RelayRequest]>>;
+    fn backfill(&self) -> Live<Backfill>;
+    fn close(&self);
+    fn stop(&self);
+}
+
+struct TypedStartedLatest<T: Send + Sync + 'static> {
+    started: LatestSubscription<T>,
+    view: LiveView,
+}
+
+impl<T: Send + Sync + 'static> RunningLatest for TypedStartedLatest<T> {
+    fn view(&self) -> LiveView {
+        self.view.clone()
+    }
+    fn requests(&self) -> Live<Arc<[RelayRequest]>> {
+        self.started.requests()
+    }
+    fn backfill(&self) -> Live<Backfill> {
+        self.started.backfill()
+    }
+    fn close(&self) {
+        self.started.close();
+    }
+    fn stop(&self) {
+        self.started.stop();
+    }
+}
+
+impl StartedLatest {
+    pub(crate) fn view(&self) -> LiveView {
+        self.0.view()
+    }
+    pub(crate) fn changes(&self) -> Vec<Changes> {
+        self.view().changes()
+    }
+    pub(crate) fn requests(&self) -> Live<Arc<[RelayRequest]>> {
+        self.0.requests()
+    }
+    pub(crate) fn backfill(&self) -> Live<Backfill> {
+        self.0.backfill()
+    }
+    pub(crate) fn close(&self) {
+        self.0.close();
+    }
+    pub(crate) fn stop(&self) {
+        self.0.stop();
     }
 }
 

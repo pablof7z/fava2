@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fava::{Fava, PreparedRouter, Signer};
+use fava_live::Live;
 use fava_primitives::{KIND_METADATA, RelayUrl, Timestamp};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_test_support::TestAccount;
@@ -102,7 +103,11 @@ async fn a_profile_requests_the_kind_0_follows_its_replacements_and_closes_when_
     let (fava, transport) = fava(&relay);
     let alice = TestAccount::new("alice");
 
-    let live = fava.profile(alice.public_key());
+    let query = fava.profile(alice.public_key());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(transport.reqs().is_empty());
+
+    let live = query.start().live();
     assert!(live.snapshot().is_none());
 
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -150,8 +155,8 @@ async fn a_known_kind_0_shows_for_its_author_only() {
         .start()
         .unwrap();
 
-    let known = fava.profile(alice.public_key());
-    let other = fava.profile(bob.public_key());
+    let known = fava.profile(alice.public_key()).start().live();
+    let other = fava.profile(bob.public_key()).start().live();
     name_is(&known, "Alice").await;
     assert!(other.snapshot().is_none());
 }

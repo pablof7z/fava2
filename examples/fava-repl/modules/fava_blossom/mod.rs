@@ -29,6 +29,7 @@ use super::{
 };
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::Latest;
 use crate::value::{AppObject, LiveView, Native, Value};
 use server_list_card::{LiveServerListCard, ServerListCard, detached_card};
 
@@ -65,26 +66,31 @@ fn fava_extension() -> TypeBinding {
                 "blossom_servers",
                 Some(Receiver::Ref),
                 params![("author", "PublicKey")],
-                "fn blossom_servers(&self, author: PublicKey) -> Live<Option<ServerList>>",
-                "The newest kind 10063 media server list of `author`, `None` until one is known.",
+                "fn blossom_servers(&self, author: PublicKey) -> LatestQuery<ServerList>",
+                "A lazy read of `author`'s newest kind 10063 media server list. Chain options and call `.start()` (or `.start().live()`).",
                 |call| {
                     let author = call.public_key(0)?;
-                    let live = Arc::new(this!(call, Fava).blossom_servers(author));
-                    let card = LiveServerListCard::new(author, Arc::downgrade(&live));
-                    let read_live = Arc::clone(&live);
-                    let watch_live = live;
-                    let view = LiveView::changing(
-                        move || {
-                            read_live
-                                .snapshot()
-                                .as_ref()
-                                .clone()
-                                .map_or(Value::Null, |list| app(ServerListObject(list)))
-                        },
-                        move || vec![watch_live.changes()],
-                    )
-                    .with_widget(card);
-                    Ok(native!(Live, view))
+                    let query = this!(call, Fava).blossom_servers(author);
+                    Ok(native!(
+                        LatestQuery,
+                        Latest::new(query, move |live| {
+                            let live = Arc::new(live);
+                            let card = LiveServerListCard::new(author, Arc::downgrade(&live));
+                            let read_live = Arc::clone(&live);
+                            let watch_live = live;
+                            LiveView::changing(
+                                move || {
+                                    read_live
+                                        .snapshot()
+                                        .as_ref()
+                                        .clone()
+                                        .map_or(Value::Null, |list| app(ServerListObject(list)))
+                                },
+                                move || vec![watch_live.changes()],
+                            )
+                            .with_widget(card)
+                        })
+                    ))
                 },
             ),
             Function::sync(
@@ -680,16 +686,16 @@ fn upload_builder_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "with_signer",
+                "with_session",
                 Some(Receiver::Value),
-                params![("signer", "Arc<dyn Signer>")],
-                "pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self",
-                "Signs the kind 24242 upload auth event with `signer` instead of `fava`'s session.",
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(mut self, session: impl Into<Session>) -> Self",
+                "Signs the kind 24242 upload auth event as `session` instead of `fava`'s session.",
                 |call| {
-                    let signer = call.convert(0, convert::signer)?;
+                    let session = call.convert(0, convert::session)?;
                     let builder = take(call.app::<UploadBuilderObject>()?.0.take())?;
                     Ok(app(UploadBuilderObject(Once::new(
-                        builder.with_signer(signer),
+                        builder.with_session(session),
                     ))))
                 },
             ),
@@ -777,16 +783,16 @@ fn download_builder_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "with_signer",
+                "with_session",
                 Some(Receiver::Value),
-                params![("signer", "Arc<dyn Signer>")],
-                "pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self",
-                "Uses `signer` instead of `fava`'s session when retrying 401/403 responses with kind 24242 auth.",
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(mut self, session: impl Into<Session>) -> Self",
+                "Uses `session` instead of `fava`'s session when retrying 401/403 responses with kind 24242 auth.",
                 |call| {
-                    let signer = call.convert(0, convert::signer)?;
+                    let session = call.convert(0, convert::session)?;
                     let builder = take(call.app::<DownloadBuilderObject>()?.0.take())?;
                     Ok(app(DownloadBuilderObject(Once::new(
-                        builder.with_signer(signer),
+                        builder.with_session(session),
                     ))))
                 },
             ),
@@ -991,16 +997,16 @@ fn list_builder_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "with_signer",
+                "with_session",
                 Some(Receiver::Value),
-                params![("signer", "Arc<dyn Signer>")],
-                "pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self",
-                "Uses `signer` instead of `fava`'s session when retrying 401/403 responses with kind 24242 auth.",
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(mut self, session: impl Into<Session>) -> Self",
+                "Uses `session` instead of `fava`'s session when retrying 401/403 responses with kind 24242 auth.",
                 |call| {
-                    let signer = call.convert(0, convert::signer)?;
+                    let session = call.convert(0, convert::session)?;
                     let builder = take(call.app::<ListBuilderObject>()?.0.take())?;
                     Ok(app(ListBuilderObject(Once::new(
-                        builder.with_signer(signer),
+                        builder.with_session(session),
                     ))))
                 },
             ),
@@ -1052,16 +1058,16 @@ fn delete_builder_type() -> TypeBinding {
         "DeleteBuilder",
         vec![
             Function::sync(
-                "with_signer",
+                "with_session",
                 Some(Receiver::Value),
-                params![("signer", "Arc<dyn Signer>")],
-                "pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self",
-                "Signs the kind 24242 delete auth event with `signer` instead of `fava`'s session.",
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(mut self, session: impl Into<Session>) -> Self",
+                "Signs the kind 24242 delete auth event as `session` instead of `fava`'s session.",
                 |call| {
-                    let signer = call.convert(0, convert::signer)?;
+                    let session = call.convert(0, convert::session)?;
                     let builder = take(call.app::<DeleteBuilderObject>()?.0.take())?;
                     Ok(app(DeleteBuilderObject(Once::new(
-                        builder.with_signer(signer),
+                        builder.with_session(session),
                     ))))
                 },
             ),

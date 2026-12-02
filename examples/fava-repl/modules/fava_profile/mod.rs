@@ -11,6 +11,7 @@ use fava_profile::{FavaProfile, Profile};
 use super::{native, objects::app, params, this};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::Latest;
 use crate::value::{AppObject, LiveView, Value};
 use profile_card::{LiveProfileCard, ProfileCard};
 
@@ -23,26 +24,31 @@ pub fn fava_profile() -> Module {
                     "profile",
                     Some(Receiver::Ref),
                     params![("key", "PublicKey")],
-                    "fn profile(&self, key: PublicKey) -> Live<Option<Profile>>",
-                    "The best known profile for this key. Starts a routed kind-0 read.",
+                    "fn profile(&self, key: PublicKey) -> LatestQuery<Profile>",
+                    "A lazy read of this key's newest kind-0 profile. Chain options and call `.start()` (or `.start().live()`).",
                     |call| {
                         let key = call.public_key(0)?;
-                        let live = Arc::new(this!(call, Fava).profile(key));
-                        let card = LiveProfileCard::new(key, Arc::downgrade(&live));
-                        let read_live = Arc::clone(&live);
-                        let watch_live = live;
-                        let view = LiveView::changing(
-                            move || {
-                                read_live
-                                    .snapshot()
-                                    .as_ref()
-                                    .clone()
-                                    .map_or(Value::Null, |profile| app(ProfileDraft(profile)))
-                            },
-                            move || vec![watch_live.changes()],
-                        )
-                        .with_widget(card);
-                        Ok(native!(Live, view))
+                        let query = this!(call, Fava).profile(key);
+                        Ok(native!(
+                            LatestQuery,
+                            Latest::new(query, move |live| {
+                                let live = Arc::new(live);
+                                let card = LiveProfileCard::new(key, Arc::downgrade(&live));
+                                let read_live = Arc::clone(&live);
+                                let watch_live = live;
+                                LiveView::changing(
+                                    move || {
+                                        read_live
+                                            .snapshot()
+                                            .as_ref()
+                                            .clone()
+                                            .map_or(Value::Null, |profile| app(ProfileDraft(profile)))
+                                    },
+                                    move || vec![watch_live.changes()],
+                                )
+                                .with_widget(card)
+                            })
+                        ))
                     },
                 ),
                 Function::asynchronous(

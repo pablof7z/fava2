@@ -1,11 +1,8 @@
 //! NIP-01 kind 0 profiles: reading and editing.
 #![doc = include_str!("../README.md")]
 
-use std::sync::Arc;
-
-use fava::{Backfill, Fava, Filter, Subscription};
+use fava::{Backfill, Fava, Filter, LatestQuery};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_live::Live;
 use fava_primitives::{Event, KIND_METADATA, PublicKey, RelayUrl, Tag};
 use fava_relay::ReqState;
 use serde_json::{Map, Value};
@@ -15,33 +12,35 @@ mod live_tests;
 #[cfg(feature = "uniffi")]
 mod uniffi;
 
-/// Profiles on [`Fava`]: `use fava_profile::FavaProfile;` and call `fava.profile(key)`.
+/// Profiles on [`Fava`]: `use fava_profile::FavaProfile;` and call `fava.profile(key).start()`.
 pub trait FavaProfile {
-    /// The newest kind 0 of `key` as a live profile, `None` until one is known.
+    /// A lazy read of `key`'s newest kind 0 profile, `None` until one is known.
     ///
-    /// Rendering a name starts the load: this subscribes to `key`'s kind 0 under the routing of
-    /// `self`, so the routers decide where it is asked (with the outbox router installed, the
-    /// indexers and, once known, the author's own relays). The events already cached are read
-    /// before this returns. The subscription lasts as long as the returned value or a view derived
-    /// from it is held and ends when the last is dropped. Several calls for one key group into one
-    /// request by the same rule as any subscription. Requires a Tokio runtime.
+    /// Nothing starts until [`LatestQuery::start`]: chain relay, cache, staleness, or session
+    /// options before starting. Under the routing of `self`, routers decide where it is asked
+    /// (with `fava-router-outbox`, indexers resolve the author's relay list and kind 0 is read
+    /// from the author's own write relays). Cached events are read before `.start()` returns.
+    /// Dropping the returned [`LatestSubscription`](fava::LatestSubscription) keeps the
+    /// subscription running while any clone of `.live()` or a view derived from it is held.
+    /// Several calls for one key group into one request by the same rule as any subscription.
+    /// Requires a Tokio runtime.
     ///
     /// ```no_run
     /// # use fava::Fava;
     /// # use fava_primitives::PublicKey;
     /// use fava_profile::FavaProfile;
     /// # fn demo(fava: Fava, author: PublicKey) {
-    /// let profile = fava.profile(author);
+    /// let profile = fava.profile(author).start().live();
     /// let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name_to_show());
     /// # }
     /// ```
-    fn profile(&self, key: PublicKey) -> Live<Option<Profile>>;
+    fn profile(&self, key: PublicKey) -> LatestQuery<Profile>;
 }
 
 impl FavaProfile for Fava {
-    fn profile(&self, key: PublicKey) -> Live<Option<Profile>> {
-        let (profile, subscription) = read_profile(self, key, false);
-        profile.keep_alive(Arc::new(subscription))
+    fn profile(&self, key: PublicKey) -> LatestQuery<Profile> {
+        self.subscribe(Filter::new().kinds(KIND_METADATA).authors(key))
+            .latest(|event| Some(Profile::from(event)))
     }
 }
 
@@ -74,7 +73,8 @@ impl std::error::Error for ProfileReadError {}
 /// reads have all answered without an event. Never treats pending routing as an empty profile.
 /// As with other profile drafts, author and signing fields remain unset.
 pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, ProfileReadError> {
-    let (profile, subscription) = read_profile(fava, key, true);
+    let subscription = fava.profile(key).close_on_eose().start();
+    let profile = subscription.live();
     let failures = subscription
         .requests()
         .map(|requests| {
@@ -124,41 +124,6 @@ pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, Pr
             .await
             .map_err(|_| ProfileReadError::Closed)?;
     }
-}
-
-fn read_profile(
-    fava: &Fava,
-    key: PublicKey,
-    finite: bool,
-) -> (Live<Option<Profile>>, Subscription) {
-    let newest = fava_live::Value::new(None::<Arc<Event>>);
-    let read = fava
-        .subscribe(Filter::new().kinds(KIND_METADATA).authors(key))
-        .on_change({
-            let newest = newest.clone();
-            move |change| {
-                let mut best = (*newest.snapshot()).clone();
-                for id in change.removed {
-                    if best.as_ref().is_some_and(|event| event.id == id) {
-                        best = None;
-                    }
-                }
-                for event in change.added_or_updated {
-                    let newer = best.as_ref().is_none_or(|held| {
-                        (event.created_at, event.id) > (held.created_at, held.id)
-                    });
-                    if newer {
-                        best = Some(event);
-                    }
-                }
-                let _ = newest.set(best);
-            }
-        });
-    let subscription = if finite { read.close_on_eose() } else { read }.start();
-    let profile = newest
-        .live()
-        .map(|event| event.as_deref().map(Profile::from));
-    (profile, subscription)
 }
 
 /// A kind 0 profile being edited: an [`EventBuilder`] whose content is the profile's JSON object.

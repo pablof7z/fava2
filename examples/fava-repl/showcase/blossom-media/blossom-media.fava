@@ -21,7 +21,7 @@ run!("alice")
 
 # 1. BUD-03 kind 10063 server list: reactive live view + edit preserving unknown tags.
 print!("1. Publishing and editing Alice's kind 10063 Blossom server list…") // output=true
-$servers = $fava.blossom_servers($alice) // output=true
+$servers = $fava.blossom_servers($alice).start().live() // output=true
 assert_eq!($servers.snapshot(), null)
 
 $seed = EventBuilder::new().kind(10063).created_at(1700000001).tag(["server", $srv_503.address]).tag(["client", "legacy-media-app"])

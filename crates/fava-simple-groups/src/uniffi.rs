@@ -29,7 +29,7 @@ impl SimpleGroup {
     /// Holding this live value keeps the metadata read open.
     #[uniffi::method(name = "metadata")]
     fn uniffi_metadata(&self, fava: &Arc<Fava>) -> Arc<LiveSimpleGroupMetadata> {
-        LiveSimpleGroupMetadata::new(self.metadata(fava))
+        LiveSimpleGroupMetadata::new(self.metadata(fava).start().live())
     }
 
     /// Describes group content for a `Feed`. The limit bounds stored backfill.

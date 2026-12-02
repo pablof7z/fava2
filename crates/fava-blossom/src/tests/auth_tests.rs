@@ -79,11 +79,13 @@ async fn sign_auth_header_uses_logged_in_or_explicit_signer_and_fails_when_logge
     assert_eq!(tag_value(&event, "t"), Some("upload"));
     assert_eq!(tag_value(&event, "x"), Some(hash.to_hex().as_str()));
 
-    // Explicit signer overrides logged-in signer
+    // Explicit signer session overrides logged-in signer
     let other: Arc<dyn Signer> = Arc::new(LocalSigner::generate());
-    let header_other = crate::auth::sign_auth_header(&fava, Some(&other), AuthAction::List, None)
-        .await
-        .unwrap();
+    let other_session = fava::Session::from(Arc::clone(&other));
+    let header_other =
+        crate::auth::sign_auth_header(&fava, Some(&other_session), AuthAction::List, None)
+            .await
+            .unwrap();
     let encoded = header_other.strip_prefix("Nostr ").unwrap();
     let decoded_bytes =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
@@ -91,4 +93,11 @@ async fn sign_auth_header_uses_logged_in_or_explicit_signer_and_fails_when_logge
     other_event.verify().unwrap();
     assert_eq!(other_event.pubkey, other.public_key());
     assert_eq!(tag_value(&other_event, "t"), Some("list"));
+
+    // Explicit read-only session overrides logged-in signer and fails with NoSigner
+    let read_only = fava::Session::ReadOnly(other.public_key());
+    let err = crate::auth::sign_auth_header(&fava, Some(&read_only), AuthAction::List, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, BlossomError::Sign(SignError::NoSigner));
 }

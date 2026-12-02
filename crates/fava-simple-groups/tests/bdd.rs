@@ -599,7 +599,7 @@ async fn relay_serves_metadata(
 fn observe_live_metadata(w: &mut W, id: String) {
     let fava = w.fava.as_ref().unwrap();
     let group = &w.groups[&id];
-    w.live_metadata = Some(group.metadata(fava));
+    w.live_metadata = Some(group.metadata(fava).start().live());
 }
 
 #[then(expr = "live metadata becomes {string}")]

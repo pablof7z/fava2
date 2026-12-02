@@ -117,7 +117,7 @@ async fn metadata_uses_native_newest_order_across_signers_and_follows_live_updat
         .relay(&group.relays()[1])
         .store([b200, other_group]);
     let fava = fava(&transport);
-    let mut current = group.metadata(&fava);
+    let mut current = group.metadata(&fava).start().live();
     wait_metadata(&mut current, "B200").await;
 
     let older_late = state(
@@ -228,7 +228,7 @@ async fn metadata_keeps_the_generic_current_version_when_an_older_same_signer_ev
     .await;
     transport.relay(&group.relays()[1]).store([newest]);
     let fava = fava(&transport);
-    let mut current = group.metadata(&fava);
+    let mut current = group.metadata(&fava).start().live();
     wait_metadata(&mut current, "Newer").await;
     let older = state(
         &signer,
@@ -256,13 +256,16 @@ async fn metadata_keeps_the_generic_current_version_when_an_older_same_signer_ev
 }
 
 #[tokio::test]
-async fn metadata_read_starts_immediately_and_last_live_clone_releases_its_request() {
+async fn metadata_read_is_lazy_until_start_and_last_live_clone_releases_its_request() {
     let transport = MockTransport::new();
     let group = group();
     let relay = transport.relay(&group.relays()[0]);
     relay.stepped(true);
     let fava = fava(&transport);
-    let current = group.metadata(&fava);
+    let query = group.metadata(&fava);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(fava.subscriptions_open(), 0);
+    let current = query.start().live();
     assert!(current.snapshot().is_none());
     let mut kept = current.clone();
     drop(current);

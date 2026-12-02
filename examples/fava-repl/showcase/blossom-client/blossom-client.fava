@@ -20,7 +20,7 @@ wait!($__init_pub.snapshot().finished() == true)
 $__init_pub.snapshot().require_accepted($relay)
 
 # Mount the live kind 10063 server list widget on the status bar.
-$servers = $fava.blossom_servers($me) // output=true
+$servers = $fava.blossom_servers($me).start().live() // output=true
 wait!($servers.snapshot() != null)
 
 command!("server", "server.fava", "Switch the active Blossom server for uploads and listing")

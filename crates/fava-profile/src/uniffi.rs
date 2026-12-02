@@ -21,7 +21,7 @@ fava_uniffi::live!(
 /// the `Observed` over it, keeps the subscription to the key's kind 0 open.
 #[fava_uniffi::export(name = "packageProfile")]
 fn uniffi_profile(fava: &Arc<Fava>, key: PublicKey) -> Arc<LiveProfile> {
-    LiveProfile::new(fava.profile(key))
+    LiveProfile::new(fava.profile(key).start().live())
 }
 
 #[fava_uniffi::export]

@@ -2,9 +2,9 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use fava::Fava;
+use fava::{Fava, Session};
 use fava_primitives::PublicKey;
-use fava_signer::{SignError, Signer};
+use fava_signer::SignError;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use sha2::{Digest, Sha256};
@@ -63,7 +63,7 @@ pub struct DownloadBuilder {
     extension: Option<String>,
     explicit_servers: Vec<ServerUrl>,
     author: Option<PublicKey>,
-    signer: Option<Arc<dyn Signer>>,
+    session: Option<Session>,
     on_progress: Option<ProgressCallback>,
     cancel: Option<CancellationToken>,
 }
@@ -85,7 +85,7 @@ impl DownloadBuilder {
             extension,
             explicit_servers: Vec::new(),
             author: None,
-            signer: None,
+            session: None,
             on_progress: None,
             cancel: None,
         }
@@ -112,10 +112,11 @@ impl DownloadBuilder {
         self
     }
 
-    /// Uses `signer` instead of `fava`'s logged-in session when retrying `401`/`403` responses
-    /// with kind `24242` `get` authorization.
-    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
-        self.signer = Some(signer);
+    /// Uses `session` instead of `fava`'s logged-in session when retrying `401`/`403` responses
+    /// with kind `24242` `get` authorization. A read-only session is only rejected if a server
+    /// requires authorization.
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.session = Some(session.into());
         self
     }
 
@@ -154,7 +155,7 @@ impl DownloadBuilder {
             fava: self.fava,
             sha256: self.sha256,
             extension: self.extension,
-            signer: self.signer,
+            session: self.session,
             cancel: self.cancel.clone(),
             queue,
             seen,
@@ -202,7 +203,7 @@ struct FallbackPlanner {
     fava: Fava,
     sha256: BlobHash,
     extension: Option<String>,
-    signer: Option<Arc<dyn Signer>>,
+    session: Option<Session>,
     cancel: Option<CancellationToken>,
     queue: VecDeque<ServerUrl>,
     seen: HashSet<ServerUrl>,
@@ -270,7 +271,7 @@ impl FallbackPlanner {
             let initial_reason = extract_reason(response.headers());
             match sign_auth_header(
                 &self.fava,
-                self.signer.as_ref(),
+                self.session.as_ref(),
                 AuthAction::Get(self.sha256),
                 cancel_ref,
             )

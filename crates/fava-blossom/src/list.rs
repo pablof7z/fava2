@@ -1,8 +1,6 @@
-use std::sync::Arc;
-
-use fava::Fava;
+use fava::{Fava, Session};
 use fava_primitives::{PublicKey, Timestamp};
-use fava_signer::{SignError, Signer};
+use fava_signer::SignError;
 use reqwest::StatusCode;
 use reqwest::header::AUTHORIZATION;
 use tokio_util::sync::CancellationToken;
@@ -19,7 +17,7 @@ pub struct ListBuilder {
     pubkey: PublicKey,
     since: Option<Timestamp>,
     until: Option<Timestamp>,
-    signer: Option<Arc<dyn Signer>>,
+    session: Option<Session>,
     cancel: Option<CancellationToken>,
 }
 
@@ -31,7 +29,7 @@ impl ListBuilder {
             pubkey,
             since: None,
             until: None,
-            signer: None,
+            session: None,
             cancel: None,
         }
     }
@@ -48,10 +46,10 @@ impl ListBuilder {
         self
     }
 
-    /// Uses `signer` instead of `fava`'s logged-in session when retrying `401`/`403` responses
+    /// Uses `session` instead of `fava`'s logged-in session when retrying `401`/`403` responses
     /// with kind `24242` `list` authorization.
-    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
-        self.signer = Some(signer);
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.session = Some(session.into());
         self
     }
 
@@ -99,7 +97,7 @@ impl ListBuilder {
             let initial_reason = extract_reason(response.headers());
             match sign_auth_header(
                 &self.fava,
-                self.signer.as_ref(),
+                self.session.as_ref(),
                 AuthAction::List,
                 cancel_ref,
             )

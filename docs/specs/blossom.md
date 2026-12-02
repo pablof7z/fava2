@@ -118,12 +118,15 @@ Adjacent demands that apply:
     to an equal `ServerUrl`.
   - Unrelated tags, malformed `server` tags, and content survive edits unchanged. Publishing uses
     the one door: `fava.publish(list).start()?`.
-- A5. **Reactive server list read.** `FavaBlossom` is an extension trait on `Fava` (matching
-  `fava_profile::FavaProfile` and `fava_follows::FavaFollows`).
-  `fava.blossom_servers(author: PublicKey) -> Live<Option<ServerList>>` subscribes to
-  `Filter::new().kinds(KIND_SERVER_LIST).authors(author)` under `fava`'s routers, tracks the
-  newest kind `10063` event by `(created_at, id)`, maps it through `ServerList::from`, and holds
-  the subscription alive until the returned `Live` and every derived view drop.
+- A5. **Reactive server list read (updated 2026-12-02, [fava](fava.md) A57).** `FavaBlossom` is an
+  extension trait on `Fava` (matching `fava_profile::FavaProfile` and `fava_follows::FavaFollows`).
+  `fava.blossom_servers(author: PublicKey) -> LatestQuery<ServerList>` builds a lazy single-entity
+  read over `Filter::new().kinds(KIND_SERVER_LIST).authors(author)` under `fava`'s routers.
+  Nothing starts until `.start()`; `.start().live()` returns `Live<Option<ServerList>>` tracking
+  the newest kind `10063` event by `(created_at, id)` and holds the subscription alive until the
+  returned `Live` and every derived view drop. Internal `resolve_author_servers` uses
+  `fava.blossom_servers(author).close_on_eose().start()`. UniFFI calls
+  `fava.blossom_servers(author).start().live()` so Swift `fava.blossomServers(for:)` is unchanged.
 - A6. **BUD-01/BUD-02 authorization (`kind 24242`).**
   - `AuthAction` has four variants: `Upload(BlobHash)`, `Get(BlobHash)`, `List`, and
     `Delete(BlobHash)`.
@@ -131,7 +134,9 @@ Adjacent demands that apply:
     kind `24242` draft with `["t", <verb>]`, `["expiration", <secs>]`, `["x", <sha256>]` (for
     `Upload`, `Get`, and `Delete`), and a short human-readable `content` description.
   - HTTP operations default to `expiration = Timestamp::now() + 300s` (5 minutes) and sign through
-    `fava.sign(draft)` (or an explicit `.with_signer(signer)` calling `signer.sign(draft)`). The
+    `fava.sign(draft)` (or an explicit `.with_session(session)` accepting `impl Into<Session>`,
+    where `Session::Signer(signer)` signs and `Session::ReadOnly(_)` fails with
+    `BlossomError::Sign(SignError::NoSigner)` only when signing is needed). The
     signed event is serialized as compact UTF-8 JSON and standard-base64 encoded into
     `Authorization: Nostr <base64>`.
   - `upload` and `delete` always send authorization. `download` and `list` attempt an
@@ -292,7 +297,7 @@ impl DownloadStream {
 }
 
 pub trait FavaBlossom {
-    fn blossom_servers(&self, author: PublicKey) -> Live<Option<ServerList>>;
+    fn blossom_servers(&self, author: PublicKey) -> LatestQuery<ServerList>;
     fn blossom_upload(&self, server: ServerUrl, source: impl Into<UploadSource>) -> UploadBuilder;
     fn blossom_download(&self, target: impl Into<DownloadTarget>) -> DownloadBuilder;
     fn blossom_list(&self, server: ServerUrl, pubkey: PublicKey) -> ListBuilder;
@@ -308,7 +313,7 @@ use fava_blossom::{
 };
 
 // 1. Read and update kind 10063 media servers
-let live_servers = fava.blossom_servers(me);
+let live_servers = fava.blossom_servers(me).start().live();
 let primary = ServerUrl::parse("https://blossom.example.com")?;
 let backup = ServerUrl::parse("https://cdn.example.net")?;
 let list = ServerList::new().add_server(&primary).add_server(&backup);

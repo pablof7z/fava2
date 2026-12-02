@@ -1,15 +1,13 @@
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use fava::{Backfill, Fava, Filter, ReqState, Subscription};
+use fava::{Backfill, Fava, Filter, ReqState};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_live::Live;
 use fava_nip51::List;
 use fava_primitives::{Event, PublicKey, Tag};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::is_cancelled;
-use crate::{BlossomError, KIND_SERVER_LIST, ServerUrl};
+use crate::{BlossomError, FavaBlossom, KIND_SERVER_LIST, ServerUrl};
 
 /// A BUD-03 kind `10063` media server list built on [`fava_nip51::List`].
 ///
@@ -116,41 +114,6 @@ fn server_tag_url(tag: &Tag) -> Option<ServerUrl> {
         .and_then(|value| ServerUrl::parse(value).ok())
 }
 
-pub(crate) fn subscribe_server_list(
-    fava: &Fava,
-    author: PublicKey,
-    finite: bool,
-) -> (Live<Option<ServerList>>, Subscription) {
-    let newest = fava_live::Value::new(None::<Arc<Event>>);
-    let read = fava
-        .subscribe(Filter::new().kinds(KIND_SERVER_LIST).authors(author))
-        .on_change({
-            let newest = newest.clone();
-            move |change| {
-                let mut best = (*newest.snapshot()).clone();
-                for id in change.removed {
-                    if best.as_ref().is_some_and(|event| event.id == id) {
-                        best = None;
-                    }
-                }
-                for event in change.added_or_updated {
-                    let newer = best.as_ref().is_none_or(|held| {
-                        (event.created_at, event.id) > (held.created_at, held.id)
-                    });
-                    if newer {
-                        best = Some(event);
-                    }
-                }
-                let _ = newest.set(best);
-            }
-        });
-    let subscription = if finite { read.close_on_eose() } else { read }.start();
-    let list = newest
-        .live()
-        .map(|event| event.as_deref().map(ServerList::from));
-    (list, subscription)
-}
-
 /// Resolves an author's kind `10063` servers lazily: reads `fava.query` from cache first, and only
 /// starts a finite `close_on_eose` subscription when no kind `10063` event is cached.
 pub(crate) async fn resolve_author_servers(
@@ -172,7 +135,8 @@ pub(crate) async fn resolve_author_servers(
         return Ok(ServerList::from(&*best).servers());
     }
 
-    let (live_list, subscription) = subscribe_server_list(fava, author, true);
+    let subscription = fava.blossom_servers(author).close_on_eose().start();
+    let live_list = subscription.live();
     let failed_requests = subscription
         .requests()
         .map(|requests| {

@@ -10,6 +10,7 @@ use super::{native, params};
 use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::query::Latest;
 use crate::value::{AppObject, LiveView, Value};
 
 mod drafts;
@@ -144,15 +145,16 @@ fn group_type() -> TypeBinding {
             "metadata",
             Some(Receiver::Ref),
             params![("fava", "&Fava")],
-            "pub fn metadata(&self, fava: &Fava) -> Live<Option<SimpleGroupMetadata>>",
-            "Starts the ordinary metadata read and follows the newest created_at, null until known.",
+            "pub fn metadata(&self, fava: &Fava) -> LatestQuery<SimpleGroupMetadata>",
+            "A lazy read of this group's newest metadata by `(created_at, id)`. Chain options and call `.start()` (or `.start().live()`).",
             |call| {
                 let fava = call.convert(0, convert::fava)?;
+                let query = call.app::<Group>()?.0.metadata(fava);
                 Ok(native!(
-                    Live,
-                    LiveView::new(call.app::<Group>()?.0.metadata(fava), |value| metadata(
-                        value.clone()
-                    ))
+                    LatestQuery,
+                    Latest::new(query, |live| {
+                        LiveView::new(live, |value| metadata(value.clone()))
+                    })
                 ))
             },
         ),

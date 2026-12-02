@@ -373,7 +373,9 @@ least one selected event gives it, and `f` skips whatever it cannot read.
   its relay demand, `close()` and `stop()` end it.
 - **Ordering the values.** `.sorted(By::Count)` (most events name a value first, "most tagged"),
   `By::Newest` (named most recently first) or `By::Oldest` (named first first), before `.start()`,
-  makes `live()` a list of `(value, Seen)` in that order. `Seen` holds `events` (how many selected
+  makes `live()` a list of `(value, Seen)` in that order. `SortedQuery` forwards `on_relays`,
+  `only_on_relays`, `use_relays`, `with_session`, and `skip_cache` to its inner query before
+  `.start()`. `Seen` holds `events` (how many selected
   events name the value), `newest` and `oldest` (their `created_at`); removing a naming event moves
   the numbers and the order. `set()` is the set, which changes only when the set does: put it in a
   filter field, and order the field's events by the list.
@@ -389,6 +391,13 @@ least one selected event gives it, and `f` skips whatever it cannot read.
       // seen.events reposts of `id`, last at seen.newest
   }
   ```
+- **Single-entity latest reads.** `SubscribeBuilder::latest(mapper)` returns a lazy `LatestQuery<T>`
+  (`#[must_use]`, requiring no `Ord` bound on `T`) that tracks the newest admitted event by
+  `(created_at, id)` where `mapper(&event)` returns `Some(_)`. Chain relay, session, cache,
+  staleness, `groupable`, or `close_on_eose` options and call `.start()` to receive a
+  `LatestSubscription<T>` with `live() -> Live<Option<T>>`, `requests()`, `backfill()`, `close()`,
+  and `stop()`. Dropping `LatestSubscription<T>` keeps the read open while any clone of `.live()`
+  (or a derived view) is held; `stop()` ends it immediately even while clones remain.
 - **Queries.** `fava.query(&filter).get()` reads a nested field once with no relay work; it needs a
   Tokio runtime.
 

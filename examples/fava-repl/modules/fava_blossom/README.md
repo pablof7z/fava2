@@ -10,13 +10,14 @@ fallback (`DownloadStream`, `DownloadChunk`, `CancellationToken`). Showcases:
 
 ## Live kind 10063 server list
 
-`$fava.blossom_servers($me)` subscribes under `$fava`'s routers and returns a `Live<Option<ServerList>>`
-with a live status-bar chip (`◌ <short npub>` while waiting, `● <host> +N` or `● 0 servers` once
-loaded) and an expanded card listing the numbered server URLs (`#1 primary`) with `d drop` and
-`x hide`. Dropping the variable closes the underlying subscription.
+`$fava.blossom_servers($me)` returns a lazy `LatestQuery<ServerList>` under `$fava`'s routers;
+call `.start().live()` for a `Live<Option<ServerList>>` with a live status-bar chip
+(`◌ <short npub>` while waiting, `● <host> +N` or `● 0 servers` once loaded) and an expanded card
+listing the numbered server URLs (`#1 primary`) with `d drop` and `x hide`. Dropping the variable
+closes the underlying subscription.
 
 ```text
-$servers = $fava.blossom_servers($alice)
+$servers = $fava.blossom_servers($alice).start().live()
 $list = ServerList::new().add_server("https://blossom.primal.net")
 $fava.publish($list).start()
 wait!($servers.snapshot() != null)
@@ -25,7 +26,7 @@ wait!($servers.snapshot() != null)
 ```rust,ignore
 use fava_blossom::{FavaBlossom, ServerList, ServerUrl};
 
-let servers = fava.blossom_servers(alice);
+let servers = fava.blossom_servers(alice).start().live();
 let list = ServerList::new().add_server(&ServerUrl::parse("https://blossom.primal.net")?);
 fava.publish(list).start()?;
 ```

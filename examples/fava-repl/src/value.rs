@@ -21,7 +21,7 @@ use serde_json::{Map, Number, json};
 
 use crate::bindings::Ending;
 use crate::collect::{Conversation, Heard, Subscribing};
-use crate::query::{Mapping, Query, Sorted, Started};
+use crate::query::{Latest, Mapping, Query, Sorted, Started, StartedLatest};
 use crate::widget::{Drawing, Widget};
 
 /// A variable's value.
@@ -234,6 +234,10 @@ pub enum Native {
     ValueSubscription(Started),
     /// `fava::SortedQuery`: a `LiveQuery` with an order, for `.start()`.
     SortedQuery(Sorted),
+    /// `fava::LatestQuery`: a lazy single-entity read, for `.start()`.
+    LatestQuery(Latest),
+    /// `fava::LatestSubscription`: a started `LatestQuery`. Not `Clone`: it is moved.
+    LatestSubscription(StartedLatest),
     /// A Rust function by name (`public_keys`), which `flat_map` takes.
     Mapping(Mapping),
     /// A `fava::By` variant (`By::Count`), which `sorted` takes.
@@ -271,6 +275,8 @@ impl Native {
             Self::LiveQuery(_) => "LiveQuery",
             Self::ValueSubscription(_) => "ValueSubscription",
             Self::SortedQuery(_) => "SortedQuery",
+            Self::LatestQuery(_) => "LatestQuery",
+            Self::LatestSubscription(_) => "LatestSubscription",
             Self::Mapping(_) => "Function",
             Self::Order(_) => "By",
             Self::Live(_) => "Live",
@@ -290,7 +296,9 @@ impl Native {
     /// Whether Rust would copy this value where a call takes it by value.
     pub(crate) fn is_clone(&self) -> bool {
         match self {
-            Self::Subscription(_) | Self::ValueSubscription(_) => false,
+            Self::Subscription(_) | Self::ValueSubscription(_) | Self::LatestSubscription(_) => {
+                false
+            }
             Self::App(object) => object.is_clone(),
             _ => true,
         }
@@ -304,6 +312,7 @@ impl Native {
                 vec![collected.events.changes(), collected.conversation.changes()]
             }
             Self::ValueSubscription(started) => started.changes(),
+            Self::LatestSubscription(started) => started.changes(),
             Self::Relay(relay) => relay_changes(relay),
             Self::App(object) => object.watch(),
             _ => Vec::new(),
@@ -340,6 +349,9 @@ impl Native {
             (Self::ValueSubscription(started), "set") => {
                 return Ok(Value::Native(Self::Live(started.set_view())));
             }
+            (Self::LatestSubscription(started), "live") => {
+                return Ok(Value::Native(Self::Live(started.view())));
+            }
             (Self::Subscription(collected), "event_count") => {
                 return Ok(Value::Number(collected.events.snapshot().len().into()));
             }
@@ -375,6 +387,10 @@ impl Native {
             Self::Filter(filter) => json!([fava::snapshot(filter)]),
             Self::LiveQuery(_) => json!("LiveQuery"),
             Self::SortedQuery(_) => json!("SortedQuery"),
+            Self::LatestQuery(_) => json!("LatestQuery"),
+            Self::LatestSubscription(started) => json!({
+                "live": started.view().read().to_json(),
+            }),
             Self::Mapping(_) => json!("fn"),
             Self::Order(by) => json!(format!("{by:?}")),
             Self::ValueSubscription(started) => json!({

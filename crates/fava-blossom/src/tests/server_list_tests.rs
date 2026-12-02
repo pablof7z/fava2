@@ -105,7 +105,11 @@ async fn blossom_servers_subscribes_updates_reactively_and_closes_on_drop() {
     let s1 = ServerUrl::parse("https://one.example").unwrap();
     let s2 = ServerUrl::parse("https://two.example").unwrap();
 
-    let live = fava.blossom_servers(alice.public_key());
+    let query = fava.blossom_servers(alice.public_key());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(transport.reqs().is_empty());
+
+    let live = query.start().live();
     assert!(live.snapshot().is_none());
 
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -169,6 +173,6 @@ async fn publish_server_list_surfaces_in_blossom_servers() {
     let list = ServerList::new().add_server(&server);
     fava.publish(list).start().unwrap();
 
-    let live = fava.blossom_servers(me.public_key());
+    let live = fava.blossom_servers(me.public_key()).start().live();
     wait_for_servers(&live, &[server]).await;
 }

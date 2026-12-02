@@ -149,6 +149,7 @@ impl Bindings {
 /// share one identity: an operation starts a query once, however many fields hold it.
 ///
 /// Made by [`SubscribeBuilder::flat_map`], [`LiveQuery::without`] and [`LiveQuery::intersect`].
+#[must_use = "a live query does nothing until `.start()` or placed in a filter"]
 pub struct LiveQuery<V>(Arc<Node<V>>);
 
 impl<V> Clone for LiveQuery<V> {
@@ -392,12 +393,54 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
 }
 
 /// A query whose started result is a list in an order: [`LiveQuery::sorted`].
+#[must_use = "a sorted query does nothing until `.start()`"]
 pub struct SortedQuery<V> {
     query: LiveQuery<V>,
     by: By,
 }
 
+impl<V> Clone for SortedQuery<V> {
+    fn clone(&self) -> Self {
+        Self {
+            query: self.query.clone(),
+            by: self.by,
+        }
+    }
+}
+
 impl<V: Ord + Clone + Send + Sync + 'static> SortedQuery<V> {
+    /// Relays to ask in addition to the destinations routers discover, as
+    /// [`LiveQuery::on_relays`].
+    pub fn on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.query = self.query.on_relays(relays);
+        self
+    }
+
+    /// The only relays to ask, and the only relays whose events the query admits, as
+    /// [`LiveQuery::only_on_relays`].
+    pub fn only_on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
+        self.query = self.query.only_on_relays(relays);
+        self
+    }
+
+    /// Whether the query does relay work, as [`LiveQuery::use_relays`].
+    pub fn use_relays(mut self, use_relays: bool) -> Self {
+        self.query = self.query.use_relays(use_relays);
+        self
+    }
+
+    /// Runs the query as `session` instead of the inherited one, as [`LiveQuery::with_session`].
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.query = self.query.with_session(session);
+        self
+    }
+
+    /// Reads nothing stored for this query, as [`LiveQuery::skip_cache`].
+    pub fn skip_cache(mut self) -> Self {
+        self.query = self.query.skip_cache();
+        self
+    }
+
     /// Starts the query to read its values in order, each with what the events that name it say:
     /// [`Seen`]. The list is live and changes with every event added or removed that names a
     /// value. [`ValueSubscription::set`] is the set, which changes only when the set does: the

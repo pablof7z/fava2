@@ -20,10 +20,9 @@ mod tests;
 #[cfg(feature = "uniffi")]
 ::uniffi::setup_scaffolding!();
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
-use fava::Fava;
-use fava_live::Live;
+use fava::{Fava, Filter, LatestQuery};
 use fava_primitives::PublicKey;
 
 pub use auth::{AuthAction, auth_event};
@@ -44,11 +43,13 @@ pub const KIND_AUTH: u16 = 24242;
 
 /// Blossom operations on [`Fava`]: `use fava_blossom::FavaBlossom;`.
 pub trait FavaBlossom {
-    /// The newest kind `10063` media server list of `author`, `None` until one is known.
+    /// A lazy read of `author`'s newest kind `10063` media server list, `None` until one is known.
     ///
-    /// Subscribes under `self`'s routers and holds the subscription alive until the returned
-    /// [`Live`] and every view derived from it drop. Requires a Tokio runtime.
-    fn blossom_servers(&self, author: PublicKey) -> Live<Option<ServerList>>;
+    /// Nothing starts until [`LatestQuery::start`]: chain relay, cache, staleness, or session
+    /// options before starting. Subscribes under `self`'s routers; dropping the returned
+    /// [`LatestSubscription`](fava::LatestSubscription) keeps the subscription running while any
+    /// clone of `.live()` or a view derived from it is held. Requires a Tokio runtime.
+    fn blossom_servers(&self, author: PublicKey) -> LatestQuery<ServerList>;
 
     /// Starts a BUD-02 `PUT /upload` request targeting one Blossom server.
     fn blossom_upload(&self, server: ServerUrl, source: impl Into<UploadSource>) -> UploadBuilder;
@@ -65,9 +66,9 @@ pub trait FavaBlossom {
 }
 
 impl FavaBlossom for Fava {
-    fn blossom_servers(&self, author: PublicKey) -> Live<Option<ServerList>> {
-        let (servers, subscription) = server_list::subscribe_server_list(self, author, false);
-        servers.keep_alive(Arc::new(subscription))
+    fn blossom_servers(&self, author: PublicKey) -> LatestQuery<ServerList> {
+        self.subscribe(Filter::new().kinds(KIND_SERVER_LIST).authors(author))
+            .latest(|event| Some(ServerList::from(event)))
     }
 
     fn blossom_upload(&self, server: ServerUrl, source: impl Into<UploadSource>) -> UploadBuilder {

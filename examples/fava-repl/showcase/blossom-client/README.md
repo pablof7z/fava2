@@ -3,7 +3,7 @@
 An interactive terminal Blossom media client built on `fava-repl` slash commands and live widgets.
 At startup it launches one disposable local Nostr relay and one disposable local Blossom server
 (both cleaned up automatically on exit), logs in, publishes your initial kind `10063` server list,
-and mounts `$servers = $fava.blossom_servers($me)` on the status bar.
+and mounts `$servers = $fava.blossom_servers($me).start().live()` on the status bar.
 
 Run it from the repository root:
 

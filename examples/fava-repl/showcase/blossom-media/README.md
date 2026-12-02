@@ -19,7 +19,7 @@ tools/fava-repl -c /dev/null < examples/fava-repl/showcase/blossom-media/blossom
 ## What it proves
 
 1. **BUD-03 kind `10063` server list**: publishes a seeded server list with an unrelated custom tag,
-   observes it reactively through `$fava.blossom_servers($alice)` (live status-bar chip at a
+   observes it reactively through `$fava.blossom_servers($alice).start().live()` (live status-bar chip at a
    terminal), and edits it via `ServerList::from(&Event)` while preserving the unrelated tag.
 2. **Uploads & Nostr linkage**: uploads both in-memory `Bytes` and a streaming `UploadSource::file`,
    displays a colored `blob_card`, and publishes a kind `1` Nostr note referencing `$file_blob.url`.

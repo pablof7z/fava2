@@ -517,7 +517,11 @@ fn fava_logged_in(w: &mut W, name: String) {
 
 #[when(expr = "a live blossom server list is opened for {word}")]
 async fn open_live_server_list(w: &mut W, author: String) {
-    let live = w.fava().blossom_servers(account(&author).public_key());
+    let live = w
+        .fava()
+        .blossom_servers(account(&author).public_key())
+        .start()
+        .live();
     let transport = w.transport.as_ref().expect("mock transport required");
     tokio::time::timeout(Duration::from_secs(3), async {
         while transport.reqs().is_empty() {
@@ -588,7 +592,11 @@ fn publish_server_list(w: &mut W, _author: String, step: &Step) {
 
 #[then(expr = "opening a live blossom server list for {word} shows")]
 async fn open_and_wait_live_servers(w: &mut W, author: String, step: &Step) {
-    let live = w.fava().blossom_servers(account(&author).public_key());
+    let live = w
+        .fava()
+        .blossom_servers(account(&author).public_key())
+        .start()
+        .live();
     wait_for_servers(&live, &table_servers(step)).await;
 }
 

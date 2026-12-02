@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use fava::Fava;
-use fava_signer::Signer;
+use fava::{Fava, Session};
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncRead;
@@ -108,7 +107,7 @@ pub struct UploadBuilder {
     server: ServerUrl,
     source: UploadSource,
     content_type: Option<String>,
-    signer: Option<Arc<dyn Signer>>,
+    session: Option<Session>,
     on_progress: Option<ProgressCallback>,
     cancel: Option<CancellationToken>,
 }
@@ -120,7 +119,7 @@ impl UploadBuilder {
             server,
             source,
             content_type: None,
-            signer: None,
+            session: None,
             on_progress: None,
             cancel: None,
         }
@@ -132,10 +131,10 @@ impl UploadBuilder {
         self
     }
 
-    /// Signs the kind `24242` upload authorization event with `signer` instead of `fava`'s
-    /// logged-in session.
-    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
-        self.signer = Some(signer);
+    /// Signs the kind `24242` upload authorization event as `session` instead of `fava`'s
+    /// logged-in session. A read-only session fails with `BlossomError::Sign(SignError::NoSigner)`.
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.session = Some(session.into());
         self
     }
 
@@ -203,7 +202,7 @@ impl UploadBuilder {
 
         let auth_header = sign_auth_header(
             &self.fava,
-            self.signer.as_ref(),
+            self.session.as_ref(),
             AuthAction::Upload(sha256),
             cancel_ref,
         )

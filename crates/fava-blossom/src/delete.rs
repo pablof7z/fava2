@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
-use fava::Fava;
-use fava_signer::Signer;
+use fava::{Fava, Session};
 use reqwest::header::AUTHORIZATION;
 use tokio_util::sync::CancellationToken;
 
@@ -15,7 +12,7 @@ pub struct DeleteBuilder {
     fava: Fava,
     server: ServerUrl,
     sha256: BlobHash,
-    signer: Option<Arc<dyn Signer>>,
+    session: Option<Session>,
     cancel: Option<CancellationToken>,
 }
 
@@ -25,15 +22,15 @@ impl DeleteBuilder {
             fava,
             server,
             sha256,
-            signer: None,
+            session: None,
             cancel: None,
         }
     }
 
-    /// Signs the kind `24242` delete authorization event with `signer` instead of `fava`'s
-    /// logged-in session.
-    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
-        self.signer = Some(signer);
+    /// Signs the kind `24242` delete authorization event as `session` instead of `fava`'s
+    /// logged-in session. A read-only session fails with `BlossomError::Sign(SignError::NoSigner)`.
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.session = Some(session.into());
         self
     }
 
@@ -52,7 +49,7 @@ impl DeleteBuilder {
 
         let auth_header = sign_auth_header(
             &self.fava,
-            self.signer.as_ref(),
+            self.session.as_ref(),
             AuthAction::Delete(self.sha256),
             cancel_ref,
         )

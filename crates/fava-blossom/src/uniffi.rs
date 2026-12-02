@@ -221,7 +221,7 @@ impl ServerList {
 /// The newest kind 10063 server list of `author` as a live value (`FavaBlossom::blossom_servers`).
 #[fava_uniffi::export(name = "packageBlossomServers")]
 fn uniffi_blossom_servers(fava: &Arc<Fava>, author: PublicKey) -> Arc<LiveServerList> {
-    LiveServerList::new(fava.blossom_servers(author))
+    LiveServerList::new(fava.blossom_servers(author).start().live())
 }
 
 #[fava_uniffi::export(name = "packageBlossomUploadBytes")]
@@ -242,7 +242,7 @@ async fn uniffi_blossom_upload_bytes(
     }
     if let Some(signer) = signer {
         let signer: Arc<dyn Signer> = signer;
-        builder = builder.with_signer(signer);
+        builder = builder.with_session(signer);
     }
     if let Some(listener) = on_progress {
         builder = builder.on_progress(move |progress| listener.on_progress(progress));
@@ -268,7 +268,7 @@ async fn uniffi_blossom_upload_file(
     }
     if let Some(signer) = signer {
         let signer: Arc<dyn Signer> = signer;
-        builder = builder.with_signer(signer);
+        builder = builder.with_session(signer);
     }
     if let Some(listener) = on_progress {
         builder = builder.on_progress(move |progress| listener.on_progress(progress));
@@ -299,7 +299,7 @@ fn build_download(
     }
     if let Some(signer) = signer {
         let signer: Arc<dyn Signer> = signer;
-        builder = builder.with_signer(signer);
+        builder = builder.with_session(signer);
     }
     if let Some(listener) = on_progress {
         builder = builder.on_progress(move |progress| listener.on_progress(progress));
@@ -386,7 +386,7 @@ async fn uniffi_blossom_list(
     }
     if let Some(signer) = signer {
         let signer: Arc<dyn Signer> = signer;
-        builder = builder.with_signer(signer);
+        builder = builder.with_session(signer);
     }
     builder.send().await
 }
@@ -404,7 +404,7 @@ async fn uniffi_blossom_delete(
         .cancel_token(cancel.token.clone());
     if let Some(signer) = signer {
         let signer: Arc<dyn Signer> = signer;
-        builder = builder.with_signer(signer);
+        builder = builder.with_session(signer);
     }
     builder.send().await
 }

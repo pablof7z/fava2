@@ -4,6 +4,7 @@
 mod filter;
 #[cfg(test)]
 mod filter_tests;
+mod latest_query;
 mod live_query;
 #[cfg(test)]
 mod live_query_tests;
@@ -42,6 +43,7 @@ pub use fava_signer::{EncryptionError, SignError, Signer, SignerError};
 pub use fava_subscriptions::{Backfill, RelayRequest};
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 pub use filter::{Filter, snapshot};
+pub use latest_query::{LatestQuery, LatestSubscription};
 use live_query::{Config, NestedQueries};
 pub use live_query::{
     LiveQuery, SortedQuery, StartedSubscriptionSet, SubscriptionSet, ValueSubscription,
@@ -1155,7 +1157,11 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+    pub(crate) struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+
+    pub(crate) fn memory_publication_store() -> MemoryStore {
+        MemoryStore::default()
+    }
 
     impl PublicationStore for MemoryStore {
         fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {

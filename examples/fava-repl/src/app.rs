@@ -3302,12 +3302,17 @@ command!("bare", "handler.fava")"#,
 
         // Bound live profile mounts a widget immediately even while its snapshot is `None`.
         let reply = engine
-            .line("$p = $fava.profile($alice)", 2, &console, false)
+            .line(
+                "$p = $fava.profile($alice).start().live()",
+                2,
+                &console,
+                false,
+            )
             .await
             .unwrap();
         assert!(matches!(reply, crate::run::Reply::Silent));
         let Some(Ask::Show(shown)) = asks.recv().await else {
-            panic!("bound `$fava.profile($alice)` must mount a widget");
+            panic!("bound `$fava.profile($alice).start().live()` must mount a widget");
         };
         assert_eq!(shown.name, "$p");
         let frame = shown.view.read();
@@ -3347,9 +3352,9 @@ command!("bare", "handler.fava")"#,
             result.unwrap();
         }
 
-        // Unbound `$fava.profile($alice)` prints the dropped hint and mounts no widget.
+        // Unbound `$fava.profile($alice).start().live()` prints the dropped hint and mounts no widget.
         let unbound = engine
-            .line("$fava.profile($alice)", 3, &console, false)
+            .line("$fava.profile($alice).start().live()", 3, &console, false)
             .await
             .unwrap();
         match unbound {

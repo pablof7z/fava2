@@ -2,6 +2,7 @@ use super::*;
 
 /// A lazy keyed set of ordinary subscription descriptions. A consumer such as a feed owns the
 /// children it creates; this description only starts and retains the key/discovery query.
+#[must_use = "a subscription set does nothing until `.start()`"]
 pub struct SubscriptionSet<K> {
     keys: LiveQuery<K>,
     factory: Arc<dyn Fn(&K) -> SubscribeBuilder + Send + Sync>,

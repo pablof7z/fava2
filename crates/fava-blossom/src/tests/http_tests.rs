@@ -215,7 +215,7 @@ async fn upload_reader_streams_prehashed_async_read() {
             server.url.clone(),
             UploadSource::reader(reader, expected_hash, total_size),
         )
-        .with_signer(other_signer)
+        .with_session(other_signer)
         .on_progress(move |_| {
             progress_count_clone.fetch_add(1, Ordering::SeqCst);
         })
@@ -250,7 +250,30 @@ async fn upload_error_handling_x_reason_no_signer_io_and_mid_upload_cancel() {
     assert_eq!(err, BlossomError::Sign(SignError::NoSigner));
 
     // Logged in -> server 413 with X-Reason
-    fava.log_in(Arc::new(LocalSigner::generate()) as Arc<dyn Signer>);
+    let logged_in = Arc::new(LocalSigner::generate()) as Arc<dyn Signer>;
+    let read_only = fava::Session::ReadOnly(logged_in.public_key());
+    fava.log_in(logged_in);
+
+    // Explicit read-only session overrides logged-in signer and fails with NoSigner when signing is needed.
+    let err = fava
+        .blossom_upload(
+            server.url.clone(),
+            UploadSource::bytes(Bytes::from_static(b"x")),
+        )
+        .with_session(read_only.clone())
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(err, BlossomError::Sign(SignError::NoSigner));
+
+    let err = fava
+        .blossom_delete(server.url.clone(), BlobHash::sha256(b"x"))
+        .with_session(read_only)
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(err, BlossomError::Sign(SignError::NoSigner));
+
     let err = fava
         .blossom_upload(
             server.url.clone(),

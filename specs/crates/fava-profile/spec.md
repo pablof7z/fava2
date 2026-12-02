@@ -16,7 +16,7 @@
   - `Profile`, a kind `0` event draft wrapping `EventBuilder` and implementing `Draft` (`From<&Event>`, `From<Event>`, `Into<EventBuilder>`).
   - Named NIP field readers/setters (`name`, `display_name`, `about`, `picture`, `banner`, `website`, `nip05`, `lud16`), generic `get`/`set`, NIP-05 bare-domain normalization (`f7z.io` -> `_@f7z.io`), dual encoding (JSON-stringified `Event::content` and per-field tags per `nostr-protocol/nips#1770`), and tolerant decoding that preserves unknown keys and tags across edits.
   - `Profile::name_to_show()` (`display_name` fallback to `name`, returning `None` when neither has text).
-  - `FavaProfile::profile(&self, key)` (`fava.profile(pubkey) -> Live<Option<Profile>>`), demand-driven live loading of a pubkey's newest kind `0` over `fava`'s routers.
+  - `FavaProfile::profile(&self, key)` (`fava.profile(pubkey) -> LatestQuery<Profile>`), lazy demand-driven loading of a pubkey's newest kind `0` over `fava`'s routers (call `.start().live()` for `Live<Option<Profile>>`).
   - `profile_for_edit(&fava, key)` (establishing a base draft for `/profile` editing without treating unresolved routing as an empty profile).
 - **Does NOT own**:
   - Signing, author selection, publishing, or rebasing concurrent kind `0` edits (`fava`, `fava-signer`, `fava-publications`).
@@ -169,7 +169,7 @@ An app requests `fava.profile(pubkey)` whenever it renders a pubkey — even wit
     > "$event2 = EventBuilder::from($event1).add_tag(["new-tag"]).finalize(\<mypubkey>) --- ::from() here would get the event1's data, null id, sig, pubkey, and created_at, the rest stays the same"
     *(2026-10-28 11:10 UTC, Claude `db811207` L889)*
 
-- **FR-005 (Demand-driven live kind `0` loading via `fava.profile(pubkey)`)**: `FavaProfile::profile(&self, key)` MUST return a `Live<Option<Profile>>` immediately (without blocking or spinners, working with no logged-in account), subscribe to `{kinds: [0], authors: [key]}` under `fava`'s installed routers, update reactively as kind `0` events and newer replacements arrive (or are published locally), isolate profiles per author, and close the subscription when dropped.
+- **FR-005 (Demand-driven live kind `0` loading via `fava.profile(pubkey)`)**: `FavaProfile::profile(&self, key)` MUST return a lazy `LatestQuery<Profile>` whose `.start().live()` returns a `Live<Option<Profile>>` immediately (without blocking or spinners, working with no logged-in account), subscribes to `{kinds: [0], authors: [key]}` under `fava`'s installed routers, updates reactively as kind `0` events and newer replacements arrive (or are published locally), isolates profiles per author, and closes the subscription when dropped.
   - Verbatim quotes:
     > "the tokenizer shouldn't trigger the retrieval, instead the presentation later (swift, android, tui, etc) should say "hey, I want to render the name of the user, give me the name) which should trigger the whole flow the I outlined -- does that make sense?"
     *(2026-05-25 10:32 UTC, `digdig` `9306/transcript^2`, `nmp`)*
@@ -197,7 +197,7 @@ An app requests `fava.profile(pubkey)` whenever it renders a pubkey — even wit
 ### Key Entities
 
 - **`Profile`**: Kind `0` event draft wrapping `EventBuilder`. Implements `Draft`, `Default`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>`.
-- **`FavaProfile`**: Extension trait implemented for `Fava`, exposing `fava.profile(key) -> Live<Option<Profile>>`.
+- **`FavaProfile`**: Extension trait implemented for `Fava`, exposing `fava.profile(key) -> LatestQuery<Profile>`.
 - **`profile_for_edit` & `ProfileReadError`**: Finite profile lookup helper returning `Result<Profile, ProfileReadError>` for editing flows (`/profile`) that must distinguish unresolved routing or relay failure from an absent profile.
 
 ---

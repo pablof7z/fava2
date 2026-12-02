@@ -86,11 +86,13 @@ Replacing a profile someone edited elsewhere in the meantime is a publication co
 
 ## Read a key's profile live
 
-`fava.profile(key)` (`use fava_profile::FavaProfile;`) is the key's newest kind 0 as a
-`Live<Option<Profile>>`, `None` until one is known. Calling it starts the load: it subscribes to
-the key's kind 0 under `fava`'s routers, so rendering a name is enough to ask where the routers
-send it (with the outbox router, the indexers and the author's own relays). The subscription lasts
-as long as the value or a view derived from it is held. It needs a Tokio runtime.
+`fava.profile(key)` (`use fava_profile::FavaProfile;`) returns a lazy `LatestQuery<Profile>`
+(`#[must_use]`): nothing starts until `.start()`. Chain relay, session, cache, staleness, or
+`close_on_eose` options before starting, then call `.start().live()` for a `Live<Option<Profile>>`
+(`None` until a kind 0 is known). Under `fava`'s routers, `fava-router-outbox` uses indexers to
+resolve the author's relay list and reads kind 0 from the author's own write relays. Dropping the
+started `LatestSubscription<Profile>` keeps the subscription open while any clone of `.live()` or a
+view derived from it is held. It needs a Tokio runtime.
 
 `name_to_show()` is the name an app draws: `display_name`, else `name` (NIP-24), skipping a value
 that is empty or only whitespace, read from the content once. It is `None` when neither has text,
@@ -102,7 +104,7 @@ shortening is the app's choice.
 # use fava_primitives::PublicKey;
 use fava_profile::FavaProfile;
 # fn demo(fava: Fava, author: PublicKey) {
-let profile = fava.profile(author);
+let profile = fava.profile(author).start().live();
 let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name_to_show());
 # }
 ```

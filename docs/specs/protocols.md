@@ -1071,12 +1071,15 @@ This explicitly selects OR across the requested relationships, rather than requi
   share a signer. Ordinary query lifetime, replacement, deletion and expiry stay with the
   existing owners.
 
-  `group.metadata(&fava) -> fava_live::Live<Option<SimpleGroupMetadata>>` supplies one metadata
-  value across the group's chosen relays. It starts the ordinary kind-39000/group-ID query
-  immediately, with `only_on_relays(group.relays().to_vec())`, maps events to metadata, uses the native
-  `sorted(By::Newest)` ordering, and projects its first value through `Live::map`.
-  An empty result is `None`. Native query and live-value lifetimes keep the read open while
-  the returned live value or a clone is held and release it after the last is dropped. The
+  `group.metadata(&fava) -> fava::LatestQuery<SimpleGroupMetadata>` (updated 2026-12-02,
+  [fava](fava.md) A57) describes a lazy read of one metadata value across the group's chosen
+  relays using `SubscribeBuilder::latest(SimpleGroupMetadata::from_event)` with
+  `only_on_relays(group.relays().iter().cloned())`. Nothing starts until `.start()`. Calling
+  `.start().live()` returns `Live<Option<SimpleGroupMetadata>>` (`None` until metadata is known)
+  and keeps the read open while any clone is held; dropping the last clone releases it. The
+  internal `pub(crate) metadata_query(&self, fava: &Fava) -> SortedQuery<SimpleGroupMetadata>`
+  remains for `SimpleGroupQueries::with_metadata` (`LiveQuery::bind_first`), and UniFFI calls
+  `self.metadata(fava).start().live()` so Swift `SimpleGroup.metadata(_:)` is unchanged. The
   crate owns no new subscription wrapper or ranking rule. The user's clarification chooses latest `created_at`,
   not last relay arrival. The generic per-relay-current proposal remains deferred in
   [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
@@ -1269,10 +1272,10 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
   query and feed contracts (A30), rather than a batch subscription API.
   Matching events currently intended for a selected relay appear optimistically through the
   shared cache, and confirmed events remain eligible (scope A6).
-- `group.metadata(&fava)` returns a started `Live<Option<SimpleGroupMetadata>>`. Its ordinary
-  exclusive-relay query uses native newest-`created_at` ordering, and the live value projects
-  the first metadata result (A17). Holding the live value or a clone keeps the read open;
-  dropping the last releases the read through the existing primitives.
+- `group.metadata(&fava)` returns a lazy `LatestQuery<SimpleGroupMetadata>` restricted to the
+  group's relays (A17). Call `.start().live()` for `Live<Option<SimpleGroupMetadata>>`; holding
+  the live value or a clone keeps the read open, and dropping the last releases the read through
+  the existing primitives.
   `group.admins(&fava)` and `group.members(&fava)` give separate ordinary `LiveQuery`
   descriptions paired with each relay URL. These use the existing global coordinate
   replacement and source admission; no per-relay version retention is promised. The event

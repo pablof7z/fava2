@@ -30,7 +30,8 @@ assert_eq!(edited.servers(), vec![backup]);
 
 `auth_event` constructs an unsigned BUD-01/BUD-02 authorization draft for `upload`, `get`, `list`,
 or `delete`. HTTP operations call it internally and sign through `fava.sign(...)` (or an explicit
-`.with_signer(...)`).
+`.with_session(...)`). `fava.blossom_servers(author)` returns a lazy `LatestQuery<ServerList>`;
+call `.start().live()` to observe it reactively.
 
 ```rust
 use fava_blossom::{AuthAction, BlobHash, KIND_AUTH, auth_event};

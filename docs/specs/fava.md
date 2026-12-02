@@ -872,6 +872,34 @@ The generic union operation supplies this selection.
     `fava-router-fallback` takes initial relays directly in `FallbackRouter::build(relays)`
     matching `AppRouter::build(relays)`.
 
+- A57. **Lazy single-entity reads (`LatestQuery` / `LatestSubscription`), `SortedQuery` chaining,
+  `#[must_use]` on lazy types, and `fava-blossom` `.with_session` alignment (2026-12-02, feature
+  `015-builder-and-lazy-api-consistency` Slice B).**
+  - `SubscribeBuilder::latest<T: Send + Sync + 'static>(self, mapper: impl Fn(&Event) -> Option<T> + Send + Sync + 'static) -> LatestQuery<T>`
+    provides one shared lazy single-entity read primitive in `fava` with no `Ord` bound on `T`.
+    `LatestQuery<T>` (`#[must_use]`) forwards `.on_relays`, `.only_on_relays`, `.use_relays`,
+    `.with_session`, `.skip_cache`, `.close_on_eose`, `.accepted_staleness`,
+    `.without_accepted_staleness`, and `.groupable` to its inner `SubscribeBuilder`; nothing starts
+    until `.start()`.
+  - `LatestQuery::start(self) -> LatestSubscription<T>` tracks admitted events where `mapper`
+    returns `Some(_)` ordered by maximum `(event.created_at, event.id)` and falls back to the
+    next-newest remaining matched event (or `None` if empty) when the current winner appears in
+    `change.removed`. `LatestSubscription<T>` exposes `live() -> Live<Option<T>>` (retaining
+    `Arc<Subscription>` via `Live::keep_alive`, so dropping the handle keeps the read running while
+    any clone or derived view is held), `requests()`, `backfill()`, `close()`, and `stop()` (which
+    releases relay demand, observation, and the live value immediately even while `Live` clones
+    remain).
+  - `LiveQuery`, `SortedQuery`, `SubscriptionSet`, and `LatestQuery` all carry `#[must_use]`.
+  - `SortedQuery<V>` forwards `.on_relays`, `.only_on_relays`, `.use_relays`, `.with_session`, and
+    `.skip_cache` to its inner `LiveQuery<V>` before `.start()`.
+  - The three formerly eager protocol reads (`fava-profile` `FavaProfile::profile`, `fava-blossom`
+    `FavaBlossom::blossom_servers`, and `fava-simple-groups` `SimpleGroup::metadata`) now return
+    `LatestQuery<T>`, deleting duplicate reducers (`read_profile`, `subscribe_server_list`) while
+    UniFFI wrappers call `.start().live()` so Swift `@Live` entry points remain unchanged.
+  - `fava-blossom` request builders (`UploadBuilder`, `DownloadBuilder`, `ListBuilder`,
+    `DeleteBuilder`) replace `.with_signer(Arc<dyn Signer>)` with `.with_session(impl Into<Session>)`
+    for consistency with `SubscribeBuilder`, `PublishBuilder`, and `LiveQuery`.
+
 - A49. **Superseded by A56 (2026-12-02) as to `Fava::new` vs `Fava::builder`; startup order and
   `PreparedRouter` semantics carry forward.** (2026-11-04; the
   user's words are in [the ledger](../EXPLICIT_REQUIREMENTS.md), fava, "Construction does all the

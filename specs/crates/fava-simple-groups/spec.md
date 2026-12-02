@@ -16,7 +16,7 @@
   - `SimpleGroup`: handle holding a non-empty group id (retained as supplied) and a non-empty fixed array of relay URLs (parsing delegated to `fava-primitives::RelayUrl::parse`).
   - Kind-blind group publishing (`SimpleGroupPublish::publish(&fava, draft)`): appends absent `h` tag(s) for one group or a collection of groups and delegates to `fava.publish(draft).only_on_relays(...)` without altering `fava` or introducing a group publisher wrapper.
   - NIP-29 management drafts (kinds `9000`, `9001`, `9002`, `9005`, `9007`, `9008`, `9009`, `9010`, `9021`, `9022`), returning ordinary `EventBuilder` (or `SimpleGroupMetadataEdit` implementing `Draft`), without pinning an author or over-validating inputs.
-  - NIP-29 group state decoding and reads: kind-`39000` metadata (`SimpleGroupMetadata::from_event`, live `group.metadata(&fava)` using `fava-events`'s newest `created_at` ordering, and `simple_groups_on`), per-relay kind-`39001` administrators (`group.admins(&fava)`) and kind-`39002` members (`group.members(&fava)`), plus handle-owned `group.content_subscribe(&fava, configure)` and `simple_group_filter`.
+  - NIP-29 group state decoding and reads: kind-`39000` metadata (`SimpleGroupMetadata::from_event`, lazy `group.metadata(&fava) -> LatestQuery<SimpleGroupMetadata>` using newest `(created_at, id)` ordering, and `simple_groups_on`), per-relay kind-`39001` administrators (`group.admins(&fava)`) and kind-`39002` members (`group.members(&fava)`), plus handle-owned `group.content_subscribe(&fava, configure)` and `simple_group_filter`.
   - Kind-`10009` saved simple-groups list (`fava_simple_groups::List` built on `fava-nip51::List`) for public and encrypted `group` and `r` rows, plus `saved_simple_groups`, `simple_group_list`, and `simple_groups_saved_by` preserving saver attribution.
   - Reactive attributed group composition (`simple_groups_saved_by`, `simple_groups_admined_by`, `simple_groups_membered_by`, and `SimpleGroupQueries::{with_metadata, content_subscriptions}`) supporting OR (`union`) over live people queries such as follows of the current account.
 - **Does NOT own**:
@@ -195,7 +195,7 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
     > "the whole point of composition is that these higher level crates compose on the primitives and are SIMPLE! they dont need to reinvent the fucking wheel!!! if an even comes to them that's fucking it, it should be decoded, we are not going to check in this crate \"is this signature fucking valid?\""
     *(2026-08-24 13:37 UTC, `digdig` `1911/transcript^1529`)*
 
-- **FR-006 (Live group metadata via ordinary filter and newest `created_at`, trusting selected relays)**: `group.metadata(&fava)` MUST query kind `39000` for the group's `d` id on the group's selected relays, trust what those relays return without NIP-11 `self` author checks, and expose the newest event by `created_at` using `fava-events`'s ordinary selection and ordering.
+- **FR-006 (Live group metadata via ordinary filter and newest `created_at`, trusting selected relays)**: `group.metadata(&fava)` MUST return a lazy `LatestQuery<SimpleGroupMetadata>` querying kind `39000` for the group's `d` id on the group's selected relays, trusting what those relays return without NIP-11 `self` author checks, and exposing the newest event by `(created_at, id)` when started via `.start().live()`.
   - Verbatim quotes:
     > "Q2. A, trust what the group's relays return."
     *(2026-11-09, `digdig` `49113/transcript^517`)*

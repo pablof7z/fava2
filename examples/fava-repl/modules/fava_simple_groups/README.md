@@ -47,7 +47,7 @@ read-only public keys for `_@f7z.io` and `_@fiatjaf.com`.
 ```text
 $group = SimpleGroup::new("goostublargh", [$relay])
 $messages = $group.content_subscribe($fava, { kinds: [9, 11], limit: 50 }).start()
-$metadata = $group.metadata($fava)
+$metadata = $group.metadata($fava).start().live()
 $published = $group.publish($fava, $post).start()
 $messages
 $metadata

@@ -42,6 +42,8 @@ pub fn fava() -> Module {
             live_query_type(),
             value_subscription_type(),
             sorted_query_type(),
+            latest_query_type(),
+            latest_subscription_type(),
             by_type(),
             tag_map::binding(),
             transcript::binding(),
@@ -413,14 +415,296 @@ fn live_query_type() -> TypeBinding {
 fn sorted_query_type() -> TypeBinding {
     TypeBinding::new(
         "SortedQuery",
-        vec![Function::sync(
-            "start",
-            Some(Receiver::Value),
-            params![],
-            "pub fn start(self) -> ValueSubscription<V, Vec<(V, Seen)>>",
-            "Starts the query to read its values in order: `.live` is the list, live, each entry `{ value, events, newest, oldest }`.",
-            |call| Ok(native!(ValueSubscription, this!(call, SortedQuery).start())),
-        )],
+        vec![
+            Function::sync(
+                "on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> SortedQuery<V>",
+                "Also uses these relays for this sorted query, in addition to routers. Ignored when only_on_relays applies.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        SortedQuery,
+                        this!(call, SortedQuery).on_relays(relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "only_on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn only_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> SortedQuery<V>",
+                "Uses only these relays for this sorted query and admits only their events.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        SortedQuery,
+                        this!(call, SortedQuery).only_on_relays(relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "use_relays",
+                Some(Receiver::Value),
+                params![("use_relays", "bool")],
+                "pub fn use_relays(self, use_relays: bool) -> SortedQuery<V>",
+                "Turns relay work on or off for this sorted query.",
+                |call| {
+                    let use_relays = call.convert(0, convert::boolean)?;
+                    Ok(native!(
+                        SortedQuery,
+                        this!(call, SortedQuery).use_relays(use_relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "with_session",
+                Some(Receiver::Value),
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(self, session: impl Into<Session>) -> SortedQuery<V>",
+                "Runs this sorted query as `session` instead of the inherited one.",
+                |call| {
+                    let session = call.convert(0, convert::session)?;
+                    Ok(native!(
+                        SortedQuery,
+                        this!(call, SortedQuery).with_session(session)
+                    ))
+                },
+            ),
+            Function::sync(
+                "skip_cache",
+                Some(Receiver::Value),
+                params![],
+                "pub fn skip_cache(self) -> SortedQuery<V>",
+                "Reads nothing stored for this sorted query, starting empty and receiving only later arrivals.",
+                |call| Ok(native!(SortedQuery, this!(call, SortedQuery).skip_cache())),
+            ),
+            Function::sync(
+                "start",
+                Some(Receiver::Value),
+                params![],
+                "pub fn start(self) -> ValueSubscription<V, Vec<(V, Seen)>>",
+                "Starts the query to read its values in order: `.live` is the list, live, each entry `{ value, events, newest, oldest }`.",
+                |call| Ok(native!(ValueSubscription, this!(call, SortedQuery).start())),
+            ),
+        ],
+    )
+}
+
+fn latest_query_type() -> TypeBinding {
+    TypeBinding::new(
+        "LatestQuery",
+        vec![
+            Function::sync(
+                "on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> LatestQuery<T>",
+                "Also uses these relays, in addition to routers. Ignored when only_on_relays is set.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).on_relays(relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "only_on_relays",
+                Some(Receiver::Value),
+                params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+                "pub fn only_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> LatestQuery<T>",
+                "Uses only these relays and admits only their events.",
+                |call| {
+                    let relays: Vec<RelayUrl> =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).only_on_relays(relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "use_relays",
+                Some(Receiver::Value),
+                params![("use_relays", "bool")],
+                "pub fn use_relays(self, use_relays: bool) -> LatestQuery<T>",
+                "Turns relay work on or off for this read.",
+                |call| {
+                    let use_relays = call.convert(0, convert::boolean)?;
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).use_relays(use_relays)
+                    ))
+                },
+            ),
+            Function::sync(
+                "with_session",
+                Some(Receiver::Value),
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(self, session: impl Into<Session>) -> LatestQuery<T>",
+                "Runs this read as `session` instead of the logged-in one.",
+                |call| {
+                    let session = call.convert(0, convert::session)?;
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).with_session(session)
+                    ))
+                },
+            ),
+            Function::sync(
+                "skip_cache",
+                Some(Receiver::Value),
+                params![],
+                "pub fn skip_cache(self) -> LatestQuery<T>",
+                "Reads nothing stored, starting empty and receiving only later arrivals.",
+                |call| Ok(native!(LatestQuery, this!(call, LatestQuery).skip_cache())),
+            ),
+            Function::sync(
+                "close_on_eose",
+                Some(Receiver::Value),
+                params![],
+                "pub fn close_on_eose(self) -> LatestQuery<T>",
+                "Ends each relay's request at that relay's EOSE while keeping cache observation open.",
+                |call| {
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).close_on_eose()
+                    ))
+                },
+            ),
+            Function::sync(
+                "accepted_staleness",
+                Some(Receiver::Value),
+                params![("staleness", "Duration")],
+                "pub fn accepted_staleness(self, staleness: Duration) -> LatestQuery<T>",
+                "Skips relays whose recent check is at most this many seconds old.",
+                |call| {
+                    let age = call.convert(0, convert::seconds)?;
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).accepted_staleness(age)
+                    ))
+                },
+            ),
+            Function::sync(
+                "without_accepted_staleness",
+                Some(Receiver::Value),
+                params![],
+                "pub fn without_accepted_staleness(self) -> LatestQuery<T>",
+                "Removes accepted staleness so every relay is asked.",
+                |call| {
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).without_accepted_staleness()
+                    ))
+                },
+            ),
+            Function::sync(
+                "groupable",
+                Some(Receiver::Value),
+                params![("groupable", "bool")],
+                "pub fn groupable(self, groupable: bool) -> LatestQuery<T>",
+                "Whether this read's requests may share a relay REQ with equal ones.",
+                |call| {
+                    let groupable = call.convert(0, convert::boolean)?;
+                    Ok(native!(
+                        LatestQuery,
+                        this!(call, LatestQuery).groupable(groupable)
+                    ))
+                },
+            ),
+            Function::sync(
+                "start",
+                Some(Receiver::Value),
+                params![],
+                "pub fn start(self) -> LatestSubscription<T>",
+                "Starts the single-entity read and returns its handle.",
+                |call| {
+                    Ok(native!(
+                        LatestSubscription,
+                        this!(call, LatestQuery).start()
+                    ))
+                },
+            ),
+        ],
+    )
+}
+
+fn latest_subscription_type() -> TypeBinding {
+    TypeBinding::new(
+        "LatestSubscription",
+        vec![
+            Function::sync(
+                "live",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn live(&self) -> Live<Option<T>>",
+                "The live latest projected value. Keeping it keeps the read open even if the subscription handle is dropped.",
+                |call| Ok(native!(Live, this!(call, LatestSubscription).view())),
+            ),
+            Function::sync(
+                "requests",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
+                "The relay demand this read opened, live.",
+                |call| {
+                    let requests = this!(call, LatestSubscription).requests();
+                    Ok(native!(
+                        Live,
+                        LiveView::new(requests, |requests| {
+                            Value::List(
+                                requests
+                                    .iter()
+                                    .map(|request| Value::from_json(request_json(request)))
+                                    .collect(),
+                            )
+                        })
+                    ))
+                },
+            ),
+            Function::sync(
+                "backfill",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn backfill(&self) -> Live<Backfill>",
+                "Initial relay-read progress for a read started with `close_on_eose`.",
+                |call| {
+                    let backfill = this!(call, LatestSubscription).backfill();
+                    Ok(native!(
+                        Live,
+                        LiveView::new(backfill, |state| Value::Text(format!("{state:?}")))
+                    ))
+                },
+            ),
+            Function::sync(
+                "close",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn close(&self)",
+                "Releases relay demand now while keeping cache observation alive.",
+                |call| {
+                    this!(call, LatestSubscription).close();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "stop",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn stop(&self)",
+                "Ends relay demand and cache observation immediately, even while live() clones remain.",
+                |call| {
+                    this!(call, LatestSubscription).stop();
+                    Ok(Value::Null)
+                },
+            ),
+        ],
     )
 }
 

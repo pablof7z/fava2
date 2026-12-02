@@ -287,7 +287,7 @@ fn finalize_profile(w: &mut W, author: String) {
 #[when(expr = "the app asks for {word}'s live profile")]
 fn ask_live_profile(w: &mut W, user: String) {
     let fava = w.fava.as_ref().expect("Fava instance not initialized");
-    w.live_profile = Some(fava.profile(key(&user)));
+    w.live_profile = Some(fava.profile(key(&user)).start().live());
 }
 
 #[when(
@@ -482,7 +482,7 @@ async fn asking_live_profile_shows_name_and_about(
     expected_about: String,
 ) {
     let fava = w.fava.as_ref().expect("Fava instance not initialized");
-    let live = fava.profile(key(&user));
+    let live = fava.profile(key(&user)).start().live();
     wait_for_profile_name(&live, &expected_name).await;
     let about = live.snapshot().as_ref().as_ref().and_then(Profile::about);
     assert_eq!(about.as_deref(), Some(expected_about.as_str()));
@@ -491,7 +491,7 @@ async fn asking_live_profile_shows_name_and_about(
 #[then(expr = "asking for {word}'s live profile is empty")]
 fn asking_live_profile_is_empty(w: &mut W, user: String) {
     let fava = w.fava.as_ref().expect("Fava instance not initialized");
-    let live = fava.profile(key(&user));
+    let live = fava.profile(key(&user)).start().live();
     assert!(live.snapshot().is_none());
 }
 

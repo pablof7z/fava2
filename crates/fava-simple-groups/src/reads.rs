@@ -1,5 +1,4 @@
-use fava::{By, Fava, Filter, LiveQuery, SortedQuery, SubscribeBuilder};
-use fava_live::Live;
+use fava::{By, Fava, Filter, LatestQuery, LiveQuery, SortedQuery, SubscribeBuilder};
 use fava_primitives::{Event, PublicKey, RelayUrl};
 
 use crate::{
@@ -27,14 +26,18 @@ impl SimpleGroup {
             .only_on_relays(self.relays().iter().cloned())
     }
 
-    /// Starts reading the newest metadata by `created_at` from the selected relays. The live
-    /// value is `None` until metadata is known. Keeping a clone keeps the read open; dropping
-    /// the last clone releases it through the ordinary query lifetime.
-    pub fn metadata(&self, fava: &Fava) -> Live<Option<SimpleGroupMetadata>> {
-        self.metadata_query(fava)
-            .start()
-            .live()
-            .map(|values| values.first().map(|(metadata, _)| metadata.clone()))
+    /// Describes a lazy read of the newest metadata by `(created_at, id)` from the selected
+    /// relays. Nothing starts until [`LatestQuery::start`]; the live value is `None` until
+    /// metadata is known. Dropping the started handle keeps the read open while any clone of
+    /// `.live()` is held.
+    pub fn metadata(&self, fava: &Fava) -> LatestQuery<SimpleGroupMetadata> {
+        fava.subscribe(
+            Filter::new()
+                .kinds(KIND_SIMPLE_GROUP_METADATA)
+                .identifier(self.id()),
+        )
+        .only_on_relays(self.relays().iter().cloned())
+        .latest(SimpleGroupMetadata::from_event)
     }
 
     pub(crate) fn metadata_query(&self, fava: &Fava) -> SortedQuery<SimpleGroupMetadata> {
