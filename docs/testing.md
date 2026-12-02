@@ -30,7 +30,7 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 
 The target supplies the built REPL and relay to the existing supervisor as declared runfiles.
 The supervisor starts no build. Its other profiles are documented in
-[`live/README.md`](../examples/crates/e2e-support/live/README.md).
+[`live/README.md`](../fixtures/e2e-support/live/README.md).
 
 For a standalone program, use `tools/fava-repl`. Bundled `run!("relays/ordinary")` starts a
 disposable relay when the program needs one and registers its owner's session-exit cleanup;
@@ -41,12 +41,12 @@ are relative to it (`tools/fava-repl examples/fava-repl/showcase/<slug>/<slug>.f
 ## checks
 
 ```sh
-tools/bazelw test //crates/... //examples/... --nocache_test_results --repository_disable_download
-tools/bazelw build --config=fmt-check //crates/... //examples/...
-tools/bazelw build --config=clippy //crates/... //examples/...
+tools/bazelw test //crates/... //examples/... //fixtures/... --nocache_test_results --repository_disable_download
+tools/bazelw build --config=fmt-check //crates/... //examples/... //fixtures/...
+tools/bazelw build --config=clippy //crates/... //examples/... //fixtures/...
 ```
 
-The first command runs every test target under `//crates` and `//examples`,
+The first command runs every test target under `//crates`, `//examples` and `//fixtures`,
 unit, integration, end-to-end and doctests. A new test target is picked up
 without listing it anywhere. Each crate's `doc` target compiles and runs the
 Rust samples in its `README.md`, which the crate root includes as its
@@ -138,12 +138,12 @@ any structurally unavailable cell in `docs/specs/verification.md`.
 
 ## relay process cleanup
 
-the shared `examples/crates/e2e-support/live/run-supervised.py` launcher owns
+the shared `fixtures/e2e-support/live/run-supervised.py` launcher owns
 real relay process groups, post-bind readiness, a 300-second fixture/app
 deadline, and fixture cleanup. Bazel's test timeout bounds the whole run.
 
 the supervisor-lifetime and fixture-lifetime checks run in Bazel. their focused command is:
 
 ```sh
-tools/bazelw test //examples/crates/e2e-support:ordinary-checks --nocache_test_results --repository_disable_download
+tools/bazelw test //fixtures/e2e-support:ordinary-checks --nocache_test_results --repository_disable_download
 ```

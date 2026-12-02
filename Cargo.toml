@@ -3,7 +3,7 @@ resolver = "3"
 exclude = ["third_party"]
 members = [
     "examples/fava-repl",
-    "examples/crates/e2e-support",
+    "fixtures/e2e-support",
     "crates/fava",
     "crates/fava-signer",
     "crates/fava-event-model",
@@ -144,7 +144,6 @@ fava-signer-local = { path = "crates/fava-signer-local" }
 fava-subscriptions = { path = "crates/fava-subscriptions" }
 fava-uniffi = { path = "crates/fava-uniffi" }
 fava-uniffi-macros = { path = "crates/fava-uniffi-macros" }
-e2e-support = { path = "examples/crates/e2e-support" }
 
 # Signature verification runs on every relay event; unoptimized it costs ~25x release.
 # Only the secp256k1 crates are optimized in dev builds (MODULE.bazel does the same for Bazel).

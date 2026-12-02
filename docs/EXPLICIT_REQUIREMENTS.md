@@ -4640,6 +4640,9 @@ profile, the user asked for one to be built:
 
   > we should build a proper websocket transport mock that allows us to control it, and probably migrate fava-feed's test to it?
 
+- On 2026-12-02, about the shared launcher for local test servers: “having that in
+  examples/e2e-support, at the very least, feels very out of place”.
+
 ## Swift bindings
 
 - On 2026-11-24, after discussing a NIP-29 app, the user asked: "build and run and debug an iphone

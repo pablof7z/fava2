@@ -20,4 +20,4 @@ would affect the ordinary send path.
 [Relay tests](../../crates/fava-relay/tests/relay.rs#L166) ·
 [Transport mock](../../crates/fava-transport-mock/src/lib.rs#L316) ·
 [Terminal command tests](../../examples/fava-repl/tests/commands.rs#L47) ·
-[Relay fixture tests](../../examples/crates/e2e-support/tests/ordinary_checks.rs#L51)
+[Relay fixture tests](../../fixtures/e2e-support/tests/ordinary_checks.rs#L51)

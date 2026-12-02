@@ -76,11 +76,11 @@ genrule(
         "launch.sh",
         ":fava-repl-bin",
         "//:nostr-rs-relay",
-        "//examples/crates/e2e-support/live:run-supervised.py",
+        "//fixtures/e2e-support/live:run-supervised.py",
     ],
     outs = ["launch-generated.sh"],
     cmd = "sed " +
-          "-e 's|@SUPERVISOR@|$(rlocationpath //examples/crates/e2e-support/live:run-supervised.py)|g' " +
+          "-e 's|@SUPERVISOR@|$(rlocationpath //fixtures/e2e-support/live:run-supervised.py)|g' " +
           "-e 's|@RELAY@|$(rlocationpath //:nostr-rs-relay)|g' " +
           "-e 's|@REPL@|$(rlocationpath :fava-repl-bin)|g' " +
           "$(location launch.sh) > $@",
@@ -93,7 +93,7 @@ sh_binary(
     data = [
         ":fava-repl-bin",
         "//:nostr-rs-relay",
-        "//examples/crates/e2e-support/live:fixture_files",
+        "//fixtures/e2e-support/live:fixture_files",
         "@bazel_tools//tools/bash/runfiles",
     ],
     visibility = ["//visibility:public"],
@@ -114,20 +114,20 @@ rust_test(
 # What a script run under the shared fixture launcher needs.
 FIXTURE = [
     "//:nostr-rs-relay",
-    "//examples/crates/e2e-support/live:fixture_files",
+    "//fixtures/e2e-support/live:fixture_files",
 ]
 
 sh_binary(
     name = "with-relay",
     srcs = ["with-relay.sh"],
     args = [
-        "$(rootpath //examples/crates/e2e-support/live:run-supervised.py)",
+        "$(rootpath //fixtures/e2e-support/live:run-supervised.py)",
         "$(rootpath //:nostr-rs-relay)",
         "$(rootpath :fava-repl)",
     ],
     data = [
         ":fava-repl",
-        "//examples/crates/e2e-support/live:run-supervised.py",
+        "//fixtures/e2e-support/live:run-supervised.py",
     ] + FIXTURE,
 )
 
@@ -169,12 +169,12 @@ sh_test(
         "--ordinary-relay",
         "$(rootpath //:nostr-rs-relay)",
         "--supervisor",
-        "$(rootpath //examples/crates/e2e-support/live:run-supervised.py)",
+        "$(rootpath //fixtures/e2e-support/live:run-supervised.py)",
     ],
     data = [
         ":fava-repl",
         "tests/terminal_pty.py",
-        "//examples/crates/e2e-support/live:run-supervised.py",
+        "//fixtures/e2e-support/live:run-supervised.py",
     ] + glob(["showcase/simple-groups-chat/*.fava"]) + FIXTURE,
     env_inherit = ["PATH"],
     timeout = "moderate",
@@ -189,13 +189,13 @@ sh_test(
         "--ordinary-relay",
         "$(rootpath //:nostr-rs-relay)",
         "--supervisor",
-        "$(rootpath //examples/crates/e2e-support/live:run-supervised.py)",
+        "$(rootpath //fixtures/e2e-support/live:run-supervised.py)",
     ],
     data = [
         ":fava-repl",
         "showcase/profile/profile.fava",
         "tests/terminal_pty.py",
-        "//examples/crates/e2e-support/live:run-supervised.py",
+        "//fixtures/e2e-support/live:run-supervised.py",
     ] + FIXTURE,
     env_inherit = ["PATH"],
     timeout = "moderate",

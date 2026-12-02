@@ -7,7 +7,7 @@ rust_test(
     edition = "2024",
     data = [
         "//:nostr-rs-relay",
-        "//examples/crates/e2e-support/live:fixture_files",
+        "//fixtures/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],
     rustc_env = {

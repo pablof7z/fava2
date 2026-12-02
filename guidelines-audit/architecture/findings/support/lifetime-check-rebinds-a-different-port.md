@@ -17,8 +17,8 @@ port check still exercise their intended behavior.
 
 Report the actual `getsockname()` port in the readiness line.
 
-[Witness reports two values](../../../../examples/crates/e2e-support/live/resistant-process-tree.py#L20-L34) ·
-[Cancelled spawn check](../../../../examples/crates/e2e-support/live/check-supervisor-lifetime.py#L63-L111) ·
-[Terminal cancellation check](../../../../examples/crates/e2e-support/live/check-supervisor-lifetime.py#L221-L276) ·
-[Bind assertion and PID check](../../../../examples/crates/e2e-support/live/check-supervisor-lifetime.py#L41-L60) ·
-[Exited-leader witness](../../../../examples/crates/e2e-support/live/check-supervisor-lifetime.py#L138-L176)
+[Witness reports two values](../../../../fixtures/e2e-support/live/resistant-process-tree.py#L20-L34) ·
+[Cancelled spawn check](../../../../fixtures/e2e-support/live/check-supervisor-lifetime.py#L63-L111) ·
+[Terminal cancellation check](../../../../fixtures/e2e-support/live/check-supervisor-lifetime.py#L221-L276) ·
+[Bind assertion and PID check](../../../../fixtures/e2e-support/live/check-supervisor-lifetime.py#L41-L60) ·
+[Exited-leader witness](../../../../fixtures/e2e-support/live/check-supervisor-lifetime.py#L138-L176)

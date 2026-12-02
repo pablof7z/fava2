@@ -1397,7 +1397,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
   `//examples/fava-repl:napplets_client_terminal`).
 
 - A143. **`fava_blossom` REPL module, live server-list widget, disposable Blossom fixture, and
-  showcases (2026-11-30, agent design).** `examples/crates/e2e-support/live/run-blossom-server.py`
+  showcases (2026-11-30, agent design).** `fixtures/e2e-support/live/run-blossom-server.py`
   provides a zero-dependency Python 3 stdlib loopback BUD-01/BUD-02 server (`127.0.0.1:0`) with
   `--start --ttl <secs>` detached daemon startup (printing `{"address", "pid"}` and closing
   caller stdio pipes) plus deterministic fault flags (`--require-auth-get`, `--require-auth-list`,
@@ -2192,8 +2192,8 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
   member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are
   scripts in `examples/fava-repl/showcase/<slug>` (A107, A114), over the bindings in
   `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`.
-  `examples/crates/e2e-support` owns the shared relay fixtures. `e2e-terminal` (a pseudo-terminal
-  with a screen) is deleted (A117).
+  `fixtures/e2e-support` owns the shared test server launcher ([Verification](verification.md)
+  A31). `e2e-terminal` (a pseudo-terminal with a screen) is deleted (A117).
 - A2. **Changed by A87.** `fava-repl` reads statements from its user and runs the same lines as a
   script, as the user demanded on 2026-08-27 20:24. Its showcases are `account`,
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
@@ -2204,7 +2204,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
   whose scripts need no relay (`event_builder`, `nip19`, `account`'s `account-accounts`) starts the
   binary directly.
 - A4. Relays in automated runs are local processes started by one launcher,
-  `examples/crates/e2e-support/live/run-supervised.py`, for one named profile
+  `fixtures/e2e-support/live/run-supervised.py`, for one named profile
   (`--profile`), each bound to a loopback port the system picks and passed to the app by filling
   the `{name}` placeholders of its arguments (A98).
 - A5. Keys, the app's and the fixtures', are made for each run and discarded; no app keeps key
@@ -3467,7 +3467,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
     `indexer`, `offline`, `closing`, `reversed`, `capped`, `accept`, `refuse`, `cache`) and build
     their own `$fava` in their opening statements (A100; since A120 through `run!` of a setup command); their tests pass
     `-c /dev/null`, `--var name={name}` and `--var cache=<temp file>`. A hand run matches the test:
-    `python3 examples/crates/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
+    `python3 fixtures/e2e-support/live/run-supervised.py --profile ordinary --relay-bin
     <path> -- fava-repl -c /dev/null --var relay={relay} --var indexer={indexer} --var
     fallback={fallback} --var cache=/tmp/routing.db < examples/fava-repl/showcase/routing/routing.fava`.
 - A99. **The REPL passes only `Filter`s (decided 2026-11-03 on the user's "go" to "apps should see
@@ -3720,7 +3720,7 @@ event cache, publication store and transport it names, installs its routers and 
 
 ### Running the REPL
 
-`examples/crates/e2e-support/live/run-supervised.py` starts a fixture profile, supplies its
+`fixtures/e2e-support/live/run-supervised.py` starts a fixture profile, supplies its
 bound relay URLs into the `{name}` placeholders of the REPL's arguments (A98), runs the REPL and
 tears down the fixture processes.
 The ordinary profile serves account, replacement, subscription, relay and routing readback; the

@@ -32,7 +32,9 @@ the launcher puts its address in `{relay}`, which the test reads as `FAVA_RELAY_
 ```sh
 tools/bazelw build //:nostr-rs-relay
 tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-fava" --out "$PWD/fixtures/swift-fava/build" --target aarch64-apple-darwin
-python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin "$(tools/bazelw cquery --output=files //:nostr-rs-relay 2>/dev/null)" -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
+relay_bin="$(tools/bazelw cquery --output=files //:nostr-rs-relay)"
+python3 fixtures/e2e-support/live/run-supervised.py --relay-bin "$PWD/$relay_bin" \
+  -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
 ```
 
 Run without a relay, `swift test` fails `AppFlowTests`, naming `FAVA_RELAY_URL`.

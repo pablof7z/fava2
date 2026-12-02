@@ -32,7 +32,7 @@ pub fn script(slug: &str) -> String {
 
 /// A launcher or relay script of the shared fixture.
 pub fn fixture_file(name: &str) -> PathBuf {
-    repository_file(&format!("examples/crates/e2e-support/live/{name}"))
+    repository_file(&format!("fixtures/e2e-support/live/{name}"))
 }
 
 /// The ordinary relay executable declared by this test's target.

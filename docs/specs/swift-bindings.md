@@ -1304,7 +1304,7 @@ on the Mac's CPU and says little about a phone.
   ```sh
   cargo fmt --all --check
   cargo clippy --workspace --exclude e2e-support --all-targets -- -D warnings
-  tools/bazelw build --config=clippy //crates/... //examples/...
+  tools/bazelw build --config=clippy //crates/... //examples/... //fixtures/...
   tools/bazelw test //...
   tools/bazelw test --//:uniffi //...
   tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-pipeline" --out "$PWD/fixtures/swift-pipeline/build" --target aarch64-apple-darwin
@@ -1313,7 +1313,9 @@ on the Mac's CPU and says little about a phone.
   swift run --package-path crates/fava-uniffi-bench -c release crossing-bench
   tools/bazelw build //:nostr-rs-relay
   tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-fava" --out "$PWD/fixtures/swift-fava/build" --target aarch64-apple-darwin
-  python3 examples/crates/e2e-support/live/run-supervised.py --relay-bin "$(tools/bazelw cquery --output=files //:nostr-rs-relay 2>/dev/null)" -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
+  relay_bin="$(tools/bazelw cquery --output=files //:nostr-rs-relay)"
+  python3 fixtures/e2e-support/live/run-supervised.py --relay-bin "$PWD/$relay_bin" \
+    -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
   ```
 
 Results go in `docs/measurements/` with the device, build and date. Instruments' Time Profiler on

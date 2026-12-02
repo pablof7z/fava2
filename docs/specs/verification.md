@@ -725,7 +725,18 @@ description of an iPhone app using `fava-simple-groups`.
 crate, its two manual commands, build entries and usage docs. This retires the standalone tooling
 for the September corpus experiments.
 
+### Shared test server launcher
+
+> having that in examples/e2e-support, at the very least, feels very out of place
+
+2026-12-02 12:42 UTC, Codex session `01a236ad-bd9c-7a11-8185-550421a0c27f`.
+The launcher was shared by `fava-repl` and the Swift app-flow tests.
+
 ## Assumptions
+
+- A31. **Shared test server launcher lives under `fixtures/` (2026-12-02, agent decision).**
+  `fixtures/e2e-support` owns the shared launcher, its disposable relay and Blossom scripts, and
+  its launcher checks. The Bazel checks include `//fixtures/...` (A20).
 
 - A30. **`fava-transport-mock` is the one controllable in-memory transport (2026-11-06, agent
   decision on the user's words in [A controllable mock transport](#a-controllable-mock-transport)).**
@@ -819,9 +830,9 @@ for the September corpus experiments.
   Report any outstanding
   infrastructure failure explicitly rather than calling the work verified.
 - A1. Bazel owns repository builds, runs and checks (A29). The gates are three `tools/bazelw` commands in
-  `docs/testing.md`: `test //crates/... //examples/...` (unit, integration, end-to-end and doctests,
-  `--nocache_test_results --repository_disable_download`), `build --config=fmt-check` and `build
-  --config=clippy` over the same patterns. Cargo runs no gate. Agents choose and run them; the user did
+  `docs/testing.md`: `test //crates/... //examples/... //fixtures/...` (unit, integration,
+  end-to-end and doctests, `--nocache_test_results --repository_disable_download`),
+  `build --config=fmt-check` and `build --config=clippy` over the same patterns. Cargo runs no gate. Agents choose and run them; the user did
   not name them (searched fava2 and predecessor messages for
   `nextest|clippy|doctest|cargo fmt|rustfmt|-D warnings`: no request from the user). The user's
   Bazel goal (2026-08-17 08:58) made Bazel the authoritative test system, and a second runner over the
@@ -855,7 +866,7 @@ for the September corpus experiments.
   and a NIP-01 wire helper behind the NIP-42 AUTH profiles. Every fixture binds `127.0.0.1:0`. The
   choice of relays is the agent's; the user named Croissant in the predecessor repository, which
   fava2 does not use because no verified Croissant binary is in the checkout.
-- A6. Relay-fixture processes are owned by one launcher, `examples/crates/e2e-support/live/run-supervised.py`, which kills every
+- A6. Relay-fixture processes are owned by one launcher, `fixtures/e2e-support/live/run-supervised.py`, which kills every
   process group it started and records what it launched. Group survival is judged by live members:
   macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
@@ -973,8 +984,8 @@ for the September corpus experiments.
 - A19. No script restates the Cargo workspace members. A crate without a `BUILD.bazel` contributes no
   target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
   Cargo and Bazel.
-- A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
-  test target, including each crate's `doc`.
+- A20. The test gate selects `//crates/...`, `//examples/...` and `//fixtures/...`, covering every
+  declared test target in those directories, including each crate's `doc`.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
@@ -997,7 +1008,7 @@ fava2 is verified locally, by agents, with the repository's own tools. There is 
 
 `tools/bazelw` builds and runs the workspace. `Cargo.toml`/`Cargo.lock` carry package and dependency
 metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the crates and
-the fixture binaries; its tests are the targets under `//crates/...` and `//examples/...` (A20).
+the fixture binaries; its tests are the targets under `//crates/...`, `//examples/...` and `//fixtures/...` (A20).
 The Rust toolchain is the latest stable, 1.99.1 (`rust-toolchain.toml`, repeated in
 `MODULE.bazel`); the ordinary relay fixture builds with the same toolchain. Cargo dependencies are
 semver ranges at their latest releases, not `=` pins, except `nostr-rs-relay`, which stays at the
@@ -1027,8 +1038,8 @@ build stays unoptimized. `Event::verify()` per event, 2026-11-06, this machine:
 
 ### Gates
 
-Three Bazel commands must pass on one tree: the tests under `//crates/...` and `//examples/...`
-without cached results, `fmt-check`, and clippy with `-D warnings` (A1). Bazel builds the fixture
+Three Bazel commands cover `//crates/...`, `//examples/...` and `//fixtures/...`: tests without
+cached results, `fmt-check`, and Clippy with `-D warnings` (A1). Bazel builds the fixture
 binaries its tests need. They run offline with only local fixtures (A3). Bazel applies a timeout to
 each test target and keeps its log (A4). These are completion checks over the current workspace
 (A23).
@@ -1038,7 +1049,7 @@ each test target and keeps its log (A4). These are completion checks over the cu
 A crate's tests that need relays it controls, with no network, use `fava-transport-mock` (A30).
 Tests that need a real relay start one on the machine. The ordinary relay is Bazel's
 `//:nostr-rs-relay` (source in `fixtures/nostr-rs-relay`, kept out of the root Cargo workspace) (A5).
-`examples/crates/e2e-support/live/run-supervised.py` starts a named profile (`ordinary`,
+`fixtures/e2e-support/live/run-supervised.py` starts a named profile (`ordinary`,
 `post-handshake-close`, `publication-progress`; NIP-42 is not supported yet, so it has no
 profiles), passes each
 relay's bound URL to the app by filling the `{name}` placeholders of its arguments, and tears every process down (A6). Its README is

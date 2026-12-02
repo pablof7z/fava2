@@ -17,9 +17,9 @@ Land one pragmatically small, independently landable hardening PR covering four 
 | Area | Plan |
 |---|---|
 | Language and build | Rust `1.99.1` (edition `2024`), Python 3 (stdlib only), Bazel via `tools/bazelw` + Cargo workspace |
-| Affected crates / targets | `fava-blossom`, `fava-cli`, `fava` (new integration test target `//crates/fava:teardown`), `examples/crates/e2e-support/live`, `examples/fava-repl` (adds `fava-publications-store-json` dep) |
+| Affected crates / targets | `fava-blossom`, `fava-cli`, `fava` (new integration test target `//crates/fava:teardown`), `fixtures/e2e-support/live`, `examples/fava-repl` (adds `fava-publications-store-json` dep) |
 | New external dependencies | None (all dependencies already in workspace `Cargo.toml` / `BUILD.bazel`) |
-| Documentation | `docs/specs/blossom.md` (upload digest check + 10 s connect timeout), `docs/specs/swift-bindings.md` (`bindgen_config` external deps + atomic staging), `examples/crates/e2e-support/live/README.md` (if needed) |
+| Documentation | `docs/specs/blossom.md` (upload digest check + 10 s connect timeout), `docs/specs/swift-bindings.md` (`bindgen_config` external deps + atomic staging), `fixtures/e2e-support/live/README.md` (if needed) |
 | Validation | `tools/bazelw test //crates/fava-blossom:tests //crates/fava-cli:tests //crates/fava:teardown //examples/fava-repl:fava_router_outbox_scripts //examples/fava-repl:fava_publications_scripts //examples/fava-repl:fava_scripts` (+ `//crates/fava-cli:swift_visibility` with `--config=uniffi`) |
 
 ## Constitution Check
@@ -80,14 +80,14 @@ All five constitution principles pass.
     - `bindgen_config_rejects_colliding_uniffi_toml_crate_names`
     - `replace_directory_preserves_existing_output_on_staging_failure_and_swaps_on_success`
 
-### 3. `examples/crates/e2e-support/live`
-- `examples/crates/e2e-support/live/run-publication-relay.py`:
+### 3. `fixtures/e2e-support/live`
+- `fixtures/e2e-support/live/run-publication-relay.py`:
   - Add `send_frame(writer, opcode, payload)` encoding RFC 6455 payload lengths (`< 126`, `< 65_536` with 2-byte big-endian, `>= 65_536` with 8-byte big-endian).
   - Rewrite `send_json(writer, value)` (`:92-95`) to call `send_frame(writer, 0x81, payload)`.
   - Rewrite `receive_json(reader, writer, buffer)` (`:50-89`) to use `while True:` (non-recursive) and reply `await send_frame(writer, 0x8A, payload)` when `opcode == 9` (Ping).
-- `examples/crates/e2e-support/live/run-scripted-relay.py`:
+- `fixtures/e2e-support/live/run-scripted-relay.py`:
   - Add `send_frame(writer, opcode, payload)`, delegate `send_json` (`:101-110`) to it, and in `receive_json(reader, writer, buffer)` (`:66-98`) reply `await send_frame(writer, 0x8A, payload)` when `opcode == 9` (Ping).
-- `examples/crates/e2e-support/live/check-supervisor-lifetime.py` (or a small companion check in `examples/crates/e2e-support/live/`):
+- `fixtures/e2e-support/live/check-supervisor-lifetime.py` (or a small companion check in `fixtures/e2e-support/live/`):
   - Add framing/Ping verification confirming `run-publication-relay.py` handles `>= 126`-byte and `>= 256`-byte frames and both relays answer Ping with Pong.
 
 ### 4. `examples/fava-repl` (Wire 4 Fault Relays + `SIGKILL` Durability + Remote NIP-09 Deletion)

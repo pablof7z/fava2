@@ -24,7 +24,7 @@ fn assert_success(status: std::process::ExitStatus, check: &str) {
 #[test]
 fn supervised_ordinary_fixture_lifetime_checks_pass() {
     let temporary = temporary();
-    let supervisor = runfile("examples/crates/e2e-support/live/check-supervisor-lifetime.py");
+    let supervisor = runfile("fixtures/e2e-support/live/check-supervisor-lifetime.py");
     assert_success(
         Command::new("python3")
             .arg(supervisor)
@@ -35,7 +35,7 @@ fn supervised_ordinary_fixture_lifetime_checks_pass() {
         "supervisor lifetime check",
     );
 
-    let fixture = runfile("examples/crates/e2e-support/live/check-fixture-lifetime.sh");
+    let fixture = runfile("fixtures/e2e-support/live/check-fixture-lifetime.sh");
     assert_success(
         Command::new("bash")
             .arg(fixture)
@@ -51,7 +51,9 @@ fn supervised_ordinary_fixture_lifetime_checks_pass() {
 fn standalone_ordinary_relay_command_checks_pass() {
     assert_success(
         Command::new("python3")
-            .arg(runfile("examples/crates/e2e-support/live/check-ordinary-command.py"))
+            .arg(runfile(
+                "fixtures/e2e-support/live/check-ordinary-command.py",
+            ))
             .arg(ordinary_relay())
             .status()
             .expect("run the standalone ordinary-relay command check"),

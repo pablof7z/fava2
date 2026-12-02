@@ -17,7 +17,7 @@ consume, or close after a message.
 Share fixture server framing. Preserve the close fixture's masked-event requirement and the
 publication fixture's silence mode.
 
-[Read fixture](../../../../examples/crates/e2e-support/live/run-scripted-relay.py#L24-L111) ·
-[Publication fixture](../../../../examples/crates/e2e-support/live/run-publication-relay.py#L17-L107) ·
-[Closing fixture](../../../../examples/crates/e2e-support/live/run-post-handshake-close.py#L16-L107) ·
-[Expected fixture distinctions](../../../../examples/crates/e2e-support/live/README.md#L42-L75)
+[Read fixture](../../../../fixtures/e2e-support/live/run-scripted-relay.py#L24-L111) ·
+[Publication fixture](../../../../fixtures/e2e-support/live/run-publication-relay.py#L17-L107) ·
+[Closing fixture](../../../../fixtures/e2e-support/live/run-post-handshake-close.py#L16-L107) ·
+[Expected fixture distinctions](../../../../fixtures/e2e-support/live/README.md#L42-L75)
