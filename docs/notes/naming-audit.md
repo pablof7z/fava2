@@ -182,8 +182,8 @@ is not supported by this review.
   recommendation.
 - Reject splitting fava-event-store-sqlite `save_event` solely because it is long: the split removes no concept.
   A local helper for its four repeated row-ID lookups is worth considering separately.
-- Reject changing vendored relay patches for one readiness-prefix spelling, splitting Launcher
-  profiles without deletion, or adding clap to event-samples solely to reshape argument parsing.
+- Reject changing vendored relay patches for one readiness-prefix spelling or splitting Launcher
+  profiles without deletion.
 
 ## Config files
 
@@ -248,4 +248,5 @@ callers and record changed design in its owning spec. Run the affected format/Cl
   tuple mirror and relay-auth's `Desk` prompt container. The baseline's proposed direct
   `BTreeSet<SimpleGroup>` comparison and `PendingPrompts` rename no longer target existing code.
 - ✓ Done: [remove copied publication routing descriptions and duplicate author](naming-audit-publication-route.md).
-- ✓ Done: [consolidate event-samples onto the fava facade](naming-audit-event-samples-composition.md).
+- ✓ [Consolidated `event-samples` onto the fava facade in October](naming-audit-event-samples-composition.md).
+  The sample tools were removed on 2026-12-02.

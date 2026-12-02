@@ -861,13 +861,12 @@ for the September corpus experiments.
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
 - A7. Tests sign through `Signer::signature` or `Signer::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
-- A8. Benchmarks are release-only `#[ignore]` tests run by hand from an idle checkout, outside the
-  gates.
-- A9. Multiplexing runs first. Its thresholds are agent-set constants: for example `fan_out` p99 at
-  most 10 ms for shared filters at k = 10,000 and 136 ms unshared, and single-event
-  `observer_latency` p99 at most 10 ms.
-- A10. Store, ingest and subscription-sync benchmarks are secondary measures. The store benchmark
-  runs at 10k, 100k and 1M events, the realistic size the user asked for (2026-07-13).
+- A8. Benchmarks run by hand in optimized builds from an idle checkout, outside the gates.
+- A9. **Historical multiplexing thresholds.** Agents set `fan_out` p99 at most 10 ms for shared filters
+  at k = 10,000 and 136 ms unshared, and single-event `observer_latency` p99 at most 10 ms.
+- A10. **Historical benchmarks.** Store, ingest and subscription synchronization were secondary
+  measures. The store benchmark ran at 10k, 100k and 1M events, the realistic size the user asked for
+  (2026-07-13).
 - A11. A measurement record lives in the owning supported spec. It gives its commands, corpus size,
   machine core count, every threshold result and any cell that could not be measured. Git holds
   replaced records.
@@ -1051,7 +1050,9 @@ the reference for each profile. Test keys are generated per run (A7). What each 
 Performance runs are release-only and outside the gates (A8). The current self-contained
 `fava-observations` diagnostic is `burst::observation_burst`; its supported command is in
 [testing](../testing.md), and its measured before/after conditions and results are in
-[the burst report](../measurements/observation-burst.md) (A28).
+[the burst report](../measurements/observation-burst.md) (A28). The standalone
+[`fava-delivery-bench`](../../crates/fava-delivery-bench/README.md) generates its own events and
+measures their delivery to observers using SQLite or in-memory storage.
 
 The current diagnostics leave the A9/A10 thresholds for end-to-end multiplexing,
 `fava-events` matching and ingestion, `fava-subscriptions` synchronization, and event-store scale

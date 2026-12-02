@@ -1212,8 +1212,7 @@ the storage contract.
   `InvalidDatabase`, `LockPoisoned`). The store has no recovery machinery: a failure goes to the
   caller.
 - A21. `FilterSnapshot` has no `search` field ([fava-primitives](primitives.md) A12), so the store matches
-  filters through `fava-primitives`' `matches_filter` with nothing to ignore. The conformance suite
-  and the benchmark have no `search` case.
+  filters through `fava-primitives`' `matches_filter` with nothing to ignore.
 - A22. The store keeps no account: events read over AUTH as any account are in the one cache.
 - A23. The cache has no size limit, eviction or compaction; it grows until the app removes the
   file.
@@ -1228,10 +1227,8 @@ the storage contract.
   (`conformance!(sqlite, SqliteFixture)`), with `fava-event-store-sqlite` as a dev-dependency.
   The macro lives in that test binary, so another engine's fixture and invocation are added
   there.
-- A27. The ignored release benchmark in `fava-event-store/tests/bench.rs` fills the store to
-  10,000, 100,000 and 1,000,000 events from a signed corpus (`tmp/bench/signed-1m.jsonl` by
-  default; `FAVA_BENCH_EVENTS` and `FAVA_BENCH_SIZES` override) and times saves and
-  queries.
+- A27. **Historical store scale benchmark (removed 2026-10-13, `c11cde96`).** It timed saves and queries
+  after filling the store with 10,000, 100,000 and 1,000,000 events from a signed corpus.
 - A28. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** fava-events may
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful. The source-neutral behavior remains valuable. This does not approve r33's two
@@ -1453,5 +1450,5 @@ arrival order, every filter field and combination checked against a plain scan, 
 restrictions, batches, concurrent reads and saves, reopening a file and
 recovering after an aborted process. Adding an engine means a new crate that implements
 `EventStore`, plus its fixture and a `conformance!` invocation in `fava-event-store`'s
-conformance test (A26); nothing else in fava changes. Store performance is
-measured by the benchmark in A27; how it runs is in [Verification](verification.md).
+conformance test (A26); nothing else in fava changes. The [SQLite ingestion diagnostic](../testing.md#performance)
+measures store performance through event intake, writing, backfill, and queries.
