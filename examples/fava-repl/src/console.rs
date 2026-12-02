@@ -153,8 +153,12 @@ pub(crate) enum Ask {
         id: usize,
         reply: oneshot::Sender<()>,
     },
-    /// Moves focus to a pane (`0` is the coordinator).
-    FocusPane { id: usize },
+    /// Moves focus to a pane (`0` is the coordinator) and holds the focus transition beat on a
+    /// terminal screen.
+    FocusPane {
+        id: usize,
+        reply: oneshot::Sender<()>,
+    },
     /// Focuses this pane, animates typing `text` into its live prompt box, and optionally echoes
     /// the completed line before replying. Returns `true` when animated on a terminal screen.
     AnimateType {
@@ -164,6 +168,9 @@ pub(crate) enum Ask {
         echo: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// Renders any preceding output/widget updates for this pane and holds the post-command settle
+    /// beat on a terminal screen before replying.
+    Settle { reply: oneshot::Sender<()> },
     /// Everything before this is served; the server ends.
     Finish { reply: oneshot::Sender<()> },
 }
@@ -396,9 +403,13 @@ impl Console {
         }
     }
 
-    /// Moves focus to pane `id` (`0` is the coordinator).
-    pub(crate) fn focus_pane(&self, id: usize) {
-        let _ = self.asks.send(Ask::FocusPane { id });
+    /// Moves focus to pane `id` (`0` is the coordinator) and waits for the focus transition beat
+    /// on a terminal screen. Returns immediately without a screen.
+    pub(crate) async fn focus_pane(&self, id: usize) {
+        let (reply, done) = oneshot::channel();
+        if self.asks.send(Ask::FocusPane { id, reply }).is_ok() {
+            let _ = done.await;
+        }
     }
 
     /// Focuses this console's pane on the terminal screen and animates typing `text` into its live
@@ -425,6 +436,15 @@ impl Console {
             return false;
         }
         done.await.unwrap_or(false)
+    }
+
+    /// Waits for preceding output/widget updates on this pane to render and holds the post-command
+    /// settle beat on a terminal screen. Returns immediately without a screen.
+    pub(crate) async fn settle(&self) {
+        let (reply, done) = oneshot::channel();
+        if self.asks.send(Ask::Settle { reply }).is_ok() {
+            let _ = done.await;
+        }
     }
 
     /// Returns once the server has served everything sent before.
@@ -549,7 +569,9 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
             Ask::RemovePane { reply, .. } => {
                 let _ = reply.send(());
             }
-            Ask::FocusPane { .. } => {}
+            Ask::FocusPane { reply, .. } | Ask::Settle { reply } => {
+                let _ = reply.send(());
+            }
             Ask::AnimateType { reply, .. } => {
                 let _ = reply.send(false);
             }

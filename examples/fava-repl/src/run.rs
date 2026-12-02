@@ -166,6 +166,7 @@ pub(crate) enum Control {
         line: String,
         animated: oneshot::Sender<()>,
         reply: oneshot::Sender<Result<Value, CommandError>>,
+        settled: oneshot::Sender<()>,
     },
     Eval {
         code: String,
@@ -338,6 +339,7 @@ async fn handle_control(
             line,
             animated,
             reply,
+            settled,
         } => {
             if attached_to_screen {
                 let (kind, prompt, echo) = match engine.mode_prompt() {
@@ -351,7 +353,12 @@ async fn handle_control(
                         ),
                     ),
                 };
-                console.animate_type(kind, prompt, line.clone(), echo).await;
+                if !console.animate_type(kind, prompt, line.clone(), echo).await {
+                    let _ = animated.send(());
+                    let _ = reply.send(Err(CommandError::new("interrupted")));
+                    let _ = settled.send(());
+                    return None;
+                }
             }
             let _ = animated.send(());
             let start = *number + 1;
@@ -364,6 +371,10 @@ async fn handle_control(
                 });
             }
             let _ = reply.send(result);
+            if attached_to_screen {
+                console.settle().await;
+            }
+            let _ = settled.send(());
             None
         }
         Control::Eval { code, reply } => {

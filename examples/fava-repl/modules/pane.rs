@@ -41,11 +41,13 @@ impl PaneHandle {
     pub(crate) async fn run(&self, line: String) -> Result<Value, Failure> {
         let (animated_tx, animated_rx) = oneshot::channel();
         let (reply, answer) = oneshot::channel();
+        let (settled_tx, settled_rx) = oneshot::channel();
         self.commands
             .send(Control::Run {
                 line,
                 animated: animated_tx,
                 reply,
+                settled: settled_tx,
             })
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?;
         // Exclude visual typing animation time from the coordinator's 30 s statement deadline,
@@ -55,10 +57,16 @@ impl PaneHandle {
                 let _ = animated_rx.await;
             })
             .await;
-        answer
+        let result = answer
             .await
-            .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?
-            .map_err(|error| Failure::repl(format!("pane `{}`: {error}", self.title)))
+            .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?;
+        // Exclude the post-command visual settle pause from the coordinator's statement deadline.
+        self.coordinator
+            .pausing_deadline(async {
+                let _ = settled_rx.await;
+            })
+            .await;
+        result.map_err(|error| Failure::repl(format!("pane `{}`: {error}", self.title)))
     }
 
     pub(crate) async fn eval(&self, code: String) -> Result<Value, Failure> {
@@ -92,8 +100,10 @@ impl PaneHandle {
             .map_err(|error| Failure::repl(format!("pane `{}`: {error}", self.title)))
     }
 
-    pub(crate) fn focus(&self) {
-        self.coordinator.focus_pane(self.id);
+    pub(crate) async fn focus(&self) {
+        self.coordinator
+            .pausing_deadline(self.coordinator.focus_pane(self.id))
+            .await;
     }
 
     pub(crate) async fn close(&self) {
@@ -333,16 +343,19 @@ pub(super) fn pane() -> Module {
                     }
                 },
             ),
-            Function::sync(
+            Function::asynchronous(
                 "focus",
                 Some(Receiver::Ref),
                 params![],
                 "REPL only: fn focus(&self)",
                 "Moves terminal keyboard focus to this pane.",
                 |call| {
-                    let pane = pane_receiver(&call)?;
-                    pane.focus();
-                    Ok(Value::Null)
+                    let pane = pane_receiver(&call);
+                    async move {
+                        let pane = pane?;
+                        pane.focus().await;
+                        Ok(Value::Null)
+                    }
                 },
             ),
             Function::asynchronous(

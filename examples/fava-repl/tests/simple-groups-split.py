@@ -286,7 +286,9 @@ def exercise(binary, showcase):
                 term,
                 screen,
                 lambda s: (
-                    "Step 5/6 · Your turn — chat live!" in s.text()
+                    "● Coordinator" in s.text()
+                    and "Step 5/6 · Your turn — chat live!" in s.text()
+                    and "Chat in Alice/Bob (^O), or press enter to wrap up>" in s.text()
                     and "Hi Alice! Seeing your message live in my pane." in s.pane_stream(*left)
                     and "Hi Alice! Seeing your message live in my pane." in s.pane_stream(*right)
                 ),

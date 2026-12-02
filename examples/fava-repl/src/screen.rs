@@ -82,17 +82,20 @@ const FG: Color = Color::Indexed(253);
 /// Bounded tail buffer of printed blocks per pane for fullscreen mode.
 const MAX_RECENT_ENTRIES: usize = 200;
 
-/// Visual pacing for `$pane.run(line)` in interactive split-screen mode.
-const FOCUS_BEAT: Duration = Duration::from_millis(220);
-const SUBMIT_BEAT: Duration = Duration::from_millis(150);
-const CHAR_DELAY_MS: u64 = 30;
-const MAX_TYPING_MS: u64 = 1000;
+/// Visual pacing for `$pane.run(line)` and focus transitions in interactive split-screen mode.
+const FOCUS_BEAT: Duration = Duration::from_millis(300);
+const SAME_PANE_BEAT: Duration = Duration::from_millis(160);
+const SUBMIT_BEAT: Duration = Duration::from_millis(380);
+const SETTLE_BEAT: Duration = Duration::from_millis(350);
+const CHAR_DELAY_MS: u64 = 60;
+const MIN_CHAR_DELAY_MS: u64 = 20;
+const MAX_TYPING_MS: u64 = 2400;
 
 fn typing_char_delay(chars: usize) -> Duration {
     if chars == 0 {
         return Duration::ZERO;
     }
-    let per_char = (MAX_TYPING_MS / (chars as u64)).clamp(10, CHAR_DELAY_MS);
+    let per_char = (MAX_TYPING_MS / (chars as u64)).clamp(MIN_CHAR_DELAY_MS, CHAR_DELAY_MS);
     Duration::from_millis(per_char)
 }
 
@@ -913,6 +916,7 @@ impl PaneState {
             | Ask::RemovePane { .. }
             | Ask::FocusPane { .. }
             | Ask::AnimateType { .. }
+            | Ask::Settle { .. }
             | Ask::Finish { .. } => {}
         }
         self.replay(inline, root_console);
@@ -1529,7 +1533,7 @@ impl PaneState {
         }
     }
 
-    fn draw_fullscreen(&self, frame: &mut Frame, area: Rect, is_active: bool) {
+    fn draw_fullscreen(&self, frame: &mut Frame, area: Rect, is_active: bool, settling: bool) {
         let accent = self
             .accent
             .unwrap_or(if self.id == 0 { Color::Cyan } else { FG });
@@ -1553,7 +1557,7 @@ impl PaneState {
             .border_type(border_type)
             .border_style(border_style)
             .title(Span::styled(title_text, title_style));
-        if self.question.is_none() {
+        if self.question.is_none() && !settling {
             block = block.title_bottom(
                 Line::from(Span::styled(
                     " running… ",
@@ -1651,7 +1655,8 @@ struct TypingAnimation {
     text: String,
     per_char: Duration,
     phase: TypingPhase,
-    next_at: tokio::time::Instant,
+    delay: Duration,
+    deadline: Option<tokio::time::Instant>,
     reply: oneshot::Sender<bool>,
 }
 
@@ -1660,6 +1665,7 @@ impl TypingAnimation {
         pane_id: usize,
         text: String,
         echo: bool,
+        focus_delay: Duration,
         reply: oneshot::Sender<bool>,
     ) -> Self {
         let chars: Vec<char> = text.chars().collect();
@@ -1672,13 +1678,21 @@ impl TypingAnimation {
             text,
             per_char,
             phase: TypingPhase::FocusBeat,
-            next_at: tokio::time::Instant::now() + FOCUS_BEAT,
+            delay: focus_delay,
+            deadline: None,
             reply,
         }
     }
 
-    /// Advances one animation step against `pane`. Returns `true` if more steps remain, or `false`
-    /// once complete (after echoing and replying).
+    fn arm_deadline(&mut self) -> tokio::time::Instant {
+        *self
+            .deadline
+            .get_or_insert_with(|| tokio::time::Instant::now() + self.delay)
+    }
+
+    /// Advances one animation step against `pane`. Returns `Some(self)` if more steps remain, or
+    /// `None` once complete (after echoing and replying). Resets `deadline` to `None` so the
+    /// screen always flushes the updated frame before the next beat's timer starts.
     fn advance(mut self, pane: &mut PaneState) -> Option<Self> {
         match self.phase {
             TypingPhase::FocusBeat | TypingPhase::Typing => {
@@ -1690,11 +1704,12 @@ impl TypingAnimation {
                 }
                 if self.typed >= self.chars.len() {
                     self.phase = TypingPhase::SubmitBeat;
-                    self.next_at = tokio::time::Instant::now() + SUBMIT_BEAT;
+                    self.delay = SUBMIT_BEAT;
                 } else {
                     self.phase = TypingPhase::Typing;
-                    self.next_at = tokio::time::Instant::now() + self.per_char;
+                    self.delay = self.per_char;
                 }
+                self.deadline = None;
                 Some(self)
             }
             TypingPhase::SubmitBeat => {
@@ -1710,6 +1725,53 @@ impl TypingAnimation {
     }
 }
 
+/// Active scripted pacing beat on the terminal screen. Every variant starts with `deadline: None`
+/// and arms its timer only *after* `Screen::render` flushes the frame for that beat.
+enum Pacing {
+    Typing(TypingAnimation),
+    Pause {
+        pane_id: Option<usize>,
+        delay: Duration,
+        deadline: Option<tokio::time::Instant>,
+        reply: oneshot::Sender<()>,
+    },
+    ReturnFocus {
+        delay: Duration,
+        deadline: Option<tokio::time::Instant>,
+        ask: Ask,
+    },
+}
+
+impl Pacing {
+    fn arm_deadline(&mut self) -> tokio::time::Instant {
+        match self {
+            Self::Typing(anim) => anim.arm_deadline(),
+            Self::Pause {
+                delay, deadline, ..
+            }
+            | Self::ReturnFocus {
+                delay, deadline, ..
+            } => *deadline.get_or_insert_with(|| tokio::time::Instant::now() + *delay),
+        }
+    }
+
+    fn settling_pane(&self) -> Option<usize> {
+        match self {
+            Self::Pause { pane_id, .. } => *pane_id,
+            Self::ReturnFocus { .. } => Some(0),
+            Self::Typing(_) => None,
+        }
+    }
+
+    fn belongs_to_pane(&self, id: usize) -> bool {
+        match self {
+            Self::Typing(anim) => anim.pane_id == id,
+            Self::Pause { pane_id, .. } => *pane_id == Some(id),
+            Self::ReturnFocus { .. } => false,
+        }
+    }
+}
+
 struct Screen {
     terminal: Term,
     size: Size,
@@ -1721,7 +1783,7 @@ struct Screen {
     /// True when `$pane.focus()` explicitly focused a child pane so the next coordinator prompt
     /// does not snap focus back to the coordinator.
     explicit_focus: bool,
-    animation: Option<TypingAnimation>,
+    pacing: Option<Pacing>,
     wakes: mpsc::UnboundedSender<Wake>,
     console: Console,
     raw: RawMode,
@@ -1753,7 +1815,7 @@ impl Screen {
             panes: Vec::new(),
             active: 0,
             explicit_focus: false,
-            animation: None,
+            pacing: None,
             wakes,
             console,
             raw,
@@ -1814,6 +1876,14 @@ impl Screen {
         if !self.fullscreen {
             return Ok(());
         }
+        let deferred = match self.pacing.take() {
+            Some(Pacing::ReturnFocus { ask, .. }) => Some(ask),
+            other => {
+                self.pacing = other;
+                self.cancel_pacing();
+                None
+            }
+        };
         input.pausing(|| -> io::Result<()> {
             self.raw.leave_alternate();
             self.terminal = make(1)?;
@@ -1824,6 +1894,11 @@ impl Screen {
         self.coordinator.recent.clear();
         self.active = 0;
         self.explicit_focus = false;
+        if let Some(ask) = deferred {
+            let width = self.size.width;
+            let root = self.console.clone();
+            self.coordinator.ask(ask, width, true, &root);
+        }
         Ok(())
     }
 
@@ -1849,10 +1924,12 @@ impl Screen {
     }
 
     fn remove_pane(&mut self, id: usize, input: &Input) -> io::Result<()> {
-        if self.animation.as_ref().is_some_and(|anim| anim.pane_id == id)
-            && let Some(anim) = self.animation.take()
+        if self
+            .pacing
+            .as_ref()
+            .is_some_and(|pacing| pacing.belongs_to_pane(id))
         {
-            let _ = anim.reply.send(false);
+            self.cancel_pacing();
         }
         if let Some(pos) = self.panes.iter().position(|pane| pane.id == id) {
             self.panes.remove(pos);
@@ -1869,7 +1946,9 @@ impl Screen {
         Ok(())
     }
 
-    fn focus_pane(&mut self, id: usize, explicit: bool) {
+    /// Moves focus to `id` (`0` is coordinator) and returns whether the focused pane changed.
+    fn focus_pane(&mut self, id: usize, explicit: bool) -> bool {
+        let previous = self.active;
         if id == 0 {
             self.active = 0;
             self.explicit_focus = false;
@@ -1877,6 +1956,46 @@ impl Screen {
             self.active = pos + 1;
             self.explicit_focus = explicit;
         }
+        self.active != previous
+    }
+
+    fn start_focus_beat(&mut self, id: usize, reply: oneshot::Sender<()>) {
+        let changed = self.focus_pane(id, true);
+        if self.fullscreen && changed {
+            self.cancel_pacing();
+            self.pacing = Some(Pacing::Pause {
+                pane_id: Some(id),
+                delay: FOCUS_BEAT,
+                deadline: None,
+                reply,
+            });
+        } else {
+            let _ = reply.send(());
+        }
+    }
+
+    fn start_settle(&mut self, pane_id: usize, reply: oneshot::Sender<()>) {
+        if !self.fullscreen || self.pane_by_id_mut(pane_id).is_none() {
+            let _ = reply.send(());
+            return;
+        }
+        self.cancel_pacing();
+        self.pacing = Some(Pacing::Pause {
+            pane_id: Some(pane_id),
+            delay: SETTLE_BEAT,
+            deadline: None,
+            reply,
+        });
+    }
+
+    fn start_return_focus(&mut self, ask: Ask) {
+        self.cancel_pacing();
+        self.active = 0;
+        self.pacing = Some(Pacing::ReturnFocus {
+            delay: FOCUS_BEAT,
+            deadline: None,
+            ask,
+        });
     }
 
     fn start_animation(
@@ -1892,35 +2011,71 @@ impl Screen {
             let _ = reply.send(false);
             return;
         }
-        if let Some(previous) = self.animation.take() {
-            let _ = previous.reply.send(false);
-        }
-        self.focus_pane(pane_id, false);
+        self.cancel_pacing();
+        let focus_changed = self.focus_pane(pane_id, false);
         if let Some(pane) = self.pane_by_id_mut(pane_id) {
             pane.reap_abandoned();
             pane.focus = None;
             pane.question = Some(Question::Entry(Box::new(Entry::animated(kind, prompt))));
         }
-        self.animation = Some(TypingAnimation::new(pane_id, text, echo, reply));
+        let focus_delay = if focus_changed {
+            FOCUS_BEAT
+        } else {
+            SAME_PANE_BEAT
+        };
+        self.pacing = Some(Pacing::Typing(TypingAnimation::new(
+            pane_id,
+            text,
+            echo,
+            focus_delay,
+            reply,
+        )));
     }
 
-    fn advance_animation(&mut self) {
-        let Some(anim) = self.animation.take() else {
-            return;
-        };
-        let Some(pane) = self.pane_by_id_mut(anim.pane_id) else {
-            let _ = anim.reply.send(false);
-            return;
-        };
-        self.animation = anim.advance(pane);
+    fn arm_pace_deadline(&mut self) -> Option<tokio::time::Instant> {
+        self.pacing.as_mut().map(Pacing::arm_deadline)
     }
 
-    fn cancel_animation(&mut self) {
-        if let Some(anim) = self.animation.take() {
-            if let Some(pane) = self.pane_by_id_mut(anim.pane_id) {
-                pane.question = None;
+    fn advance_pace(&mut self) {
+        let Some(pacing) = self.pacing.take() else {
+            return;
+        };
+        match pacing {
+            Pacing::Typing(anim) => {
+                let Some(pane) = self.pane_by_id_mut(anim.pane_id) else {
+                    let _ = anim.reply.send(false);
+                    return;
+                };
+                self.pacing = anim.advance(pane).map(Pacing::Typing);
             }
-            let _ = anim.reply.send(false);
+            Pacing::Pause { reply, .. } => {
+                let _ = reply.send(());
+            }
+            Pacing::ReturnFocus { ask, .. } => {
+                let width = self.size.width;
+                let inline = !self.fullscreen;
+                let root = self.console.clone();
+                self.coordinator.ask(ask, width, inline, &root);
+            }
+        }
+    }
+
+    fn cancel_pacing(&mut self) {
+        if let Some(pacing) = self.pacing.take() {
+            match pacing {
+                Pacing::Typing(anim) => {
+                    if let Some(pane) = self.pane_by_id_mut(anim.pane_id) {
+                        pane.question = None;
+                    }
+                    let _ = anim.reply.send(false);
+                }
+                Pacing::Pause { reply, .. } => {
+                    let _ = reply.send(());
+                }
+                Pacing::ReturnFocus { ask, .. } => {
+                    drop(ask);
+                }
+            }
         }
     }
 
@@ -2058,6 +2213,7 @@ impl Screen {
         let main_height = self.size.height.saturating_sub(1);
         let coord_height = self.coordinator_height(self.size.width, main_height);
         let active = self.active;
+        let settling_pane = self.pacing.as_ref().and_then(Pacing::settling_pane);
         let coordinator = &self.coordinator;
         let panes = &self.panes;
         self.terminal.draw(|frame| {
@@ -2069,12 +2225,17 @@ impl Screen {
                 Constraint::Min(0),
             ])
             .areas(main_area);
-            coordinator.draw_fullscreen(frame, coord_area, active == 0);
+            coordinator.draw_fullscreen(frame, coord_area, active == 0, settling_pane == Some(0));
             let count = u32::try_from(panes.len().max(1)).unwrap_or(1);
             let columns = Layout::horizontal(vec![Constraint::Ratio(1, count); panes.len()])
                 .split(panes_area);
             for (index, (pane, area)) in panes.iter().zip(columns.iter()).enumerate() {
-                pane.draw_fullscreen(frame, *area, active == index + 1);
+                pane.draw_fullscreen(
+                    frame,
+                    *area,
+                    active == index + 1,
+                    settling_pane == Some(pane.id),
+                );
             }
             frame.render_widget(Paragraph::new(footer), footer_area);
         })?;
@@ -2092,16 +2253,28 @@ impl Screen {
     }
 
     fn event(&mut self, event: Event) {
-        if self.animation.is_some() {
+        if self.pacing.is_some() {
             if let Event::Key(key) = &event
                 && key.kind != KeyEventKind::Release
                 && key.code == KeyCode::Char('c')
                 && key.modifiers.contains(KeyModifiers::CONTROL)
             {
                 self.console.interrupt();
-                self.cancel_animation();
+                self.cancel_pacing();
+                return;
             }
-            return;
+            let user_input = match &event {
+                Event::Key(key) => key.kind != KeyEventKind::Release,
+                Event::Paste(_) => true,
+                _ => false,
+            };
+            if matches!(self.pacing, Some(Pacing::ReturnFocus { .. })) && user_input {
+                // Control is already returning to the user: finish the focus beat immediately so
+                // early keystrokes (like ^O or Enter) are never swallowed.
+                self.advance_pace();
+            } else {
+                return;
+            }
         }
         if self.fullscreen && !self.panes.is_empty() {
             if let Event::Key(key) = &event
@@ -2211,7 +2384,7 @@ pub(crate) async fn serve(
     let mut finished = None;
     loop {
         screen.render(&input)?;
-        let next_anim = screen.animation.as_ref().map(|anim| anim.next_at);
+        let next_pace = screen.arm_pace_deadline();
         tokio::select! {
             ask = asks.recv() => match ask {
                 None => break,
@@ -2235,18 +2408,30 @@ pub(crate) async fn serve(
                     screen.remove_pane(id, &input)?;
                     let _ = reply.send(());
                 }
-                Some(Ask::FocusPane { id }) => {
-                    screen.focus_pane(id, true);
+                Some(Ask::FocusPane { id, reply }) => {
+                    screen.start_focus_beat(id, reply);
                 }
                 Some(Ask::AnimateType { reply, .. }) => {
                     let _ = reply.send(false);
                 }
+                Some(Ask::Settle { reply }) => {
+                    let _ = reply.send(());
+                }
                 Some(ask) => {
-                    if screen.fullscreen && matches!(ask, Ask::Answer { .. } | Ask::Line { .. }) {
+                    if screen.fullscreen
+                        && matches!(
+                            ask,
+                            Ask::Answer { .. }
+                                | Ask::Line { .. }
+                                | Ask::Form { .. }
+                                | Ask::Password { .. }
+                        )
+                    {
                         if screen.explicit_focus {
                             screen.explicit_focus = false;
-                        } else {
-                            screen.active = 0;
+                        } else if screen.active != 0 {
+                            screen.start_return_focus(ask);
+                            continue;
                         }
                     }
                     let width = screen.size.width;
@@ -2259,6 +2444,9 @@ pub(crate) async fn serve(
                 Ask::Finish { reply } => {
                     let _ = reply.send(());
                 }
+                Ask::FocusPane { reply, .. } => {
+                    let _ = reply.send(());
+                }
                 Ask::AnimateType {
                     kind,
                     prompt,
@@ -2267,6 +2455,9 @@ pub(crate) async fn serve(
                     reply,
                 } => {
                     screen.start_animation(pane_id, kind, prompt, text, echo, reply);
+                }
+                Ask::Settle { reply } => {
+                    screen.start_settle(pane_id, reply);
                 }
                 ask => {
                     let width = screen.size.width;
@@ -2289,15 +2480,15 @@ pub(crate) async fn serve(
                 },
             },
             () = async {
-                if let Some(deadline) = next_anim {
+                if let Some(deadline) = next_pace {
                     tokio::time::sleep_until(deadline).await;
                 }
-            }, if next_anim.is_some() => screen.advance_animation(),
+            }, if next_pace.is_some() => screen.advance_pace(),
             Some(wake) = woken.recv() => screen.woke(&wake),
             _ = tick.tick(), if screen.has_widgets() => {}
         }
     }
-    screen.cancel_animation();
+    screen.cancel_pacing();
     screen.coordinator.mode = None;
     for pane in &mut screen.panes {
         pane.mode = None;
@@ -2635,7 +2826,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
         terminal
-            .draw(|frame| pane.draw_fullscreen(frame, Rect::new(0, 0, 40, 6), true))
+            .draw(|frame| pane.draw_fullscreen(frame, Rect::new(0, 0, 40, 6), true, false))
             .unwrap();
         let buf = terminal.backend().buffer();
         let text: String = (0..6)
@@ -2677,16 +2868,27 @@ mod tests {
             "fava> ".into(),
         ))));
         let (tx, mut rx) = oneshot::channel();
-        let mut anim = Some(TypingAnimation::new(1, "/chat".into(), true, tx));
+        let mut anim = Some(TypingAnimation::new(1, "/chat".into(), true, FOCUS_BEAT, tx));
         let mut snapshots = Vec::new();
-        while let Some(current) = anim {
+        let mut delays = Vec::new();
+        while let Some(mut current) = anim {
+            // Deadline starts unarmed until after render, and stays fixed across mid-beat redraws.
+            assert!(current.deadline.is_none());
+            let first = current.arm_deadline();
+            assert_eq!(current.arm_deadline(), first);
+            delays.push(current.delay);
             if let Some(Question::Entry(entry)) = &pane.question {
                 snapshots.push(entry.text());
             }
             anim = current.advance(&mut pane);
         }
-        // Starts empty during FocusBeat, then reveals `/`, `/c`, `/ch`, `/cha`, `/chat`.
+        // Starts empty during FocusBeat, reveals `/`, `/c`, `/ch`, `/cha`, `/chat`, then holds SubmitBeat.
         assert_eq!(snapshots, ["", "/", "/c", "/ch", "/cha", "/chat"]);
+        let per_char = typing_char_delay(5);
+        assert_eq!(
+            delays,
+            [FOCUS_BEAT, per_char, per_char, per_char, per_char, SUBMIT_BEAT]
+        );
         assert!(pane.question.is_none());
         assert_eq!(rx.try_recv().unwrap(), true);
         // Echoed command lands in `recent` with SLASH_COMMAND highlight on `/chat`.
@@ -2696,5 +2898,35 @@ mod tests {
         };
         assert_eq!(lines[0].to_string(), "fava> /chat");
         assert_eq!(lines[0].spans[1].style.fg, Some(crate::entry::SLASH_COMMAND));
+    }
+
+    #[tokio::test]
+    async fn pacing_beats_arm_once_and_track_settling_pane() {
+        let (tx, _rx) = oneshot::channel();
+        let mut settle = Pacing::Pause {
+            pane_id: Some(2),
+            delay: SETTLE_BEAT,
+            deadline: None,
+            reply: tx,
+        };
+        assert_eq!(settle.settling_pane(), Some(2));
+        assert!(settle.belongs_to_pane(2));
+        assert!(!settle.belongs_to_pane(1));
+        let armed = settle.arm_deadline();
+        assert_eq!(settle.arm_deadline(), armed);
+
+        let (ans_tx, _ans_rx) = oneshot::channel();
+        let mut ret = Pacing::ReturnFocus {
+            delay: FOCUS_BEAT,
+            deadline: None,
+            ask: Ask::Answer {
+                name: "next".into(),
+                reply: ans_tx,
+            },
+        };
+        assert_eq!(ret.settling_pane(), Some(0));
+        assert!(!ret.belongs_to_pane(1));
+        let ret_armed = ret.arm_deadline();
+        assert_eq!(ret.arm_deadline(), ret_armed);
     }
 }
