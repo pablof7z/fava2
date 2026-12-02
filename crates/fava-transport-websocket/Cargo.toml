@@ -24,6 +24,7 @@ uniffi = ["dep:uniffi", "dep:fava-uniffi", "fava-relay/uniffi"]
 [dev-dependencies]
 cucumber.workspace = true
 fava-event-model.workspace = true
+fava-test-support.workspace = true
 
 [[test]]
 name = "bdd"

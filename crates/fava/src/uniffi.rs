@@ -25,7 +25,8 @@ use fava_scope::Session;
 
 use crate::filter::FieldValue;
 use crate::{
-    Fava, FavaBuilder, Filter, LiveQuery, PreparedRouter, PublishBuilder, SubscribeBuilder, Values,
+    AcceptUserRelays, Decline, Fava, FavaBuilder, Filter, LiveQuery, PreparedAuthPolicy,
+    PreparedRouter, PublishBuilder, SubscribeBuilder, Values,
 };
 
 fava_uniffi::live!(
@@ -112,6 +113,19 @@ impl FavaBuilder {
         )
     }
 
+    /// Sets the ordered NIP-42 authentication policies to install before routers and restored
+    /// publication delivery start.
+    #[uniffi::method(name = "authPolicies")]
+    fn uniffi_auth_policies(&self, policies: Vec<Arc<PreparedAuthPolicy>>) -> Arc<Self> {
+        Arc::new(
+            self.clone().auth_policies(
+                policies
+                    .iter()
+                    .map(|policy| PreparedAuthPolicy::clone(policy)),
+            ),
+        )
+    }
+
     /// Sets how many recent relay checks subscriptions remember (must be greater than zero).
     #[uniffi::method(name = "recentCheckCapacity")]
     fn uniffi_recent_check_capacity(&self, capacity: u64) -> Arc<Self> {
@@ -126,6 +140,22 @@ impl FavaBuilder {
     #[uniffi::method(name = "build")]
     fn uniffi_build(&self) -> Result<Arc<Fava>, Arc<StoreFailure>> {
         self.clone().build().map(Arc::new).map_err(Arc::new)
+    }
+}
+
+#[fava_uniffi::export]
+impl PreparedAuthPolicy {
+    /// Automatically authenticates to relays listed in the acting account's NIP-65 kind `10002`
+    /// relay list.
+    #[uniffi::constructor(name = "acceptUserRelays")]
+    fn uniffi_accept_user_relays() -> Arc<Self> {
+        Arc::new(AcceptUserRelays::prepare())
+    }
+
+    /// Declines every NIP-42 authentication challenge.
+    #[uniffi::constructor(name = "decline")]
+    fn uniffi_decline() -> Arc<Self> {
+        Arc::new(PreparedAuthPolicy::from(Decline))
     }
 }
 

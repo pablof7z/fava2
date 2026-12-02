@@ -2,17 +2,22 @@ use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
 use fava_event_model::{EventInput, EventWithRelays};
 use fava_live::Live;
-use fava_primitives::{Event, EventId, FilterSnapshot, PublicKey, RelayUrl, SingleLetterTag};
-use fava_relay::{
-    ClientMessage, Connection, Relay, RelayDocument, RelayMessage, Req, ReqOptions, ReqProgress,
-    ReqState, SendHandle, SendOutcome, TransportError,
+use fava_primitives::{
+    Event, EventId, FilterSnapshot, KIND_AUTH, PublicKey, RelayUrl, SingleLetterTag,
 };
+use fava_relay::{
+    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy, ClientMessage, Connection, Decline, Relay, RelayAuthState, RelayDocument,
+    RelayMessage, Req, ReqOptions, ReqProgress, ReqState, SendHandle, SendOutcome, TransportError,
+};
+use fava_signer::Signer;
 use fava_test_support::TestAccount;
 use fava_transport_mock::{MockRelay, MockTransport, Sent};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::{Instant, advance, timeout};
 
 const DEBOUNCE: Duration = Duration::from_millis(5);
@@ -51,6 +56,12 @@ struct W {
     nip11_second_view: Option<DocumentLive>,
     fold_id: Option<String>,
     pre_fold_ids: Vec<String>,
+
+    // NIP-42 authentication BDD state
+    interactive_tx: Option<oneshot::Sender<AuthenticationDecision>>,
+    last_auth_event: Option<Event>,
+    auth_policy_calls: Arc<AtomicUsize>,
+    policy_chain_trace: Arc<Mutex<Vec<String>>>,
 }
 
 impl std::fmt::Debug for W {
@@ -212,6 +223,16 @@ impl W {
     }
 
     fn setup_relay(&mut self, url: &str, stepped: bool, hold_settled: bool) {
+        self.setup_relay_with_policies(url, stepped, hold_settled, vec![]);
+    }
+
+    fn setup_relay_with_policies(
+        &mut self,
+        url: &str,
+        stepped: bool,
+        hold_settled: bool,
+        policies: Vec<Arc<dyn AuthenticationPolicy>>,
+    ) {
         let url = RelayUrl::parse(url).unwrap();
         let transport = MockTransport::new();
         let mock = transport.relay(&url);
@@ -245,6 +266,7 @@ impl W {
             },
         )
         .req_debounce(DEBOUNCE)
+        .auth_policies(policies)
         .build();
         self.relay = Some(relay);
         self.transport = Some(transport);
@@ -274,7 +296,7 @@ impl W {
             ClientMessage::Close { subscription_id } => {
                 self.written_closes.push(subscription_id);
             }
-            ClientMessage::Event(_) => {}
+            ClientMessage::Event(_) | ClientMessage::Auth(_) => {}
         }
     }
 
@@ -712,6 +734,7 @@ async fn open_req_with_callbacks(w: &mut W, caller: String, kind: u16, author_na
             on_closed: Some(Arc::new(move |msg| {
                 closed.lock().unwrap().push(msg.to_owned());
             })),
+            auth: None,
         },
     );
     w.named_reqs.insert(caller, req);
@@ -978,6 +1001,7 @@ async fn late_join_on_relay1(w: &mut W, caller: String, author_name: String) {
                 eoses.fetch_add(1, Ordering::AcqRel);
             })),
             on_closed: None,
+            auth: None,
         },
     );
     w.named_reqs.insert(caller, req);
@@ -1112,7 +1136,7 @@ fn fold_completed(w: &mut W) {
 #[when(expr = "{word} sends note {string} on the relay")]
 async fn send_note(w: &mut W, caller: String, content: String) {
     let event = TestAccount::new(&caller).note(&content, 1).await;
-    let handle = w.relay().send(event.clone());
+    let handle = w.relay().send(event.clone(), None);
     w.last_sent_event = Some(event);
     w.sends.push(handle);
     yield_tasks().await;
@@ -1121,8 +1145,8 @@ async fn send_note(w: &mut W, caller: String, content: String) {
 #[when(expr = "{word} sends note {string} twice concurrently on the relay")]
 async fn send_note_twice(w: &mut W, caller: String, content: String) {
     let event = TestAccount::new(&caller).note(&content, 1).await;
-    let first = w.relay().send(event.clone());
-    let second = w.relay().send(event.clone());
+    let first = w.relay().send(event.clone(), None);
+    let second = w.relay().send(event.clone(), None);
     w.last_sent_event = Some(event);
     w.sends.push(first);
     w.sends.push(second);
@@ -1312,6 +1336,398 @@ async fn nip11_resolves_error(w: &mut W, expected: String) {
     .await
     .expect("nip11 did not resolve");
     assert_eq!(view.snapshot().as_ref(), &Some(Err(expected)));
+}
+
+// =============================================================================
+// NIP-42 authentication steps
+// =============================================================================
+
+struct BddPolicy<F>(F);
+
+impl<F, Fut> AuthenticationPolicy for BddPolicy<F>
+where
+    F: Fn(AuthenticationChallenge) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<AuthenticationDecision>> + Send + 'static,
+{
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        Box::pin((self.0)(challenge))
+    }
+}
+
+fn bdd_policy<F, Fut>(f: F) -> Arc<dyn AuthenticationPolicy>
+where
+    F: Fn(AuthenticationChallenge) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<AuthenticationDecision>> + Send + 'static,
+{
+    Arc::new(BddPolicy(f))
+}
+
+fn account_for(name: &str) -> TestAccount {
+    TestAccount::new(&name.to_lowercase())
+}
+
+async fn wait_auth_state(relay: &Relay, predicate: impl Fn(&RelayAuthState) -> bool, label: &str) {
+    timeout(Duration::from_secs(3), async {
+        let mut live = relay.authentication();
+        while !predicate(&live.snapshot()) {
+            live.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "authentication state did not reach {label}; current {:?}",
+            *relay.authentication().snapshot()
+        )
+    });
+}
+
+#[given(expr = "a fresh stepped relay for {string} with an interactive auth policy")]
+fn stepped_relay_interactive_auth(w: &mut W, url: String) {
+    let (tx, rx) = oneshot::channel::<AuthenticationDecision>();
+    let rx = Arc::new(Mutex::new(Some(rx)));
+    let calls = Arc::clone(&w.auth_policy_calls);
+    let policy = bdd_policy(move |_| {
+        calls.fetch_add(1, Ordering::AcqRel);
+        let rx = rx.lock().unwrap().take();
+        async move {
+            match rx {
+                Some(rx) => rx.await.ok(),
+                None => Some(AuthenticationDecision::Decline),
+            }
+        }
+    });
+    w.interactive_tx = Some(tx);
+    w.setup_relay_with_policies(&url, true, false, vec![policy]);
+}
+
+#[given(expr = "a fresh stepped relay for {string} that auto-authenticates as {word}")]
+fn stepped_relay_auto_auth(w: &mut W, url: String, who: String) {
+    let signer: Arc<dyn Signer> = account_for(&who).signer();
+    let calls = Arc::clone(&w.auth_policy_calls);
+    let policy = bdd_policy(move |_| {
+        calls.fetch_add(1, Ordering::AcqRel);
+        let signer = Arc::clone(&signer);
+        async move { Some(AuthenticationDecision::Authenticate { signer }) }
+    });
+    w.setup_relay_with_policies(&url, true, false, vec![policy]);
+}
+
+#[given(expr = "a fresh stepped relay for {string} that declines all auth")]
+fn stepped_relay_decline_auth(w: &mut W, url: String) {
+    w.setup_relay_with_policies(&url, true, false, vec![Arc::new(Decline)]);
+}
+
+#[given(expr = "a fresh stepped relay for {string} with an ordered chain ending in {word}")]
+fn stepped_relay_ordered_chain(w: &mut W, url: String, who: String) {
+    let trace1 = Arc::clone(&w.policy_chain_trace);
+    let pass_policy = bdd_policy(move |_| {
+        trace1.lock().unwrap().push("pass".into());
+        async { None }
+    });
+    let trace2 = Arc::clone(&w.policy_chain_trace);
+    let signer: Arc<dyn Signer> = account_for(&who).signer();
+    let approve_policy = bdd_policy(move |_| {
+        trace2.lock().unwrap().push("approve".into());
+        let signer = Arc::clone(&signer);
+        async move { Some(AuthenticationDecision::Authenticate { signer }) }
+    });
+    let trace3 = Arc::clone(&w.policy_chain_trace);
+    let unreachable_policy = bdd_policy(move |_| {
+        trace3.lock().unwrap().push("fallback".into());
+        async { Some(AuthenticationDecision::Decline) }
+    });
+    w.setup_relay_with_policies(
+        &url,
+        true,
+        false,
+        vec![pass_policy, approve_policy, unreachable_policy],
+    );
+}
+
+#[given(
+    expr = "a fresh stepped relay for {string} that declines once then approves as {word}"
+)]
+fn stepped_relay_decline_once_then_approve(w: &mut W, url: String, who: String) {
+    let calls = Arc::clone(&w.auth_policy_calls);
+    let signer: Arc<dyn Signer> = account_for(&who).signer();
+    let policy = bdd_policy(move |_| {
+        let n = calls.fetch_add(1, Ordering::AcqRel);
+        let signer = Arc::clone(&signer);
+        async move {
+            if n == 0 {
+                Some(AuthenticationDecision::Decline)
+            } else {
+                Some(AuthenticationDecision::Authenticate { signer })
+            }
+        }
+    });
+    w.setup_relay_with_policies(&url, true, false, vec![policy]);
+}
+
+#[when(
+    expr = "{word} opens an authenticated request for kinds [{int}] and authors [{word}] on the relay"
+)]
+async fn open_auth_req(w: &mut W, caller: String, kind: u16, author_name: String) {
+    let signer: Arc<dyn Signer> = account_for(&caller).signer();
+    let req = w.relay().request(
+        vec![
+            FilterSnapshot::new()
+                .kind(kind)
+                .author(author(&author_name)),
+        ],
+        ReqOptions::default().with_auth(AuthIdentity::with_signer(signer)),
+    );
+    w.named_reqs.insert(caller, req);
+    yield_tasks().await;
+}
+
+#[when(
+    expr = "{word} opens an authenticated request for kinds [{int}] and authors [{word}] on the relay with callbacks"
+)]
+async fn open_auth_req_with_callbacks(w: &mut W, caller: String, kind: u16, author_name: String) {
+    let signer: Arc<dyn Signer> = account_for(&caller).signer();
+    let closed = Arc::clone(&w.closed_messages);
+    let eoses = Arc::clone(&w.eose_count);
+    let req = w.relay().request(
+        vec![
+            FilterSnapshot::new()
+                .kind(kind)
+                .author(author(&author_name)),
+        ],
+        ReqOptions {
+            groupable: true,
+            on_event_seen: None,
+            on_eose: Some(Arc::new(move || {
+                eoses.fetch_add(1, Ordering::AcqRel);
+            })),
+            on_closed: Some(Arc::new(move |msg| {
+                closed.lock().unwrap().push(msg.to_owned());
+            })),
+            auth: Some(AuthIdentity::with_signer(signer)),
+        },
+    );
+    w.named_reqs.insert(caller, req);
+    yield_tasks().await;
+}
+
+#[when(expr = "{word} sends authenticated note {string} on the relay")]
+async fn send_auth_note(w: &mut W, caller: String, content: String) {
+    let acct = account_for(&caller);
+    let event = acct.note(&content, 1).await;
+    let signer: Arc<dyn Signer> = acct.signer();
+    let handle = w
+        .relay()
+        .send(event.clone(), Some(AuthIdentity::with_signer(signer)));
+    w.last_sent_event = Some(event);
+    w.sends.push(handle);
+    yield_tasks().await;
+}
+
+#[when(expr = "the relay sends AUTH challenge {string}")]
+async fn relay_sends_auth_challenge(w: &mut W, challenge: String) {
+    w.mock().reply(RelayMessage::Auth { challenge }).await;
+    yield_tasks().await;
+}
+
+#[when(expr = "the relay refuses {word}'s event with {string}")]
+async fn relay_refuses_event_without_draining(w: &mut W, _caller: String, message: String) {
+    let event_id = w.last_sent_event.as_ref().expect("no sent event").id;
+    w.mock()
+        .reply(RelayMessage::Ok {
+            event_id,
+            accepted: false,
+            message: Some(message),
+        })
+        .await;
+    yield_tasks().await;
+}
+
+#[when(expr = "the interactive auth policy approves as {word}")]
+async fn interactive_policy_approves(w: &mut W, who: String) {
+    let signer: Arc<dyn Signer> = account_for(&who).signer();
+    w.interactive_tx
+        .take()
+        .expect("interactive policy channel")
+        .send(AuthenticationDecision::Authenticate { signer })
+        .unwrap();
+    yield_tasks().await;
+}
+
+#[then(expr = "the relay writes an AUTH event of kind 22242 for {word} with challenge {string}")]
+async fn relay_writes_auth_event(w: &mut W, who: String, challenge: String) {
+    let msg = timeout(Duration::from_secs(3), w.mock().next_write())
+        .await
+        .expect("expected AUTH write")
+        .finish();
+    let ClientMessage::Auth(event) = msg else {
+        panic!("expected ClientMessage::Auth, got {msg:?}");
+    };
+    assert_eq!(event.kind, KIND_AUTH);
+    assert_eq!(event.pubkey, account_for(&who).public_key());
+    assert_eq!(
+        event
+            .tags
+            .iter()
+            .find(|t| t.kind() == "challenge")
+            .and_then(|t| t.content()),
+        Some(challenge.as_str())
+    );
+    assert!(event.verify().is_ok());
+    w.last_auth_event = Some(event);
+    yield_tasks().await;
+}
+
+#[when("the relay accepts the AUTH event")]
+async fn relay_accepts_auth_event(w: &mut W) {
+    let event_id = w.last_auth_event.as_ref().expect("no AUTH event").id;
+    w.mock()
+        .reply(RelayMessage::Ok {
+            event_id,
+            accepted: true,
+            message: Some(String::new()),
+        })
+        .await;
+    yield_tasks().await;
+}
+
+#[when(expr = "the relay rejects the AUTH event with {string}")]
+async fn relay_rejects_auth_event(w: &mut W, reason: String) {
+    let event_id = w.last_auth_event.as_ref().expect("no AUTH event").id;
+    w.mock()
+        .reply(RelayMessage::Ok {
+            event_id,
+            accepted: false,
+            message: Some(reason),
+        })
+        .await;
+    yield_tasks().await;
+}
+
+#[then("the relay rewrites the open REQ under the same subscription ID")]
+async fn relay_rewrites_open_req_same_id(w: &mut W) {
+    let prev_id = w.written_sub_ids.last().expect("no previous REQ").clone();
+    let msg = timeout(Duration::from_secs(3), w.mock().next_write())
+        .await
+        .expect("expected rewritten REQ")
+        .finish();
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = msg
+    else {
+        panic!("expected REQ rewrite, got {msg:?}");
+    };
+    assert_eq!(subscription_id, prev_id);
+    yield_tasks().await;
+}
+
+#[then("the relay authentication state becomes Requested")]
+async fn auth_becomes_requested(w: &mut W) {
+    wait_auth_state(w.relay(), |s| *s == RelayAuthState::Requested, "Requested").await;
+}
+
+#[then("the relay authentication state becomes Unauthenticated")]
+async fn auth_becomes_unauthenticated(w: &mut W) {
+    wait_auth_state(
+        w.relay(),
+        |s| *s == RelayAuthState::Unauthenticated,
+        "Unauthenticated",
+    )
+    .await;
+}
+
+#[then(expr = "the relay authentication state is Authenticating as {word}")]
+fn auth_is_authenticating(w: &mut W, who: String) {
+    assert_eq!(
+        *w.relay().authentication().snapshot(),
+        RelayAuthState::Authenticating(account_for(&who).public_key())
+    );
+}
+
+#[then(expr = "the relay authentication state becomes Authenticated as {word}")]
+async fn auth_becomes_authenticated(w: &mut W, who: String) {
+    let pk = account_for(&who).public_key();
+    wait_auth_state(
+        w.relay(),
+        |s| *s == RelayAuthState::Authenticated(pk),
+        "Authenticated",
+    )
+    .await;
+}
+
+#[then("the relay authentication state is Rejected")]
+fn auth_is_rejected(w: &mut W) {
+    assert!(matches!(
+        *w.relay().authentication().snapshot(),
+        RelayAuthState::Rejected(_)
+    ));
+}
+
+#[then("the relay authentication state becomes Rejected")]
+async fn auth_becomes_rejected(w: &mut W) {
+    wait_auth_state(
+        w.relay(),
+        |s| matches!(s, RelayAuthState::Rejected(_)),
+        "Rejected",
+    )
+    .await;
+}
+
+#[then(expr = "the relay authentication state becomes Rejected with {string}")]
+async fn auth_becomes_rejected_with(w: &mut W, reason: String) {
+    wait_auth_state(
+        w.relay(),
+        |s| *s == RelayAuthState::Rejected(reason.clone()),
+        &format!("Rejected({reason:?})"),
+    )
+    .await;
+}
+
+#[then(expr = "{word}'s on_closed callback has received nothing")]
+fn on_closed_received_nothing(w: &mut W, _caller: String) {
+    assert!(w.closed_messages.lock().unwrap().is_empty());
+}
+
+#[then(expr = "{word}'s send is still pending")]
+async fn send_still_pending(w: &mut W, _caller: String) {
+    let handle = w.sends.last_mut().expect("no pending send");
+    assert!(
+        timeout(Duration::from_millis(20), handle).await.is_err(),
+        "send unexpectedly resolved"
+    );
+}
+
+#[then(expr = "{word}'s waiting send resolves to {word} with message {string}")]
+async fn waiting_send_resolves_to(
+    w: &mut W,
+    _caller: String,
+    outcome: String,
+    message: String,
+) {
+    let handle = w.sends.pop().expect("no waiting send");
+    let actual = timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("waiting send did not resolve");
+    let expected = match outcome.as_str() {
+        "Accepted" => Some(SendOutcome::Accepted { message }),
+        "Refused" => Some(SendOutcome::Refused { message }),
+        other => panic!("unexpected outcome {other}"),
+    };
+    assert_eq!(actual, expected);
+}
+
+#[then(expr = "the policy chain evaluated policies {string}")]
+fn policy_chain_evaluated(w: &mut W, expected_csv: String) {
+    let expected: Vec<String> = expected_csv
+        .split(',')
+        .map(|s| s.trim().to_owned())
+        .collect();
+    assert_eq!(*w.policy_chain_trace.lock().unwrap(), expected);
+}
+
+#[then(expr = "the auth policy was invoked {int} time(s)")]
+fn auth_policy_invoked_count(w: &mut W, expected: usize) {
+    assert_eq!(w.auth_policy_calls.load(Ordering::Acquire), expected);
 }
 
 #[tokio::main(flavor = "current_thread", start_paused = true)]

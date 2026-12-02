@@ -339,7 +339,7 @@ async fn main() {
     assert_eq!(*connection.snapshot(), Connection::Disconnected);
 
     let event = TestAccount::new("alice").note("hello", 1).await;
-    let send = relay.send(event);
+    let send = relay.send(event, None);
 
     // Accept the connection the relay opened because `send` gave it demand.
     mock.next_connect().await.accept();
@@ -523,7 +523,7 @@ async fn main() {
     // long enough, after release below, for the in-flight answer to arrive.
     let _kept_open = relay.request(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)], Default::default());
 
-    let send = relay.send(event.clone());
+    let send = relay.send(event.clone(), None);
 
     mock.next_connect().await.accept();
     // The `REQ` and the `EVENT` are written in either order.
@@ -625,10 +625,9 @@ assert_eq!(
     })
 );
 
-// A well-formed message of a kind this crate does not handle (NIP-42 `AUTH`,
-// unimplemented — see Scope) decodes to `Ok(None)`: recognized JSON, nothing
-// to report.
-assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
+// A well-formed message of a kind this crate does not handle decodes to
+// `Ok(None)`: recognized JSON, nothing to report.
+assert_eq!(decode(r#"["UNKNOWN","x"]"#).unwrap(), None);
 
 // Text that isn't even a JSON array is a decoding failure, not a missing message.
 assert!(decode("not json").is_err());

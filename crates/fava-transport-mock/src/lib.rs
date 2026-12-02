@@ -56,6 +56,10 @@ pub enum Sent {
         relay: RelayUrl,
         event: Event,
     },
+    Auth {
+        relay: RelayUrl,
+        event: Event,
+    },
 }
 
 /// The transport: one [`MockRelay`] per URL, created on first use. Clones share the relays.
@@ -98,7 +102,7 @@ impl MockTransport {
             .into_iter()
             .filter_map(|sent| match sent {
                 Sent::Req { relay, id, filters } => Some((relay, id, filters)),
-                Sent::Close { .. } | Sent::Event { .. } => None,
+                Sent::Close { .. } | Sent::Event { .. } | Sent::Auth { .. } => None,
             })
             .collect()
     }
@@ -109,7 +113,18 @@ impl MockTransport {
             .into_iter()
             .filter_map(|sent| match sent {
                 Sent::Event { relay, event } => Some((relay, event)),
-                Sent::Req { .. } | Sent::Close { .. } => None,
+                Sent::Req { .. } | Sent::Close { .. } | Sent::Auth { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The `AUTH`s written to any relay, in order: relay, event.
+    pub fn auths(&self) -> Vec<(RelayUrl, Event)> {
+        self.sent()
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Sent::Auth { relay, event } => Some((relay, event)),
+                Sent::Req { .. } | Sent::Close { .. } | Sent::Event { .. } => None,
             })
             .collect()
     }
@@ -483,6 +498,7 @@ impl Session {
 enum Held {
     Req(String, Vec<FilterSnapshot>),
     Event(Event),
+    Auth(Event),
 }
 
 /// Answers each message of one connection in turn. Ends when the connection closes or is dropped.
@@ -506,6 +522,7 @@ async fn answer_in_order(
                     .await;
             }
             Held::Event(event) => relay.answer_event_on(&session, &event).await,
+            Held::Auth(event) => relay.answer_auth_on(&session, &event).await,
         }
     }
 }
@@ -592,6 +609,7 @@ impl MockRelay {
                     self.answer_req_on(session, subscription_id, &filters).await;
                 }
                 Held::Event(event) => self.answer_event_on(session, &event).await,
+                Held::Auth(event) => self.answer_auth_on(session, &event).await,
             }
         }
     }
@@ -753,6 +771,18 @@ impl MockRelay {
             })
             .await;
     }
+
+    /// `OK false "refused"` when refusing, otherwise `OK true ""`.
+    async fn answer_auth_on(&self, session: &Session, event: &Event) {
+        let refused = self.refuse_now();
+        session
+            .deliver(RelayMessage::Ok {
+                event_id: event.id,
+                accepted: !refused,
+                message: Some(if refused { "refused" } else { "" }.to_owned()),
+            })
+            .await;
+    }
 }
 
 /// A connection attempt on a stepped relay. Dropping it refuses the connection.
@@ -846,6 +876,7 @@ fn relay_text(message: &RelayMessage) -> String {
             message,
         } => serde_json::json!(["OK", event_id.to_string(), accepted, message]),
         RelayMessage::Notice { message } => serde_json::json!(["NOTICE", message]),
+        RelayMessage::Auth { challenge } => serde_json::json!(["AUTH", challenge]),
     }
     .to_string()
 }
@@ -892,6 +923,13 @@ impl Writer {
                     event: event.clone(),
                 });
                 Held::Event(event.clone())
+            }
+            ClientMessage::Auth(event) => {
+                world.sent.lock().unwrap().push(Sent::Auth {
+                    relay: url,
+                    event: event.clone(),
+                });
+                Held::Auth(event.clone())
             }
         };
         if stepped {
@@ -1031,14 +1069,14 @@ mod tests {
         let event = TestAccount::new("alice").note("hello", 1).await;
 
         assert!(matches!(
-            relay.send(event.clone()).await,
+            relay.send(event.clone(), None).await,
             Some(SendOutcome::Accepted { .. })
         ));
         assert_eq!(transport.events(), [(url(), event.clone())]);
 
         transport.relay(&url()).refuse(true);
         assert!(matches!(
-            relay.send(event.clone()).await,
+            relay.send(event.clone(), None).await,
             Some(SendOutcome::Refused { .. })
         ));
 
@@ -1046,7 +1084,7 @@ mod tests {
         transport.refuse(true);
         transport.relay(&url()).refuse(false);
         assert!(matches!(
-            relay.send(event).await,
+            relay.send(event, None).await,
             Some(SendOutcome::Accepted { .. })
         ));
     }
@@ -1091,7 +1129,7 @@ mod tests {
         let mock = transport.relay(&url());
         mock.silent(true);
         let relay = relay_over(&transport);
-        let send = relay.send(TestAccount::new("alice").note("held", 1).await);
+        let send = relay.send(TestAccount::new("alice").note("held", 1).await, None);
         until(|| mock.held() == 1).await;
 
         mock.answer_held().await;
@@ -1227,7 +1265,10 @@ mod tests {
         // Concurrent sends on the two connections both complete on their own sessions.
         let sent_a = alice.note("from alice", 1).await;
         let sent_b = bob.note("from bob", 2).await;
-        let (out_a, out_b) = tokio::join!(relay_a.send(sent_a.clone()), relay_b.send(sent_b.clone()));
+        let (out_a, out_b) = tokio::join!(
+            relay_a.send(sent_a.clone(), None),
+            relay_b.send(sent_b.clone(), None)
+        );
         assert!(matches!(out_a, Some(SendOutcome::Accepted { .. })));
         assert!(matches!(out_b, Some(SendOutcome::Accepted { .. })));
 
@@ -1268,11 +1309,11 @@ mod tests {
         let relay_a = relay_over(&transport);
         let relay_b = relay_over(&transport);
 
-        let send_a = relay_a.send(alice.note("held a", 1).await);
+        let send_a = relay_a.send(alice.note("held a", 1).await, None);
         until(|| mock.held() == 1 && mock.sessions().len() == 1).await;
         let session_a = mock.sessions().pop().unwrap();
 
-        let send_b = relay_b.send(bob.note("held b", 2).await);
+        let send_b = relay_b.send(bob.note("held b", 2).await, None);
         until(|| mock.held() == 2 && mock.sessions().len() == 2).await;
         let session_b = mock
             .sessions()
@@ -1408,5 +1449,62 @@ mod tests {
 
         drop(req_a);
         drop(req_b);
+    }
+
+    #[tokio::test]
+    async fn auth_frames_are_recorded_and_answered_in_normal_silent_and_refuse_modes() {
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        let alice = TestAccount::new("alice");
+        let auth_event = alice.note("auth-payload", 1).await;
+
+        let mut session = transport.connect(url()).await.unwrap();
+        session
+            .connection
+            .write(ClientMessage::Auth(auth_event.clone()))
+            .await
+            .unwrap();
+        assert_eq!(transport.auths(), [(url(), auth_event.clone())]);
+        assert!(matches!(
+            session.incoming.recv().await,
+            Some(Ok(RelayMessage::Ok {
+                event_id,
+                accepted: true,
+                message: Some(msg),
+            })) if event_id == auth_event.id && msg.is_empty()
+        ));
+
+        mock.refuse(true);
+        session
+            .connection
+            .write(ClientMessage::Auth(auth_event.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            session.incoming.recv().await,
+            Some(Ok(RelayMessage::Ok {
+                event_id,
+                accepted: false,
+                message: Some(msg),
+            })) if event_id == auth_event.id && msg == "refused"
+        ));
+
+        mock.refuse(false);
+        mock.silent(true);
+        session
+            .connection
+            .write(ClientMessage::Auth(auth_event.clone()))
+            .await
+            .unwrap();
+        assert_eq!(mock.held(), 1);
+        mock.answer_held().await;
+        assert!(matches!(
+            session.incoming.recv().await,
+            Some(Ok(RelayMessage::Ok {
+                event_id,
+                accepted: true,
+                message: Some(msg),
+            })) if event_id == auth_event.id && msg.is_empty()
+        ));
     }
 }

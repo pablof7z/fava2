@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,10 +8,15 @@ use std::time::Duration;
 
 use fava_event_model::{EventContinuation, EventInput, EventWithRelays};
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventId, FilterSnapshot, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, PublicKey, RelayUrl, Signature};
+use fava_signer::SignerFuture;
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
+use crate::auth::{
+    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy, build_auth_event, evaluate_policies, is_auth_required,
+};
 use crate::requests::{DEFAULT_REQ_DEBOUNCE, Late, Requests, parse_id, wire_id};
 use crate::{
     ClientMessage, RelayMessage, Transport, TransportConnection, TransportError, TransportSession,
@@ -111,6 +116,8 @@ pub struct ReqOptions {
     /// The relay closed a subscription this `Req` references with this `CLOSED` message on the
     /// current connection. Can run again after a reconnect, which rewrites the `REQ`.
     pub on_closed: Option<ClosedHook>,
+    /// Acting identity for NIP-42 authentication if the relay challenges or refuses this request.
+    pub auth: Option<AuthIdentity>,
 }
 
 /// Hears a verified event that arrived on a subscription.
@@ -119,6 +126,14 @@ pub type EventSeenHook = Arc<dyn Fn(&Arc<Event>) + Send + Sync>;
 /// Hears the `CLOSED` message of a subscription.
 pub type ClosedHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+impl ReqOptions {
+    /// Attaches an acting identity for NIP-42 authentication.
+    pub fn with_auth(mut self, auth: AuthIdentity) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+}
+
 impl Default for ReqOptions {
     fn default() -> Self {
         Self {
@@ -126,6 +141,7 @@ impl Default for ReqOptions {
             on_event_seen: None,
             on_eose: None,
             on_closed: None,
+            auth: None,
         }
     }
 }
@@ -314,7 +330,7 @@ impl SendHandle {
     /// // long enough, after release below, for the in-flight answer to arrive.
     /// let _kept_open = relay.request(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)], Default::default());
     ///
-    /// let send = relay.send(event.clone());
+    /// let send = relay.send(event.clone(), None);
     ///
     /// mock.next_connect().await.accept();
     /// // The `REQ` and the `EVENT` are written in either order.
@@ -443,6 +459,8 @@ struct Pending {
     answers: Vec<PendingAnswer>,
     sent_on: u64,
     cancelled: bool,
+    auth: Option<AuthIdentity>,
+    waiting_auth: Option<String>,
 }
 
 struct PendingAnswer {
@@ -451,6 +469,56 @@ struct PendingAnswer {
     progress: Value<SendProgress>,
     active: bool,
     reply_on: Option<u64>,
+}
+
+#[derive(Default)]
+struct AuthTracker {
+    challenge: Option<String>,
+    phase: InternalAuthPhase,
+    declined_anonymous: bool,
+    declined_accounts: BTreeSet<PublicKey>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum InternalAuthPhase {
+    #[default]
+    Idle,
+    Deciding {
+        for_account: Option<PublicKey>,
+    },
+    Signing {
+        account: PublicKey,
+    },
+    AwaitingOk {
+        event_id: EventId,
+        account: PublicKey,
+    },
+    Authenticated(PublicKey),
+    RelayRejected {
+        message: String,
+    },
+}
+
+impl AuthTracker {
+    fn reset(&mut self) {
+        self.challenge = None;
+        self.phase = InternalAuthPhase::Idle;
+        self.declined_anonymous = false;
+        self.declined_accounts.clear();
+    }
+
+    fn can_authenticate(&self, account: Option<PublicKey>) -> bool {
+        if matches!(
+            self.phase,
+            InternalAuthPhase::Authenticated(_) | InternalAuthPhase::RelayRejected { .. }
+        ) {
+            return false;
+        }
+        match account {
+            Some(pk) => !self.declined_accounts.contains(&pk),
+            None => !self.declined_anonymous,
+        }
+    }
 }
 
 /// The demand-wake signal. Held strongly by `run()` so it can wait for new
@@ -468,6 +536,8 @@ struct Inner {
     transport: Arc<dyn Transport>,
     active_transport: Mutex<Option<Arc<dyn TransportConnection>>>,
     input: EventInput,
+    auth_policies: Arc<[Arc<dyn AuthenticationPolicy>]>,
+    auth: Mutex<AuthTracker>,
     pending: Mutex<BTreeMap<EventId, Pending>>,
     requests: Mutex<Requests>,
     next_demand: AtomicU64,
@@ -504,6 +574,7 @@ pub struct RelayBuilder {
     transport: Arc<dyn Transport>,
     input: EventInput,
     req_debounce: Duration,
+    auth_policies: Arc<[Arc<dyn AuthenticationPolicy>]>,
 }
 
 impl RelayBuilder {
@@ -513,6 +584,17 @@ impl RelayBuilder {
     /// holds every new subscription that long.
     pub fn req_debounce(mut self, req_debounce: Duration) -> Self {
         self.req_debounce = req_debounce;
+        self
+    }
+
+    /// Sets the ordered NIP-42 authentication policy chain. Policies evaluate sequentially:
+    /// the first `Some(decision)` wins, `None` continues, and reaching the end (including
+    /// the default empty chain) declines.
+    pub fn auth_policies(
+        mut self,
+        policies: impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>,
+    ) -> Self {
+        self.auth_policies = policies.into();
         self
     }
 
@@ -529,6 +611,8 @@ impl RelayBuilder {
             transport: self.transport,
             active_transport: Mutex::new(None),
             input: self.input,
+            auth_policies: self.auth_policies,
+            auth: Mutex::new(AuthTracker::default()),
             pending: Mutex::new(BTreeMap::new()),
             requests: Mutex::new(Requests::new(self.req_debounce)),
             next_demand: AtomicU64::new(1),
@@ -587,7 +671,7 @@ impl Relay {
     /// assert_eq!(*connection.snapshot(), fava_relay::Connection::Disconnected);
     ///
     /// let event = TestAccount::new("alice").note("hello", 1).await;
-    /// let send = relay.send(event);
+    /// let send = relay.send(event, None);
     ///
     /// // Accept the connection the relay opened because `send` gave it demand.
     /// mock.next_connect().await.accept();
@@ -629,37 +713,48 @@ impl Relay {
             transport,
             input,
             req_debounce: DEFAULT_REQ_DEBOUNCE,
+            auth_policies: Arc::from([]),
         }
     }
 
-    /// Retains a request to publish `event` (already signed). Returns a
-    /// [`SendHandle`] at once; two `send()` calls for the same event share one
-    /// tracked entry and one wire write, but each caller's own `SendHandle` keeps
-    /// an independent [`SendProgress`]. See [`Relay::builder`]'s example, which
-    /// sends an event through a real sink and awaits the answer, and
-    /// [`SendHandle::release`]'s example, which releases one while another demand
-    /// keeps the connection reachable.
-    pub fn send(&self, event: Event) -> SendHandle {
+    /// Retains a request to publish `event` (already signed), optionally carrying the acting
+    /// `auth` identity for NIP-42 authentication. Returns a [`SendHandle`] at once; two
+    /// `send()` calls for the same event share one tracked entry and one wire write, but each
+    /// caller's own `SendHandle` keeps an independent [`SendProgress`]. See [`Relay::builder`]'s
+    /// example, which sends an event through a real sink and awaits the answer, and
+    /// [`SendHandle::release`]'s example, which releases one while another demand keeps the
+    /// connection reachable.
+    pub fn send(&self, event: Event, auth: Option<AuthIdentity>) -> SendHandle {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = {
             let mut pending = self.0.pending.lock().expect("relay pending lock poisoned");
-            pending
-                .entry(event.id)
-                .or_insert_with(|| Pending {
-                    event,
-                    answers: Vec::new(),
-                    sent_on: 0,
-                    cancelled: false,
-                })
-                .cancelled = false;
-            let pending = pending
-                .get_mut(&event_id)
-                .expect("pending event was inserted");
-            pending.answers.retain(|answer| !answer.sender.is_closed());
+            let entry = pending.entry(event.id).or_insert_with(|| Pending {
+                event,
+                answers: Vec::new(),
+                sent_on: 0,
+                cancelled: false,
+                auth: auth.clone(),
+                waiting_auth: None,
+            });
+            entry.cancelled = false;
+            if let Some(incoming_auth) = auth {
+                match &mut entry.auth {
+                    None => entry.auth = Some(incoming_auth),
+                    Some(existing)
+                        if existing.account == incoming_auth.account
+                            && existing.signer.is_none()
+                            && incoming_auth.signer.is_some() =>
+                    {
+                        existing.signer = incoming_auth.signer;
+                    }
+                    Some(_) => {}
+                }
+            }
+            entry.answers.retain(|answer| !answer.sender.is_closed());
             let progress = Value::new(SendProgress::default());
-            pending.answers.push(PendingAnswer {
+            entry.answers.push(PendingAnswer {
                 demand,
                 sender: answer,
                 progress: progress.clone(),
@@ -854,18 +949,24 @@ impl Relay {
 
     /// Reports whether this single socket can serve work for `account`.
     pub fn account_match(&self, account: Option<PublicKey>) -> RelayAccountMatch {
-        match &*self.0.authentication.snapshot() {
-            RelayAuthState::Unauthenticated | RelayAuthState::Requested => {
-                RelayAccountMatch::Unattributed
-            }
-            RelayAuthState::Authenticating(pk) | RelayAuthState::Authenticated(pk) => {
+        let auth = self.0.auth.lock().expect("relay auth lock poisoned");
+        match &auth.phase {
+            InternalAuthPhase::Signing { account: pk }
+            | InternalAuthPhase::AwaitingOk { account: pk, .. }
+            | InternalAuthPhase::Authenticated(pk) => {
                 if account == Some(*pk) {
                     RelayAccountMatch::ExactAccount
                 } else {
                     RelayAccountMatch::Incompatible
                 }
             }
-            RelayAuthState::Rejected(_) => RelayAccountMatch::Incompatible,
+            InternalAuthPhase::RelayRejected { .. } => RelayAccountMatch::Incompatible,
+            InternalAuthPhase::Idle | InternalAuthPhase::Deciding { .. } => match account {
+                Some(pk) if auth.declined_accounts.contains(&pk) => {
+                    RelayAccountMatch::Incompatible
+                }
+                _ => RelayAccountMatch::Unattributed,
+            },
         }
     }
 
@@ -893,6 +994,18 @@ impl Relay {
     /// Hidden helper for cross-crate pool tests before NIP-42 wire handling lands.
     #[doc(hidden)]
     pub fn set_authentication_for_test(&self, state: RelayAuthState) {
+        {
+            let mut auth = self.0.auth.lock().expect("relay auth lock poisoned");
+            auth.phase = match &state {
+                RelayAuthState::Unauthenticated => InternalAuthPhase::Idle,
+                RelayAuthState::Requested => InternalAuthPhase::Deciding { for_account: None },
+                RelayAuthState::Authenticating(pk) => InternalAuthPhase::Signing { account: *pk },
+                RelayAuthState::Authenticated(pk) => InternalAuthPhase::Authenticated(*pk),
+                RelayAuthState::Rejected(message) => InternalAuthPhase::RelayRejected {
+                    message: message.clone(),
+                },
+            };
+        }
         set_authentication(&self.0, state);
     }
 
@@ -1124,6 +1237,7 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
         if write_pending(&strong, &writer, connection).await.is_ok()
             && has_session_work(&strong, connection)
         {
+            let mut in_flight_auth: Option<InFlightAuth> = None;
             loop {
                 let flush_at = strong
                     .requests
@@ -1145,8 +1259,27 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                             break;
                         }
                     },
+                    auth_step = next_auth_step(&mut in_flight_auth) => {
+                        if handle_auth_step(&strong, &writer, auth_step, &mut in_flight_auth)
+                            .await
+                            .is_err()
+                            || !has_session_work(&strong, connection)
+                        {
+                            break;
+                        }
+                    },
                     received = incoming.recv() => match received {
-                        Some(Ok(message)) => if !receive(&strong, message, connection) { break; },
+                        Some(Ok(message)) => match receive(&strong, message, connection, &mut in_flight_auth) {
+                            ReceiveAction::Continue => {}
+                            ReceiveAction::WritePending => {
+                                if write_pending(&strong, &writer, connection).await.is_err()
+                                    || !has_session_work(&strong, connection)
+                                {
+                                    break;
+                                }
+                            }
+                            ReceiveAction::Disconnect => break,
+                        },
                         Some(Err(_)) | None => break,
                     }
                 }
@@ -1156,6 +1289,11 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
         *strong.active_transport.lock().unwrap() = None;
         disconnect_pending(&strong, connection);
         disconnect_requests(&strong);
+        strong
+            .auth
+            .lock()
+            .expect("relay auth lock poisoned")
+            .reset();
         set_authentication(&strong, RelayAuthState::Unauthenticated);
         // Demand left after the session: the next attempt follows the short wait below.
         set_connection(
@@ -1256,6 +1394,7 @@ fn disconnect_pending(inner: &Inner, connection: u64) {
             if pending.sent_on == connection {
                 pending.sent_on = 0;
             }
+            pending.waiting_auth = None;
             pending.cancelled = !pending.answers.iter().any(|answer| answer.active);
             !pending.answers.is_empty()
         });
@@ -1317,7 +1456,9 @@ async fn write_pending(
         .lock()
         .expect("relay pending lock poisoned")
         .iter()
-        .filter(|(_, pending)| !pending.cancelled && pending.sent_on != connection)
+        .filter(|(_, pending)| {
+            !pending.cancelled && pending.sent_on != connection && pending.waiting_auth.is_none()
+        })
         .map(|(id, pending)| (*id, pending.event.clone()))
         .collect::<Vec<_>>();
     for (id, event) in events {
@@ -1358,6 +1499,7 @@ async fn write_pending(
                 if request.holders.is_empty() && !folding {
                     due.then_some((*id, None))
                 } else if request.sent_on != connection
+                    && request.waiting_auth.is_none()
                     && !matches!(request.progress.state, ReqState::Closed(_))
                     && (request.written || due)
                 {
@@ -1517,7 +1659,383 @@ fn event_seen(
     }))
 }
 
-fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool {
+enum InFlightAuth {
+    Deciding {
+        for_account: Option<PublicKey>,
+        challenge: String,
+        future: AuthenticationDecisionFuture,
+    },
+    Signing {
+        for_account: Option<PublicKey>,
+        account: PublicKey,
+        event: Box<Event>,
+        future: SignerFuture<Signature>,
+    },
+}
+
+enum AuthStepOutcome {
+    Decided {
+        for_account: Option<PublicKey>,
+        challenge: String,
+        decision: Option<AuthenticationDecision>,
+    },
+    Signed {
+        for_account: Option<PublicKey>,
+        account: PublicKey,
+        event: Box<Event>,
+        result: Result<Signature, fava_signer::SignerError>,
+    },
+}
+
+async fn next_auth_step(in_flight: &mut Option<InFlightAuth>) -> AuthStepOutcome {
+    match in_flight {
+        None => std::future::pending().await,
+        Some(InFlightAuth::Deciding { future, .. }) => {
+            let decision = future.await;
+            let Some(InFlightAuth::Deciding {
+                for_account,
+                challenge,
+                ..
+            }) = in_flight.take()
+            else {
+                unreachable!();
+            };
+            AuthStepOutcome::Decided {
+                for_account,
+                challenge,
+                decision,
+            }
+        }
+        Some(InFlightAuth::Signing { future, .. }) => {
+            let result = future.await;
+            let Some(InFlightAuth::Signing {
+                for_account,
+                account,
+                event,
+                ..
+            }) = in_flight.take()
+            else {
+                unreachable!();
+            };
+            AuthStepOutcome::Signed {
+                for_account,
+                account,
+                event,
+                result,
+            }
+        }
+    }
+}
+
+/// Picks the next candidate identity for NIP-42 authentication and starts policy evaluation
+/// when this socket is idle and has a challenge.
+fn maybe_start_deciding(
+    inner: &Arc<Inner>,
+    in_flight: &mut Option<InFlightAuth>,
+    proactive: bool,
+) {
+    if in_flight.is_some() {
+        return;
+    }
+    let (challenge, declined_anonymous, declined_accounts) = {
+        let auth = inner.auth.lock().expect("relay auth lock poisoned");
+        if auth.phase != InternalAuthPhase::Idle {
+            return;
+        }
+        let Some(challenge) = auth.challenge.clone() else {
+            return;
+        };
+        (
+            challenge,
+            auth.declined_anonymous,
+            auth.declined_accounts.clone(),
+        )
+    };
+
+    // Priority 1: waiting-auth work (sends or requests) whose account is not already declined.
+    let mut waiting_named: Option<AuthIdentity> = None;
+    let mut has_waiting_anonymous = false;
+
+    let mut consider_waiting = |identity: Option<AuthIdentity>| match identity {
+        Some(id) if !declined_accounts.contains(&id.account) => match &mut waiting_named {
+            None => waiting_named = Some(id),
+            Some(existing)
+                if existing.account == id.account
+                    && existing.signer.is_none()
+                    && id.signer.is_some() =>
+            {
+                existing.signer = id.signer;
+            }
+            Some(_) => {}
+        },
+        None if !declined_anonymous => {
+            has_waiting_anonymous = true;
+        }
+        _ => {}
+    };
+
+    {
+        let pending = inner.pending.lock().expect("relay pending lock poisoned");
+        for entry in pending.values() {
+            if !entry.cancelled && entry.waiting_auth.is_some() {
+                consider_waiting(entry.auth.clone());
+            }
+        }
+    }
+    {
+        let requests = inner.requests.lock().expect("relay requests lock poisoned");
+        for identity in requests.waiting_auth_identities() {
+            consider_waiting(identity);
+        }
+    }
+
+    let candidate: Option<Option<AuthIdentity>> = if let Some(named) = waiting_named {
+        Some(Some(named))
+    } else if has_waiting_anonymous {
+        Some(None)
+    } else if proactive {
+        // Priority 2 (proactive AUTH): single unanimous active identity, else anonymous.
+        let mut active_identities = Vec::new();
+        {
+            let pending = inner.pending.lock().expect("relay pending lock poisoned");
+            for entry in pending.values() {
+                if !entry.cancelled
+                    && let Some(auth) = &entry.auth
+                {
+                    active_identities.push(auth.clone());
+                }
+            }
+        }
+        {
+            let requests = inner.requests.lock().expect("relay requests lock poisoned");
+            active_identities.extend(requests.active_identities());
+        }
+
+        let mut unanimous: Option<AuthIdentity> = None;
+        let mut mixed = false;
+        for identity in active_identities {
+            match &mut unanimous {
+                None => unanimous = Some(identity),
+                Some(existing) if existing.account == identity.account => {
+                    if existing.signer.is_none() && identity.signer.is_some() {
+                        existing.signer = identity.signer;
+                    }
+                }
+                Some(_) => {
+                    mixed = true;
+                    break;
+                }
+            }
+        }
+        if mixed {
+            (!declined_anonymous).then_some(None)
+        } else if let Some(id) = unanimous {
+            (!declined_accounts.contains(&id.account)).then_some(Some(id))
+        } else {
+            (!declined_anonymous).then_some(None)
+        }
+    } else {
+        None
+    };
+
+    let Some(chosen) = candidate else {
+        return;
+    };
+
+    let (for_account, signer) = match chosen {
+        Some(identity) => (Some(identity.account), identity.signer),
+        None => (None, None),
+    };
+
+    {
+        let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+        if auth.phase != InternalAuthPhase::Idle || auth.challenge.is_none() {
+            return;
+        }
+        auth.phase = InternalAuthPhase::Deciding { for_account };
+    }
+    set_authentication(inner, RelayAuthState::Requested);
+
+    let policies = Arc::clone(&inner.auth_policies);
+    let auth_challenge = AuthenticationChallenge {
+        relay: inner.relay.clone(),
+        challenge: challenge.clone(),
+        account: for_account,
+        signer,
+    };
+    *in_flight = Some(InFlightAuth::Deciding {
+        for_account,
+        challenge,
+        future: Box::pin(evaluate_policies(policies, auth_challenge)),
+    });
+}
+
+/// Ends waiting-auth sends and requests matching `account_filter` (`None` matches all,
+/// `Some(None)` matches anonymous/mixed, `Some(Some(pk))` matches `pk`).
+fn fail_waiting_work(
+    inner: &Arc<Inner>,
+    account_filter: Option<Option<PublicKey>>,
+    override_msg: Option<&str>,
+) {
+    let refused_sends: Vec<(Vec<PendingAnswer>, String)> = {
+        let mut pending = inner.pending.lock().expect("relay pending lock poisoned");
+        let matching_ids: Vec<EventId> = pending
+            .iter()
+            .filter(|(_, entry)| {
+                if entry.waiting_auth.is_none() {
+                    return false;
+                }
+                match account_filter {
+                    None => true,
+                    Some(expected) => entry.auth.as_ref().map(|a| a.account) == expected,
+                }
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut refused = Vec::with_capacity(matching_ids.len());
+        for id in matching_ids {
+            if let Some(entry) = pending.remove(&id) {
+                let stored = entry.waiting_auth.unwrap_or_default();
+                let msg = override_msg.map(str::to_owned).unwrap_or(stored);
+                refused.push((entry.answers, msg));
+            }
+        }
+        refused
+    };
+    for (answers, message) in refused_sends {
+        let outcome = SendOutcome::Refused { message };
+        for waiter in answers {
+            let _ = waiter.sender.send(outcome.clone());
+        }
+    }
+
+    let closed_hooks = {
+        let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+        let (closed_hooks, folded) = requests.fail_waiting_auth(account_filter, override_msg);
+        publish_subscriptions(inner, &requests);
+        if folded {
+            inner.wake.notify.notify_one();
+        }
+        closed_hooks
+    };
+    if !closed_hooks.is_empty() {
+        (inner.input.settled)(Box::new(move || {
+            for (message, hooks) in closed_hooks {
+                for hook in hooks.iter().filter_map(|h| h.on_closed.as_ref()) {
+                    hook(&message);
+                }
+            }
+        }));
+    }
+}
+
+async fn handle_auth_step(
+    inner: &Arc<Inner>,
+    writer: &Arc<dyn TransportConnection>,
+    step: AuthStepOutcome,
+    in_flight: &mut Option<InFlightAuth>,
+) -> Result<(), ()> {
+    match step {
+        AuthStepOutcome::Decided {
+            for_account,
+            challenge,
+            decision,
+        } => match decision {
+            Some(AuthenticationDecision::Authenticate { signer }) => {
+                let account = signer.public_key();
+                let challenge_text = {
+                    let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+                    auth.phase = InternalAuthPhase::Signing { account };
+                    auth.challenge.clone().unwrap_or(challenge)
+                };
+                set_authentication(inner, RelayAuthState::Authenticating(account));
+                let event = Box::new(build_auth_event(&inner.relay, &challenge_text, account));
+                let future = signer.signature(&event);
+                *in_flight = Some(InFlightAuth::Signing {
+                    for_account,
+                    account,
+                    event,
+                    future,
+                });
+            }
+            Some(AuthenticationDecision::Decline) | None => {
+                {
+                    let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+                    auth.phase = InternalAuthPhase::Idle;
+                    match for_account {
+                        Some(account) => {
+                            auth.declined_accounts.insert(account);
+                        }
+                        None => {
+                            auth.declined_anonymous = true;
+                        }
+                    }
+                }
+                set_authentication(
+                    inner,
+                    RelayAuthState::Rejected("authentication declined".into()),
+                );
+                fail_waiting_work(inner, Some(for_account), None);
+                maybe_start_deciding(inner, in_flight, false);
+            }
+        },
+        AuthStepOutcome::Signed {
+            for_account,
+            account,
+            mut event,
+            result,
+        } => match result {
+            Ok(signature) => {
+                event.sig = Some(signature);
+                let event_id = event.id;
+                {
+                    let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+                    auth.phase = InternalAuthPhase::AwaitingOk { event_id, account };
+                }
+                writer
+                    .write(ClientMessage::Auth(*event))
+                    .await
+                    .map_err(|_| ())?;
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                {
+                    let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+                    auth.phase = InternalAuthPhase::Idle;
+                    match for_account {
+                        Some(acct) => {
+                            auth.declined_accounts.insert(acct);
+                        }
+                        None => {
+                            auth.declined_anonymous = true;
+                        }
+                    }
+                    auth.declined_accounts.insert(account);
+                }
+                set_authentication(inner, RelayAuthState::Rejected(reason));
+                fail_waiting_work(inner, Some(for_account), None);
+                if for_account != Some(account) {
+                    fail_waiting_work(inner, Some(Some(account)), None);
+                }
+                maybe_start_deciding(inner, in_flight, false);
+            }
+        },
+    }
+    Ok(())
+}
+
+enum ReceiveAction {
+    Continue,
+    WritePending,
+    Disconnect,
+}
+
+fn receive(
+    inner: &Arc<Inner>,
+    received: RelayMessage,
+    connection: u64,
+    in_flight_auth: &mut Option<InFlightAuth>,
+) -> ReceiveAction {
     match received {
         RelayMessage::Event {
             subscription_id,
@@ -1538,20 +2056,148 @@ fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool 
         RelayMessage::Closed {
             subscription_id,
             message,
-        } => receive_progress(
-            inner,
-            subscription_id,
-            ReqProgress {
-                state: ReqState::Closed(message),
-                eose: false,
-            },
-            connection,
-        ),
+        } => {
+            if is_auth_required(&message)
+                && let Some(id) = parse_id(&subscription_id)
+            {
+                let sub_account = inner
+                    .requests
+                    .lock()
+                    .expect("relay requests lock poisoned")
+                    .subscription_identity(id)
+                    .map(|auth| auth.account);
+                let can_auth = inner
+                    .auth
+                    .lock()
+                    .expect("relay auth lock poisoned")
+                    .can_authenticate(sub_account);
+                if can_auth {
+                    let parked = inner
+                        .requests
+                        .lock()
+                        .expect("relay requests lock poisoned")
+                        .mark_waiting_auth(id, connection, message.clone());
+                    if parked {
+                        maybe_start_deciding(inner, in_flight_auth, false);
+                        return if has_session_work(inner, connection) {
+                            ReceiveAction::Continue
+                        } else {
+                            ReceiveAction::Disconnect
+                        };
+                    }
+                }
+            }
+            receive_progress(
+                inner,
+                subscription_id,
+                ReqProgress {
+                    state: ReqState::Closed(message),
+                    eose: false,
+                },
+                connection,
+            );
+        }
         RelayMessage::Ok {
             event_id,
             accepted,
             message,
         } => {
+            let auth_match = {
+                let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+                match &auth.phase {
+                    InternalAuthPhase::AwaitingOk {
+                        event_id: auth_id,
+                        account,
+                    } if *auth_id == event_id => {
+                        let account = *account;
+                        if accepted {
+                            auth.phase = InternalAuthPhase::Authenticated(account);
+                            Some(Ok(account))
+                        } else {
+                            let reason = message.clone().unwrap_or_default();
+                            auth.phase = InternalAuthPhase::RelayRejected {
+                                message: reason.clone(),
+                            };
+                            Some(Err(reason))
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(auth_result) = auth_match {
+                match auth_result {
+                    Ok(account) => {
+                        set_authentication(inner, RelayAuthState::Authenticated(account));
+                        {
+                            let mut requests = inner
+                                .requests
+                                .lock()
+                                .expect("relay requests lock poisoned");
+                            requests.rewrite_all_open();
+                            publish_subscriptions(inner, &requests);
+                        }
+                        {
+                            let mut pending = inner
+                                .pending
+                                .lock()
+                                .expect("relay pending lock poisoned");
+                            for entry in pending.values_mut() {
+                                if entry.waiting_auth.take().is_some() {
+                                    entry.sent_on = 0;
+                                }
+                            }
+                        }
+                        return if has_session_work(inner, connection) {
+                            ReceiveAction::WritePending
+                        } else {
+                            ReceiveAction::Disconnect
+                        };
+                    }
+                    Err(reason) => {
+                        set_authentication(inner, RelayAuthState::Rejected(reason.clone()));
+                        fail_waiting_work(inner, None, Some(&reason));
+                        return if has_session_work(inner, connection) {
+                            ReceiveAction::Continue
+                        } else {
+                            ReceiveAction::Disconnect
+                        };
+                    }
+                }
+            }
+
+            let msg = message.unwrap_or_default();
+            if !accepted && is_auth_required(&msg) {
+                let send_account = inner
+                    .pending
+                    .lock()
+                    .expect("relay pending lock poisoned")
+                    .get(&event_id)
+                    .map(|pending| pending.auth.as_ref().map(|auth| auth.account));
+                if let Some(account) = send_account {
+                    let can_auth = inner
+                        .auth
+                        .lock()
+                        .expect("relay auth lock poisoned")
+                        .can_authenticate(account);
+                    if can_auth {
+                        if let Some(pending) = inner
+                            .pending
+                            .lock()
+                            .expect("relay pending lock poisoned")
+                            .get_mut(&event_id)
+                        {
+                            pending.waiting_auth = Some(msg);
+                        }
+                        maybe_start_deciding(inner, in_flight_auth, false);
+                        return if has_session_work(inner, connection) {
+                            ReceiveAction::Continue
+                        } else {
+                            ReceiveAction::Disconnect
+                        };
+                    }
+                }
+            }
+
             let pending = inner
                 .pending
                 .lock()
@@ -1559,13 +2205,9 @@ fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool 
                 .remove(&event_id);
             if let Some(pending) = pending {
                 let answer = if accepted {
-                    SendOutcome::Accepted {
-                        message: message.unwrap_or_default(),
-                    }
+                    SendOutcome::Accepted { message: msg }
                 } else {
-                    SendOutcome::Refused {
-                        message: message.unwrap_or_default(),
-                    }
+                    SendOutcome::Refused { message: msg }
                 };
                 for waiter in pending.answers {
                     let _ = waiter.sender.send(answer.clone());
@@ -1575,9 +2217,23 @@ fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool 
                 }
             }
         }
-        _ => {}
+        RelayMessage::Auth { challenge } => {
+            let is_idle = {
+                let mut auth = inner.auth.lock().expect("relay auth lock poisoned");
+                auth.challenge = Some(challenge);
+                auth.phase == InternalAuthPhase::Idle
+            };
+            if is_idle {
+                maybe_start_deciding(inner, in_flight_auth, true);
+            }
+        }
+        RelayMessage::Notice { .. } => {}
     }
-    has_session_work(inner, connection)
+    if has_session_work(inner, connection) {
+        ReceiveAction::Continue
+    } else {
+        ReceiveAction::Disconnect
+    }
 }
 
 fn emit(inner: &Inner, event: Event, then: Option<EventContinuation>) {

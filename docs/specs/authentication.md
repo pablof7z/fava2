@@ -587,7 +587,8 @@ no account counts as another account's activity:
 Asked whether a login or a relay challenge triggers the authentication: "whatever is simpler; the
 idea is that it remains as (relay, unauth) until the socket becomes authenticated (not before)".
 This changes A11 to A13, the connection choice in 2026-09-01 15:50 and 2026-09-03 06:11 ("a new
-connection is made"), and the pool's key. NIP-42 itself stays unbuilt.
+connection is made"), and the pool's key. NIP-42 wire and policy handling is built on this model
+(A1–A19).
 
 ### Who acts, and how relays are used
 
@@ -599,17 +600,23 @@ handle names or else the account logged in then. A held subscription keeps it af
 
 ## Assumptions
 
-- A1. One `AuthenticationPolicy` per `Fava`, given at construction, which does not name the
-  transport. `Fava::builder(stores).auth_policy(policy)`, the spelling written here, no longer
-  exists ([fava](fava.md) A49 removed `Fava::builder`); where the policy is supplied in
-  `Fava::new` is not designed, and this feature is not built. Every relay in
-  the app's pool asks that one policy, for reads and writes alike. No query, subscription or
-  publication carries a policy of its own.
-- A2. Construction installs `Decline`, a policy that declines every challenge, until
-  `auth_policy` replaces it: an app that gives no policy never authenticates. The user did not say what happens without a policy.
+- A1. An ordered chain of `AuthenticationPolicy` values per `Fava`, supplied via
+  `FavaBuilder::auth_policies(...)` (each element a `PreparedAuthPolicy`) and installed into
+  `fava-relay-pools` (`FavaRelayPools::install_auth_policies`) inside `FavaBuilder::build()` before
+  routers are built and before `publications.start_delivery()` starts ([fava](fava.md) A4, A49,
+  A56). Every `Relay` created by `fava-relay-pools` receives that chain via
+  `Relay::builder(url, transport, input).auth_policies(...)`, for reads and writes alike. Policies
+  evaluate sequentially: the first `Some(decision)` wins, `None` continues to the next policy, and
+  reaching the end declines. No query, subscription or publication carries a policy of its own.
+- A2. Construction defaults to an empty policy list (`[]`), which declines every challenge until
+  `FavaBuilder::auth_policies(...)` (or `RelayBuilder::auth_policies(...)`) supplies policies: an
+  app that gives no policy never authenticates. `fava-relay` also ships `Decline` (which returns
+  `Some(AuthenticationDecision::Decline)`) for an explicit fallback at the end of a chain. The user
+  did not say what happens without a policy.
 - A3. The policy is a trait with one method, `decide`, that takes an `AuthenticationChallenge` and
-  returns a future of an `AuthenticationDecision` (`AuthenticationDecisionFuture`). An app that
-  asks its user returns a future that completes when the user answers; the connection keeps
+  returns a future of `Option<AuthenticationDecision>` (`AuthenticationDecisionFuture`). Returning
+  `Some(decision)` stops chain evaluation; returning `None` falls through to the next policy. An app
+  that asks its user returns a future that completes when the user answers; the connection keeps
   working meanwhile. Ignoring a challenge means returning a future that does not complete: what
   waits keeps waiting. There is no `Defer` decision, no registry of pending challenges and no
   signal announcing them, although the user agreed to a `Defer` decision and a pending-demand
@@ -617,13 +624,16 @@ handle names or else the account logged in then. A held subscription keeps it af
   currently asking and answer any of them.
   Open: whether the app must be able to list the relays currently asking and answer any of them
   outside the policy call, as agreed on 2026-08-31 12:36; on master it cannot.
-- A4. `AuthenticationDecision` is `Decline` or `Authenticate { signer: Arc<dyn Signer> }`: the
-  policy returns the signer the user just signed in with (2026-10-28 agent decision following
-  [fava-signer](signer.md): signers are told, never looked up). The account is the signer's public
-  key. This is specified and not built; no `AuthenticationDecision` exists in the code yet.
-- A5. `AuthenticationChallenge` carries `relay` (the URL), `text` (the challenge), `attempt` (which
-  connection to that relay this is, counting from 1) and `account` (the account of the work the
-  relay refused, if any, A11).
+- A4. Built in `fava-relay`. `AuthenticationDecision` is `Authenticate { signer: Arc<dyn Signer> }`
+  or `Decline`, returned as `Option<AuthenticationDecision>` from `AuthenticationPolicy::decide`: the
+  policy returns the signer to authenticate with (2026-10-28 agent decision following
+  [fava-signer](signer.md): signers are told, never looked up), which may be the operation's
+  `challenge.signer` or a signer the user just signed in with. The account is `signer.public_key()`.
+- A5. Built in `fava-relay`. `AuthenticationChallenge` carries `relay` (`RelayUrl`), `challenge`
+  (`String`, the challenge text sent in `["AUTH", "<challenge>"]`), `account` (`Option<PublicKey>`,
+  the acting account of the refused or unanimous active work, if any, A11), and `signer`
+  (`Option<Arc<dyn Signer>>`, the available signer for `account` supplied with the work, if any).
+  There is no `attempt` or `generation` field.
 - A6. Every challenge a connection receives reaches the policy, whether or not an
   account, a pending send or an open REQ is waiting. The user said "we should always
   be listening for auth challenges and applying the auth policy the app wants for it"
@@ -632,21 +642,26 @@ handle names or else the account logged in then. A held subscription keeps it af
   policy declines with no account, it is not asked again on that connection.
 - A7. A challenge is answered as soon as the policy agrees, before any `auth-required:` refusal,
   because some relays leave events out for an unauthenticated connection without saying so.
-- A8. The policy is asked once per challenge. When it declines with no account, it is
-  not asked that again on the connection; a send can still authenticate the connection as its
-  author. When it declines an author, or the author's AUTH cannot be signed, it is not asked about
-  that author again, and that author's sends to the relay are refused. After an AUTH the relay
-  accepts or refuses, the connection answers no further challenge. All of this lasts until the
-  relay reconnects, which clears the challenge, the authentication and the declines.
-- A9. A new `AUTH` frame only replaces the stored challenge text. A policy call or signing in
-  progress, and an AUTH already written, complete; if the relay refuses that AUTH, its `OK` false
-  ends what waited with the relay's message (A14). A reconnect drops the policy call in progress
-  and starts over (A8). There is no counter or guard for replaced challenges.
-- A10. The event the signer returned is written as given; fava does not check its kind, author,
-  id, signature or tags. A signer error, or a policy answer naming an account other than the
-  refused work's counts as a decline, and nothing is written. That account check stays
-  under the user's under-validate rule, which is firm as a rule and hedged as applied to it
-  ([Requested, not met by master](#requested-not-met-by-master)).
+- A8. Built in `fava-relay`. The policy chain is evaluated once per challenge for a candidate
+  identity. When it declines (or returns `None` through the end of the chain) with no account, it is
+  not asked anonymously again on that socket; named-account work can still authenticate the socket.
+  When it declines a named account, or signing fails for that account, it is not asked about that
+  account again on that socket, and that account's waiting REQs and sends end with their
+  `auth-required:` messages while other accounts' waiting work can still trigger evaluation. After
+  an `AUTH` the relay accepts (`OK true`) or refuses (`OK false`), the socket answers no further
+  challenge. All of this lasts until the transport disconnects, which resets the challenge,
+  authentication state and decline sets and drops any in-flight policy or signing future.
+- A9. Built in `fava-relay`. A new `AUTH` frame while policy evaluation, signing, or `AUTH` `OK` is
+  already in progress (or after `AUTH` has settled) only replaces the stored challenge text. A
+  policy call or signing in progress, and an `AUTH` already written, complete normally; if the relay
+  refuses that `AUTH`, its `OK false` ends what waited with the relay's message (A14). A reconnect
+  drops the policy or signing future in progress and starts over (A8). There is no `generation`
+  counter or guard for replaced challenges.
+- A10. Built in `fava-relay` under the user's under-validate rule. The signed kind `22242` event is
+  written verbatim as `ClientMessage::Auth(event)`; `fava-relay` does not check its kind, author,
+  id, signature or tags, and trusts the `signer.public_key()` returned by the policy without
+  refusing mismatches against `challenge.account`. A signer error counts as a decline for the
+  challenged account (and the signer's account), and nothing is written.
 - A11. **Single-socket `Relay` with pool-owned multi-`Relay` selection per URL (2026-11-02;
   reconciled 2026-12-02).** `fava-relay::Relay` is strictly single-socket (one WebSocket
   connection, one `Connection` state, one `RelayAuthState`) and never multiplexes sockets
@@ -660,10 +675,10 @@ handle names or else the account logged in then. A held subscription keeps it af
   socket by itself, and a relay that never asks for AUTH stays on one shared `Relay` regardless of
   how many accounts use it. This preserves the 2026-11-02 reversal of the 2026-09-18 10:14 "yes" to
   separate read connections per `(relay URL, required account)`. Authenticating needs an account,
-  which is the account of the work the relay refused, or the policy's pick when that work names
-  none (agent decision, replacing "required account"). Pool-owned multi-`Relay` selection and
-  public `Relay::authentication()` are built; NIP-42 wire `AUTH` and policy handling remain in
-  `014-nip42-support`.
+  which is the account of the work the relay refused, the unanimous active work on proactive `AUTH`,
+  or the policy's pick when that work names none (agent decision, replacing "required account").
+  Single-socket NIP-42 wire `AUTH`, policy evaluation, public `Relay::authentication()`, and
+  pool-owned multi-`Relay` selection are all built.
 - A12. **Choosing the `Relay` (pool-owned selection).** `FavaRelayPools::relay(url, account)`
   delegates attribution matching to `Relay::account_match(account) -> RelayAccountMatch`. On
   lookup, the pool prunes redundant extra `Connection::Disconnected` and `Relay::is_idle()`
@@ -686,68 +701,88 @@ handle names or else the account logged in then. A held subscription keeps it af
   followed. What triggers the authentication is whichever is simpler to build, a login or a relay
   challenge or an `auth-required:` refusal; the connection stays unattributed until it
   authenticates, not before.
-- A14. When AUTH does not happen (the policy declines, signing fails, or the relay answers the AUTH
-  with `OK` false), what was refused on that connection ends with a message: a REQ reads
-  `ReqState::Closed(message)`, and a send is answered
-  `SendOutcome::Refused { message }`. The message is the relay's `auth-required:` text, or its refusal of
-  the AUTH. Nothing else marks the ending as authentication. A decline for one author ends only that author's sends.
-- A15. When the relay accepts the AUTH, every open REQ on that connection is written again under its
-  id, not only the refused ones, and waiting sends are written again.
-- A16. A send waiting for authentication has no reply deadline; it waits as long as the
-  decision and the AUTH take.
-- A17. The AUTH event is signed by the signer the policy returned (A4) through `Signer::signature`; a
-  remote signer that cannot answer yet leaves it pending in the signer, with no timer. It is written only as an `AUTH` frame on the connection: it is not
-  published, not a publication, and not given to fava-events.
+- A14. Built in `fava-relay`. When `AUTH` does not happen (the policy declines or returns `None`
+  through the end of the chain, signing fails, or the relay answers the `AUTH` with `OK false`),
+  what was refused on that socket ends with a message: a waiting `Req` becomes
+  `ReqState::Closed(message)` (and fires `on_closed`), and a waiting send resolves to
+  `SendOutcome::Refused { message }`. On policy decline or signing error, each waiting operation
+  receives its own `auth-required:` message and only that account's waiting work ends; on relay
+  `AUTH` `OK false`, all waiting work on that socket ends with the relay's refusal message. Nothing
+  else marks the ending as authentication.
+- A15. Built in `fava-relay`. When the relay accepts the `AUTH` with `OK true`, `RelayAuthState`
+  becomes `Authenticated(account)`, every open `REQ` on that socket is written again under its
+  existing subscription id (not only the refused ones), and waiting sends are written again.
+- A16. Built in `fava-relay`. A send waiting for authentication has no reply deadline; it waits as
+  long as the policy decision, signing, and `AUTH` `OK` take, while unrelated reads and sends keep
+  running on the socket.
+- A17. Built in `fava-relay`. `fava-relay` constructs the unsigned NIP-42 kind `22242` (`KIND_AUTH`)
+  event (`relay` and `challenge` tags, `Timestamp::now()`, `compute_id`) and signs it directly
+  through `fava-signer`'s `Signer::signature` using the signer the policy returned (A4); a remote
+  signer that cannot answer yet leaves it pending in the signer, with no timer. It is written only
+  as a `ClientMessage::Auth` frame on the socket: it is not published, not a publication, and not
+  given to `fava-events`.
 - A18. **Public per-socket authentication state on `Relay` (reconciled 2026-12-02).**
   `fava-relay::Relay` exposes its single socket's live NIP-42 authentication state via
   `Relay::authentication(&self) -> Live<RelayAuthState>`, where `RelayAuthState` is
   `Unauthenticated | Requested | Authenticating(PublicKey) | Authenticated(PublicKey) | Rejected(String)`
-  ([fava-relay and fava-relay-pools](relays.md) A19). It starts `Unauthenticated` on creation and
-  resets to `Unauthenticated` on every transport disconnect. Because each `Relay` is strictly
-  single-socket and `FavaRelayPools::relays()` returns `Live<Arc<[Relay]>>`, apps and
-  `examples/fava-repl` inspect each socket's connectivity and authentication state directly without
-  multi-socket aggregation. A `Req`'s state and a publication's per-relay outcome still carry no
-  authentication state (`fava-subscriptions` and `fava-publications` do not inspect
-  `Relay::authentication()`). NIP-42 wire `AUTH` and policy handling driving transitions beyond
-  `Unauthenticated` remain in `014-nip42-support`.
-- A19. AUTH lives inside each relay's connection in `fava-relay`; no other crate or owner handles
-  it. `AuthenticationSigner` is the relay's seam to signing: `fava-relay` builds the kind 22242
-  event (`relay` and `challenge` tags) and hands the builder to `sign(account, builder)`, and
-  `fava` supplies the signer that signs that builder, the one the policy returned (A4).
+  ([fava-relay and fava-relay-pools](relays.md) A19). It starts `Unauthenticated` on creation,
+  transitions through `fava-relay`'s built NIP-42 state machine, and resets to `Unauthenticated` on
+  every transport disconnect. Because each `Relay` is strictly single-socket and
+  `FavaRelayPools::relays()` returns `Live<Arc<[Relay]>>`, apps and `examples/fava-repl` inspect
+  each socket's connectivity and authentication state directly without multi-socket aggregation. A
+  `Req`'s state and a publication's per-relay outcome carry no authentication state
+  (`fava-subscriptions` and `fava-publications` do not inspect `Relay::authentication()`).
+- A19. Built directly in `fava-relay` using `fava-signer` — there is no `AuthenticationSigner`
+  adapter seam in `fava`. `fava-relay` owns wire `AUTH`, `RelayAuthState`, `AuthIdentity`,
+  `AuthenticationChallenge`, `AuthenticationDecision`, `AuthenticationPolicy`, `Decline`, ordered
+  policy chain evaluation, and kind `22242` event construction and signing. `fava` ships
+  `PreparedAuthPolicy` and `AcceptUserRelays` (auto-authenticates to relays in the acting account's
+  NIP-65 kind `10002` list queried through `FavaObservations`), alongside `Decline` re-exported from
+  `fava-relay`. `fava-subscriptions` and `fava-publications` forward acting identity
+  (`Option<AuthIdentity>`) only and never handle `AUTH`.
 - A20. Which account read an event on an authenticated connection is not recorded.
 
 ## Design
 
 ### The policy
 
-An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1). Construction
-declines every challenge (A2); an app that authenticates supplies its policy at construction (how
-is open, A1). The
-policy is a trait, not a required closure: `decide(AuthenticationChallenge)` returns a future of
-`AuthenticationDecision::{Decline, Authenticate { signer }}` (A3, A4). The challenge says which
-relay, the challenge text, which connection to it this is, and the account the connection
-requires, if any (A5). A policy that asks the user completes its future when the user answers;
-the connection keeps reading and writing meanwhile. A policy that never
-completes leaves what waits waiting (A3).
+An app decides `AUTH` through an ordered chain of `AuthenticationPolicy` values installed on `Fava`
+via `FavaBuilder::auth_policies(...)` (each element a `PreparedAuthPolicy`) before routers and
+publication delivery start (A1). With no policies configured, `Fava` defaults to an empty chain that
+declines every challenge (A2); `fava` ships `AcceptUserRelays` (NIP-65 kind `10002`) and re-exports
+`Decline` from `fava-relay` (A19). The policy is a trait, not a required closure:
+`decide(AuthenticationChallenge)` returns a future of `Option<AuthenticationDecision>`
+(`Some(Authenticate { signer })`, `Some(Decline)`, or `None` to fall through to the next policy; A3,
+A4). The challenge carries `relay`, `challenge`, `account`, and `signer` (no `attempt` or
+`generation`, A5). A policy that asks the user completes its future when the user answers; the
+connection keeps reading and writing meanwhile. A policy that never completes leaves what waits
+waiting (A3).
 
 ### When a challenge is answered
 
-AUTH is handled inside the relay connection that received the challenge ([fava-relay and fava-relay-pools](relays.md));
-REQs, sends and publications do not handle it (A19). A relay's `AUTH` frame stores the
-challenge on its connection. The policy is asked at once (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false with an
-`auth-required:` message makes the refused REQ or send wait for authentication when the
-connection can still authenticate; otherwise it ends with the relay's message (A14).
+`AUTH` is handled inside the single-socket `Relay` connection in `fava-relay` that received the
+challenge ([fava-relay and fava-relay-pools](relays.md)); `fava-subscriptions` and
+`fava-publications` forward acting identity only and do not handle `AUTH` (A19). A relay's `AUTH`
+frame stores the challenge on its connection. The policy chain is asked at once (A6), without
+waiting for a refusal (A7). A `CLOSED` or `OK false` with an `auth-required:` message makes the
+refused `REQ` or send wait for authentication when the socket can still authenticate for that
+account; otherwise it ends immediately with the relay's message (A14).
 
-When the policy agrees, the relay builds the kind 22242 event and its signer signs it with the policy's signer (A17); the relay
-writes it as an `AUTH` frame (A10). The relay's `OK` for that event settles it:
+When a policy returns `Authenticate { signer }`, `fava-relay` builds the kind `22242` event and
+signs it directly through `fava-signer`'s `Signer::signature` (A17), then writes it verbatim as a
+`ClientMessage::Auth` frame without re-verification (A10). The relay's `OK` for that event settles
+it:
 
-- `OK` true: the connection is authenticated as that account. Every open REQ on it is written
-  again, and the sends that waited are written again (A15).
-- `OK` false: what waited on the connection ends with the relay's message (A14).
+- `OK true`: the socket transitions to `Authenticated(account)`. Every open `REQ` on it is written
+  again under its existing subscription id, and the sends that waited are written again (A15).
+- `OK false`: the socket transitions to `Rejected(message)` and all waiting work on it ends with
+  the relay's message (A14).
 
-A decline or an unsignable account ends what waited the same way (A14). A new challenge only
-replaces the stored text (A9). A
-reconnect starts the connection over (A8).
+A policy decline, reaching the end of the chain with `None`, or a signer error transitions the
+socket to `Rejected(...)` and ends that account's waiting work with each operation's
+`auth-required:` message (A14). A new `AUTH` frame while evaluation, signing, or `OK` is in progress
+only replaces the stored challenge text (A9). A transport disconnect drops in-flight policy or
+signing futures and starts the socket over (A8).
 
 ### As whom
 
@@ -761,7 +796,7 @@ passes the scope's resolved session account ([fava-scope](scope.md)) and `fava-p
 `PublicationRecord.session`. When a `Relay` authenticates in place as Bob it becomes Bob's; REQs
 other accounts already hold on it keep running, Bob's future lookups reuse it, and other accounts'
 new lookups cause `FavaRelayPools` to spawn a fresh unauthenticated `Relay` (A13). Reads and sends
-follow the same rule, and a send authenticates as the account that publishes it.
+follow the same rule, and a send authenticates as the publishing session's account.
 
 ### What waits, and how it ends
 
@@ -776,43 +811,16 @@ authentication value ([fava-subscriptions](subscriptions.md)).
 Each single-socket `Relay` exposes `Relay::connection()` (where a reconnect is visible) and
 `Relay::authentication() -> Live<RelayAuthState>` (`Unauthenticated`, `Requested`,
 `Authenticating(PublicKey)`, `Authenticated(PublicKey)`, `Rejected(String)`), starting
-`Unauthenticated` and resetting to `Unauthenticated` on every disconnect
-([fava-relay and fava-relay-pools](relays.md), A18). `FavaRelayPools::relays()` exposes
-`Live<Arc<[Relay]>>` so apps inspect every pooled socket directly. NIP-42 wire `AUTH` and policy
-handling driving `RelayAuthState` transitions remain in `014-nip42-support`. Events read over
-`AUTH` are stored in `fava-events` and visible to every scope, whatever account read them (A20).
+`Unauthenticated`, driven by `fava-relay`'s NIP-42 state machine, and resetting to `Unauthenticated`
+on every disconnect ([fava-relay and fava-relay-pools](relays.md), A18). `FavaRelayPools::relays()`
+exposes `Live<Arc<[Relay]>>` so apps inspect every pooled socket directly. Events read over `AUTH`
+are stored in `fava-events` and visible to every scope, whatever account read them (A20).
 
 ### Requested, not met by master
 
 The user decided these; master does not do them.
 
-- No word "generation": "You mean not using meaningless words like “generation” yes I want that
-  done" (2026-08-31 21:26), after "why use such obscure meaningless words?" (2026-08-31 18:39).
-  Firm. Met: the private `generation` counter in `fava-relay` is gone (A9).
-- No protection around AUTH, under-validate: "what if we send auth to a wrong relay? who cares?
-  this should simply not have any protection whatsoever … I'm pretty sure" (2026-09-02 22:21);
-  "Rather under validate than over validate. Always" (2026-09-02 05:12). Firm as a rule; hedged
-  as applied here, since the two messages were about a compare-and-swap guard and a cap on a
-  per-relay list, and neither names these checks. Met for the replaced-challenge guard (A9) and
-  the check of the event the signer returns (A10); A10 still refuses a policy answer naming
-  an account other than the refused work's. [fava-relay and fava-relay-pools](relays.md) lists the same rule with the
-  same marks.
-- A send as Bob uses only a connection authenticated as Bob or an unauthenticated one; a
-  connection authenticated as Alice "simply does not match", and a new connection is made
-  (2026-09-01 15:50); the same in the first two examples of 2026-09-03 06:11 and in 06:23. Hedged:
-  06:24 calls it a high-level description to check against the code, and the third 06:11 example
-  sends Bob's signed event on Alice's connection. Pool-owned selection
-  (`FavaRelayPools::relay(url, account)`) and acting-account forwarding from `fava-subscriptions`
-  and `fava-publications` are built (A11, A12); NIP-42 wire `AUTH` and policy handling remain
-  unbuilt (`014-nip42-support`).
-- A send authenticates under the acting account's access: the user agreed "yes on storying
-  RelayAccess instead of author" (2026-08-30 18:12) and "Eliminate ALL other ways of specifying an
-  account other than fava.with_account(bob)" (2026-09-03 06:11). Hedged: the coarse 2026-09-10
-  08:21 example resends "on relay becomes authenticated by event.pubkey", "not to be taken
-  literally". A12 routes sends through `FavaRelayPools::relay(url, record.session)` using the
-  publishing account (built); NIP-42 wire `AUTH` execution itself remains unbuilt
-  (`014-nip42-support`).
-- Policies fava ships, such as authenticating to the user's own relays (the user's NIP-65 list)
-  and never to relays their follows blocked, and a chain of policies asked one by one, the first
-  decision winning, with an explicit fallback (2026-09-03 10:08, 2026-09-07 08:34 and 08:58).
-  Firm. Only `Decline` exists, and `Fava` takes one policy.
+- A shipped policy refusing relays blocked by follows (`never_auth_to_blocked_relays_from_follows`,
+  2026-09-03 10:08): undefined (whose blocked-relay list it reads has not been specified), so not
+  built. The ordered policy chain (`FavaBuilder::auth_policies(...)`), `AcceptUserRelays` (NIP-65
+  kind `10002`), and `Decline` are built (A1, A2, A19).

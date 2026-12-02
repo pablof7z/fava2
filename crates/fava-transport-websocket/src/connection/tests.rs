@@ -41,7 +41,7 @@ async fn attaches_and_detaches_on_the_same_socket_and_sees_undecodable_raw_text(
                 );
                 if name == "recorded" {
                     socket
-                        .send(Message::Text(" [\"AUTH\", \"unaltered\"] ".into()))
+                        .send(Message::Text(" [\"UNKNOWN\", \"unaltered\"] ".into()))
                         .await
                         .unwrap();
                     socket.send(Message::Text("not json".into())).await.unwrap();
@@ -91,7 +91,7 @@ async fn attaches_and_detaches_on_the_same_socket_and_sees_undecodable_raw_text(
                 .cloned()
                 .collect::<Vec<_>>(),
             [
-                "read  [\"AUTH\", \"unaltered\"] ",
+                "read  [\"UNKNOWN\", \"unaltered\"] ",
                 "read not json",
                 "read [\"EOSE\",\"recorded\"]",
                 "read [\"EOSE\",\"again\"]",

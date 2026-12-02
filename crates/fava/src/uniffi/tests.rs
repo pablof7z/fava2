@@ -160,3 +160,167 @@ async fn fava_builder_steps_return_changed_copies_and_leave_the_base_untouched()
         .start();
     assert!(plain_skip.requests().snapshot().is_empty());
 }
+
+#[tokio::test]
+async fn uniffi_auth_policies_install_shipped_policies_without_mutating_base_builder() {
+    use std::num::NonZeroUsize;
+
+    use fava_event_model::{EventChange, EventWithRelays};
+    use fava_event_store::EventStore;
+    use fava_event_store_memory::MemoryStoreBackend;
+    use fava_primitives::{KIND_RELAY_LIST, Tag, Timestamp};
+    use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
+    use fava_relay::{ClientMessage, RelayAuthState, RelayMessage};
+    use fava_relay_pools::FavaRelayPools;
+    use fava_transport_mock::MockTransport;
+
+    struct EmptyStore;
+    impl PublicationStore for EmptyStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
+            Ok(())
+        }
+    }
+    impl AnyPublicationStore for EmptyStore {}
+
+    let alice = TestAccount::new("alice");
+    let relay_url = RelayUrl::parse("wss://uniffi-auth.example").unwrap();
+    let relay_list = alice
+        .sign(
+            EventBuilder::new()
+                .kind(KIND_RELAY_LIST)
+                .created_at(Timestamp::from_secs(1))
+                .tag(Tag::parse(["r", relay_url.as_str()]).unwrap())
+                .finalize(alice.public_key())
+                .unwrap(),
+        )
+        .await;
+
+    let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
+        NonZeroUsize::new(100).unwrap(),
+    )));
+    cache.write(&EventChange {
+        event: Some(EventWithRelays {
+            event: Arc::new(relay_list),
+            relays: std::collections::BTreeSet::new(),
+        }),
+        intended_relays: std::collections::BTreeSet::new(),
+        intended_relays_changed: false,
+        superseded: false,
+        replaces: Vec::new(),
+        deletes: Vec::new(),
+        mark_deleted: Vec::new(),
+    });
+
+    let transport = MockTransport::new();
+    let mock = transport.relay(&relay_url);
+    mock.stepped(true);
+
+    let pool = Arc::new(FavaRelayPools::builder(Arc::new(transport.clone())));
+    let store: Arc<dyn AnyPublicationStore> = Arc::new(EmptyStore);
+    let any_cache: Arc<dyn AnyEventCache> = cache;
+
+    let base = FavaBuilder::uniffi_new(store, any_cache, &pool);
+    let with_policies = base.uniffi_auth_policies(vec![
+        PreparedAuthPolicy::uniffi_accept_user_relays(),
+        PreparedAuthPolicy::uniffi_decline(),
+    ]);
+
+    // Build with policies: AcceptUserRelays authenticates Alice.
+    let authed_fava = with_policies.uniffi_build().unwrap();
+    authed_fava.log_in(alice.signer());
+    let sub = authed_fava
+        .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+        .only_on_relays([relay_url.clone()])
+        .start();
+
+    let session = mock.next_connect().await.accept();
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = mock.next_write().await.finish()
+    else {
+        panic!("expected REQ");
+    };
+    session
+        .reply(RelayMessage::Auth {
+            challenge: "uniffi-ch".into(),
+        })
+        .await;
+    session
+        .reply(RelayMessage::Closed {
+            subscription_id,
+            message: "auth-required: login".into(),
+        })
+        .await;
+    let ClientMessage::Auth(auth_event) = mock.next_write().await.finish() else {
+        panic!("expected AUTH from AcceptUserRelays");
+    };
+    assert_eq!(auth_event.pubkey, alice.public_key());
+    session
+        .reply(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        })
+        .await;
+    let ClientMessage::Req {
+        subscription_id: retry_id,
+        ..
+    } = mock.next_write().await.finish()
+    else {
+        panic!("expected rewritten REQ");
+    };
+    session
+        .reply(RelayMessage::Eose {
+            subscription_id: retry_id,
+        })
+        .await;
+
+    let relay_handle = authed_fava.pool().relays().snapshot()[0].clone();
+    assert_eq!(
+        *relay_handle.authentication().snapshot(),
+        RelayAuthState::Authenticated(alice.public_key())
+    );
+    sub.stop();
+    session.disconnect();
+
+    // Base builder was untouched (no auth policies -> declines by default).
+    let plain_fava = base.uniffi_build().unwrap();
+    plain_fava.log_in(alice.signer());
+    let note_id = plain_fava
+        .publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hi"))
+        .only_on_relays([relay_url.clone()])
+        .start()
+        .unwrap();
+    let session2 = mock.next_connect().await.accept();
+    let ClientMessage::Event(note) = mock.next_write().await.finish() else {
+        panic!("expected EVENT");
+    };
+    session2
+        .reply(RelayMessage::Auth {
+            challenge: "plain-ch".into(),
+        })
+        .await;
+    session2
+        .reply(RelayMessage::Ok {
+            event_id: note.id,
+            accepted: false,
+            message: Some("auth-required: login".into()),
+        })
+        .await;
+    let mut pub_state = plain_fava.publication(note_id).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !pub_state.snapshot().record.answers.contains_key(&relay_url) {
+            pub_state.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        pub_state.snapshot().record.answers.get(&relay_url),
+        Some(fava_publications::RelayAnswer::Refused { .. })
+    ));
+    session2.disconnect();
+}

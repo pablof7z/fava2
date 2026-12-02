@@ -73,12 +73,86 @@ impl Transport for WebSocketTransport {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use fava_relay::{ClientMessage, RelayMessage};
+    use fava_event_model::{EventInput, EventWithRelays};
+    use fava_primitives::{Event, FilterSnapshot, KIND_AUTH, KIND_TEXT_NOTE, PublicKey, RelayUrl};
+    use fava_relay::{
+        AuthIdentity, AuthenticationChallenge, AuthenticationDecision,
+        AuthenticationDecisionFuture, AuthenticationPolicy, ClientMessage, Connection as RelayState,
+        Relay, RelayAuthState, RelayMessage, ReqOptions, ReqState, SendOutcome,
+    };
+    use fava_test_support::TestAccount;
     use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value as JsonValue, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tokio::sync::{mpsc, oneshot, watch};
     use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    struct GatedApprovePolicy {
+        gate: watch::Receiver<bool>,
+    }
+
+    impl AuthenticationPolicy for GatedApprovePolicy {
+        fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+            let mut gate = self.gate.clone();
+            Box::pin(async move {
+                while !*gate.borrow_and_update() {
+                    if gate.changed().await.is_err() {
+                        return Some(AuthenticationDecision::Decline);
+                    }
+                }
+                Some(match challenge.signer {
+                    Some(signer) => AuthenticationDecision::Authenticate { signer },
+                    None => AuthenticationDecision::Decline,
+                })
+            })
+        }
+    }
+
+    fn verify_auth_event(
+        event: &Event,
+        expected_pubkey: PublicKey,
+        expected_relay: &RelayUrl,
+        expected_challenge: &str,
+    ) {
+        assert_eq!(event.kind, KIND_AUTH);
+        assert_eq!(event.pubkey, expected_pubkey);
+        event
+            .verify()
+            .expect("NIP-42 AUTH event must carry a valid BIP-340 signature");
+        let relay_tag = event
+            .tags
+            .iter()
+            .find(|tag| tag.kind() == "relay")
+            .and_then(|tag| tag.content());
+        assert_eq!(relay_tag, Some(expected_relay.as_str()));
+        let challenge_tag = event
+            .tags
+            .iter()
+            .find(|tag| tag.kind() == "challenge")
+            .and_then(|tag| tag.content());
+        assert_eq!(challenge_tag, Some(expected_challenge));
+    }
+
+    async fn read_json_frame<S>(socket: &mut S) -> JsonValue
+    where
+        S: futures_util::Stream<
+                Item = Result<Message, tokio_tungstenite::tungstenite::Error>,
+            > + Unpin,
+    {
+        loop {
+            match socket.next().await.expect("socket ended unexpectedly") {
+                Ok(Message::Text(text)) => {
+                    return serde_json::from_str(text.as_ref()).expect("valid JSON frame");
+                }
+                Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                other => panic!("expected text frame, got {other:?}"),
+            }
+        }
+    }
 
     #[tokio::test]
     async fn writes_a_nostr_frame_and_reads_a_relay_answer() {
@@ -159,5 +233,267 @@ mod tests {
             None
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn nip42_loopback_websocket_authenticates_and_replays_req() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let account = TestAccount::new("nip42-req-user");
+            let author = TestAccount::new("nip42-req-author");
+            let delivered_note = author.note("secret loopback note", 1_700_000_001).await;
+            let expected_pubkey = account.public_key();
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url: RelayUrl = format!("ws://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let (gate_tx, gate_rx) = watch::channel(false);
+
+            let server_url = url.clone();
+            let server_note = delivered_note.clone();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+
+                // Challenge immediately on connect.
+                socket
+                    .send(Message::Text(
+                        json!(["AUTH", "live-challenge"]).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+
+                // First REQ arrives before authentication: refuse with auth-required.
+                let first_req = read_json_frame(&mut socket).await;
+                assert_eq!(first_req[0], "REQ");
+                let sub_id = first_req[1].as_str().unwrap().to_owned();
+                socket
+                    .send(Message::Text(
+                        json!(["CLOSED", sub_id, "auth-required: auth needed"])
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                gate_tx.send_replace(true);
+
+                // Client signs kind 22242 AUTH event and writes ["AUTH", <event>].
+                let auth_frame = read_json_frame(&mut socket).await;
+                assert_eq!(auth_frame[0], "AUTH");
+                let auth_event: Event = serde_json::from_value(auth_frame[1].clone()).unwrap();
+                verify_auth_event(&auth_event, expected_pubkey, &server_url, "live-challenge");
+
+                socket
+                    .send(Message::Text(
+                        json!(["OK", auth_event.id, true, ""]).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+
+                // Client automatically re-sends REQ on the authenticated socket.
+                let retried_req = read_json_frame(&mut socket).await;
+                assert_eq!(retried_req[0], "REQ");
+                let retried_sub_id = retried_req[1].as_str().unwrap().to_owned();
+                assert_eq!(retried_sub_id, sub_id);
+
+                // Stream a real signed event and EOSE.
+                socket
+                    .send(Message::Text(
+                        json!(["EVENT", retried_sub_id, server_note])
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                socket
+                    .send(Message::Text(
+                        json!(["EOSE", retried_sub_id]).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+
+                // Dropping Req triggers CLOSE and clean disconnect.
+                let close = read_json_frame(&mut socket).await;
+                assert_eq!(close[0], "CLOSE");
+                assert_eq!(close[1], retried_sub_id);
+                assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+            });
+
+            let (recorded_tx, mut recorded_rx) = mpsc::unbounded_channel::<EventWithRelays>();
+            let policy: Arc<dyn AuthenticationPolicy> =
+                Arc::new(GatedApprovePolicy { gate: gate_rx });
+            let relay = Relay::builder(
+                url.clone(),
+                Arc::new(WebSocketTransport::new()),
+                EventInput {
+                    record: Arc::new(move |record, _| {
+                        let _ = recorded_tx.send(record);
+                    }),
+                    settled: Arc::new(|task| task()),
+                },
+            )
+            .req_debounce(Duration::ZERO)
+            .auth_policies(vec![policy])
+            .build();
+
+            let mut auth_state = relay.authentication();
+            let req = relay.request(
+                vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+                ReqOptions::default().with_auth(AuthIdentity::with_signer(account.signer())),
+            );
+
+            while *auth_state.snapshot() != RelayAuthState::Authenticated(expected_pubkey) {
+                auth_state.changed().await.unwrap();
+            }
+
+            let mut progress = req.progress();
+            while !progress.snapshot().eose {
+                progress.changed().await.unwrap();
+            }
+            assert_eq!(progress.snapshot().state, ReqState::Active);
+
+            let received = recorded_rx.recv().await.expect("expected signed event");
+            assert_eq!(received.event.id, delivered_note.id);
+            assert_eq!(received.event.content, "secret loopback note");
+            assert!(received.relays.contains(&url));
+
+            let mut connection = relay.connection();
+            drop(req);
+            while *connection.snapshot() != RelayState::Disconnected {
+                connection.changed().await.unwrap();
+            }
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn nip42_loopback_websocket_authenticates_and_retries_send() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let account = TestAccount::new("nip42-send-user");
+            let note = account.note("authenticated publish", 1_700_000_002).await;
+            let expected_pubkey = account.public_key();
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url: RelayUrl = format!("ws://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let (gate_tx, gate_rx) = watch::channel(false);
+            let (retry_seen_tx, retry_seen_rx) = oneshot::channel();
+            let (allow_ok_tx, allow_ok_rx) = oneshot::channel();
+
+            let server_url = url.clone();
+            let expected_note_id = note.id;
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+
+                // Challenge immediately on connect.
+                socket
+                    .send(Message::Text(
+                        json!(["AUTH", "send-challenge"]).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+
+                // First EVENT arrives before authentication: refuse with auth-required.
+                let first_event = read_json_frame(&mut socket).await;
+                assert_eq!(first_event[0], "EVENT");
+                let sent: Event = serde_json::from_value(first_event[1].clone()).unwrap();
+                assert_eq!(sent.id, expected_note_id);
+                socket
+                    .send(Message::Text(
+                        json!([
+                            "OK",
+                            sent.id,
+                            false,
+                            "auth-required: publish requires auth"
+                        ])
+                        .to_string()
+                        .into(),
+                    ))
+                    .await
+                    .unwrap();
+                gate_tx.send_replace(true);
+
+                // Client signs kind 22242 AUTH event and writes ["AUTH", <event>].
+                let auth_frame = read_json_frame(&mut socket).await;
+                assert_eq!(auth_frame[0], "AUTH");
+                let auth_event: Event = serde_json::from_value(auth_frame[1].clone()).unwrap();
+                verify_auth_event(&auth_event, expected_pubkey, &server_url, "send-challenge");
+
+                socket
+                    .send(Message::Text(
+                        json!(["OK", auth_event.id, true, ""]).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+
+                // Client automatically retries EVENT on the authenticated socket.
+                let retried_event = read_json_frame(&mut socket).await;
+                assert_eq!(retried_event[0], "EVENT");
+                let retried: Event = serde_json::from_value(retried_event[1].clone()).unwrap();
+                assert_eq!(retried.id, expected_note_id);
+
+                // Let the client observe Authenticated(pk) before completing the send.
+                let _ = retry_seen_tx.send(());
+                let _ = allow_ok_rx.await;
+
+                socket
+                    .send(Message::Text(
+                        json!(["OK", retried.id, true, "stored"]).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+                assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+            });
+
+            let (recorded_tx, mut recorded_rx) = mpsc::unbounded_channel::<EventWithRelays>();
+            let policy: Arc<dyn AuthenticationPolicy> =
+                Arc::new(GatedApprovePolicy { gate: gate_rx });
+            let relay = Relay::builder(
+                url.clone(),
+                Arc::new(WebSocketTransport::new()),
+                EventInput {
+                    record: Arc::new(move |record, _| {
+                        let _ = recorded_tx.send(record);
+                    }),
+                    settled: Arc::new(|task| task()),
+                },
+            )
+            .auth_policies(vec![policy])
+            .build();
+
+            let mut auth_state = relay.authentication();
+            let send = relay.send(
+                note.clone(),
+                Some(AuthIdentity::with_signer(account.signer())),
+            );
+
+            retry_seen_rx.await.unwrap();
+            while *auth_state.snapshot() != RelayAuthState::Authenticated(expected_pubkey) {
+                auth_state.changed().await.unwrap();
+            }
+            let _ = allow_ok_tx.send(());
+
+            assert_eq!(
+                send.await,
+                Some(SendOutcome::Accepted {
+                    message: "stored".into(),
+                })
+            );
+            let recorded = recorded_rx.recv().await.expect("expected accepted event");
+            assert_eq!(recorded.event.id, note.id);
+            assert!(recorded.relays.contains(&url));
+
+            let mut connection = relay.connection();
+            while *connection.snapshot() != RelayState::Disconnected {
+                connection.changed().await.unwrap();
+            }
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

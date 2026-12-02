@@ -9,15 +9,19 @@ use std::time::Duration;
 use fava_event_model::{EventInput, EventRecorder, EventWithRelays};
 use fava_live::Live;
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, RelayUrl, Timestamp,
+    Event, EventId, FilterSnapshot, KIND_AUTH, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, RelayUrl,
+    Signature, Timestamp,
 };
 use fava_relay::{
-    ClientMessage, Connection, DEFAULT_REQ_DEBOUNCE, Relay, RelayAccountMatch, RelayAuthState,
-    RelaySubscription, Req, ReqOptions, ReqProgress, ReqState, SendOutcome, TransportError,
+    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy, ClientMessage, Connection, DEFAULT_REQ_DEBOUNCE, Decline, Relay,
+    RelayAccountMatch, RelayAuthState, RelaySubscription, Req, ReqOptions, ReqProgress, ReqState,
+    SendOutcome, TransportError,
 };
+use fava_signer::{Signer, SignerError, SignerFuture};
 use fava_test_support::TestAccount;
 use fava_transport_mock::{Connect, MockRelay, MockTransport};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use fava_relay::RelayMessage;
 
@@ -325,7 +329,7 @@ async fn a_req_waits_the_relays_debounce_before_it_is_written() {
 async fn send_progress_counts_connections_while_the_send_is_retained() {
     let (relay, mut dial) = stepped(discarded_records());
 
-    let send = relay.send(event("count connections").await);
+    let send = relay.send(event("count connections").await, None);
     let _connection = tokio::time::timeout(Duration::from_secs(1), dial.recv())
         .await
         .unwrap()
@@ -339,12 +343,12 @@ async fn shared_event_sends_keep_independent_attempt_counts() {
     let (relay, mut dial) = stepped(discarded_records());
 
     let event = event("shared event").await;
-    let first = relay.send(event.clone());
+    let first = relay.send(event.clone(), None);
     let _connection = tokio::time::timeout(Duration::from_secs(1), dial.recv())
         .await
         .unwrap()
         .unwrap();
-    let second = relay.send(event);
+    let second = relay.send(event, None);
 
     assert_eq!(first.progress().snapshot().attempts, 1);
     assert_eq!(second.progress().snapshot().attempts, 0);
@@ -362,7 +366,7 @@ async fn shares_demand_reconnects_and_emits_full_records() {
     );
 
     let first = event("first").await;
-    let first_send = relay.send(first.clone());
+    let first_send = relay.send(first.clone(), None);
     let request = tokio::time::timeout(Duration::from_secs(1), dial.recv())
         .await
         .unwrap()
@@ -385,7 +389,7 @@ async fn shares_demand_reconnects_and_emits_full_records() {
     assert_eq!(observed.relays.len(), 1);
 
     let second = event("second").await;
-    let second_send = relay.send(second.clone());
+    let second_send = relay.send(second.clone(), None);
     assert!(
         matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == second.id)
     );
@@ -461,7 +465,7 @@ async fn released_written_send_receives_an_answer_while_another_demand_keeps_the
         Default::default(),
     );
     let event = event("late answer").await;
-    let send = relay.send(event.clone());
+    let send = relay.send(event.clone(), None);
     let request = dial.recv().await.unwrap();
     let (mut writes, incoming, session) = dial.session();
     assert!(request.send(session).is_ok());
@@ -497,7 +501,7 @@ async fn released_written_send_receives_an_answer_while_another_demand_keeps_the
 async fn released_same_event_reply_ends_on_disconnect_before_another_send_retries() {
     let (relay, mut dial) = stepped(discarded_records());
     let event = event("shared late answer").await;
-    let old = relay.send(event.clone());
+    let old = relay.send(event.clone(), None);
     let connect = dial.recv().await.unwrap();
     let (mut writes, incoming, first_session) = dial.session();
     assert!(connect.send(first_session).is_ok());
@@ -505,7 +509,7 @@ async fn released_same_event_reply_ends_on_disconnect_before_another_send_retrie
         matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id)
     );
 
-    let other = relay.send(event.clone());
+    let other = relay.send(event.clone(), None);
     let old_reply = old.release();
     drop(incoming);
 
@@ -707,6 +711,7 @@ fn listening() -> (Heard, ReqOptions) {
             on_closed: Some(Arc::new(move |message| {
                 closed.lock().unwrap().push(format!("closed {message}"));
             })),
+            auth: None,
         },
     )
 }
@@ -1354,7 +1359,7 @@ async fn closed_request_is_not_restarted_by_an_unrelated_send() {
         ReqState::Closed(_)
     ));
 
-    let sent = relay.send(event("other work").await);
+    let sent = relay.send(event("other work").await, None);
     assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
     assert!(
         tokio::time::timeout(Duration::from_millis(20), writes.recv())
@@ -1432,7 +1437,7 @@ async fn dropping_the_last_request_writes_close_while_an_event_keeps_the_socket_
         } => subscription_id,
         message => panic!("expected REQ, got {message:?}"),
     };
-    let send = relay.send(event("keeps socket open").await);
+    let send = relay.send(event("keeps socket open").await, None);
     assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
     drop(request);
     assert!(
@@ -2832,7 +2837,7 @@ async fn is_idle_tracks_active_requests_and_pending_sends() {
 
     // Adding a SendHandle while Req is held keeps the relay non-idle even after Req drops.
     let first = event("idle-check-1").await;
-    let send = relay.send(first.clone());
+    let send = relay.send(first.clone(), None);
     assert!(matches!(
         writes.recv().await,
         Some(ClientMessage::Event(written)) if written.id == first.id
@@ -2850,7 +2855,7 @@ async fn is_idle_tracks_active_requests_and_pending_sends() {
 
     // An unanswered SendHandle stays non-idle until its OK arrives.
     let second = event("idle-check-2").await;
-    let send = relay.send(second.clone());
+    let send = relay.send(second.clone(), None);
     assert!(!relay.is_idle());
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
@@ -2874,5 +2879,1247 @@ async fn is_idle_tracks_active_requests_and_pending_sends() {
         })
     );
     assert!(relay.is_idle());
+    drop(incoming);
+}
+
+// =============================================================================
+// NIP-42 single-socket authentication integration tests
+// =============================================================================
+
+struct FnPolicy<F>(F);
+
+impl<F, Fut> AuthenticationPolicy for FnPolicy<F>
+where
+    F: Fn(AuthenticationChallenge) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<AuthenticationDecision>> + Send + 'static,
+{
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        Box::pin((self.0)(challenge))
+    }
+}
+
+fn fn_policy<F, Fut>(f: F) -> Arc<dyn AuthenticationPolicy>
+where
+    F: Fn(AuthenticationChallenge) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Option<AuthenticationDecision>> + Send + 'static,
+{
+    Arc::new(FnPolicy(f))
+}
+
+type StubSignFn = Arc<dyn Fn(&Event) -> SignerFuture<Signature> + Send + Sync>;
+
+struct StubSigner {
+    pubkey: PublicKey,
+    behavior: StubSignFn,
+}
+
+impl Signer for StubSigner {
+    fn public_key(&self) -> PublicKey {
+        self.pubkey
+    }
+
+    fn signature(&self, event: &Event) -> SignerFuture<Signature> {
+        (self.behavior)(event)
+    }
+}
+
+fn stepped_with_policies(
+    input: EventInput,
+    policies: Vec<Arc<dyn AuthenticationPolicy>>,
+) -> (Relay, Dial) {
+    let (transport, dial) = transport();
+    let relay = Relay::builder(url(), transport, input)
+        .req_debounce(Duration::ZERO)
+        .auth_policies(policies)
+        .build();
+    (relay, dial)
+}
+
+async fn reaches_auth(live: &mut Live<RelayAuthState>, expected: &RelayAuthState) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while &*live.snapshot() != expected {
+            live.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "authentication did not reach {expected:?}; current {:?}",
+            *live.snapshot()
+        )
+    });
+}
+
+#[tokio::test]
+async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emits_auth_event() {
+    let alice = TestAccount::new("alice");
+    let alice_pk = alice.public_key();
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+    let (records, mut received) = mpsc::unbounded_channel();
+
+    let seen_challenges = Arc::new(Mutex::new(Vec::new()));
+    let recorded_challenges = Arc::clone(&seen_challenges);
+    let (approve_tx, approve_rx) = oneshot::channel::<AuthenticationDecision>();
+    let approve_rx = Arc::new(Mutex::new(Some(approve_rx)));
+
+    let policy = fn_policy(move |challenge| {
+        recorded_challenges
+            .lock()
+            .unwrap()
+            .push((challenge.relay.clone(), challenge.challenge.clone(), challenge.account));
+        let rx = approve_rx.lock().unwrap().take();
+        async move {
+            match rx {
+                Some(rx) => rx.await.ok(),
+                None => Some(AuthenticationDecision::Decline),
+            }
+        }
+    });
+
+    let (relay, mut dial) = stepped_with_policies(record_sink(records), vec![policy]);
+    let mut auth = relay.authentication();
+    assert_eq!(*auth.snapshot(), RelayAuthState::Unauthenticated);
+
+    let req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+    );
+
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+
+    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+        panic!("expected initial REQ");
+    };
+    incoming
+        .send(Ok(RelayMessage::Eose {
+            subscription_id: subscription_id.clone(),
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut progress = req.progress();
+        while !progress.snapshot().eose {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // Relay sends proactive AUTH.
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "challenge-proactive".into(),
+        }))
+        .await
+        .unwrap();
+    reaches_auth(&mut auth, &RelayAuthState::Requested).await;
+    assert_eq!(
+        *seen_challenges.lock().unwrap(),
+        vec![(url(), "challenge-proactive".into(), Some(alice_pk))]
+    );
+
+    // Approve policy: state moves to Authenticating(alice) and kind 22242 AUTH is written.
+    approve_tx
+        .send(AuthenticationDecision::Authenticate {
+            signer: Arc::clone(&alice_signer),
+        })
+        .unwrap();
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH frame");
+    };
+    assert_eq!(*auth.snapshot(), RelayAuthState::Authenticating(alice_pk));
+    assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::ExactAccount);
+    assert_eq!(auth_event.kind, KIND_AUTH);
+    assert_eq!(auth_event.pubkey, alice_pk);
+    assert_eq!(auth_event.content, "");
+    assert_eq!(
+        auth_event.tags.iter().map(|t| t.as_slice()).collect::<Vec<_>>(),
+        vec![
+            &["relay".to_owned(), url().as_str().to_owned()][..],
+            &["challenge".to_owned(), "challenge-proactive".to_owned()][..],
+        ]
+    );
+    assert!(auth_event.verify().is_ok());
+
+    // Relay accepts AUTH: state becomes Authenticated(alice), open REQ is rewritten under same id.
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        }))
+        .await
+        .unwrap();
+    reaches_auth(&mut auth, &RelayAuthState::Authenticated(alice_pk)).await;
+    assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::ExactAccount);
+
+    let ClientMessage::Req {
+        subscription_id: rewritten_id,
+        ..
+    } = writes.recv().await.unwrap()
+    else {
+        panic!("expected open REQ rewrite after AUTH OK true");
+    };
+    assert_eq!(rewritten_id, subscription_id);
+
+    // AUTH event must never be fed to EventInput.
+    assert!(received.try_recv().is_err());
+
+    drop(req);
+    drop(incoming);
+}
+
+#[tokio::test]
+async fn nip42_closed_auth_required_parks_req_and_recovers_after_ok_true() {
+    let alice = TestAccount::new("alice");
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+    let (records, mut received) = mpsc::unbounded_channel();
+    let policy = fn_policy(move |challenge| {
+        let signer = challenge.signer.expect("request carried alice signer");
+        async move { Some(AuthenticationDecision::Authenticate { signer }) }
+    });
+    let (relay, mut dial) = stepped_with_policies(record_sink(records), vec![policy]);
+
+    let closed_called = Arc::new(AtomicUsize::new(0));
+    let closed_counter = Arc::clone(&closed_called);
+    let eose_called = Arc::new(AtomicUsize::new(0));
+    let eose_counter = Arc::clone(&eose_called);
+    let req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions {
+            on_eose: Some(Arc::new(move || {
+                eose_counter.fetch_add(1, Ordering::AcqRel);
+            })),
+            on_closed: Some(Arc::new(move |_| {
+                closed_counter.fetch_add(1, Ordering::AcqRel);
+            })),
+            ..ReqOptions::default()
+        }
+        .with_auth(AuthIdentity::with_signer(alice_signer)),
+    );
+
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+
+    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+        panic!("expected REQ");
+    };
+    // Relay sends CLOSED auth-required BEFORE sending AUTH.
+    incoming
+        .send(Ok(RelayMessage::Closed {
+            subscription_id: subscription_id.clone(),
+            message: "auth-required: login to read".into(),
+        }))
+        .await
+        .unwrap();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(req.progress().snapshot().state, ReqState::Active);
+    assert_eq!(closed_called.load(Ordering::Acquire), 0);
+
+    // Now relay sends AUTH challenge -> policy approves -> AUTH written.
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "c-closed".into(),
+        }))
+        .await
+        .unwrap();
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH");
+    };
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        }))
+        .await
+        .unwrap();
+
+    // REQ is rewritten under the same subscription_id.
+    let ClientMessage::Req {
+        subscription_id: rewritten_id,
+        ..
+    } = writes.recv().await.unwrap()
+    else {
+        panic!("expected rewritten REQ");
+    };
+    assert_eq!(rewritten_id, subscription_id);
+
+    let private_note = alice.note("private group message", 42).await;
+    incoming
+        .send(Ok(RelayMessage::Event {
+            subscription_id: rewritten_id.clone(),
+            event: private_note.clone(),
+        }))
+        .await
+        .unwrap();
+    incoming
+        .send(Ok(RelayMessage::Eose {
+            subscription_id: rewritten_id,
+        }))
+        .await
+        .unwrap();
+
+    assert_eq!(received.recv().await.unwrap().id(), private_note.id);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut progress = req.progress();
+        while !progress.snapshot().eose {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(eose_called.load(Ordering::Acquire), 1);
+    assert_eq!(closed_called.load(Ordering::Acquire), 0);
+
+    drop(req);
+    drop(incoming);
+}
+
+#[tokio::test]
+async fn nip42_send_parks_while_policy_pending_and_unrelated_reads_keep_flowing() {
+    let alice = TestAccount::new("alice");
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+    let (records, mut received) = mpsc::unbounded_channel();
+
+    let (tx, rx) = oneshot::channel::<AuthenticationDecision>();
+    let rx = Arc::new(Mutex::new(Some(rx)));
+    let policy = fn_policy(move |_challenge| {
+        let rx = rx.lock().unwrap().take();
+        async move { rx.unwrap().await.ok() }
+    });
+    let (relay, mut dial) = stepped_with_policies(record_sink(records), vec![policy]);
+
+    let published = alice.note("secret post", 10).await;
+    let mut send = relay.send(
+        published.clone(),
+        Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+    );
+
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+
+    let ClientMessage::Event(first_write) = writes.recv().await.unwrap() else {
+        panic!("expected EVENT");
+    };
+    assert_eq!(first_write.id, published.id);
+
+    // Relay refuses EVENT with auth-required and challenges.
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: published.id,
+            accepted: false,
+            message: Some("auth-required: sign in to publish".into()),
+        }))
+        .await
+        .unwrap();
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "c-send".into(),
+        }))
+        .await
+        .unwrap();
+
+    let mut auth = relay.authentication();
+    reaches_auth(&mut auth, &RelayAuthState::Requested).await;
+
+    // While policy is pending, send does not resolve and unrelated reads keep moving!
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut send)
+            .await
+            .is_err(),
+        "send must remain pending while policy waits"
+    );
+
+    let read_req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions::default(),
+    );
+    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+        panic!("unrelated REQ must still be written while policy is pending");
+    };
+    let public_note = TestAccount::new("bob").note("public feed", 11).await;
+    incoming
+        .send(Ok(RelayMessage::Event {
+            subscription_id: subscription_id.clone(),
+            event: public_note.clone(),
+        }))
+        .await
+        .unwrap();
+    incoming
+        .send(Ok(RelayMessage::Eose { subscription_id }))
+        .await
+        .unwrap();
+    assert_eq!(received.recv().await.unwrap().id(), public_note.id);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut progress = read_req.progress();
+        while !progress.snapshot().eose {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // Now the user approves authentication!
+    tx.send(AuthenticationDecision::Authenticate {
+        signer: alice_signer,
+    })
+    .unwrap();
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH");
+    };
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        }))
+        .await
+        .unwrap();
+
+    // Both the waiting EVENT and the open REQ are rewritten.
+    let mut saw_event = false;
+    let mut saw_req = false;
+    for _ in 0..2 {
+        match writes.recv().await.unwrap() {
+            ClientMessage::Event(ev) if ev.id == published.id => saw_event = true,
+            ClientMessage::Req { .. } => saw_req = true,
+            other => panic!("unexpected write after AUTH OK: {other:?}"),
+        }
+    }
+    assert!(saw_event && saw_req);
+
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: published.id,
+            accepted: true,
+            message: Some("stored".into()),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        send.await,
+        Some(SendOutcome::Accepted {
+            message: "stored".into()
+        })
+    );
+
+    drop(read_req);
+    drop(incoming);
+}
+
+#[tokio::test]
+async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_work() {
+    let alice = TestAccount::new("alice");
+    let alice_pk = alice.public_key();
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+
+    // 1. Policy Decline ends waiting REQ and waiting send with their auth-required: messages.
+    {
+        let (relay, mut dial) =
+            stepped_with_policies(discarded_records(), vec![Arc::new(Decline)]);
+        let closed_msg = Arc::new(Mutex::new(None));
+        let closed_capture = Arc::clone(&closed_msg);
+        let req = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions {
+                on_closed: Some(Arc::new(move |msg| {
+                    *closed_capture.lock().unwrap() = Some(msg.to_owned());
+                })),
+                ..ReqOptions::default()
+            }
+            .with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+        let note = alice.note("declined send", 1).await;
+        let send = relay.send(
+            note.clone(),
+            Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        let mut sub_id = None;
+        for _ in 0..2 {
+            match writes.recv().await.unwrap() {
+                ClientMessage::Req { subscription_id, .. } => sub_id = Some(subscription_id),
+                ClientMessage::Event(_) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let sub_id = sub_id.unwrap();
+
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id: sub_id,
+                message: "auth-required: req denied".into(),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(RelayMessage::Ok {
+                event_id: note.id,
+                accepted: false,
+                message: Some("auth-required: send denied".into()),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c-decline".into(),
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            send.await,
+            Some(SendOutcome::Refused {
+                message: "auth-required: send denied".into()
+            })
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let mut progress = req.progress();
+            while progress.snapshot().state != ReqState::Closed("auth-required: req denied".into()) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *closed_msg.lock().unwrap(),
+            Some("auth-required: req denied".into())
+        );
+        assert!(matches!(
+            *relay.authentication().snapshot(),
+            RelayAuthState::Rejected(_)
+        ));
+        assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::Incompatible);
+        drop(req);
+        drop(incoming);
+    }
+
+    // 2. Empty policy chain (default) falls through and declines.
+    {
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![]);
+        let note = alice.note("empty chain", 2).await;
+        let send = relay.send(
+            note.clone(),
+            Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
+        incoming
+            .send(Ok(RelayMessage::Ok {
+                event_id: note.id,
+                accepted: false,
+                message: Some("auth-required: no policy".into()),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c-empty".into(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            send.await,
+            Some(SendOutcome::Refused {
+                message: "auth-required: no policy".into()
+            })
+        );
+        drop(incoming);
+    }
+
+    // 3. SignerError sets Rejected(error) and fails waiting work with its auth-required: message.
+    {
+        let failing_signer: Arc<dyn Signer> = Arc::new(StubSigner {
+            pubkey: alice_pk,
+            behavior: Arc::new(|_| {
+                Box::pin(async { Err(SignerError::new("hardware key locked")) })
+            }),
+        });
+        let signer_clone = Arc::clone(&failing_signer);
+        let policy = fn_policy(move |_| {
+            let signer = Arc::clone(&signer_clone);
+            async move { Some(AuthenticationDecision::Authenticate { signer }) }
+        });
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+        let _keep_open = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions::default(),
+        );
+        let note = alice.note("signer fail", 3).await;
+        let send = relay.send(
+            note.clone(),
+            Some(AuthIdentity::with_signer(failing_signer)),
+        );
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        for _ in 0..2 {
+            assert!(matches!(
+                writes.recv().await,
+                Some(ClientMessage::Event(_) | ClientMessage::Req { .. })
+            ));
+        }
+        incoming
+            .send(Ok(RelayMessage::Ok {
+                event_id: note.id,
+                accepted: false,
+                message: Some("auth-required: signer needed".into()),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c-sign-err".into(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            send.await,
+            Some(SendOutcome::Refused {
+                message: "auth-required: signer needed".into()
+            })
+        );
+        assert_eq!(
+            *relay.authentication().snapshot(),
+            RelayAuthState::Rejected("hardware key locked".into())
+        );
+        drop(_keep_open);
+        drop(incoming);
+    }
+
+    // 4. Relay answering AUTH with OK false ends waiting REQ and send with the AUTH refusal text.
+    {
+        let signer_clone = Arc::clone(&alice_signer);
+        let policy = fn_policy(move |_| {
+            let signer = Arc::clone(&signer_clone);
+            async move { Some(AuthenticationDecision::Authenticate { signer }) }
+        });
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+        let req = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+        let note = alice.note("relay rejects auth", 4).await;
+        let send = relay.send(
+            note.clone(),
+            Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        let mut sub_id = None;
+        for _ in 0..2 {
+            match writes.recv().await.unwrap() {
+                ClientMessage::Req { subscription_id, .. } => sub_id = Some(subscription_id),
+                ClientMessage::Event(_) => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id: sub_id.unwrap(),
+                message: "auth-required: req first".into(),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(RelayMessage::Ok {
+                event_id: note.id,
+                accepted: false,
+                message: Some("auth-required: send first".into()),
+            }))
+            .await
+            .unwrap();
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c-bad".into(),
+            }))
+            .await
+            .unwrap();
+        let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+            panic!("expected AUTH");
+        };
+        incoming
+            .send(Ok(RelayMessage::Ok {
+                event_id: auth_event.id,
+                accepted: false,
+                message: Some("restricted: unknown pubkey".into()),
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            send.await,
+            Some(SendOutcome::Refused {
+                message: "restricted: unknown pubkey".into()
+            })
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let mut progress = req.progress();
+            while progress.snapshot().state
+                != ReqState::Closed("restricted: unknown pubkey".into())
+            {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *relay.authentication().snapshot(),
+            RelayAuthState::Rejected("restricted: unknown pubkey".into())
+        );
+        assert_eq!(relay.account_match(None), RelayAccountMatch::Incompatible);
+        drop(req);
+        drop(incoming);
+    }
+}
+
+#[tokio::test]
+async fn nip42_policy_chain_evaluates_in_order_and_stops_at_first_decision() {
+    let alice = TestAccount::new("alice");
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+    let trace = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+    let t1 = Arc::clone(&trace);
+    let p1 = fn_policy(move |_| {
+        t1.lock().unwrap().push("p1");
+        async { None }
+    });
+
+    let t2 = Arc::clone(&trace);
+    let s2 = Arc::clone(&alice_signer);
+    let p2 = fn_policy(move |_| {
+        t2.lock().unwrap().push("p2");
+        let signer = Arc::clone(&s2);
+        async move { Some(AuthenticationDecision::Authenticate { signer }) }
+    });
+
+    let t3 = Arc::clone(&trace);
+    let p3 = fn_policy(move |_| {
+        t3.lock().unwrap().push("p3");
+        async { Some(AuthenticationDecision::Decline) }
+    });
+
+    let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![p1, p2, p3]);
+    let _req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions::default(),
+    );
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "chain-c".into(),
+        }))
+        .await
+        .unwrap();
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH");
+    };
+    assert_eq!(auth_event.pubkey, alice.public_key());
+    assert_eq!(*trace.lock().unwrap(), vec!["p1", "p2"]);
+    drop(incoming);
+}
+
+#[tokio::test]
+async fn nip42_replacement_auth_during_policy_or_signing_completes_without_cancellation() {
+    let alice = TestAccount::new("alice");
+    let alice_pk = alice.public_key();
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+
+    // Case A: replacement AUTH arrives while policy is pending.
+    {
+        let policy_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&policy_calls);
+        let (tx, rx) = oneshot::channel();
+        let rx = Arc::new(Mutex::new(Some(rx)));
+        let policy = fn_policy(move |_| {
+            calls.fetch_add(1, Ordering::AcqRel);
+            let rx = rx.lock().unwrap().take();
+            async move { rx.unwrap().await.ok() }
+        });
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+        let _req = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions::default(),
+        );
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c1".into(),
+            }))
+            .await
+            .unwrap();
+        let mut auth = relay.authentication();
+        reaches_auth(&mut auth, &RelayAuthState::Requested).await;
+
+        // Replacement AUTH while policy is in flight does not cancel or re-run policy.
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c2".into(),
+            }))
+            .await
+            .unwrap();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(policy_calls.load(Ordering::Acquire), 1);
+
+        tx.send(AuthenticationDecision::Authenticate {
+            signer: Arc::clone(&alice_signer),
+        })
+        .unwrap();
+        let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+            panic!("expected AUTH");
+        };
+        assert_eq!(
+            auth_event
+                .tags
+                .iter()
+                .find(|t| t.kind() == "challenge")
+                .and_then(|t| t.content()),
+            Some("c2")
+        );
+        assert_eq!(policy_calls.load(Ordering::Acquire), 1);
+        drop(incoming);
+    }
+
+    // Case B: replacement AUTH arrives while signing is in flight (no generation guard).
+    {
+        let (sig_tx, sig_rx) = oneshot::channel::<Signature>();
+        let sig_rx = Arc::new(Mutex::new(Some(sig_rx)));
+        let slow_signer: Arc<dyn Signer> = Arc::new(StubSigner {
+            pubkey: alice_pk,
+            behavior: Arc::new(move |_| {
+                let rx = sig_rx.lock().unwrap().take().unwrap();
+                Box::pin(async move { Ok(rx.await.unwrap()) })
+            }),
+        });
+        let signer_clone = Arc::clone(&slow_signer);
+        let policy = fn_policy(move |_| {
+            let signer = Arc::clone(&signer_clone);
+            async move { Some(AuthenticationDecision::Authenticate { signer }) }
+        });
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+        let _req = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions::default(),
+        );
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c1".into(),
+            }))
+            .await
+            .unwrap();
+        let mut auth = relay.authentication();
+        reaches_auth(&mut auth, &RelayAuthState::Authenticating(alice_pk)).await;
+
+        // Replacement AUTH while signing is in flight does not abort signing.
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c2".into(),
+            }))
+            .await
+            .unwrap();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let raw_sig = Signature::from_byte_array([0x42; 64]);
+        sig_tx.send(raw_sig).unwrap();
+
+        let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+            panic!("expected AUTH written after slow signer finished");
+        };
+        assert_eq!(
+            auth_event
+                .tags
+                .iter()
+                .find(|t| t.kind() == "challenge")
+                .and_then(|t| t.content()),
+            Some("c1")
+        );
+        assert_eq!(auth_event.sig, Some(raw_sig));
+        drop(incoming);
+    }
+}
+
+#[tokio::test]
+async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_required() {
+    let alice = TestAccount::new("alice");
+    let alice_pk = alice.public_key();
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+    let policy_calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&policy_calls);
+    let signer_clone = Arc::clone(&alice_signer);
+    let policy = fn_policy(move |_| {
+        calls.fetch_add(1, Ordering::AcqRel);
+        let signer = Arc::clone(&signer_clone);
+        async move { Some(AuthenticationDecision::Authenticate { signer }) }
+    });
+
+    let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+    let req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+    );
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "c1".into(),
+        }))
+        .await
+        .unwrap();
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH");
+    };
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        }))
+        .await
+        .unwrap();
+    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+        panic!("expected rewritten REQ");
+    };
+    assert_eq!(*relay.authentication().snapshot(), RelayAuthState::Authenticated(alice_pk));
+    assert_eq!(policy_calls.load(Ordering::Acquire), 1);
+
+    // Another AUTH frame and another auth-required CLOSED/OK false must NOT re-run policy.
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "c-extra".into(),
+        }))
+        .await
+        .unwrap();
+    incoming
+        .send(Ok(RelayMessage::Closed {
+            subscription_id,
+            message: "auth-required: still forbidden".into(),
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut progress = req.progress();
+        while progress.snapshot().state != ReqState::Closed("auth-required: still forbidden".into())
+        {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let note = alice.note("post after auth", 9).await;
+    let send = relay.send(
+        note.clone(),
+        Some(AuthIdentity::with_signer(alice_signer)),
+    );
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: note.id,
+            accepted: false,
+            message: Some("auth-required: no write perm".into()),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        send.await,
+        Some(SendOutcome::Refused {
+            message: "auth-required: no write perm".into()
+        })
+    );
+    assert_eq!(policy_calls.load(Ordering::Acquire), 1);
+    drop(req);
+    drop(incoming);
+}
+
+#[tokio::test]
+async fn nip42_reconnect_resets_state_clears_declines_and_cancels_in_flight_policy() {
+    let alice = TestAccount::new("alice");
+    let alice_pk = alice.public_key();
+    let alice_signer: Arc<dyn Signer> = alice.signer();
+
+    // Part A: Reconnect cancels an in-flight policy future and resets state to Unauthenticated.
+    {
+        let cancelled = Arc::new(AtomicUsize::new(0));
+        struct DropGuard(Arc<AtomicUsize>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        let cancelled_clone = Arc::clone(&cancelled);
+        let policy = fn_policy(move |_| {
+            let guard = DropGuard(Arc::clone(&cancelled_clone));
+            async move {
+                let _guard = guard;
+                std::future::pending::<Option<AuthenticationDecision>>().await
+            }
+        });
+
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+        let _req = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions::default(),
+        );
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c-hang".into(),
+            }))
+            .await
+            .unwrap();
+        let mut auth = relay.authentication();
+        reaches_auth(&mut auth, &RelayAuthState::Requested).await;
+        assert_eq!(cancelled.load(Ordering::Acquire), 0);
+
+        drop(incoming);
+        reaches_auth(&mut auth, &RelayAuthState::Unauthenticated).await;
+        assert_eq!(cancelled.load(Ordering::Acquire), 1);
+    }
+
+    // Part B: Reconnect clears decline history so the next connection can authenticate.
+    {
+        let attempt = Arc::new(AtomicUsize::new(0));
+        let attempt_clone = Arc::clone(&attempt);
+        let signer_clone = Arc::clone(&alice_signer);
+        let policy = fn_policy(move |_| {
+            let n = attempt_clone.fetch_add(1, Ordering::AcqRel);
+            let signer = Arc::clone(&signer_clone);
+            async move {
+                if n == 0 {
+                    Some(AuthenticationDecision::Decline)
+                } else {
+                    Some(AuthenticationDecision::Authenticate { signer })
+                }
+            }
+        });
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+        let mut auth = relay.authentication();
+        let req = relay.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c1".into(),
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !matches!(*auth.snapshot(), RelayAuthState::Rejected(_)) {
+                auth.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::Incompatible);
+
+        // Disconnect clears declines and resets to Unauthenticated.
+        drop(incoming);
+        reaches_auth(&mut auth, &RelayAuthState::Unauthenticated).await;
+        assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::Unattributed);
+
+        // Reconnect: policy runs again and succeeds.
+        let (mut writes, incoming, session) = dial.session();
+        assert!(dial.recv().await.unwrap().send(session).is_ok());
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        incoming
+            .send(Ok(RelayMessage::Auth {
+                challenge: "c2".into(),
+            }))
+            .await
+            .unwrap();
+        let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+            panic!("expected AUTH on second connection");
+        };
+        incoming
+            .send(Ok(RelayMessage::Ok {
+                event_id: auth_event.id,
+                accepted: true,
+                message: Some(String::new()),
+            }))
+            .await
+            .unwrap();
+        reaches_auth(&mut auth, &RelayAuthState::Authenticated(alice_pk)).await;
+        drop(req);
+        drop(incoming);
+    }
+}
+
+#[tokio::test]
+async fn nip42_writes_signer_signature_verbatim_without_verification_or_event_input_leak() {
+    let alice_pk = TestAccount::new("alice").public_key();
+    let bogus_sig = Signature::from_byte_array([0xab; 64]);
+    let bogus_signer: Arc<dyn Signer> = Arc::new(StubSigner {
+        pubkey: alice_pk,
+        behavior: Arc::new(move |_| Box::pin(async move { Ok(bogus_sig) })),
+    });
+    let signer_clone = Arc::clone(&bogus_signer);
+    let policy = fn_policy(move |_| {
+        let signer = Arc::clone(&signer_clone);
+        async move { Some(AuthenticationDecision::Authenticate { signer }) }
+    });
+
+    let (records, mut received) = mpsc::unbounded_channel();
+    let (relay, mut dial) = stepped_with_policies(record_sink(records), vec![policy]);
+    let _req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions::default(),
+    );
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "c-verbatim".into(),
+        }))
+        .await
+        .unwrap();
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH");
+    };
+    assert_eq!(auth_event.sig, Some(bogus_sig));
+    assert!(auth_event.verify().is_err(), "bogus signature is written verbatim");
+
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        }))
+        .await
+        .unwrap();
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+    assert!(received.try_recv().is_err(), "AUTH event must never reach EventInput");
+    drop(incoming);
+}
+
+#[tokio::test]
+async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
+    let bob = TestAccount::new("bob");
+    let bob_pk = bob.public_key();
+    let bob_signer: Arc<dyn Signer> = bob.signer();
+
+    // Decline anonymous challenges; approve when Bob's account is named.
+    let policy = fn_policy(move |challenge| async move {
+        match (challenge.account, challenge.signer) {
+            (Some(pk), Some(signer)) if pk == bob_pk => {
+                Some(AuthenticationDecision::Authenticate { signer })
+            }
+            _ => Some(AuthenticationDecision::Decline),
+        }
+    });
+    let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
+    let mut auth = relay.authentication();
+    let _anon_req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        ReqOptions::default(),
+    );
+
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+
+    // Proactive anonymous AUTH is declined.
+    incoming
+        .send(Ok(RelayMessage::Auth {
+            challenge: "c-shared".into(),
+        }))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !matches!(*auth.snapshot(), RelayAuthState::Rejected(_)) {
+            auth.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(relay.account_match(Some(bob_pk)), RelayAccountMatch::Unattributed);
+
+    // Bob's send gets auth-required and authenticates the socket as Bob using stored challenge!
+    let bob_note = bob.note("bob publishes", 5).await;
+    let send = relay.send(
+        bob_note.clone(),
+        Some(AuthIdentity::with_signer(bob_signer)),
+    );
+    assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: bob_note.id,
+            accepted: false,
+            message: Some("auth-required: bob must auth".into()),
+        }))
+        .await
+        .unwrap();
+
+    let ClientMessage::Auth(auth_event) = writes.recv().await.unwrap() else {
+        panic!("expected AUTH for Bob");
+    };
+    assert_eq!(auth_event.pubkey, bob_pk);
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        }))
+        .await
+        .unwrap();
+    reaches_auth(&mut auth, &RelayAuthState::Authenticated(bob_pk)).await;
+
+    // Bob's send and the open REQ are both rewritten.
+    let mut saw_event = false;
+    let mut saw_req = false;
+    for _ in 0..2 {
+        match writes.recv().await.unwrap() {
+            ClientMessage::Event(ev) if ev.id == bob_note.id => saw_event = true,
+            ClientMessage::Req { .. } => saw_req = true,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(saw_event && saw_req);
+
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: bob_note.id,
+            accepted: true,
+            message: Some("ok".into()),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        send.await,
+        Some(SendOutcome::Accepted {
+            message: "ok".into()
+        })
+    );
     drop(incoming);
 }

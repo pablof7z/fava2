@@ -423,6 +423,17 @@ async fn then_incoming_event(w: &mut W, subscription_id: String, content: String
     }
 }
 
+#[then(expr = "the incoming stream yields an AUTH challenge {string}")]
+async fn then_incoming_auth(w: &mut W, expected: String) {
+    let session = w.session.as_mut().expect("connect first");
+    assert_eq!(
+        recv_incoming(session).await,
+        Ok(RelayMessage::Auth {
+            challenge: expected,
+        })
+    );
+}
+
 #[then(expr = "the incoming stream yields a NOTICE {string}")]
 async fn then_incoming_notice(w: &mut W, expected: String) {
     let session = w.session.as_mut().expect("connect first");

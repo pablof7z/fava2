@@ -75,7 +75,7 @@ fn wire_requests(harness: &Harness) -> BTreeMap<WireRequest, Option<Vec<FilterSn
             Sent::Close { relay, id } => {
                 requests.insert((relay, id), None);
             }
-            Sent::Event { .. } => {}
+            Sent::Event { .. } | Sent::Auth { .. } => {}
         }
     }
     requests

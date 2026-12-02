@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fava_live::Value;
-use fava_primitives::FilterSnapshot;
+use fava_primitives::{FilterSnapshot, PublicKey};
 use tokio::time::Instant;
 
+use crate::auth::AuthIdentity;
 use crate::cover::{Cover, absorb, covers, subtract};
 use crate::relay::{ReqOptions, ReqProgress, ReqState};
 
@@ -75,6 +76,9 @@ pub(crate) struct Request {
     pub(crate) exclusive: bool,
     /// The relay's answer on the current connection.
     pub(crate) progress: ReqProgress,
+    /// When the relay answered `CLOSED auth-required:` while this socket can still authenticate,
+    /// holds the relay's refusal text until auth settles.
+    pub(crate) waiting_auth: Option<String>,
     /// The refcount: the demands that reference it (A9).
     pub(crate) holders: BTreeSet<u64>,
 }
@@ -84,6 +88,7 @@ pub(crate) struct Demand {
     pub(crate) filters: Vec<FilterSnapshot>,
     pub(crate) progress: Value<ReqProgress>,
     pub(crate) hooks: Arc<ReqOptions>,
+    pub(crate) auth: Option<AuthIdentity>,
     /// The connection on which a join that already had its `EOSE` is still to be told (A46).
     pub(crate) late: Option<u64>,
 }
@@ -105,6 +110,9 @@ pub(crate) struct Requests {
     refused: BTreeSet<u64>,
     next: u64,
 }
+
+/// Message and holder hooks collected when waiting-auth subscriptions close.
+pub(crate) type ClosedWaiters = Vec<(String, Vec<Arc<ReqOptions>>)>;
 
 impl Requests {
     pub(crate) fn new(debounce: Duration) -> Self {
@@ -217,6 +225,7 @@ impl Requests {
                 fold_for: None,
                 exclusive,
                 progress: ReqProgress::default(),
+                waiting_auth: None,
                 holders: BTreeSet::new(),
             },
         );
@@ -377,6 +386,7 @@ impl Requests {
             }
         }
         let tell = hooks.on_eose.is_some();
+        let auth = hooks.auth.clone();
         let late = self.demands.get(&demand).and_then(|held| held.late);
         self.demands.insert(
             demand,
@@ -384,6 +394,7 @@ impl Requests {
                 filters,
                 progress,
                 hooks,
+                auth,
                 late,
             },
         );
@@ -437,6 +448,7 @@ impl Requests {
                 && subscription.filters.len() == 1
                 && subscription.progress.state == ReqState::Active
                 && subscription.progress.eose
+                && subscription.waiting_auth.is_none()
                 && !self.in_fold(id)
         })
     }
@@ -590,6 +602,7 @@ impl Requests {
                 fold_for: Some(demand),
                 exclusive: false,
                 progress: ReqProgress::default(),
+                waiting_auth: None,
                 holders: BTreeSet::new(),
             },
         );
@@ -659,11 +672,140 @@ impl Requests {
         for subscription in self.subscriptions.values_mut() {
             subscription.sent_on = 0;
             subscription.progress = ReqProgress::default();
+            subscription.waiting_auth = None;
         }
         let demands: Vec<u64> = self.demands.keys().copied().collect();
         for demand in demands {
             self.refresh(demand);
         }
         self.tidy();
+    }
+
+    /// Resolves the acting identity for wire subscription `id`: `Some(identity)` when its
+    /// holders (or `fold_for` demand) unanimously name one account, else `None`.
+    pub(crate) fn subscription_identity(&self, id: u64) -> Option<AuthIdentity> {
+        let subscription = self.subscriptions.get(&id)?;
+        let mut chosen: Option<AuthIdentity> = None;
+        let demand_ids = subscription
+            .holders
+            .iter()
+            .copied()
+            .chain(subscription.fold_for.filter(|_| subscription.holders.is_empty()));
+        for demand_id in demand_ids {
+            let Some(identity) = self.demands.get(&demand_id).and_then(|d| d.auth.as_ref()) else {
+                continue;
+            };
+            match &mut chosen {
+                None => chosen = Some(identity.clone()),
+                Some(existing) if existing.account == identity.account => {
+                    if existing.signer.is_none() && identity.signer.is_some() {
+                        existing.signer = identity.signer.clone();
+                    }
+                }
+                Some(_) => return None,
+            }
+        }
+        chosen
+    }
+
+    /// Parks wire subscription `id` on an `auth-required:` `CLOSED` frame without closing it or
+    /// firing `on_closed`.
+    pub(crate) fn mark_waiting_auth(&mut self, id: u64, connection: u64, message: String) -> bool {
+        let Some(subscription) = self.subscriptions.get_mut(&id) else {
+            return false;
+        };
+        if subscription.sent_on != connection
+            || matches!(subscription.progress.state, ReqState::Closed(_))
+        {
+            return false;
+        }
+        subscription.waiting_auth = Some(message);
+        true
+    }
+
+    /// Marks every open subscription on this connection to be rewritten under its id after AUTH
+    /// succeeds (A15), clearing any `waiting_auth` marker.
+    pub(crate) fn rewrite_all_open(&mut self) {
+        for subscription in self.subscriptions.values_mut() {
+            if !matches!(subscription.progress.state, ReqState::Closed(_))
+                && (!subscription.holders.is_empty() || !subscription.replaces.is_empty())
+            {
+                subscription.waiting_auth = None;
+                if subscription.sent_on != 0 {
+                    subscription.sent_on = 0;
+                }
+            }
+        }
+    }
+
+    /// Closes `waiting_auth` subscriptions matching `account_filter` (`None` matches all,
+    /// `Some(None)` matches anonymous/mixed, `Some(Some(pk))` matches `pk`). Returns each closed
+    /// subscription's message and holder hooks along with whether any fold changed.
+    pub(crate) fn fail_waiting_auth(
+        &mut self,
+        account_filter: Option<Option<PublicKey>>,
+        override_msg: Option<&str>,
+    ) -> (ClosedWaiters, bool) {
+        let matching: Vec<u64> = self
+            .subscriptions
+            .iter()
+            .filter(|(id, subscription)| {
+                if subscription.waiting_auth.is_none() {
+                    return false;
+                }
+                match account_filter {
+                    None => true,
+                    Some(expected) => {
+                        self.subscription_identity(**id).map(|auth| auth.account) == expected
+                    }
+                }
+            })
+            .map(|(id, _)| *id)
+            .collect();
+
+        let mut closed_hooks = Vec::new();
+        let mut folded = false;
+        for id in matching {
+            let Some(subscription) = self.subscriptions.get_mut(&id) else {
+                continue;
+            };
+            let Some(stored_msg) = subscription.waiting_auth.take() else {
+                continue;
+            };
+            let msg = override_msg.map(str::to_owned).unwrap_or(stored_msg);
+            let holders: Vec<u64> = subscription.holders.iter().copied().collect();
+            self.set_wire_progress(
+                id,
+                ReqProgress {
+                    state: ReqState::Closed(msg.clone()),
+                    eose: false,
+                },
+            );
+            folded |= self.fold(id, true);
+            let hooks = holders
+                .iter()
+                .filter_map(|demand| self.demands.get(demand))
+                .map(|demand| Arc::clone(&demand.hooks))
+                .collect();
+            closed_hooks.push((msg, hooks));
+        }
+        (closed_hooks, folded)
+    }
+
+    /// Identities of all currently `waiting_auth` wire subscriptions.
+    pub(crate) fn waiting_auth_identities(&self) -> Vec<Option<AuthIdentity>> {
+        self.subscriptions
+            .iter()
+            .filter(|(_, subscription)| subscription.waiting_auth.is_some())
+            .map(|(id, _)| self.subscription_identity(*id))
+            .collect()
+    }
+
+    /// Acting identities of all currently open demands.
+    pub(crate) fn active_identities(&self) -> Vec<AuthIdentity> {
+        self.demands
+            .values()
+            .filter_map(|demand| demand.auth.clone())
+            .collect()
     }
 }

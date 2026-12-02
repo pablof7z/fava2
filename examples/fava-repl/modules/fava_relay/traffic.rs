@@ -3,7 +3,7 @@
 //! invokes its callback; this module owns the ordered history and its ordinary live widget.
 //!
 //! The history keeps the exact text. The card parses each frame itself, for display only:
-//! received frames with `fava_relay::decode`, sent frames (REQ, CLOSE, EVENT) as the JSON
+//! received frames with `fava_relay::decode`, sent frames (REQ, CLOSE, EVENT, AUTH) as the JSON
 //! arrays they are. A frame that does not parse is shown raw.
 
 use std::any::Any;
@@ -148,6 +148,7 @@ fn received_body(raw: &str) -> Option<String> {
             flat(message.as_deref().unwrap_or_default())
         ),
         RelayMessage::Notice { message } => format!("NOTICE {}", flat(&message)),
+        RelayMessage::Auth { challenge } => format!("AUTH {}", flat(&challenge)),
     })
 }
 
@@ -166,6 +167,15 @@ fn sent_body(raw: &str) -> Option<String> {
         }
         "CLOSE" => format!("CLOSE {}", parts.get(1)?.as_str()?),
         "EVENT" => event_body(&serde_json::from_value(parts.get(1)?.clone()).ok()?),
+        "AUTH" => {
+            let event: Event = serde_json::from_value(parts.get(1)?.clone()).ok()?;
+            format!(
+                "AUTH kind:{} {} {}",
+                event.kind,
+                short(event.id),
+                short(event.pubkey)
+            )
+        }
         _ => return None,
     })
 }
@@ -931,8 +941,17 @@ mod tests {
             "OK 00000000 false no"
         );
         assert_eq!(body("received", "this is not JSON"), "this is not JSON");
-        assert_eq!(body("received", r#"["AUTH","x"]"#), r#"["AUTH","x"]"#);
+        assert_eq!(
+            body("received", r#"["AUTH","challenge\n1"]"#),
+            "AUTH challenge 1"
+        );
+        assert_eq!(body("received", r#"["UNKNOWN","x"]"#), r#"["UNKNOWN","x"]"#);
         assert_eq!(body("sending", r#"["REQ"]"#), r#"["REQ"]"#);
+        assert_eq!(body("sending", r#"["AUTH"]"#), r#"["AUTH"]"#);
+        assert_eq!(
+            body("sending", r#"["AUTH","not-an-event"]"#),
+            r#"["AUTH","not-an-event"]"#
+        );
         let row = label(4, "received", Some(r#"["EOSE","fava-2"]"#), None);
         assert_eq!(row.prefix, "0004 ←");
         let shown = {
@@ -966,6 +985,38 @@ mod tests {
             label(8, "sending", Some(&sent), None)
                 .body
                 .starts_with("EVENT kind:1 ")
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_frames_show_received_challenge_and_sent_auth_event() {
+        use fava_event_builder::Draft;
+        let account = TestAccount::new("auth-traffic");
+        let auth_event = account
+            .sign(
+                fava_event_builder::EventBuilder::new()
+                    .kind(fava_primitives::KIND_AUTH)
+                    .tag(fava_primitives::Tag::custom("relay", ["wss://relay.example"]))
+                    .tag(fava_primitives::Tag::custom("challenge", ["live-challenge"]))
+                    .created_at(fava_primitives::Timestamp::from_secs(1))
+                    .finalize(account.public_key())
+                    .unwrap(),
+            )
+            .await;
+        let received = label(1, "received", Some(r#"["AUTH","live-challenge"]"#), None);
+        assert_eq!(received.prefix, "0001 ←");
+        assert_eq!(received.body, "AUTH live-challenge");
+
+        let sent_raw = serde_json::to_string(&json!(["AUTH", auth_event])).unwrap();
+        let sent = label(2, "sending", Some(&sent_raw), None);
+        assert_eq!(sent.prefix, "0002 →");
+        assert_eq!(
+            sent.body,
+            format!(
+                "AUTH kind:22242 {} {}",
+                short(auth_event.id),
+                short(auth_event.pubkey)
+            )
         );
     }
 

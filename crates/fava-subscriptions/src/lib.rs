@@ -6,7 +6,7 @@ use fava_live::{Live, Value};
 use fava_primitives::{
     Event, FilterSnapshot, PublicKey, RelayUrl, SingleLetterTag, is_addressable, is_replaceable,
 };
-use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
+use fava_relay::{AuthIdentity, Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::{Scope, Session};
 use lru::LruCache;
@@ -468,6 +468,7 @@ impl Callbacks {
                     });
                 }) as _
             }),
+            auth: None,
         }
     }
 }
@@ -816,6 +817,11 @@ fn refresh(
         request.set_filters(filters);
     }
     let account = scope.session().map(Session::public_key);
+    let auth = match scope.session() {
+        Some(Session::Signer(signer)) => Some(AuthIdentity::with_signer(Arc::clone(signer))),
+        Some(Session::ReadOnly(pubkey)) => Some(AuthIdentity::read_only(*pubkey)),
+        None => None,
+    };
     let opened = opens
         .into_iter()
         .map(|(relay, filters, wanted)| {
@@ -824,16 +830,17 @@ fn refresh(
                 wanted,
                 heard: Arc::new(AtomicBool::new(false)),
             });
-            let request = connection.request(
-                filters.clone(),
-                demand_set.callbacks.options(
-                    &relay,
-                    demand_set.groupable,
-                    completion
-                        .as_ref()
-                        .map(|completion| completion.heard.clone()),
-                ),
+            let mut options = demand_set.callbacks.options(
+                &relay,
+                demand_set.groupable,
+                completion
+                    .as_ref()
+                    .map(|completion| completion.heard.clone()),
             );
+            if let Some(auth) = auth.clone() {
+                options = options.with_auth(auth);
+            }
+            let request = connection.request(filters.clone(), options);
             (
                 relay,
                 HeldRequest {
@@ -2376,5 +2383,246 @@ mod tests {
         let unscoped_sub = owner.subscribe(SubscribeInput::new(filters.live(), unscoped));
         assert_eq!(*seen.lock().unwrap(), vec![(r1, None)]);
         unscoped_sub.close();
+    }
+
+    struct FnPolicy<F>(F);
+
+    impl<F, Fut> fava_relay::AuthenticationPolicy for FnPolicy<F>
+    where
+        F: Fn(fava_relay::AuthenticationChallenge) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<fava_relay::AuthenticationDecision>>
+            + Send
+            + 'static,
+    {
+        fn decide(
+            &self,
+            challenge: fava_relay::AuthenticationChallenge,
+        ) -> fava_relay::AuthenticationDecisionFuture {
+            Box::pin((self.0)(challenge))
+        }
+    }
+
+    #[tokio::test]
+    async fn subscription_with_signer_session_authenticates_on_auth_required_and_receives_events_and_eose()
+    {
+        use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
+
+        let alice = fava_test_support::TestAccount::new("alice");
+        let alice_pk = alice.public_key();
+        let protected = alice.note("protected content", 1).await;
+        let relay_url = url("auth-sub");
+
+        let transport = MockTransport::new();
+        let mock = transport.relay(&relay_url);
+        mock.stepped(true);
+
+        let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
+            move |challenge: fava_relay::AuthenticationChallenge| async move {
+                assert_eq!(challenge.account, Some(alice_pk));
+                let signer = challenge
+                    .signer
+                    .expect("signer session must forward signer in AuthIdentity");
+                Some(AuthenticationDecision::Authenticate { signer })
+            },
+        ));
+
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            fava_event_model::EventInput {
+                record: Arc::new(|arrival, after| {
+                    if let Some(after) = after {
+                        after(Some(arrival.event));
+                    }
+                }),
+                settled: Arc::new(|task| task()),
+            },
+        )
+        .auth_policies(vec![policy])
+        .build();
+
+        let owner = FavaSubscriptions::builder(
+            FavaRouting::new(),
+            Arc::new(move |_, _| relay.clone()),
+            Arc::new(|task| task()),
+        )
+        .build();
+
+        let seen_events = Arc::new(Mutex::new(Vec::new()));
+        let seen_eose = Arc::new(Mutex::new(Vec::new()));
+        let seen_closed = Arc::new(Mutex::new(Vec::new()));
+        let events_capture = Arc::clone(&seen_events);
+        let eose_capture = Arc::clone(&seen_eose);
+        let closed_capture = Arc::clone(&seen_closed);
+
+        let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        let scope = Scope::default()
+            .with_session(alice.signer())
+            .with_exclusive_relays([relay_url.clone()]);
+        let sub = owner.subscribe(SubscribeInput {
+            hooks: Hooks {
+                on_event_seen: Some(Arc::new(move |_, event, relay| {
+                    events_capture
+                        .lock()
+                        .unwrap()
+                        .push((relay.clone(), event.id));
+                })),
+                on_eose: Some(Arc::new(move |_, relay| {
+                    eose_capture.lock().unwrap().push(relay.clone());
+                })),
+                on_closed: Some(Arc::new(move |_, relay, message| {
+                    closed_capture
+                        .lock()
+                        .unwrap()
+                        .push((relay.clone(), message.to_owned()));
+                })),
+                on_skipped: None,
+            },
+            ..SubscribeInput::new(filters.live(), scope)
+        });
+
+        mock.next_connect().await.accept();
+        let ClientMessage::Req {
+            subscription_id: first_id,
+            ..
+        } = mock.next_write().await.finish()
+        else {
+            panic!("expected initial REQ");
+        };
+
+        mock.reply(RelayMessage::Auth {
+            challenge: "sub-challenge".into(),
+        })
+        .await;
+        mock.reply(RelayMessage::Closed {
+            subscription_id: first_id,
+            message: "auth-required: login first".into(),
+        })
+        .await;
+
+        let ClientMessage::Auth(auth_event) = mock.next_write().await.finish() else {
+            panic!("expected AUTH response");
+        };
+        assert_eq!(auth_event.pubkey, alice_pk);
+        assert!(auth_event.verify().is_ok());
+
+        mock.reply(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        })
+        .await;
+
+        let ClientMessage::Req {
+            subscription_id: second_id,
+            ..
+        } = mock.next_write().await.finish()
+        else {
+            panic!("expected rewritten REQ after AUTH OK");
+        };
+
+        mock.reply(RelayMessage::Event {
+            subscription_id: second_id.clone(),
+            event: protected.clone(),
+        })
+        .await;
+        mock.reply(RelayMessage::Eose {
+            subscription_id: second_id,
+        })
+        .await;
+
+        until(|| !seen_eose.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            *seen_events.lock().unwrap(),
+            vec![(relay_url.clone(), protected.id)]
+        );
+        assert_eq!(*seen_eose.lock().unwrap(), vec![relay_url.clone()]);
+        assert!(
+            seen_closed.lock().unwrap().is_empty(),
+            "auth-required close should be handled seamlessly without calling on_closed"
+        );
+        assert!(sub.requests().snapshot()[0].progress.snapshot().eose);
+        sub.close();
+        mock.disconnect();
+    }
+
+    #[tokio::test]
+    async fn subscription_forwards_read_only_and_anonymous_auth_identity() {
+        use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
+
+        let alice = fava_test_support::TestAccount::new("alice");
+        let alice_pk = alice.public_key();
+
+        for (name, scope, expected_account) in [
+            (
+                "readonly",
+                Scope::default()
+                    .with_session(Session::ReadOnly(alice_pk))
+                    .with_exclusive_relays([url("ro-auth")]),
+                Some(alice_pk),
+            ),
+            (
+                "anonymous",
+                Scope::default().with_exclusive_relays([url("anon-auth")]),
+                None,
+            ),
+        ] {
+            let relay_url = scope.work_relays().iter().next().unwrap().clone();
+            let transport = MockTransport::new();
+            let mock = transport.relay(&relay_url);
+            mock.stepped(true);
+
+            let observed = Arc::new(Mutex::new(None::<(Option<PublicKey>, bool)>));
+            let observed_capture = Arc::clone(&observed);
+            let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
+                move |challenge: fava_relay::AuthenticationChallenge| {
+                    let observed_capture = Arc::clone(&observed_capture);
+                    async move {
+                        *observed_capture.lock().unwrap() =
+                            Some((challenge.account, challenge.signer.is_some()));
+                        Some(AuthenticationDecision::Decline)
+                    }
+                },
+            ));
+
+            let relay = Relay::builder(
+                relay_url.clone(),
+                Arc::new(transport.clone()),
+                fava_event_model::EventInput {
+                    record: Arc::new(|_, _| {}),
+                    settled: Arc::new(|task| task()),
+                },
+            )
+            .auth_policies(vec![policy])
+            .build();
+
+            let owner = FavaSubscriptions::builder(
+                FavaRouting::new(),
+                Arc::new(move |_, _| relay.clone()),
+                Arc::new(|task| task()),
+            )
+            .build();
+
+            let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+            let sub = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+
+            mock.next_connect().await.accept();
+            let ClientMessage::Req { .. } = mock.next_write().await.finish() else {
+                panic!("expected REQ for {name}");
+            };
+            mock.reply(RelayMessage::Auth {
+                challenge: format!("challenge-{name}"),
+            })
+            .await;
+
+            until(|| observed.lock().unwrap().is_some()).await;
+            assert_eq!(
+                *observed.lock().unwrap(),
+                Some((expected_account, false)),
+                "case {name}"
+            );
+            sub.close();
+            mock.disconnect();
+        }
     }
 }

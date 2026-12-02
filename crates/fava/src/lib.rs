@@ -1,6 +1,7 @@
 //! Thin assembly. Domain owners retain their own state and operations.
 #![doc = include_str!("../README.md")]
 
+mod auth;
 mod filter;
 #[cfg(test)]
 mod filter_tests;
@@ -21,6 +22,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+pub use auth::{AcceptUserRelays, PreparedAuthPolicy};
 use fava_encryption_store::EncryptionStore;
 pub use fava_event_builder::{Draft, Encrypted, Publishable};
 use fava_event_builder::{Encryptor, EventBuilder};
@@ -34,7 +36,10 @@ use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
-pub use fava_relay::{Connection, RelayAuthState, ReqState};
+pub use fava_relay::{
+    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy, Connection, Decline, RelayAuthState, ReqState,
+};
 use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
 use fava_routing::{FavaRouting, Router, Routers};
 use fava_scope::Scope;
@@ -160,6 +165,7 @@ pub struct FavaBuilder {
     event_cache: Arc<dyn EventCache>,
     pool: FavaRelayPoolsBuilder,
     routers: Vec<PreparedRouter>,
+    auth_policies: Vec<PreparedAuthPolicy>,
     encryption_store: Option<Arc<dyn EncryptionStore>>,
     recent_check_capacity: Option<NonZeroUsize>,
 }
@@ -169,6 +175,17 @@ impl FavaBuilder {
     /// routes nothing, so only explicit relays and the cache serve. Replaces an earlier call.
     pub fn routers(mut self, routers: impl IntoIterator<Item = PreparedRouter>) -> Self {
         self.routers = routers.into_iter().collect();
+        self
+    }
+
+    /// Sets the ordered NIP-42 authentication policies to build and install before routers and
+    /// restored publication delivery start. An empty list (the default) declines every challenge.
+    /// Replaces an earlier call.
+    pub fn auth_policies(
+        mut self,
+        policies: impl IntoIterator<Item = PreparedAuthPolicy>,
+    ) -> Self {
+        self.auth_policies = policies.into_iter().collect();
         self
     }
 
@@ -237,6 +254,13 @@ impl FavaBuilder {
             session_lock: Mutex::new(()),
         });
         let fava = Fava { inner };
+        let policies: Arc<[Arc<dyn AuthenticationPolicy>]> = self
+            .auth_policies
+            .into_iter()
+            .map(|policy| (policy.0)(&fava))
+            .collect::<Vec<_>>()
+            .into();
+        fava.inner.relays.install_auth_policies(policies);
         let routers = self
             .routers
             .into_iter()
@@ -289,6 +313,7 @@ impl Fava {
             event_cache,
             pool,
             routers: Vec::new(),
+            auth_policies: Vec::new(),
             encryption_store: None,
             recent_check_capacity: None,
         }

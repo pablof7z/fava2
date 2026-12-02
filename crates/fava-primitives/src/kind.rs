@@ -10,6 +10,8 @@ pub const KIND_EVENT_DELETION: u16 = 5;
 pub const KIND_COMMENT: u16 = 1111;
 /// Kind 10002: relay list metadata.
 pub const KIND_RELAY_LIST: u16 = 10002;
+/// Kind 22242: client authentication (NIP-42).
+pub const KIND_AUTH: u16 = 22242;
 
 /// Whether a later event of this kind from the same author replaces an earlier one: kinds 0, 3 and
 /// 10000 to 19999. Kind 41 is an ordinary kind.

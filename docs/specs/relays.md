@@ -1281,24 +1281,28 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   depends on `fava-events` and reads no store. The relay-facing receiver is responsible for any
   checks it decides are needed before handing an event to fava-events; the user illustrated, but did not
   lock, this placement as "somewhere around the fava-relay crate or something".
-- A13. Each connection gets a number. An `EOSE` or `CLOSED` from an earlier connection is
-  ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
-  sees it as `AuthenticationChallenge::attempt`.
+- A13. Each connection gets an internal number. An `EOSE` or `CLOSED` from an earlier connection is
+  ignored; events from it are still accepted. The number is not exposed on `Relay` or on
+  `AuthenticationChallenge` (there is no `attempt` or `generation` field;
+  [Authentication](authentication.md) A5, A9).
 - A14. Removed on 2026-10-22: a relay has no `count` and sends no NIP-45 `COUNT`.
 - A15. The reply timeout for sends is 30 s from the moment the message is written; it is
   a constant, not settable.
-- A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(SendOutcome::Accepted { message })`
-  or `Some(SendOutcome::Refused { message })`, with the relay's message. It gives `None` only when a
+- A16. `Relay::send(event, auth)` (taking `auth: Option<AuthIdentity>` for NIP-42) resolves only on
+  the relay's `OK`: `Some(SendOutcome::Accepted { message })` or
+  `Some(SendOutcome::Refused { message })`, with the relay's message. It gives `None` only when a
   released or otherwise discarded send's answer sender drops without an answer having arrived.
   Its `progress()` reports each actual connection attempt while that send is
   held; it does not decide when a caller stops holding it. The event is written again after a
-  reconnect and after no answer within the reply timeout, for as long as the future is held;
-  dropping the future stops it. **Agent implementation assumption (2026-10-14):**
+  reconnect and after no answer within the reply timeout (except while parked on `auth-required:`,
+  which has no deadline, [Authentication](authentication.md) A16), for as long as the future is
+  held; dropping the future stops it. **Agent implementation assumption (2026-10-14):**
   `Send::release()` stops those reconnects and writes but keeps an optional answer from the
   current connection; it does not keep a connection open. Two sends of
   one event are two sends, including independent progress counts when their wire work is shared.
-  fava-publications send on the URL's relay like any other work; which account answers AUTH for a
-  send is [Authentication](authentication.md)'s.
+  `fava-publications` sends on the URL's relay like any other work, passing the publishing
+  session's `Option<AuthIdentity>`; which account answers `AUTH` for a send is
+  [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
@@ -1312,32 +1316,37 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   while the socket is open: it is how anything learns the connection was reset.
   `Relay::authentication()` exposes the single socket's live NIP-42 authentication state as
   `Live<RelayAuthState>` (`Unauthenticated`, `Requested`, `Authenticating(PublicKey)`,
-  `Authenticated(PublicKey)`, `Rejected(String)`), starting `Unauthenticated` and resetting to
-  `Unauthenticated` on every transport disconnect ([Authentication](authentication.md) A18).
+  `Authenticated(PublicKey)`, `Rejected(String)`), starting `Unauthenticated`, driven by
+  `fava-relay`'s NIP-42 state machine, and resetting to `Unauthenticated` on every transport
+  disconnect ([Authentication](authentication.md) A18).
   `Relay::account_match(Option<PublicKey>) -> RelayAccountMatch` (`ExactAccount`, `Unattributed`,
   `Incompatible`) and `Relay::is_idle() -> bool` let `fava-relay-pools` delegate attribution and
   idle checks to the owning `Relay`. There is no public connection number on a `Relay`.
-- A20. Each `fava-relay::Relay` owns strictly one socket, starting `Unauthenticated` and staying
-  unattributed until it authenticates. When that socket authenticates in place as Bob
-  (`Authenticating(bob)` / `Authenticated(bob)`), REQs of other accounts already on it keep
-  running, Bob's subsequent `FavaRelayPools::relay(url, Some(bob))` lookups reuse it
-  (`ExactAccount`), and other accounts' (or anonymous) new lookups find no matching or unattributed
-  `Relay` and cause `FavaRelayPools` to spawn a fresh unauthenticated `Relay` for that URL. Work as
-  account X selects `ExactAccount` → `Unattributed` → a new unauthenticated `Relay`. The user
-  decided in-place attribution on 2026-11-02 ([Authentication](authentication.md) A11 to A13);
-  pool-owned multi-`Relay` selection and `Relay::authentication()` are built, while NIP-42 wire
-  `AUTH` and policy handling remain unbuilt (`014-nip42-support`). The AUTH event the signer returns
-  is written as given, with no check of it (the user's under-validate rule,
-  [Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every open
-  relay subscription on that `Relay` is written again. The rest of AUTH is
-  [Authentication](authentication.md)'s.
+- A20. NIP-42 is built in `fava-relay` and `fava-relay-pools`. Each `fava-relay::Relay` owns
+  strictly one socket, configured with `RelayBuilder::auth_policies(...)` (empty by default, which
+  declines; supplied by `FavaRelayPools::install_auth_policies(...)` for pooled relays). It starts
+  `Unauthenticated` and stays unattributed until it authenticates. Operations attach optional acting
+  identity via `Relay::send(event, auth)` and `ReqOptions::with_auth(auth)`. When a socket receives
+  `RelayMessage::Auth { challenge }` (proactively or alongside `auth-required:` on `CLOSED` / `OK
+  false`), `fava-relay` evaluates its ordered policy chain, signs the kind `22242` event through
+  `fava-signer` and writes `ClientMessage::Auth(event)` verbatim with no re-verification (the user's
+  under-validate rule, [Requested, not met by master](#requested-not-met-by-master)). When that
+  socket authenticates in place as Bob (`Authenticating(bob)` → `Authenticated(bob)`), every open
+  relay subscription and waiting send on that `Relay` is written again, REQs of other accounts
+  already on it keep running, Bob's subsequent `FavaRelayPools::relay(url, Some(bob))` lookups reuse
+  it (`ExactAccount`), and other accounts' (or anonymous) new lookups find no matching or
+  unattributed `Relay` and cause `FavaRelayPools` to spawn a fresh unauthenticated `Relay` for that
+  URL. Work as account X selects `ExactAccount` → `Unattributed` → a new unauthenticated `Relay`
+  (2026-11-02 in-place attribution, [Authentication](authentication.md) A11 to A13). The rest of
+  `AUTH` is [Authentication](authentication.md)'s.
 - A21. Each text message from a relay is decoded once, by the transport, with `fava_relay::decode`;
-  an `EVENT`'s event is parsed straight from its raw JSON. A message of a type fava does not
-  handle decodes to nothing and is skipped. Text that fails decoding is also skipped; it does not
-  end the socket session or become a transport error. The relay routes each message to what it
-  answers: by subscription id, by event id for `OK`, and by type for `AUTH` and `NOTICE`. A `CLOSED` or `OK`
-  message asks for authentication when the text before its first `:` is exactly
-  `auth-required`.
+  an `EVENT`'s event is parsed straight from its raw JSON, and `["AUTH", "<challenge>"]` decodes to
+  `RelayMessage::Auth { challenge }` (while `ClientMessage::Auth(Event)` encodes as
+  `["AUTH", <event>]`). A message of a type fava does not handle decodes to nothing and is skipped.
+  Text that fails decoding is also skipped; it does not end the socket session or become a transport
+  error. The relay routes each message to what it answers: by subscription id, by event id for `OK`
+  (including `AUTH` `OK` answers), and by type for `AUTH` and `NOTICE`. A `CLOSED` or `OK false`
+  message asks for authentication when the text before its first `:` is exactly `auth-required`.
 - A22. A relay's own queues (messages to write, each subscription's pipeline, notices) are
   unbounded. The WebSocket adapter passes messages through channels of 32 between the socket tasks
   and the relay, which slows a busy relay rather than dropping anything.
@@ -1736,10 +1745,11 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
 
 - A65. **`Relay::builder` replaces `Relay::new` and `Relay::with_req_debounce` (2026-12-02,
   [fava](fava.md) A56).** `Relay::builder(relay, transport, input) -> RelayBuilder` (`#[must_use]`)
-  chains `.req_debounce(duration)` (default `DEFAULT_REQ_DEBOUNCE`) and finishes in `.build() ->
-  Relay`. `Relay::new` and `Relay::with_req_debounce` are deleted so there is one construction door.
-  `fava-relay-pools`' `FavaRelayPools::relay` calls
-  `Relay::builder(url, transport, input).req_debounce(self.req_debounce).build()`.
+  chains `.req_debounce(duration)` (default `DEFAULT_REQ_DEBOUNCE`) and `.auth_policies(policies)`
+  (default empty chain, which declines) and finishes in `.build() -> Relay`. `Relay::new` and
+  `Relay::with_req_debounce` are deleted so there is one construction door. `fava-relay-pools`'
+  `FavaRelayPools::relay` calls
+  `Relay::builder(url, transport, input).req_debounce(self.req_debounce).auth_policies(policies).build()`.
 
 - A62. **The debounce length is a setup value (2026-11-04, the user's "provided at fava builder or
   something", quoted in Requested; constructor unified by A65).** A6's 5 ms is `fava_relay::DEFAULT_REQ_DEBOUNCE`, defined
@@ -1817,9 +1827,12 @@ transport and event callback.
 ```rust,ignore
 let pools = FavaRelayPools::builder(transport).build(input); // FavaBuilder::build does this
 let relay = pools.relay("wss://relay.example".parse()?, Some(alice));
-let req = relay.request(vec![FilterSnapshot::new().author(bob)], Default::default());
+let req = relay.request(
+    vec![FilterSnapshot::new().author(bob)],
+    ReqOptions::default().with_auth(AuthIdentity::with_signer(alice_signer.clone())),
+);
 let progress = req.progress();                          // Live<ReqProgress>
-let sent = relay.send(signed_event).await;              // Option<SendOutcome>
+let sent = relay.send(signed_event, Some(AuthIdentity::with_signer(alice_signer))).await;
 let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
 let connection = relay.connection();                    // Live<Connection>
 let auth = relay.authentication();                      // Live<RelayAuthState>
@@ -1880,9 +1893,10 @@ connection do not change it (A13). Subscription ids are the relay's own (A10).
 
 ### Sends
 
-`relay.send(event)` gives the relay's `OK` answer with its message; until then the event is
-written again after a reconnect. `send.progress()` counts real connection attempts while that send
-is held; what a publication does with that count or the answer is [fava-publications](publications.md)'.
+`relay.send(event, auth)` gives the relay's `OK` answer with its message (parking without a timeout
+on `auth-required:` while authentication runs); until then the event is written again after a
+reconnect. `send.progress()` counts real connection attempts while that send is held; what a
+publication does with that count or the answer is [fava-publications](publications.md)'.
 
 ### NIP-11 and notices
 
@@ -1891,11 +1905,16 @@ on each new connection (A17). `relay.notices()` streams `NOTICE` texts (A18).
 
 ### Authentication
 
-A `Relay` exposes its single socket's live NIP-42 state through `Relay::authentication()` (A19) and
-reports whether it can serve an acting account through `Relay::account_match()` for `FavaRelayPools`
-selection (A1, A20). Once NIP-42 wire and policy handling land, a `Relay` answers `AUTH` on its own
-socket through the app's policy and signer and writes held REQs again once authenticated (A20). The
-policy, the account chosen and what ends when `AUTH` fails are [Authentication](authentication.md)'s.
+NIP-42 authentication is built directly into each single-socket `Relay` (A19, A20, A21).
+`RelayBuilder::auth_policies(...)` installs the ordered policy chain on the socket (and
+`FavaRelayPools::install_auth_policies(...)` provides it to every pooled `Relay`). Callers pass
+optional acting identity via `Relay::send(event, auth)` and `ReqOptions::with_auth(auth)`. On
+`RelayMessage::Auth { challenge }` and `auth-required:` refusals (`CLOSED` / `OK false`), the socket
+evaluates its policy chain, signs kind `22242` `ClientMessage::Auth(event)` via `fava-signer`,
+publishes its live state through `Relay::authentication() -> Live<RelayAuthState>`, reports account
+compatibility through `Relay::account_match()` for `FavaRelayPools` selection, and rewrites all open
+`REQ`s and waiting sends once `OK true` arrives. The policy chain, acting account selection, and
+refusal handling are [Authentication](authentication.md)'s.
 
 ### Wire and transport
 

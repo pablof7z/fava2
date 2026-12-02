@@ -108,6 +108,7 @@ fn message_of(sent: &Sent) -> (RelayUrl, ClientMessage) {
             },
         ),
         Sent::Event { relay, event } => (relay.clone(), ClientMessage::Event(event.clone())),
+        Sent::Auth { relay, event } => (relay.clone(), ClientMessage::Auth(event.clone())),
     }
 }
 

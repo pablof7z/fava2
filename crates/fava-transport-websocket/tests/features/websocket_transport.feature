@@ -16,9 +16,11 @@ Feature: WebSocket relay transport framing and lifecycle
       | ["REQ","sub-1",{"kinds":[1]}] |
       | ["CLOSE","sub-1"]             |
     When the relay sends an EVENT for subscription "sub-1" with an invalid signature and content "unverified payload"
+    And the relay sends the raw text frame '["AUTH","challenge-123"]'
     And the relay sends the raw text frame '["NOTICE","welcome to relay"]'
     And the relay sends the raw text frame '["EOSE","sub-1"]'
     Then the incoming stream yields an EVENT for subscription "sub-1" with content "unverified payload"
+    And the incoming stream yields an AUTH challenge "challenge-123"
     And the incoming stream yields a NOTICE "welcome to relay"
     And the incoming stream yields an EOSE for subscription "sub-1"
 
@@ -29,7 +31,6 @@ Feature: WebSocket relay transport framing and lifecycle
     When WebSocketTransport connects to the relay
     Then connecting succeeds
     When the relay sends the raw text frame 'not valid json'
-    And the relay sends the raw text frame '["AUTH","challenge-123"]'
     And the relay sends the raw text frame '["UNKNOWN","ignored"]'
     And the relay sends the raw text frame '["NOTICE","still alive"]'
     And the relay sends the raw text frame '["EOSE","sub-alive"]'

@@ -13,7 +13,7 @@ Feature: Runtime raw wire-traffic monitoring on a live socket
     Then the incoming stream yields an EOSE for subscription "before"
     When the client attaches a traffic callback
     And the client writes a CLOSE for subscription "monitored"
-    And the relay sends the raw text frame ' ["AUTH", "raw"] '
+    And the relay sends the raw text frame ' ["UNKNOWN", "raw"] '
     And the relay sends the raw text frame 'not json'
     And the relay sends the raw text frame '["EOSE","monitored"]'
     Then the incoming stream yields an EOSE for subscription "monitored"
@@ -21,7 +21,7 @@ Feature: Runtime raw wire-traffic monitoring on a live socket
     And the recorded traffic observations in exact order are
       | send | ["CLOSE","monitored"] |
       | sent |                       |
-      | read | ' ["AUTH", "raw"] '   |
+      | read | ' ["UNKNOWN", "raw"] ' |
       | read | not json              |
       | read | ["EOSE","monitored"]  |
 

@@ -849,24 +849,26 @@ The generic union operation supplies this selection.
       OutboxRouter::builder([indexer]).author_max_write_relays(Some(3)).build(),
       FallbackRouter::build([fallback_relay]),
   ])
+  .auth_policies([AcceptUserRelays::prepare(), Decline.into()])
   .encryption_store(encryption_store)
   .recent_check_capacity(NonZeroUsize::new(100_000).unwrap())
   .build()?;
   ```
   - `Fava::builder(publication_store, event_cache, pool) -> FavaBuilder` (`#[derive(Clone)]`,
     `#[must_use]`) takes the three required inputs, chains optional `.routers(...)`,
-    `.encryption_store(...)`, and `.recent_check_capacity(...)`, and finishes in
-    `.build() -> Result<Fava, StoreFailure>`.
+    `.auth_policies(...)` (A4, A49), `.encryption_store(...)`, and `.recent_check_capacity(...)`,
+    and finishes in `.build() -> Result<Fava, StoreFailure>`.
   - `Fava` stores `subscriptions`, `publications`, and immutable
     `encryption_store: Option<Arc<dyn EncryptionStore>>` inside `Arc<Inner>` (reducing `Fava` to
     `{ inner: Arc<Inner> }`), so every `Fava` clone and every router built inside
-    `FavaBuilder::build` sees the exact same `encryption_store` and `recent_check_capacity` with
-    zero runtime locks or clone divergence.
+    `FavaBuilder::build` sees the exact same `encryption_store`, `recent_check_capacity`, and
+    installed `auth_policies` with zero runtime locks or clone divergence.
   - `Fava::new`, `Fava::with_encryption_store`, and `Fava::with_recent_check_capacity` are deleted
     so there is one construction door.
   - Peer crates adopt the same convention: `fava-subscriptions` uses
     `FavaSubscriptions::builder(routing, relay_for, settled).recent_check_capacity(...).build()`,
-    `fava-relay` uses `Relay::builder(url, transport, input).req_debounce(...).build()` (relays
+    `fava-relay` uses
+    `Relay::builder(url, transport, input).req_debounce(...).auth_policies(...).build()` (relays
     A65), `fava-router-outbox` uses
     `OutboxRouter::builder(indexers).author_max_write_relays(...).build()`, and
     `fava-router-fallback` takes initial relays directly in `FallbackRouter::build(relays)`
@@ -924,12 +926,15 @@ The generic union operation supplies this selection.
     `Fn` and the value is `Clone`, a recipe that builds one router for each `Fava` it is listed
     for, because a Swift object cannot be given up to `Fava::new`; it ran once and was not
     `Clone` before.
-  - Order: open the publication store; create fava-events and fava-observations; connect event,
+  - Order: open the publication store; create `fava-events` and `fava-observations`; connect event,
     current-intention and stop inputs; initialize unfinished loaded events and intentions and
-    wait for that input to settle; complete the pool;
-    create the routing owner and `Fava`; build each router; install them; start delivery of the
-    restored and new publications (`publications.start_delivery`); return. Delivery starts last,
-    so a restored publication's first route already sees the routers.
+    wait for that input to settle; complete `fava-relay-pools`; create `fava-routing`,
+    `fava-subscriptions`, and `Fava`; evaluate `auth_policies` with `&fava` and install them into
+    `fava-relay-pools` (`relays.install_auth_policies`) **before** routers and delivery; build each
+    router and install them; start delivery of the restored and new publications
+    (`publications.start_delivery`); return. Installing `auth_policies` before routers and delivery
+    guarantees that router subscriptions and restored publications already see the app's NIP-42
+    policy chain on their first relay connection.
   - `FavaRouting` still starts uninstalled and retains the routes opened before `install`: the
     owner has to exist before `Fava`, and `Fava` before any router is built, and a build closure
     may subscribe. Such a route starts when the routers are installed. `Fava::routing()` and the
@@ -1538,11 +1543,17 @@ The generic union operation supplies this selection.
 - A3. **Superseded by A49 (2026-11-04).** It had an app install routers once after `Fava::new(..)`
   through `fava.routing().install(..)`. `Fava::new` now takes the prepared routers and installs
   them; a router is still built with the ordinary `Fava` an app uses.
-- A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
-  challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
-  `fava` signs that builder with the signer the policy returns
-  ([Authentication](authentication.md)). That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
-  fixed `ResolvedScope` directly to fava-publications and fava-subscriptions, without relay-selection logic.
+- A4. `FavaBuilder::auth_policies(...)` accepts an ordered list of `PreparedAuthPolicy` values
+  (default empty `[]`, which declines every NIP-42 challenge) and evaluates and installs them into
+  `fava-relay-pools` (`FavaRelayPools::install_auth_policies`) inside `FavaBuilder::build()` before
+  routers are built and before `publications.start_delivery()` starts (A49, A56). `fava` ships
+  `PreparedAuthPolicy` and `AcceptUserRelays` (auto-authenticating to relays listed in the acting
+  account's NIP-65 kind `10002` list queried via `FavaObservations`, holding a `Weak<Inner>` with no
+  reference cycle) and re-exports `Decline` and `fava-relay`'s authentication types
+  (`AuthenticationPolicy`, `AuthenticationChallenge`, `AuthenticationDecision`,
+  `AuthenticationDecisionFuture`, `AuthIdentity`, `RelayAuthState`). There is no
+  `AuthenticationSigner` adapter in `fava`: `fava-relay` signs kind `22242` `AUTH` events directly
+  through `fava-signer` ([Authentication](authentication.md) A19).
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `Fava` has no
   drop behaviour of its own.
 - A6. `Fava` holds no registry of signers. Changed and built 2026-11-02
@@ -1667,14 +1678,16 @@ Observation
 queries pass through `fava-events` to its fixed shared cache.
 Construction loads `fava-publications` silently, creates `fava-events`, attaches its processing-only
 event and current-intention callbacks to producers, initializes unfinished loaded publications
-through the ordered input and waits for that input to settle, completes the pool, builds
+through the ordered input and waits for that input to settle, completes `fava-relay-pools`, builds
 `fava-subscriptions` with any configured `recent_check_capacity`, stores any configured
-`encryption_store` immutably in `Inner`, builds and installs the routers, then starts publication
-delivery (A49, A56, [fava-publications](publications.md) A44). `fava` applies no event
-interpretation.
-`fava-relay-pools` creates one
-`Relay` for each URL through `fava.pool().relay(url)`; the relay owns
-its own connection work, and accounts never name a relay ([Authentication](authentication.md) A11). What a policy decides is in [Authentication](authentication.md).
+`encryption_store` immutably in `Inner`, evaluates and installs any configured
+`FavaBuilder::auth_policies(...)` (`PreparedAuthPolicy`, including shipped `AcceptUserRelays` and
+`Decline`) into `fava-relay-pools`, builds and installs the routers, then starts publication
+delivery (A4, A49, A56, [fava-publications](publications.md) A44). `fava` applies no event
+interpretation. `fava-relay-pools` pools single-socket `Relay` instances per canonical URL through
+`fava.pool().relay(url, account)`; each `Relay` owns its own socket, connection work, and NIP-42
+`AUTH` execution, staying unattributed until authenticated in place ([Authentication](authentication.md)
+A11–A19). What a policy decides is in [Authentication](authentication.md).
 
 `fava-events` owns its processing worker and targeted cache metadata. The facade installs owner
 dependencies and forwards the observation callback (A20).
@@ -1703,15 +1716,19 @@ The app lists its routers in `FavaBuilder::routers` (A49, A56). A router that re
   `AppRouter` router listed in `FavaBuilder::routers`; `router::<R>()` returns that installed router as an
   `Option` handle (routing A31, A34), so the app keeps none. Other convenience methods remain out until the user
   asks.
-- Relays: `pool()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
-  (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
+- Relays: `pool()` returns the shared `fava-relay-pools` owner. Its `relay(url, account)` returns a
+  managed single-socket `Relay` for that URL; its own operations (REQ, send, NIP-11, authentication
+  state) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 
-`fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
+`fava` re-exports the scope types (`Scope`, `ResolvedScope`), the NIP-42 authentication types
+(`PreparedAuthPolicy`, `AcceptUserRelays`, `Decline`, `AuthenticationPolicy`,
+`AuthenticationChallenge`, `AuthenticationDecision`, `AuthenticationDecisionFuture`, `AuthIdentity`,
+`RelayAuthState`), and the
 subscription types (`Subscription`, `SubscribeBuilder`, `Filter` and `Values`, which `fava`
 defines (A32; the handle's behaviour is in A32; no other
 filter type, A30), `LiveQuery`, `ValueSubscription`, `RelayRequest`, and
 `ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
-A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
+A25), so a reader of a subscription's requests, such as `fava-feed`, needs no `fava-relay`
 dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ
 ([fava-subscriptions](subscriptions.md) A37).
 

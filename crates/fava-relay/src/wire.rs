@@ -24,6 +24,8 @@ pub enum ClientMessage {
         /// The subscription id to close.
         subscription_id: String,
     },
+    /// A signed NIP-42 authentication event, written as `["AUTH", <event>]`.
+    Auth(Event),
 }
 
 /// A NIP-01 message a relay sends us.
@@ -65,6 +67,11 @@ pub enum RelayMessage {
     Notice {
         /// The relay's message text.
         message: String,
+    },
+    /// A NIP-42 authentication challenge from the relay.
+    Auth {
+        /// The challenge string sent by the relay.
+        challenge: String,
     },
 }
 
@@ -137,14 +144,14 @@ pub fn encode(message: &ClientMessage) -> Result<String, WireError> {
             JsonValue::Array(array)
         }
         ClientMessage::Close { subscription_id } => json!(["CLOSE", subscription_id]),
+        ClientMessage::Auth(event) => json!(["AUTH", event]),
     };
     serde_json::to_string(&value).map_err(|error| WireError::new(error.to_string()))
 }
 
 /// Decodes one relay message. A well-formed message of a kind this crate does
-/// not handle (such as NIP-42 `AUTH`) decodes to `Ok(None)`: recognized JSON,
-/// nothing to report. Text that is not even a JSON array is a decoding
-/// failure, not a missing message.
+/// not handle decodes to `Ok(None)`: recognized JSON, nothing to report. Text
+/// that is not even a JSON array is a decoding failure, not a missing message.
 ///
 /// # Examples
 ///
@@ -162,8 +169,15 @@ pub fn encode(message: &ClientMessage) -> Result<String, WireError> {
 ///     })
 /// );
 ///
+/// assert_eq!(
+///     decode(r#"["AUTH","challenge-string"]"#).unwrap(),
+///     Some(RelayMessage::Auth {
+///         challenge: "challenge-string".into(),
+///     })
+/// );
+///
 /// // A well-formed message of an unhandled kind decodes to `Ok(None)`.
-/// assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
+/// assert_eq!(decode(r#"["UNKNOWN","x"]"#).unwrap(), None);
 ///
 /// // Text that isn't even a JSON array is a decoding failure.
 /// assert!(decode("not json").is_err());
@@ -223,6 +237,9 @@ pub fn decode(text: &str) -> Result<Option<RelayMessage>, WireError> {
         "NOTICE" => RelayMessage::Notice {
             message: string(1)?,
         },
+        "AUTH" => RelayMessage::Auth {
+            challenge: string(1)?,
+        },
         _ => return Ok(None),
     };
     Ok(Some(message))
@@ -253,5 +270,23 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn encodes_and_decodes_auth_frames() {
+        let event = TestAccount::new("alice").note("auth", 1).await;
+        let encoded = encode(&ClientMessage::Auth(event.clone())).unwrap();
+        assert!(encoded.starts_with("[\"AUTH\","));
+        assert!(encoded.contains(&event.id.to_string()));
+
+        assert_eq!(
+            decode(r#"["AUTH","challenge-123"]"#).unwrap(),
+            Some(RelayMessage::Auth {
+                challenge: "challenge-123".into(),
+            })
+        );
+        assert!(decode(r#"["AUTH"]"#).is_err());
+        assert!(decode(r#"["AUTH",123]"#).is_err());
+        assert_eq!(decode(r#"["UNKNOWN","x"]"#).unwrap(), None);
     }
 }

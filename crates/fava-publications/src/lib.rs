@@ -11,7 +11,7 @@ use fava_event_builder::{BuildError, Publishable};
 use fava_event_model::{EventCallback, EventIntentionCallback, EventStopCallback, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Signature};
-use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
+use fava_relay::{AuthIdentity, Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::{Scope, Session};
 use fava_signer::{SignError, Signer};
@@ -405,6 +405,9 @@ pub struct FavaPublications {
     /// The signer each unsigned publication was published with, in memory only. After a restart
     /// a publication gets its signer from [`bind_signer`](FavaPublications::bind_signer).
     signers: Arc<Mutex<BTreeMap<PublicationId, Arc<dyn Signer>>>>,
+    /// Known signers keyed by account public key, in memory only, forwarded to `fava-relay`
+    /// alongside a publication's acting session.
+    bound_signers: Arc<Mutex<BTreeMap<PublicKey, Arc<dyn Signer>>>>,
 }
 
 impl FavaPublications {
@@ -496,6 +499,7 @@ impl FavaPublications {
             delivery: Arc::new(Mutex::new(None)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
             signers: Arc::new(Mutex::new(BTreeMap::new())),
+            bound_signers: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
@@ -589,6 +593,10 @@ impl FavaPublications {
     /// signer there.
     pub fn bind_signer(&self, signer: Arc<dyn Signer>) {
         let author = signer.public_key();
+        self.bound_signers
+            .lock()
+            .expect("publication bound signers lock poisoned")
+            .insert(author, Arc::clone(&signer));
         let candidates = self
             .records
             .lock()
@@ -681,6 +689,12 @@ impl FavaPublications {
         };
         self.store.save(&publication).map_err(PublishError::Store)?;
         let id = publication.id;
+        if let Some(session_signer) = scope.signer() {
+            self.bound_signers
+                .lock()
+                .expect("publication bound signers lock poisoned")
+                .insert(session_signer.public_key(), Arc::clone(session_signer));
+        }
         if let Some(signer) = signer {
             self.signers
                 .lock()
@@ -1181,13 +1195,22 @@ impl FavaPublications {
         if record.stopped {
             return;
         }
+        let auth = record.session.map(|account| {
+            let signer = self
+                .bound_signers
+                .lock()
+                .expect("publication bound signers lock poisoned")
+                .get(&account)
+                .cloned();
+            AuthIdentity { account, signer }
+        });
         for relay in record.unanswered_relays().cloned() {
             if started.contains(&relay) {
                 continue;
             }
             let relay_handle = (delivery.relay_for)(relay.clone(), record.session);
             started.insert(relay.clone());
-            let send = relay_handle.send(event.clone());
+            let send = relay_handle.send(event.clone(), auth.clone());
             let accepted_elsewhere = accepted.subscribe();
             sends.spawn(async move {
                 wait_for_send(send, accepted_elsewhere)
@@ -3026,5 +3049,414 @@ mod tests {
         .unwrap();
 
         assert_eq!(*seen.lock().unwrap(), vec![(relay_url, None)]);
+    }
+
+    struct FnPolicy<F>(F);
+
+    impl<F, Fut> fava_relay::AuthenticationPolicy for FnPolicy<F>
+    where
+        F: Fn(fava_relay::AuthenticationChallenge) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<fava_relay::AuthenticationDecision>>
+            + Send
+            + 'static,
+    {
+        fn decide(
+            &self,
+            challenge: fava_relay::AuthenticationChallenge,
+        ) -> fava_relay::AuthenticationDecisionFuture {
+            Box::pin((self.0)(challenge))
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_authenticates_with_acting_session_signer_including_republish_of_presigned_event()
+    {
+        use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
+
+        let alice = TestAccount::new("alice");
+        let alice_pk = alice.public_key();
+        let bob = TestAccount::new("bob");
+        let bob_event = Arc::new(bob.note("authored by bob", 2).await);
+
+        let relay_url = RelayUrl::parse("wss://auth-publish.example").unwrap();
+
+        // Case 1: Alice publishes her own unsigned event under her session.
+        // Case 2: Alice republishes Bob's pre-signed event under Alice's session.
+        for (case, publishable, expected_author) in [
+            (
+                "own-unsigned",
+                Publishable::Builder(
+                    EventBuilder::new()
+                        .kind(KIND_TEXT_NOTE)
+                        .set_content("alice note"),
+                ),
+                alice_pk,
+            ),
+            (
+                "republish-bob-presigned",
+                Publishable::Event(Arc::clone(&bob_event)),
+                bob.public_key(),
+            ),
+        ] {
+            let transport = MockTransport::new();
+            let mock = transport.relay(&relay_url);
+            mock.stepped(true);
+
+            let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
+                move |challenge: fava_relay::AuthenticationChallenge| async move {
+                    assert_eq!(challenge.account, Some(alice_pk), "case {case}");
+                    let signer = challenge
+                        .signer
+                        .expect("acting session signer must be forwarded");
+                    assert_eq!(signer.public_key(), alice_pk, "case {case}");
+                    Some(AuthenticationDecision::Authenticate { signer })
+                },
+            ));
+
+            let relay = Relay::builder(
+                relay_url.clone(),
+                Arc::new(transport.clone()),
+                relay_input(discarded()),
+            )
+            .auth_policies(vec![policy])
+            .build();
+
+            let publications = open_with_delivery(
+                MemoryStore::default(),
+                FavaRouting::new(),
+                move |_, _| relay.clone(),
+                discarded(),
+            )
+            .unwrap();
+
+            let id = publications
+                .publish(
+                    publishable,
+                    Scope::default()
+                        .with_session(alice.signer())
+                        .with_exclusive_relays([relay_url.clone()]),
+                )
+                .unwrap();
+
+            mock.next_connect().await.accept();
+            let ClientMessage::Event(first_event) = mock.next_write().await.finish() else {
+                panic!("expected initial EVENT for {case}");
+            };
+            assert_eq!(first_event.pubkey, expected_author, "case {case}");
+
+            mock.reply(RelayMessage::Ok {
+                event_id: first_event.id,
+                accepted: false,
+                message: Some("auth-required: login to publish".into()),
+            })
+            .await;
+            mock.reply(RelayMessage::Auth {
+                challenge: format!("pub-{case}"),
+            })
+            .await;
+
+            let ClientMessage::Auth(auth_event) = mock.next_write().await.finish() else {
+                panic!("expected AUTH for {case}");
+            };
+            assert_eq!(auth_event.pubkey, alice_pk, "case {case}");
+            assert!(auth_event.verify().is_ok(), "case {case}");
+
+            mock.reply(RelayMessage::Ok {
+                event_id: auth_event.id,
+                accepted: true,
+                message: Some(String::new()),
+            })
+            .await;
+
+            let ClientMessage::Event(retried_event) = mock.next_write().await.finish() else {
+                panic!("expected rewritten EVENT after AUTH OK for {case}");
+            };
+            assert_eq!(retried_event.id, first_event.id, "case {case}");
+
+            mock.reply(RelayMessage::Ok {
+                event_id: retried_event.id,
+                accepted: true,
+                message: Some("stored".into()),
+            })
+            .await;
+
+            let mut progress = publications.publication(id).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                    progress.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                progress.snapshot().record.answers.get(&relay_url),
+                Some(&RelayAnswer::Accepted {
+                    message: "stored".into()
+                }),
+                "case {case}"
+            );
+            mock.disconnect();
+        }
+    }
+
+    #[tokio::test]
+    async fn restored_presigned_publication_uses_bound_signer_for_auth() {
+        use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
+
+        let alice = TestAccount::new("alice");
+        let alice_pk = alice.public_key();
+        let bob = TestAccount::new("bob");
+        let bob_event = Arc::new(bob.note("restored presigned", 3).await);
+        let relay_url = RelayUrl::parse("wss://restored-auth.example").unwrap();
+
+        let store = MemoryStore::default();
+        let initial = FavaPublications::open(store.clone()).unwrap();
+        let id = initial
+            .publish(
+                bob_event.clone(),
+                Scope::default()
+                    .with_session(alice.signer())
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+        drop(initial);
+
+        let transport = MockTransport::new();
+        let mock = transport.relay(&relay_url);
+        mock.stepped(true);
+
+        let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
+            move |challenge: fava_relay::AuthenticationChallenge| async move {
+                assert_eq!(challenge.account, Some(alice_pk));
+                let signer = challenge
+                    .signer
+                    .expect("bound_signer must supply signer for restored presigned record");
+                Some(AuthenticationDecision::Authenticate { signer })
+            },
+        ));
+
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .auth_policies(vec![policy])
+        .build();
+
+        let reopened = open(store, discarded()).unwrap();
+        // No unsigned records exist, yet bind_signer must still record Alice's signer.
+        reopened.bind_signer(alice.signer());
+        reopened.start_delivery(FavaRouting::new(), move |_, _| relay.clone());
+
+        mock.next_connect().await.accept();
+        let ClientMessage::Event(sent) = mock.next_write().await.finish() else {
+            panic!("expected EVENT");
+        };
+        assert_eq!(sent.id, bob_event.id);
+
+        mock.reply(RelayMessage::Ok {
+            event_id: sent.id,
+            accepted: false,
+            message: Some("auth-required: login".into()),
+        })
+        .await;
+        mock.reply(RelayMessage::Auth {
+            challenge: "restored-c".into(),
+        })
+        .await;
+
+        let ClientMessage::Auth(auth_event) = mock.next_write().await.finish() else {
+            panic!("expected AUTH");
+        };
+        assert_eq!(auth_event.pubkey, alice_pk);
+
+        mock.reply(RelayMessage::Ok {
+            event_id: auth_event.id,
+            accepted: true,
+            message: Some(String::new()),
+        })
+        .await;
+        let ClientMessage::Event(retried) = mock.next_write().await.finish() else {
+            panic!("expected retried EVENT");
+        };
+        assert_eq!(retried.id, bob_event.id);
+
+        mock.reply(RelayMessage::Ok {
+            event_id: retried.id,
+            accepted: true,
+            message: Some("ok".into()),
+        })
+        .await;
+
+        let mut progress = reopened.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            progress.snapshot().record.answers.get(&relay_url),
+            Some(&RelayAnswer::Accepted {
+                message: "ok".into()
+            })
+        );
+        mock.disconnect();
+    }
+
+    #[tokio::test]
+    async fn publish_records_refused_when_auth_policy_declines_or_relay_rejects_auth() {
+        use fava_relay::{AuthenticationDecision, ClientMessage, Decline, RelayMessage};
+
+        let alice = TestAccount::new("alice");
+        let relay_url = RelayUrl::parse("wss://auth-refused.example").unwrap();
+
+        // Part A: Policy declines AUTH -> publication records RelayAnswer::Refused.
+        {
+            let transport = MockTransport::new();
+            let mock = transport.relay(&relay_url);
+            mock.stepped(true);
+
+            let relay = Relay::builder(
+                relay_url.clone(),
+                Arc::new(transport.clone()),
+                relay_input(discarded()),
+            )
+            .auth_policies(vec![Arc::new(Decline) as Arc<dyn fava_relay::AuthenticationPolicy>])
+            .build();
+
+            let publications = open_with_delivery(
+                MemoryStore::default(),
+                FavaRouting::new(),
+                move |_, _| relay.clone(),
+                discarded(),
+            )
+            .unwrap();
+
+            let id = publications
+                .publish(
+                    EventBuilder::new()
+                        .kind(KIND_TEXT_NOTE)
+                        .set_content("declined auth"),
+                    Scope::default()
+                        .with_session(alice.signer())
+                        .with_exclusive_relays([relay_url.clone()]),
+                )
+                .unwrap();
+
+            mock.next_connect().await.accept();
+            let ClientMessage::Event(sent) = mock.next_write().await.finish() else {
+                panic!("expected EVENT");
+            };
+            mock.reply(RelayMessage::Ok {
+                event_id: sent.id,
+                accepted: false,
+                message: Some("auth-required: members only".into()),
+            })
+            .await;
+            mock.reply(RelayMessage::Auth {
+                challenge: "c-decline".into(),
+            })
+            .await;
+
+            let mut progress = publications.publication(id).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                    progress.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                progress.snapshot().record.answers.get(&relay_url),
+                Some(&RelayAnswer::Refused {
+                    message: "auth-required: members only".into()
+                })
+            );
+            mock.disconnect();
+        }
+
+        // Part B: Relay rejects AUTH with OK false -> publication records RelayAnswer::Refused.
+        {
+            let transport = MockTransport::new();
+            let mock = transport.relay(&relay_url);
+            mock.stepped(true);
+
+            let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
+                move |challenge: fava_relay::AuthenticationChallenge| async move {
+                    let signer = challenge.signer?;
+                    Some(AuthenticationDecision::Authenticate { signer })
+                },
+            ));
+
+            let relay = Relay::builder(
+                relay_url.clone(),
+                Arc::new(transport.clone()),
+                relay_input(discarded()),
+            )
+            .auth_policies(vec![policy])
+            .build();
+
+            let publications = open_with_delivery(
+                MemoryStore::default(),
+                FavaRouting::new(),
+                move |_, _| relay.clone(),
+                discarded(),
+            )
+            .unwrap();
+
+            let id = publications
+                .publish(
+                    EventBuilder::new()
+                        .kind(KIND_TEXT_NOTE)
+                        .set_content("rejected auth"),
+                    Scope::default()
+                        .with_session(alice.signer())
+                        .with_exclusive_relays([relay_url.clone()]),
+                )
+                .unwrap();
+
+            mock.next_connect().await.accept();
+            let ClientMessage::Event(sent) = mock.next_write().await.finish() else {
+                panic!("expected EVENT");
+            };
+            mock.reply(RelayMessage::Ok {
+                event_id: sent.id,
+                accepted: false,
+                message: Some("auth-required: members only".into()),
+            })
+            .await;
+            mock.reply(RelayMessage::Auth {
+                challenge: "c-reject".into(),
+            })
+            .await;
+
+            let ClientMessage::Auth(auth_event) = mock.next_write().await.finish() else {
+                panic!("expected AUTH");
+            };
+            mock.reply(RelayMessage::Ok {
+                event_id: auth_event.id,
+                accepted: false,
+                message: Some("restricted: unknown pubkey".into()),
+            })
+            .await;
+
+            let mut progress = publications.publication(id).unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                    progress.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                progress.snapshot().record.answers.get(&relay_url),
+                Some(&RelayAnswer::Refused {
+                    message: "restricted: unknown pubkey".into()
+                })
+            );
+            mock.disconnect();
+        }
     }
 }

@@ -10,21 +10,22 @@
 
 ## Crate Responsibilities & Boundaries
 
-`fava-relay` owns one Nostr relay: its connection while something needs it, NIP-01 wire framing (`ClientMessage`, `RelayMessage`, `encode`, `decode`), the `Transport` contract, REQ debouncing/sharing/covering/folding and progress tracking, event sends (`SendHandle` / `SendOutcome`), NIP-11 HTTP document fetching, and (unbuilt) `NOTICE` observation and NIP-42 `AUTH` execution on the relay's own connection.
+`fava-relay` owns one Nostr relay: its single connection while something needs it, NIP-01/NIP-42 wire framing (`ClientMessage`, `RelayMessage`, `encode`, `decode`), the `Transport` contract, REQ debouncing/sharing/covering/folding and progress tracking, event sends (`SendHandle` / `SendOutcome`), single-socket NIP-42 `AUTH` execution (`Relay::authentication()`, policy chain evaluation, direct kind `22242` signing via `fava-signer`), NIP-11 HTTP document fetching, and (unbuilt) `NOTICE` observation.
 
 - **Owns**:
-  - One relay's connection lifecycle (`Disconnected`, `Connecting`, `Connected`, `Retrying`), last connect error (`connect_error()`), global reconnect loop with backoff, and automatic disconnect when all demand drops.
-  - NIP-01 message encoding/decoding in one place and routing each decoded message to what it answers (`EVENT`, `EOSE`, `CLOSED`, `OK`, `NOTICE`), plus the `Transport` / `TransportConnection` contract (including zero-overhead `on_traffic` access via `Relay::transport()`).
-  - Relay-minted subscription IDs (`fava-<n>`), pre-send REQ debouncing (configurable at setup), compatible filter aggregation, open-subscription covering, single-holder backfill folding, `Req::progress()`, and ordered callbacks (`on_event_seen`, `on_eose`, `on_closed`).
+  - One relay's single-socket connection lifecycle (`Disconnected`, `Connecting`, `Connected`, `Retrying`), last connect error (`connect_error()`), global reconnect loop with backoff, and automatic disconnect when all demand drops.
+  - NIP-01 and NIP-42 message encoding/decoding in one place and routing each decoded message to what it answers (`EVENT`, `EOSE`, `CLOSED`, `OK`, `AUTH`, `NOTICE`), plus the `Transport` / `TransportConnection` contract (including zero-overhead `on_traffic` access via `Relay::transport()`).
+  - Relay-minted subscription IDs (`fava-<n>`), pre-send REQ debouncing (configurable at setup via `RelayBuilder::req_debounce`), compatible filter aggregation, open-subscription covering, single-holder backfill folding, `Req::progress()`, and ordered callbacks (`on_event_seen`, `on_eose`, `on_closed`).
   - Forwarding inbound `EVENT` frames directly to `fava-events` (`EventInput::record`) tagged with this relay's URL, and sequencing `EOSE`/`CLOSED` behind preceding events (`EventInput::settled`).
-  - Event publishing on one relay (`Relay::send`) with factual `OK true` / `OK false` outcomes and verbatim relay messages, plus rewriting held work across reconnects.
+  - Event publishing on one relay (`Relay::send(event, auth)`) with factual `OK true` / `OK false` outcomes and verbatim relay messages, plus rewriting held work across reconnects.
+  - Single-socket NIP-42 `AUTH` execution: `Relay::authentication() -> Live<RelayAuthState>`, `RelayBuilder::auth_policies(...)`, `AuthenticationPolicy` / `Decline` chain evaluation, `AuthIdentity` via `Relay::send(event, auth)` and `ReqOptions::with_auth`, direct kind `22242` construction and signing via `fava-signer`, verbatim `ClientMessage::Auth(event)` transmission (never forwarded to `fava-events`), `auth-required:` parking and retry on `OK true` (rewriting all open REQs and waiting sends), `Relay::account_match()` / `Relay::is_idle()` for `fava-relay-pools`, and reset on disconnect.
   - Lazy HTTP NIP-11 fetching (`Relay::nip11()`), caching across observers, and refreshing on subsequent connection opens.
 - **Does NOT own**:
   - Socket I/O or HTTP client implementation (`fava-transport-websocket` owns network transport).
-  - Relay registry / pooling (`fava-relay-pools` owns per-URL `Relay` lookup and retention; `fava-relay::RelayPool` must not exist).
+  - Relay registry / multi-`Relay` pooling per URL (`fava-relay-pools` owns per-URL `Relay` lookup, account-aware selection, idle extra pruning, and retention; `fava-relay::RelayPool` must not exist).
   - Event storage, cache queries, observer fan-out, or event id/signature verification (`fava-events` and `fava-event-store` own those; `Req` yields no events).
   - Relay selection, outbox routing, recent-check memory, relay scoring/ranking, blocklists, or local-address filtering (`fava-routing` / `fava-subscriptions`).
-  - Durable publication orchestration, signing, or auth policy decisions (`fava-publications`, `fava-signer`, authentication policy).
+  - Durable publication orchestration, signer implementations, or app-level auth policy definitions such as NIP-65 `AcceptUserRelays` (`fava-publications`, `fava-signer`, `fava` / app policies).
   - NIP-45 `COUNT`, NIP-50 `search`, NIP-77 negentropy, or `supported_nips` gating.
 
 ### Chronological Rulings & Quote Provenance
@@ -148,6 +149,27 @@ A caller reads `Relay::nip11()` to fetch a relay's NIP-11 document over HTTP wit
 
 ---
 
+### User Story 6 - Single-socket NIP-42 authentication on the relay's own connection (Priority: P1)
+
+A `Relay` configured with `RelayBuilder::auth_policies(...)` handles `RelayMessage::Auth { challenge }` and `auth-required:` refusals (`CLOSED` / `OK false`) on its own socket, publishes live `Relay::authentication() -> Live<RelayAuthState>`, evaluates policies sequentially, signs kind `22242` `ClientMessage::Auth(event)` via `fava-signer` without leaking it to `fava-events`, parks waiting REQs and sends while interactive policies run and unrelated traffic flows, rewrites all open REQs and waiting sends on `OK true`, ends waiting work with the refusal reason on decline or `OK false`, avoids re-authenticating once settled, and resets cleanly on disconnect.
+
+**Why this priority**: NIP-42 gates both private reads and publishing on auth-requiring relays and must stay strictly single-socket inside `fava-relay` without leaking auth state into `ReqState` or `SendOutcome`.
+
+**Independent Test**: Drive a stepped `MockTransport` relay with interactive, auto-approving, declining, and chained `AuthenticationPolicy` instances via `crates/fava-relay/tests/features/authentication.feature`.
+
+**Acceptance Scenarios** (`crates/fava-relay/tests/features/authentication.feature`):
+
+1. **Proactive AUTH**: **Given** an interactive auth policy and an open REQ by Alice, **When** the relay sends `AUTH "proactive-challenge"` and the policy approves as Alice, **Then** `Relay::authentication()` transitions `Requested` → `Authenticating(alice)` → `Authenticated(alice)` on `OK true`, a kind `22242` `AUTH` event is written, the open REQ is rewritten under the same subscription ID, and `0` events enter the event sink. *(Maps to `FR-019`)*
+2. **`CLOSED auth-required:` recovery**: **Given** an auto-authenticating relay and Alice's REQ with callbacks, **When** the relay sends `CLOSED "auth-required: login first"` and `AUTH "closed-challenge"` and accepts `AUTH`, **Then** Alice's `ReqProgress` never enters `Closed` (`on_closed` never fires), the REQ is rewritten under the same ID, and subsequent `EVENT` + `EOSE` deliver normally. *(Maps to `FR-019`)*
+3. **Async policy prompt while unrelated reads flow**: **Given** an interactive auth policy and Alice's send refused with `"auth-required: auth to write"` + `AUTH`, **Then** `Relay::authentication()` is `Requested` and Alice's send stays pending while Bob's unrelated REQ receives `EVENT` + `EOSE`; when the policy approves Alice and `AUTH` receives `OK true`, Alice's event is rewritten and resolves to `Accepted`. *(Maps to `FR-019`)*
+4. **Policy decline ends waiting work**: **Given** a declining policy (`Decline`) with Alice's waiting REQ and send, **When** `AUTH` arrives, **Then** the waiting send resolves to `Refused` with its `"auth-required: no write"` message, the waiting REQ becomes `Closed("auth-required: no read")` (`on_closed` fires), and `Relay::authentication()` becomes `Rejected`. *(Maps to `FR-019`)*
+5. **Relay `AUTH` `OK false` ends waiting work with the `AUTH` refusal message**: **When** the relay rejects `AUTH` with `"restricted: banned"`, **Then** waiting sends resolve to `Refused("restricted: banned")`, waiting REQs become `Closed("restricted: banned")`, and `Relay::authentication()` becomes `Rejected("restricted: banned")`. *(Maps to `FR-019`)*
+6. **Ordered policy chain**: **Given** a chain where policy 1 returns `None` and policy 2 approves as Alice, **Then** evaluation skips `None` and stops at the first `Some(decision)`. *(Maps to `FR-019`)*
+7. **No loop after settlement**: **Given** a socket already `Authenticated(alice)`, **When** a subsequent `CLOSED "auth-required: still denied"` arrives, **Then** the REQ transitions immediately to `Closed("auth-required: still denied")` and the policy is not invoked again. *(Maps to `FR-019`)*
+8. **Reconnect reset**: **Given** a socket whose auth was declined on connection 1, **When** the connection drops and reconnects, **Then** `Relay::authentication()` resets to `Unauthenticated`, declines clear, and a fresh `AUTH` on connection 2 authenticates cleanly. *(Maps to `FR-019`)*
+
+---
+
 ## Requirements *(mandatory)*
 
 ### Functional Requirements (Verified User-Described Behaviors)
@@ -267,15 +289,26 @@ A caller reads `Relay::nip11()` to fetch a relay's NIP-11 document over HTTP wit
 - **FR-018 (NIP-11 refresh on connection open)**: Once `Relay::nip11()` has been observed, opening a connection MUST trigger a refresh fetch, updating the document on success and preserving the previously fetched document if a refresh fails.
   - Provenance: `docs/specs/relays.md` A17 (derived from 2026-07-13 `16492/transcript^9` caching/aggregation without polling).
 
+- **FR-019 (Single-socket NIP-42 `AUTH` execution)**: `Relay` MUST handle `RelayMessage::Auth { challenge }` and `auth-required:` refusals on `CLOSED` / `OK false` on its own socket using `RelayBuilder::auth_policies(...)`, expose `Relay::authentication() -> Live<RelayAuthState>`, sign kind `22242` `ClientMessage::Auth(event)` via `fava-signer` without verifying the signed event or forwarding it to `fava-events`, park waiting REQs and sends without a send reply timeout while policy/signing run, rewrite all open REQs and waiting sends on `OK true`, end waiting work with verbatim refusal messages on decline / signing error / `OK false`, expose `Relay::account_match()` / `Relay::is_idle()` for `fava-relay-pools`, and reset all auth state and declines on transport disconnect.
+  - Verbatim quotes:
+    > "the authenticator shouldnt connect to any fucking relay!!!"
+    *(2026-09-01 14:58 UTC, `digdig` `1220/transcript^8120`)*
+    > "fava-auth sends garbage into the fucking relay connection, not a fucking NEW connection"
+    *(2026-09-01 15:05 UTC, `docs/specs/authentication.md` L290)*
+    > "I think it should be unattributed until someone logs in on that connection"
+    *(2026-11-02 09:17 UTC, `docs/specs/authentication.md` L565; multi-`Relay` splitting owned by `fava-relay-pools`)*
+
 ### Key Entities
 
-- **`Relay`**: Cheaply cloneable handle to one relay's background runtime, connection state (`Connection`), `connect_error()`, `subscriptions()`, `nip11()`, `transport()`, `request()`, and `send()`.
-- **`Req`**: Retained read demand handle carrying `progress() -> Live<ReqProgress>` and `set_filters(...)`; dropping releases its references and schedules `CLOSE` when the last holder drops.
-- **`SendHandle`**: Retained publish demand (`Future<Output = Option<SendOutcome>>`) carrying `progress() -> Live<SendProgress>` and `release() -> SendReply`.
+- **`Relay` / `RelayBuilder`**: Cheaply cloneable handle to one single-socket relay's background runtime, configured via `Relay::builder(url, transport, input).req_debounce(...).auth_policies(...).build()`, exposing `connection()`, `authentication()`, `account_match()`, `is_idle()`, `connect_error()`, `subscriptions()`, `nip11()`, `transport()`, `request()`, and `send(event, auth)`.
+- **`RelayAuthState` / `RelayAccountMatch`**: Live single-socket NIP-42 state (`Unauthenticated | Requested | Authenticating(PublicKey) | Authenticated(PublicKey) | Rejected(String)`) and pool-matching outcome (`ExactAccount | Unattributed | Incompatible`).
+- **`AuthIdentity` / `AuthenticationChallenge` / `AuthenticationDecision` / `AuthenticationPolicy` / `Decline`**: Public NIP-42 identity and policy chain types in `fava-relay`.
+- **`Req` / `ReqOptions`**: Retained read demand handle carrying `progress() -> Live<ReqProgress>` and `set_filters(...)`; `ReqOptions::with_auth(AuthIdentity)` attaches optional acting identity; dropping releases references and schedules `CLOSE` when the last holder drops.
+- **`SendHandle`**: Retained publish demand (`Future<Output = Option<SendOutcome>>`) from `Relay::send(event, auth)`, carrying `progress() -> Live<SendProgress>` and `release() -> SendReply`.
 - **`RelaySubscription`**: Wire-level `REQ` snapshot (`id`, logical `filters`, `holders`, `progress`) exposed via `Relay::subscriptions()`.
 - **`RelayDocument`**: Parsed NIP-11 JSON (`fields`, `self_key`).
 - **`Transport` / `TransportConnection` / `TransportSession`**: Object-safe network contract with optional synchronous `on_traffic` callback (zero overhead when detached).
-- **`ClientMessage` / `RelayMessage`**: Typed NIP-01 wire frames with single-pass `encode` / `decode`.
+- **`ClientMessage` / `RelayMessage`**: Typed NIP-01 and NIP-42 wire frames (`Event`, `Req`, `Close`, `Auth` / `Event`, `Eose`, `Closed`, `Ok`, `Notice`, `Auth`) with single-pass `encode` / `decode`.
 
 ---
 
@@ -304,9 +337,8 @@ These behaviors were requested or ruled by Pablo, and `crates/fava-relay/src/` d
 2. **`Relay::notices()` is unbuilt**:
    - *Code*: `wire.rs` decodes `RelayMessage::Notice { message }` (`wire.rs:65-68, 223-225`), but `relay.rs:1462` hits `_ => {}` and drops every `NOTICE`; no `Relay::notices()` API exists.
    - *Ruling*: On 2026-10-07 (`5/transcript^3492`), Pablo explicitly rejected removing the `NOTICE` stream ("this is something we need to provide as a feature").
-3. **NIP-42 `AUTH` handling & per-account connection split are unbuilt**:
-   - *Code*: `wire.rs:166, 226` decodes `["AUTH", ...]` to `Ok(None)`, `ClientMessage` has no `Auth` variant, and `Relay` maintains a single unauthenticated connection.
-   - *Ruling*: Pablo specified `AUTH` on the relay's own connection (2026-09-01 `1220/transcript^8120`) and unattributed-until-authenticated per-account splitting (2026-11-02, `docs/specs/relays.md` A20).
+3. **~~NIP-42 `AUTH` handling & per-account connection split~~ — Closed (2026-12-02, `014-nip42-support`)**:
+   - *Built*: `wire.rs` encodes `ClientMessage::Auth(Event)` and decodes `RelayMessage::Auth { challenge }`; `auth.rs` + `relay.rs` implement single-socket NIP-42 `AUTH`, `RelayBuilder::auth_policies(...)`, `Relay::authentication() -> Live<RelayAuthState>`, `Relay::send(event, auth)`, `ReqOptions::with_auth`, `auth-required:` parking/retry, and `Relay::account_match()` / `Relay::is_idle()`; `fava-relay-pools` owns per-URL multi-`Relay` selection (`FavaRelayPools::relay(url, account)`). Covered by 8 executable BDD scenarios in `crates/fava-relay/tests/features/authentication.feature` (User Story 6 / `FR-019`).
 4. **`Relay::invalid_events()` counter is unbuilt**:
    - *Code*: `EventInput::record` returns `()` and `Relay` has no `invalid_events()` live counter (`docs/specs/relays.md` A36).
    - *Ruling*: Approved and named `invalid_events()` on 2026-10-07; pending how `fava-events` reports verification failures back to `fava-relay`.
@@ -334,7 +366,7 @@ The following behaviors exist in `crates/fava-relay/src/` and are covered by uni
 
 ### Measurable Outcomes
 
-- **SC-001**: 100% of implemented user-described functional requirements (`FR-001` through `FR-018`) are covered by passing, unskipped executable Cucumber BDD scenarios across `crates/fava-relay/tests/features/*.feature` (`fail_on_skipped()` enabled), with all 4 original `request_grouping.feature` scenarios preserved intact.
+- **SC-001**: 100% of implemented user-described functional requirements (`FR-001` through `FR-019`) are covered by passing, unskipped executable Cucumber BDD scenarios across `crates/fava-relay/tests/features/*.feature` (including `authentication.feature`, with `fail_on_skipped()` enabled), with all 4 original `request_grouping.feature` scenarios preserved intact.
 - **SC-002**: 0 BDD scenarios encode excluded/superseded behaviors, unapproved agent inventions, or out-of-crate responsibilities.
 - **SC-003**: All unbuilt user requirements and the `cover.rs` vs 2026-12-01 ruling conflict are explicitly documented under Open Gaps without modifying `crates/fava-relay/src/`.
 - **SC-004**: `cargo test -p fava-relay --test bdd` passes 100% deterministically on a paused clock with zero skipped steps and zero forbidden terminology matches.

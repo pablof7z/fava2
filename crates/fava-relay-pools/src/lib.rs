@@ -8,7 +8,7 @@ use std::time::Duration;
 use fava_event_model::EventInput;
 use fava_live::{Live, Value};
 use fava_primitives::{PublicKey, RelayUrl};
-use fava_relay::{Connection, Relay, RelayAccountMatch, Transport};
+use fava_relay::{AuthenticationPolicy, Connection, Relay, RelayAccountMatch, Transport};
 
 #[cfg(feature = "uniffi")]
 mod uniffi;
@@ -23,6 +23,7 @@ struct Inner {
     transport: Arc<dyn Transport>,
     input: EventInput,
     req_debounce: Duration,
+    auth_policies: Mutex<Arc<[Arc<dyn AuthenticationPolicy>]>>,
     /// Authoritative per-URL list of pooled relays (each entry retains at least one relay once
     /// created). Also serializes selection, creation, pruning, and snapshot publication.
     by_url: Mutex<BTreeMap<RelayUrl, Vec<Relay>>>,
@@ -62,6 +63,7 @@ impl FavaRelayPoolsBuilder {
                 transport: self.transport,
                 input,
                 req_debounce: self.req_debounce,
+                auth_policies: Mutex::new(Arc::from([])),
                 by_url: Mutex::new(BTreeMap::new()),
                 relays: Value::new(Arc::from([])),
             }),
@@ -99,6 +101,16 @@ impl FavaRelayPools {
             transport,
             req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
         }
+    }
+
+    /// Installs the ordered NIP-42 authentication policy chain used by every [`Relay`] created
+    /// after this call.
+    pub fn install_auth_policies(&self, policies: Arc<[Arc<dyn AuthenticationPolicy>]>) {
+        *self
+            .inner
+            .auth_policies
+            .lock()
+            .expect("auth policies lock poisoned") = policies;
     }
 
     /// Flat live list of all pooled `Relay` handles ordered by `(url, creation_order)`.
@@ -169,12 +181,20 @@ impl FavaRelayPools {
                 }
                 None => {
                     prune_redundant_idle(list);
+                    let policies = Arc::clone(
+                        &self
+                            .inner
+                            .auth_policies
+                            .lock()
+                            .expect("auth policies lock poisoned"),
+                    );
                     let relay = Relay::builder(
                         url,
                         Arc::clone(&self.inner.transport),
                         self.inner.input.clone(),
                     )
                     .req_debounce(self.inner.req_debounce)
+                    .auth_policies(policies)
                     .build();
                     list.push(relay.clone());
                     changed = true;
@@ -545,5 +565,100 @@ mod tests {
         assert!(snapshot[2].connection().ptr_eq(&b1.connection()));
 
         drop(a1_req);
+    }
+
+    struct ApproveCallerSigner;
+
+    impl AuthenticationPolicy for ApproveCallerSigner {
+        fn decide(
+            &self,
+            challenge: fava_relay::AuthenticationChallenge,
+        ) -> fava_relay::AuthenticationDecisionFuture {
+            Box::pin(async move {
+                challenge.signer.map(|signer| {
+                    fava_relay::AuthenticationDecision::Authenticate { signer }
+                })
+            })
+        }
+    }
+
+    async fn wait_for_auth_state(relay: &Relay, expected: &RelayAuthState) {
+        let mut auth = relay.authentication();
+        timeout(Duration::from_secs(2), async {
+            while &*auth.snapshot() != expected {
+                auth.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "relay auth did not reach {expected:?}; current {:?}",
+                *auth.snapshot()
+            )
+        });
+    }
+
+    #[tokio::test]
+    async fn installed_auth_policy_authenticates_over_nip42_and_splits_pool_for_other_accounts() {
+        use fava_primitives::KIND_AUTH;
+        use fava_relay::{AuthIdentity, RelayMessage};
+        use fava_signer::Signer;
+        use fava_test_support::TestAccount;
+
+        let (pools, transport) = registry_with_transport();
+        let url = RelayUrl::parse("wss://auth.example").unwrap();
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let alice_pk = alice.public_key();
+        let bob_pk = bob.public_key();
+        let alice_signer: Arc<dyn Signer> = alice.signer();
+
+        let policy: Arc<dyn AuthenticationPolicy> = Arc::new(ApproveCallerSigner);
+        pools.install_auth_policies(Arc::from([policy]));
+
+        let relay1 = pools.relay(url.clone(), Some(alice_pk));
+        let alice_req = relay1.request(
+            filters(1),
+            ungrouped().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        );
+        wait_for_connection(&relay1, Connection::Connected).await;
+        wait_for_req_active(&alice_req).await;
+
+        let sessions = transport.relay(&url).sessions();
+        assert_eq!(sessions.len(), 1);
+        sessions[0]
+            .reply(RelayMessage::Auth {
+                challenge: "pool-challenge".into(),
+            })
+            .await;
+
+        wait_for_auth_state(&relay1, &RelayAuthState::Authenticated(alice_pk)).await;
+
+        let auths = transport.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, url);
+        assert_eq!(auths[0].1.kind, KIND_AUTH);
+        assert_eq!(auths[0].1.pubkey, alice_pk);
+        assert!(auths[0].1.verify().is_ok());
+
+        // Alice reuses the authenticated relay; Bob triggers pool-level splitting to a fresh relay.
+        let alice_again = pools.relay(url.clone(), Some(alice_pk));
+        assert!(relay1.connection().ptr_eq(&alice_again.connection()));
+
+        let relay2 = pools.relay(url.clone(), Some(bob_pk));
+        assert!(!relay1.connection().ptr_eq(&relay2.connection()));
+        assert_eq!(
+            *relay2.authentication().snapshot(),
+            RelayAuthState::Unauthenticated
+        );
+        assert_eq!(pools.relays().snapshot().len(), 2);
+
+        let bob_req = relay2.request(filters(2), ungrouped());
+        wait_for_connection(&relay2, Connection::Connected).await;
+        wait_for_req_active(&bob_req).await;
+        assert_eq!(transport.relay(&url).sessions().len(), 2);
+        assert_eq!(transport.relay(&url).connects(), 2);
+
+        drop((bob_req, alice_req));
     }
 }

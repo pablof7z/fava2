@@ -1,6 +1,7 @@
 //! Nostr relay wire messages.
 #![doc = include_str!("../README.md")]
 
+mod auth;
 mod cover;
 mod relay;
 mod requests;
@@ -9,6 +10,10 @@ mod transport;
 mod uniffi;
 mod wire;
 
+pub use auth::{
+    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationPolicy, Decline,
+};
 pub use relay::{
     Connection, Relay, RelayAccountMatch, RelayAuthState, RelayBuilder, RelayDocument,
     RelaySubscription, Req, ReqOptions, ReqProgress, ReqState, SendHandle, SendOutcome,
