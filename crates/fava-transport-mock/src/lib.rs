@@ -144,31 +144,43 @@ impl MockTransport {
         }
     }
 
-    /// A new connection to `url`: the relay forgets what the last one had open.
-    fn open_session(&self, url: &RelayUrl) -> TransportSession {
+    /// A new connection to `url`, tracked alongside any other open connections to the same URL.
+    fn open_session(&self, url: &RelayUrl) -> (TransportSession, MockSession) {
         let (incoming, received) = mpsc::channel(1000);
         let (answers, answering) = mpsc::unbounded_channel();
+        let relay = self.relay(url);
+        let id = relay.0.next_session_id.fetch_add(1, Ordering::AcqRel);
         let session = Arc::new(Session {
+            id,
             url: url.clone(),
             incoming: Mutex::new(Some(incoming)),
-            answers,
+            answers: Mutex::new(Some(answers)),
+            open: Mutex::new(BTreeMap::new()),
+            held: Mutex::new(Vec::new()),
             traffic: Mutex::new(None),
             order: Mutex::new(()),
             closed: AtomicBool::new(false),
             ended: tokio::sync::Notify::new(),
         });
-        let relay = self.relay(url);
-        tokio::spawn(answer_in_order(Arc::downgrade(&relay.0), answering));
-        relay.0.open.lock().unwrap().clear();
-        relay.0.held.lock().unwrap().clear();
-        *relay.0.session.lock().unwrap() = Some(Arc::clone(&session));
-        TransportSession {
+        tokio::spawn(answer_in_order(
+            Arc::downgrade(&relay.0),
+            Arc::downgrade(&session),
+            answering,
+        ));
+        relay.0.register_session(Arc::clone(&session));
+        let mock_session = MockSession {
+            relay: Arc::downgrade(&relay.0),
+            session: Arc::clone(&session),
+        };
+        let transport_session = TransportSession {
             connection: Arc::new(Writer {
                 transport: self.clone(),
+                relay: Arc::downgrade(&relay.0),
                 session,
             }),
             incoming: received,
-        }
+        };
+        (transport_session, mock_session)
     }
 }
 
@@ -192,7 +204,7 @@ impl Transport for MockTransport {
                     .map_err(|_| TransportError::new("connection refused"))?
             });
         }
-        let session = self.open_session(&url);
+        let (session, _mock_session) = self.open_session(&url);
         Box::pin(async move { Ok(session) })
     }
 
@@ -253,10 +265,8 @@ pub struct MockRelay(Arc<RelayState>);
 struct RelayState {
     world: Weak<World>,
     stored: Mutex<Vec<Event>>,
-    open: Mutex<BTreeMap<String, Vec<FilterSnapshot>>>,
-    session: Mutex<Option<Arc<Session>>>,
-    /// The `REQ`s and `EVENT`s received while silent and not answered yet.
-    held: Mutex<Vec<Held>>,
+    sessions: Mutex<Vec<Arc<Session>>>,
+    next_session_id: AtomicUsize,
     cap: AtomicUsize,
     strays: Mutex<Vec<Event>>,
     silent: Mutex<Option<bool>>,
@@ -274,9 +284,8 @@ impl RelayState {
         Self {
             world,
             stored: Mutex::default(),
-            open: Mutex::default(),
-            session: Mutex::default(),
-            held: Mutex::default(),
+            sessions: Mutex::default(),
+            next_session_id: AtomicUsize::default(),
             cap: AtomicUsize::default(),
             strays: Mutex::default(),
             silent: Mutex::default(),
@@ -289,16 +298,126 @@ impl RelayState {
             documents_waiting: Queue::default(),
         }
     }
+
+    fn prune_sessions(sessions: &mut Vec<Arc<Session>>) -> Vec<Arc<Session>> {
+        let mut dead = Vec::new();
+        sessions.retain(|session| {
+            if session.is_live() {
+                true
+            } else {
+                dead.push(Arc::clone(session));
+                false
+            }
+        });
+        dead
+    }
+
+    fn register_session(&self, session: Arc<Session>) {
+        let dead = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let dead = Self::prune_sessions(&mut sessions);
+            sessions.push(session);
+            dead
+        };
+        for session in dead {
+            session.close();
+        }
+    }
+
+    fn live_sessions(&self) -> Vec<Arc<Session>> {
+        let (live, dead) = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let dead = Self::prune_sessions(&mut sessions);
+            (sessions.clone(), dead)
+        };
+        for session in dead {
+            session.close();
+        }
+        live
+    }
+
+    fn remove_session(&self, id: usize) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .retain(|session| session.id != id);
+    }
+}
+
+/// One open connection to a [`MockRelay`]. Clones share it.
+#[derive(Clone)]
+pub struct MockSession {
+    relay: Weak<RelayState>,
+    session: Arc<Session>,
+}
+
+impl PartialEq for MockSession {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.session, &other.session)
+    }
+}
+
+impl Eq for MockSession {}
+
+impl std::fmt::Debug for MockSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockSession")
+            .field("id", &self.session.id)
+            .field("url", &self.session.url)
+            .field("open", &self.session.is_live())
+            .finish()
+    }
+}
+
+impl MockSession {
+    /// Ends this connection without affecting other open connections to the same relay.
+    pub fn disconnect(&self) {
+        self.session.close();
+        if let Some(relay) = self.relay.upgrade() {
+            relay.remove_session(self.session.id);
+        }
+    }
+
+    /// Sends `message` to the client on this connection, as the relay would.
+    pub async fn reply(&self, message: RelayMessage) {
+        self.session.deliver(message).await;
+    }
+
+    /// How many `REQ`s and `EVENT`s this connection received while silent and has not answered.
+    pub fn held(&self) -> usize {
+        if !self.session.is_live() {
+            return 0;
+        }
+        self.session.held.lock().unwrap().len()
+    }
+
+    /// Answers the `REQ`s and `EVENT`s held on this connection while silent.
+    pub async fn answer_held(&self) {
+        let Some(relay) = self.relay.upgrade().map(MockRelay) else {
+            return;
+        };
+        relay.answer_held_on(&self.session).await;
+    }
+
+    /// Whether this connection is still open.
+    pub fn is_open(&self) -> bool {
+        self.session.is_live()
+    }
 }
 
 /// What a connection reads from and tells the test about.
 struct Session {
+    id: usize,
     url: RelayUrl,
     /// `None` once the connection ended.
     incoming: Mutex<Option<mpsc::Sender<Result<RelayMessage, TransportError>>>>,
     /// What the relay answers on its own, in the order written. A write does not wait for its
     /// answer to be read, so an answer of any size cannot block the client that reads it.
-    answers: mpsc::UnboundedSender<Held>,
+    answers: Mutex<Option<mpsc::UnboundedSender<Held>>>,
+    /// Subscriptions currently open on this connection.
+    open: Mutex<BTreeMap<String, Vec<FilterSnapshot>>>,
+    /// `REQ`s and `EVENT`s received on this connection while silent and not answered yet.
+    held: Mutex<Vec<Held>>,
     traffic: Mutex<Option<TrafficCallback>>,
     /// Serializes the traffic callback.
     order: Mutex<()>,
@@ -308,6 +427,26 @@ struct Session {
 }
 
 impl Session {
+    fn is_live(&self) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        self.incoming
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|incoming| !incoming.is_closed())
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.ended.notify_waiters();
+        self.incoming.lock().unwrap().take();
+        self.answers.lock().unwrap().take();
+        self.open.lock().unwrap().clear();
+        self.held.lock().unwrap().clear();
+    }
+
     fn observe(&self, traffic: impl FnOnce() -> Traffic<'static>) {
         let callback = self.traffic.lock().unwrap().clone();
         if let Some(callback) = callback {
@@ -326,11 +465,18 @@ impl Session {
     }
 
     async fn deliver(&self, message: RelayMessage) {
-        self.observe_text(|| relay_text(&message), |text| Traffic::Received(text));
-        let incoming = self.incoming.lock().unwrap().clone();
-        if let Some(incoming) = incoming {
-            let _ = incoming.send(Ok(message)).await;
+        if self.closed.load(Ordering::Acquire) {
+            return;
         }
+        let incoming = self.incoming.lock().unwrap().clone();
+        let Some(incoming) = incoming else {
+            return;
+        };
+        if incoming.is_closed() {
+            return;
+        }
+        self.observe_text(|| relay_text(&message), |text| Traffic::Received(text));
+        let _ = incoming.send(Ok(message)).await;
     }
 }
 
@@ -339,17 +485,27 @@ enum Held {
     Event(Event),
 }
 
-/// Answers each message of one connection in turn. Ends when the connection is dropped.
-async fn answer_in_order(relay: Weak<RelayState>, mut answers: mpsc::UnboundedReceiver<Held>) {
+/// Answers each message of one connection in turn. Ends when the connection closes or is dropped.
+async fn answer_in_order(
+    relay: Weak<RelayState>,
+    session: Weak<Session>,
+    mut answers: mpsc::UnboundedReceiver<Held>,
+) {
     while let Some(held) = answers.recv().await {
-        let Some(relay) = relay.upgrade().map(MockRelay) else {
+        let (Some(relay), Some(session)) = (relay.upgrade().map(MockRelay), session.upgrade())
+        else {
             return;
         };
+        if !session.is_live() {
+            return;
+        }
         match held {
             Held::Req(subscription_id, filters) => {
-                relay.answer_req(subscription_id, &filters).await;
+                relay
+                    .answer_req_on(&session, subscription_id, &filters)
+                    .await;
             }
-            Held::Event(event) => relay.answer_event(&event).await,
+            Held::Event(event) => relay.answer_event_on(&session, &event).await,
         }
     }
 }
@@ -360,24 +516,27 @@ impl MockRelay {
         self.0.stored.lock().unwrap().extend(events);
     }
 
-    /// A new event: stored, and sent on every open `REQ` it matches.
+    /// A new event: stored, and sent on every open `REQ` it matches across all open connections.
     pub async fn push(&self, event: Event) {
         self.0.stored.lock().unwrap().push(event.clone());
-        let matching: Vec<String> = self
-            .0
-            .open
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, filters)| filters.iter().any(|filter| matches_filter(&event, filter)))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for subscription_id in matching {
-            self.reply(RelayMessage::Event {
-                subscription_id,
-                event: event.clone(),
-            })
-            .await;
+        let sessions = self.0.live_sessions();
+        for session in sessions {
+            let matching: Vec<String> = session
+                .open
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, filters)| filters.iter().any(|filter| matches_filter(&event, filter)))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for subscription_id in matching {
+                session
+                    .deliver(RelayMessage::Event {
+                        subscription_id,
+                        event: event.clone(),
+                    })
+                    .await;
+            }
         }
     }
 
@@ -404,20 +563,35 @@ impl MockRelay {
         *self.0.refuse.lock().unwrap() = Some(on);
     }
 
-    /// How many `REQ`s and `EVENT`s the relay received while silent and has not answered.
+    /// How many `REQ`s and `EVENT`s the relay received while silent and has not answered, across
+    /// all open connections.
     pub fn held(&self) -> usize {
-        self.0.held.lock().unwrap().len()
+        self.0
+            .live_sessions()
+            .into_iter()
+            .map(|session| session.held.lock().unwrap().len())
+            .sum()
     }
 
-    /// Answers the `REQ`s and `EVENT`s held while silent.
+    /// Answers the `REQ`s and `EVENT`s held while silent, each on the connection that sent it.
     pub async fn answer_held(&self) {
-        let held = std::mem::take(&mut *self.0.held.lock().unwrap());
+        let sessions = self.0.live_sessions();
+        for session in sessions {
+            self.answer_held_on(&session).await;
+        }
+    }
+
+    async fn answer_held_on(&self, session: &Session) {
+        let held = std::mem::take(&mut *session.held.lock().unwrap());
         for held in held {
+            if !session.is_live() {
+                return;
+            }
             match held {
                 Held::Req(subscription_id, filters) => {
-                    self.answer_req(subscription_id, &filters).await;
+                    self.answer_req_on(session, subscription_id, &filters).await;
                 }
-                Held::Event(event) => self.answer_event(&event).await,
+                Held::Event(event) => self.answer_event_on(session, &event).await,
             }
         }
     }
@@ -432,29 +606,38 @@ impl MockRelay {
         self.0.connects.load(Ordering::Acquire)
     }
 
-    /// Ends the current connection: the relay forgets what it had open and the client sees the
-    /// session end, so it reconnects while it has demand.
-    pub fn disconnect(&self) {
-        let session = self.0.session.lock().unwrap().clone();
-        if let Some(session) = session {
-            session.closed.store(true, Ordering::Release);
-            session.ended.notify_waiters();
-            session.incoming.lock().unwrap().take();
-        }
-        self.0.open.lock().unwrap().clear();
-        self.0.held.lock().unwrap().clear();
+    /// Every currently open connection to this relay, in the order opened.
+    pub fn sessions(&self) -> Vec<MockSession> {
+        self.0
+            .live_sessions()
+            .into_iter()
+            .map(|session| MockSession {
+                relay: Arc::downgrade(&self.0),
+                session,
+            })
+            .collect()
     }
 
-    /// Sends `message` to the client on the current connection, as the relay would.
+    /// Ends every open connection: the relay forgets what each had open and each client sees its
+    /// session end, so it reconnects while it has demand.
+    pub fn disconnect(&self) {
+        let sessions = std::mem::take(&mut *self.0.sessions.lock().unwrap());
+        for session in sessions {
+            session.close();
+        }
+    }
+
+    /// Sends `message` to the client on the most recently opened live connection, as the relay
+    /// would. For multi-connection tests, use [`MockSession::reply`] on a specific session.
     pub async fn reply(&self, message: RelayMessage) {
-        let session = self
-            .0
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("connected");
-        session.deliver(message).await;
+        if let Some(session) = self.0.live_sessions().pop() {
+            session.deliver(message).await;
+            return;
+        }
+        assert!(
+            self.0.next_session_id.load(Ordering::Acquire) > 0,
+            "connected"
+        );
     }
 
     /// While on, the relay answers nothing itself and the test does each step: it accepts or
@@ -503,13 +686,19 @@ impl MockRelay {
 
     /// `CLOSED` when refusing, otherwise the newest matching events up to each filter's limit
     /// (and the cap), newest first, the strays, then `EOSE`.
-    async fn answer_req(&self, subscription_id: String, filters: &[FilterSnapshot]) {
+    async fn answer_req_on(
+        &self,
+        session: &Session,
+        subscription_id: String,
+        filters: &[FilterSnapshot],
+    ) {
         if self.refuse_now() {
-            self.reply(RelayMessage::Closed {
-                subscription_id,
-                message: "rate-limited: slow down".to_owned(),
-            })
-            .await;
+            session
+                .deliver(RelayMessage::Closed {
+                    subscription_id,
+                    message: "rate-limited: slow down".to_owned(),
+                })
+                .await;
             return;
         }
         let cap = match self.0.cap.load(Ordering::Acquire) {
@@ -536,24 +725,33 @@ impl MockRelay {
         answer.sort_by_key(|event| (Reverse(event.created_at), event.id));
         answer.extend(self.0.strays.lock().unwrap().iter().cloned());
         for event in answer {
-            self.reply(RelayMessage::Event {
-                subscription_id: subscription_id.clone(),
-                event,
-            })
-            .await;
+            if !session.is_live() {
+                return;
+            }
+            session
+                .deliver(RelayMessage::Event {
+                    subscription_id: subscription_id.clone(),
+                    event,
+                })
+                .await;
         }
-        self.reply(RelayMessage::Eose { subscription_id }).await;
+        if session.is_live() {
+            session
+                .deliver(RelayMessage::Eose { subscription_id })
+                .await;
+        }
     }
 
     /// `OK false` when refusing, otherwise `OK true`.
-    async fn answer_event(&self, event: &Event) {
+    async fn answer_event_on(&self, session: &Session, event: &Event) {
         let refused = self.refuse_now();
-        self.reply(RelayMessage::Ok {
-            event_id: event.id,
-            accepted: !refused,
-            message: Some(if refused { "blocked: refused" } else { "" }.to_owned()),
-        })
-        .await;
+        session
+            .deliver(RelayMessage::Ok {
+                event_id: event.id,
+                accepted: !refused,
+                message: Some(if refused { "blocked: refused" } else { "" }.to_owned()),
+            })
+            .await;
     }
 }
 
@@ -565,10 +763,13 @@ pub struct Connect {
 }
 
 impl Connect {
-    /// Opens the connection.
-    pub fn accept(self) {
-        let session = self.transport.open_session(&self.url);
-        let _ = self.grant.send(Ok(session));
+    /// Opens the connection and returns a handle to that session.
+    pub fn accept(self) -> MockSession {
+        let (session, mock_session) = self.transport.open_session(&self.url);
+        if self.grant.send(Ok(session)).is_err() {
+            mock_session.disconnect();
+        }
+        mock_session
     }
 
     /// Fails the attempt.
@@ -584,12 +785,18 @@ impl Connect {
 pub struct Write {
     message: ClientMessage,
     done: oneshot::Sender<()>,
+    session: MockSession,
 }
 
 impl Write {
     /// The message written.
     pub fn message(&self) -> &ClientMessage {
         &self.message
+    }
+
+    /// The connection that wrote this message.
+    pub fn session(&self) -> MockSession {
+        self.session.clone()
     }
 
     /// Completes the write and returns the message.
@@ -613,6 +820,7 @@ impl DocumentFetch {
 
 struct Writer {
     transport: MockTransport,
+    relay: Weak<RelayState>,
     session: Arc<Session>,
 }
 
@@ -659,16 +867,14 @@ impl Writer {
                     id: subscription_id.clone(),
                     filters: filters.clone(),
                 });
-                relay
-                    .0
-                    .open
-                    .lock()
-                    .unwrap()
-                    .insert(subscription_id.clone(), filters.clone());
+                let mut open = self.session.open.lock().unwrap();
+                if !self.session.closed.load(Ordering::Acquire) {
+                    open.insert(subscription_id.clone(), filters.clone());
+                }
                 Held::Req(subscription_id.clone(), filters.clone())
             }
             ClientMessage::Close { subscription_id } => {
-                relay.0.open.lock().unwrap().remove(subscription_id);
+                self.session.open.lock().unwrap().remove(subscription_id);
                 world.sent.lock().unwrap().push(Sent::Close {
                     relay: url,
                     id: subscription_id.clone(),
@@ -693,10 +899,16 @@ impl Writer {
         }
         self.session.observe(|| Traffic::Sent);
         if relay.silent_now() {
-            relay.0.held.lock().unwrap().push(answer);
+            let mut held = self.session.held.lock().unwrap();
+            if !self.session.closed.load(Ordering::Acquire) {
+                held.push(answer);
+            }
             return Ok(());
         }
-        let _ = self.session.answers.send(answer);
+        let answers = self.session.answers.lock().unwrap().clone();
+        if let Some(answers) = answers {
+            let _ = answers.send(answer);
+        }
         Ok(())
     }
 
@@ -707,7 +919,15 @@ impl Writer {
         message: ClientMessage,
     ) -> Result<(), TransportError> {
         let (done, finished) = oneshot::channel();
-        relay.0.writes_waiting.push(Write { message, done });
+        let session = MockSession {
+            relay: Arc::downgrade(&relay.0),
+            session: Arc::clone(&self.session),
+        };
+        relay.0.writes_waiting.push(Write {
+            message,
+            done,
+            session,
+        });
         let ended = self.session.ended.notified();
         tokio::pin!(ended);
         // Register before checking, so an end between the check and the wait is not missed.
@@ -726,8 +946,10 @@ impl Writer {
 
 impl TransportConnection for Writer {
     fn close(&self) {
-        self.session.closed.store(true, Ordering::Release);
-        self.session.ended.notify_waiters();
+        self.session.close();
+        if let Some(relay) = self.relay.upgrade() {
+            relay.remove_session(self.session.id);
+        }
     }
 
     fn on_traffic(
@@ -747,6 +969,7 @@ impl TransportConnection for Writer {
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         let writer = Writer {
             transport: self.transport.clone(),
+            relay: self.relay.clone(),
             session: Arc::clone(&self.session),
         };
         Box::pin(async move {
@@ -765,8 +988,8 @@ impl TransportConnection for Writer {
 #[cfg(test)]
 mod tests {
     use fava_event_model::EventInput;
-    use fava_primitives::KIND_TEXT_NOTE;
-    use fava_relay::{Relay, ReqOptions, SendOutcome};
+    use fava_primitives::{EventId, KIND_TEXT_NOTE};
+    use fava_relay::{Connection, Relay, ReqOptions, SendOutcome};
     use fava_test_support::TestAccount;
 
     use super::*;
@@ -962,5 +1185,228 @@ mod tests {
         mock.disconnect();
         mock.next_connect().await.refuse();
         assert_eq!(mock.connects(), 2);
+    }
+
+    fn recording_relay(transport: &MockTransport) -> (Relay, Arc<Mutex<Vec<EventId>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let relay = Relay::builder(
+            url(),
+            Arc::new(transport.clone()),
+            EventInput {
+                record: Arc::new(move |arrival, _| {
+                    recorded.lock().unwrap().push(arrival.event.id);
+                }),
+                settled: Arc::new(|task| task()),
+            },
+        )
+        .build();
+        (relay, seen)
+    }
+
+    #[tokio::test]
+    async fn concurrent_relays_share_url_exchange_frames_and_disconnect_independently() {
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+
+        let (relay_a, seen_a) = recording_relay(&transport);
+        let (relay_b, seen_b) = recording_relay(&transport);
+
+        let filter_a = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice.public_key())];
+        let filter_b = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob.public_key())];
+
+        let req_a = relay_a.request(filter_a, ReqOptions::default());
+        let req_b = relay_b.request(filter_b, ReqOptions::default());
+
+        until(|| req_a.progress().snapshot().eose && req_b.progress().snapshot().eose).await;
+        assert_eq!(mock.connects(), 2);
+        assert_eq!(mock.sessions().len(), 2);
+
+        // Concurrent sends on the two connections both complete on their own sessions.
+        let sent_a = alice.note("from alice", 1).await;
+        let sent_b = bob.note("from bob", 2).await;
+        let (out_a, out_b) = tokio::join!(relay_a.send(sent_a.clone()), relay_b.send(sent_b.clone()));
+        assert!(matches!(out_a, Some(SendOutcome::Accepted { .. })));
+        assert!(matches!(out_b, Some(SendOutcome::Accepted { .. })));
+
+        // Pushed events route only to the session whose open subscription matches.
+        let note_a = alice.note("pushed for alice", 3).await;
+        let note_b = bob.note("pushed for bob", 4).await;
+        mock.push(note_a.clone()).await;
+        mock.push(note_b.clone()).await;
+
+        until(|| seen_a.lock().unwrap().contains(&note_a.id)).await;
+        until(|| seen_b.lock().unwrap().contains(&note_b.id)).await;
+        assert_eq!(*seen_a.lock().unwrap(), vec![sent_a.id, note_a.id]);
+        assert_eq!(*seen_b.lock().unwrap(), vec![sent_b.id, note_b.id]);
+
+        // Closing relay_a's demand disconnects only relay_a; relay_b keeps its open session.
+        drop(req_a);
+        until(|| *relay_a.connection().snapshot() == Connection::Disconnected).await;
+        until(|| mock.sessions().len() == 1).await;
+        assert_eq!(*relay_b.connection().snapshot(), Connection::Connected);
+
+        let note_b2 = bob.note("still listening", 5).await;
+        mock.push(note_b2.clone()).await;
+        until(|| seen_b.lock().unwrap().contains(&note_b2.id)).await;
+        assert_eq!(*seen_b.lock().unwrap(), vec![sent_b.id, note_b.id, note_b2.id]);
+        assert_eq!(*seen_a.lock().unwrap(), vec![sent_a.id, note_a.id]);
+
+        drop(req_b);
+    }
+
+    #[tokio::test]
+    async fn concurrent_silent_sessions_hold_and_disconnect_independently() {
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        mock.silent(true);
+
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let relay_a = relay_over(&transport);
+        let relay_b = relay_over(&transport);
+
+        let send_a = relay_a.send(alice.note("held a", 1).await);
+        until(|| mock.held() == 1 && mock.sessions().len() == 1).await;
+        let session_a = mock.sessions().pop().unwrap();
+
+        let send_b = relay_b.send(bob.note("held b", 2).await);
+        until(|| mock.held() == 2 && mock.sessions().len() == 2).await;
+        let session_b = mock
+            .sessions()
+            .into_iter()
+            .find(|session| session != &session_a)
+            .expect("second session");
+        assert_eq!(session_a.held(), 1);
+        assert_eq!(session_b.held(), 1);
+
+        // Disconnecting session_a clears only its held queue; session_b stays open and held.
+        session_a.disconnect();
+        assert!(!session_a.is_open());
+        assert!(session_b.is_open());
+        assert_eq!(session_a.held(), 0);
+        assert_eq!(session_b.held(), 1);
+
+        // Because send_a is still retained, relay_a reconnects on a new session while session_b
+        // stays undisturbed.
+        until(|| mock.connects() == 3 && mock.held() == 2).await;
+        let session_a2 = mock
+            .sessions()
+            .into_iter()
+            .find(|session| session != &session_b)
+            .expect("reconnected session");
+        assert_ne!(session_a2, session_a);
+        assert!(session_b.is_open());
+        assert_eq!(session_a2.held(), 1);
+        assert_eq!(session_b.held(), 1);
+
+        // Answering only session_b completes send_b while leaving session_a2 held.
+        session_b.answer_held().await;
+        assert!(matches!(send_b.await, Some(SendOutcome::Accepted { .. })));
+        assert_eq!(session_b.held(), 0);
+        assert_eq!(session_a2.held(), 1);
+        assert_eq!(mock.held(), 1);
+
+        mock.answer_held().await;
+        assert!(matches!(send_a.await, Some(SendOutcome::Accepted { .. })));
+        assert_eq!(mock.held(), 0);
+    }
+
+    #[tokio::test]
+    async fn concurrent_stepped_sessions_exchange_frames_and_disconnect_independently() {
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        mock.stepped(true);
+
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let (relay_a, seen_a) = recording_relay(&transport);
+        let (relay_b, seen_b) = recording_relay(&transport);
+
+        let req_a = relay_a.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice.public_key())],
+            ReqOptions::default(),
+        );
+        let req_b = relay_b.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob.public_key())],
+            ReqOptions::default(),
+        );
+
+        let session_1 = mock.next_connect().await.accept();
+        let session_2 = mock.next_connect().await.accept();
+        assert_ne!(session_1, session_2);
+
+        let mut alice_sub = None;
+        let mut bob_sub = None;
+        for _ in 0..2 {
+            let write = mock.next_write().await;
+            let session = write.session();
+            let ClientMessage::Req {
+                subscription_id,
+                filters,
+            } = write.finish()
+            else {
+                panic!("expected REQ");
+            };
+            if filters[0]
+                .authors
+                .as_ref()
+                .is_some_and(|authors| authors.contains(&alice.public_key()))
+            {
+                alice_sub = Some((session, subscription_id));
+            } else if filters[0]
+                .authors
+                .as_ref()
+                .is_some_and(|authors| authors.contains(&bob.public_key()))
+            {
+                bob_sub = Some((session, subscription_id));
+            } else {
+                panic!("unexpected filter: {filters:?}");
+            }
+        }
+        let (alice_session, alice_sub_id) = alice_sub.expect("alice REQ");
+        let (bob_session, bob_sub_id) = bob_sub.expect("bob REQ");
+        assert_ne!(alice_session, bob_session);
+
+        // Replying EOSE on Alice's session completes only req_a.
+        alice_session
+            .reply(RelayMessage::Eose {
+                subscription_id: alice_sub_id,
+            })
+            .await;
+        until(|| req_a.progress().snapshot().eose).await;
+        assert!(!req_b.progress().snapshot().eose);
+
+        // Replying EOSE on Bob's session completes req_b.
+        bob_session
+            .reply(RelayMessage::Eose {
+                subscription_id: bob_sub_id.clone(),
+            })
+            .await;
+        until(|| req_b.progress().snapshot().eose).await;
+
+        // Disconnecting Alice's session reconnects only relay_a; bob_session keeps receiving frames.
+        alice_session.disconnect();
+        assert!(!alice_session.is_open());
+        assert!(bob_session.is_open());
+
+        mock.next_connect().await.refuse();
+        assert_eq!(mock.connects(), 3);
+        assert_eq!(*relay_b.connection().snapshot(), Connection::Connected);
+
+        let bob_note = bob.note("still open", 9).await;
+        bob_session
+            .reply(RelayMessage::Event {
+                subscription_id: bob_sub_id,
+                event: bob_note.clone(),
+            })
+            .await;
+        until(|| seen_b.lock().unwrap().contains(&bob_note.id)).await;
+        assert!(seen_a.lock().unwrap().is_empty());
+
+        drop(req_a);
+        drop(req_b);
     }
 }

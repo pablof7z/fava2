@@ -145,6 +145,34 @@ pub enum Connection {
     Retrying,
 }
 
+/// NIP-42 authentication state of a single [`Relay`] socket: [`Relay::authentication`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RelayAuthState {
+    /// Default on creation and after any transport disconnect.
+    #[default]
+    Unauthenticated,
+    /// The relay challenged this socket; awaiting policy decision.
+    Requested,
+    /// Signing or awaiting the relay's `OK` for `PublicKey`.
+    Authenticating(PublicKey),
+    /// This socket authenticated as `PublicKey`.
+    Authenticated(PublicKey),
+    /// Policy declined, signing failed, or the relay answered `OK false`.
+    Rejected(String),
+}
+
+/// Whether a single [`Relay`] socket can serve work for an acting account:
+/// [`Relay::account_match`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayAccountMatch {
+    /// `account` is `Some(x)` and this socket is `Authenticating(x)` or `Authenticated(x)`.
+    ExactAccount,
+    /// This socket is not attributed to any account and can serve `account`.
+    Unattributed,
+    /// This socket is attributed to another account (or rejected for `account`).
+    Incompatible,
+}
+
 /// Whether a retained REQ is currently on the relay connection.
 ///
 /// `Closed` is per-connection, not terminal: a reconnect resets every
@@ -447,6 +475,7 @@ struct Inner {
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
     connection: Value<Connection>,
+    authentication: Value<RelayAuthState>,
     connect_error: Value<Option<TransportError>>,
     subscriptions: Value<Arc<[RelaySubscription]>>,
     wake: Arc<Wake>,
@@ -507,6 +536,7 @@ impl RelayBuilder {
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
             connection: Value::new(Connection::Disconnected),
+            authentication: Value::new(RelayAuthState::Unauthenticated),
             connect_error: Value::new(None),
             subscriptions: Value::new(Arc::from([])),
             wake: Arc::clone(&wake),
@@ -814,6 +844,58 @@ impl Relay {
         self.0.connection.live()
     }
 
+    /// Live NIP-42 authentication state of this single socket.
+    /// Starts [`RelayAuthState::Unauthenticated`] and resets to
+    /// [`RelayAuthState::Unauthenticated`] on every disconnect. Observing it
+    /// opens no connection.
+    pub fn authentication(&self) -> Live<RelayAuthState> {
+        self.0.authentication.live()
+    }
+
+    /// Reports whether this single socket can serve work for `account`.
+    pub fn account_match(&self, account: Option<PublicKey>) -> RelayAccountMatch {
+        match &*self.0.authentication.snapshot() {
+            RelayAuthState::Unauthenticated | RelayAuthState::Requested => {
+                RelayAccountMatch::Unattributed
+            }
+            RelayAuthState::Authenticating(pk) | RelayAuthState::Authenticated(pk) => {
+                if account == Some(*pk) {
+                    RelayAccountMatch::ExactAccount
+                } else {
+                    RelayAccountMatch::Incompatible
+                }
+            }
+            RelayAuthState::Rejected(_) => RelayAccountMatch::Incompatible,
+        }
+    }
+
+    /// Returns `true` when this relay has no active requests and no pending sends.
+    pub fn is_idle(&self) -> bool {
+        let no_pending_sends = self
+            .0
+            .pending
+            .lock()
+            .expect("relay pending lock poisoned")
+            .values()
+            .all(|pending| pending.cancelled);
+        let no_requests = self
+            .0
+            .requests
+            .lock()
+            .expect("relay requests lock poisoned")
+            .demands
+            .is_empty();
+        no_pending_sends && no_requests
+    }
+
+    /// Sets this socket's authentication state directly.
+    ///
+    /// Hidden helper for cross-crate pool tests before NIP-42 wire handling lands.
+    #[doc(hidden)]
+    pub fn set_authentication_for_test(&self, state: RelayAuthState) {
+        set_authentication(&self.0, state);
+    }
+
     /// Why the last connection attempt failed: the transport's error, or
     /// `None` when the last attempt succeeded or none has been made. It is
     /// replaced by each failed attempt, cleared when a connection opens, and
@@ -1074,6 +1156,7 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
         *strong.active_transport.lock().unwrap() = None;
         disconnect_pending(&strong, connection);
         disconnect_requests(&strong);
+        set_authentication(&strong, RelayAuthState::Unauthenticated);
         // Demand left after the session: the next attempt follows the short wait below.
         set_connection(
             &strong,
@@ -1102,6 +1185,13 @@ async fn until(deadline: Option<tokio::time::Instant>) {
 fn set_connection(inner: &Inner, state: Connection) {
     if *inner.connection.snapshot() != state {
         let _ = inner.connection.set(state);
+    }
+}
+
+/// Publishes `state` unless it is already current, so watchers see only real changes.
+fn set_authentication(inner: &Inner, state: RelayAuthState) {
+    if *inner.authentication.snapshot() != state {
+        let _ = inner.authentication.set(state);
     }
 }
 

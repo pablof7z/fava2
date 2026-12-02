@@ -320,7 +320,7 @@ impl<S: PublicationStore + ?Sized> PublicationStore for Arc<S> {
 #[derive(Clone)]
 struct Delivery {
     routing: FavaRouting,
-    relay_for: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
+    relay_for: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
 }
 
 enum SendResult {
@@ -331,7 +331,7 @@ enum SendResult {
 impl Delivery {
     fn new(
         routing: FavaRouting,
-        relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
     ) -> Self {
         Self {
             routing,
@@ -554,7 +554,7 @@ impl FavaPublications {
     /// A restored unsigned publication sits with [`SignError::SignerUnavailable`] until
     /// [`bind_signer`](Self::bind_signer) provides its author's signer.
     /// `routing` discovers relay targets
-    /// for a non-exclusive scope, and `relay` is a factory called once per `(RelayUrl,
+    /// for a non-exclusive scope, and `relay_for` is a factory called once per `(RelayUrl,
     /// Option<PublicKey>)` pair delivery needs to reach. Spawns a delivery task per record
     /// with unfinished work, so this method must run
     /// inside a Tokio runtime. See the crate README's "Automatic signing, a relay's answer, and
@@ -562,7 +562,7 @@ impl FavaPublications {
     pub fn start_delivery(
         &self,
         routing: FavaRouting,
-        relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
     ) {
         *self
             .delivery
@@ -1185,7 +1185,7 @@ impl FavaPublications {
             if started.contains(&relay) {
                 continue;
             }
-            let relay_handle = (delivery.relay_for)(relay.clone());
+            let relay_handle = (delivery.relay_for)(relay.clone(), record.session);
             started.insert(relay.clone());
             let send = relay_handle.send(event.clone());
             let accepted_elsewhere = accepted.subscribe();
@@ -1253,7 +1253,7 @@ mod tests {
     fn open_with_delivery(
         store: impl PublicationStore,
         routing: FavaRouting,
-        relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
         on_record: EventCallback,
     ) -> Result<FavaPublications, StoreFailure> {
         let publications = open(store, on_record)?;
@@ -1507,7 +1507,7 @@ mod tests {
         let publications = open_with_delivery(
             store.clone(),
             FavaRouting::new(),
-            move |_| relay.clone(),
+            move |_, _| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -1569,7 +1569,7 @@ mod tests {
     async fn existing_delivery_reassembly_clears_the_previous_attempt_error() {
         let author = TestAccount::new("alice").public_key();
         let publications = FavaPublications::open(MemoryStore::default()).unwrap();
-        publications.start_delivery(FavaRouting::new(), |_| panic!("unsigned event"));
+        publications.start_delivery(FavaRouting::new(), |_, _| panic!("unsigned event"));
         let event = Arc::new(
             EventBuilder::new()
                 .kind(KIND_TEXT_NOTE)
@@ -1597,7 +1597,7 @@ mod tests {
         assert!(!publications.running.lock().unwrap().contains_key(&id));
         let failed = progress.snapshot();
         // The new attempt starts clean; its own outcome replaces the refusal.
-        publications.start_delivery(FavaRouting::new(), |_| panic!("unsigned event"));
+        publications.start_delivery(FavaRouting::new(), |_, _| panic!("unsigned event"));
         tokio::time::timeout(Duration::from_secs(1), async {
             while !matches!(
                 progress.snapshot().signing_error,
@@ -2145,7 +2145,7 @@ mod tests {
         let publications = open_with_delivery(
             store,
             FavaRouting::new(),
-            move |_| relay.clone(),
+            move |_, _| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -2298,7 +2298,7 @@ mod tests {
             FavaRouting::new(),
             {
                 let relay = relay.clone();
-                move |_| relay.clone()
+                move |_, _| relay.clone()
             },
             discarded(),
         )
@@ -2358,7 +2358,7 @@ mod tests {
             FavaRouting::new(),
             {
                 let relay = relay.clone();
-                move |_| relay.clone()
+                move |_, _| relay.clone()
             },
             discarded(),
         )
@@ -2431,7 +2431,7 @@ mod tests {
         let publications = open_with_delivery(
             store,
             FavaRouting::new(),
-            move |_| relay.clone(),
+            move |_, _| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -2471,7 +2471,7 @@ mod tests {
         let publications = open_with_delivery(
             MemoryStore::default(),
             routing.clone(),
-            move |_| first_runtime.clone(),
+            move |_, _| first_runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -2505,7 +2505,7 @@ mod tests {
         let _reopened = open_with_delivery(
             reopened_store,
             reopened_routing,
-            move |_| runtime.clone(),
+            move |_, _| runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -2561,7 +2561,7 @@ mod tests {
         )
         .build();
         let publications =
-            open_with_delivery(store, routing, move |_| runtime.clone(), discarded()).unwrap();
+            open_with_delivery(store, routing, move |_, _| runtime.clone(), discarded()).unwrap();
         let id = publications
             .publish(
                 Arc::new(unsigned),
@@ -2614,7 +2614,7 @@ mod tests {
         let publications = open_with_delivery(
             MemoryStore::default(),
             routing.clone(),
-            move |url| {
+            move |url, _| {
                 let mut relays = relays_for_delivery.lock().unwrap();
                 relays
                     .entry(url.clone())
@@ -2687,7 +2687,7 @@ mod tests {
         let publications = open_with_delivery(
             store.clone(),
             FavaRouting::new(),
-            move |relay| {
+            move |relay, _| {
                 if relay == accepted_for_delivery {
                     accepted_runtime.clone()
                 } else {
@@ -2824,7 +2824,7 @@ mod tests {
         let publications = open_with_delivery(
             MemoryStore::default(),
             FavaRouting::new(),
-            move |_| relay.clone(),
+            move |_, _| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -2928,5 +2928,103 @@ mod tests {
             ..pending
         };
         assert_eq!(failed.signature_state().to_string(), declined.to_string());
+    }
+
+    #[tokio::test]
+    async fn delivery_passes_publishing_session_not_event_author_to_relay_for() {
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let bob_event = bob.note("authored by bob", 1).await;
+        assert_eq!(bob_event.pubkey, bob.public_key());
+        assert_ne!(alice.public_key(), bob.public_key());
+
+        let relay_url = RelayUrl::parse("wss://session.example").unwrap();
+        let transport = MockTransport::new();
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_for_delivery = Arc::clone(&seen);
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |url, account| {
+                seen_for_delivery.lock().unwrap().push((url, account));
+                relay.clone()
+            },
+            discarded(),
+        )
+        .unwrap();
+
+        let id = publications
+            .publish(
+                Arc::new(bob_event),
+                Scope::default()
+                    .with_session(alice.signer())
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(relay_url, Some(alice.public_key()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn delivery_passes_none_account_to_relay_for_when_scope_has_no_session() {
+        let bob = TestAccount::new("bob");
+        let bob_event = bob.note("anonymous republish", 1).await;
+
+        let relay_url = RelayUrl::parse("wss://anonymous.example").unwrap();
+        let transport = MockTransport::new();
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_for_delivery = Arc::clone(&seen);
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |url, account| {
+                seen_for_delivery.lock().unwrap().push((url, account));
+                relay.clone()
+            },
+            discarded(),
+        )
+        .unwrap();
+
+        let id = publications
+            .publish(
+                Arc::new(bob_event),
+                Scope::default().with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), vec![(relay_url, None)]);
     }
 }

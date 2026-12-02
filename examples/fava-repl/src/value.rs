@@ -11,8 +11,10 @@ use fava_live::{Changes, Live};
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
 use fava_publications::{PublicationId, PublicationRecord, PublicationState};
-use fava_relay::{Connection, Relay, RelaySubscription, ReqProgress, ReqState};
-use fava_relay_pools::{FavaRelayPools, RelayMap};
+use fava_relay::{
+    Connection, Relay, RelayAuthState, RelaySubscription, ReqProgress, ReqState,
+};
+use fava_relay_pools::FavaRelayPools;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
 use fava_router_outbox::OutboxRouter;
@@ -245,7 +247,7 @@ pub enum Native {
     Live(LiveView),
     RelayPools(FavaRelayPools),
     /// What `FavaRelayPools::relays` holds.
-    RelayMap(Arc<RelayMap>),
+    RelayList(Arc<[Relay]>),
     Relay(Relay),
     PublicationId(PublicationId),
     PublicationState(PublicationState),
@@ -281,7 +283,7 @@ impl Native {
             Self::Order(_) => "By",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
-            Self::RelayMap(_) => "RelayMap",
+            Self::RelayList(_) => "RelayList",
             Self::Relay(_) => "Relay",
             Self::PublicationId(_) => "PublicationId",
             Self::PublicationState(_) => "PublicationState",
@@ -400,7 +402,7 @@ impl Native {
             Self::QueryBuilder(_) => json!("QueryBuilder"),
             Self::Live(view) => view.read().to_json(),
             Self::RelayPools(_) => json!("FavaRelayPools"),
-            Self::RelayMap(relays) => relay_map_json(relays),
+            Self::RelayList(relays) => relay_list_json(relays),
             Self::Relay(_) => json!("Relay"),
             Self::PublicationId(id) => serde_json::to_value(id).expect("an id serializes"),
             Self::PublicationState(state) => {
@@ -493,24 +495,36 @@ pub(crate) fn relay_subscription_json(subscription: &RelaySubscription) -> serde
     })
 }
 
-/// Cursors that wake when a relay's connection, last connection error or REQs change. Not its
-/// NIP-11 document: asking for that starts a fetch.
+/// `RelayAuthState` externally tagged, matching `ReqState`.
+pub(crate) fn auth_state_json(state: &RelayAuthState) -> serde_json::Value {
+    match state {
+        RelayAuthState::Unauthenticated => json!("Unauthenticated"),
+        RelayAuthState::Requested => json!("Requested"),
+        RelayAuthState::Authenticating(pubkey) => json!({ "Authenticating": pubkey.to_hex() }),
+        RelayAuthState::Authenticated(pubkey) => json!({ "Authenticated": pubkey.to_hex() }),
+        RelayAuthState::Rejected(reason) => json!({ "Rejected": reason }),
+    }
+}
+
+/// Cursors that wake when a relay's connection, last connection error, authentication state or
+/// REQs change. Not its NIP-11 document: asking for that starts a fetch.
 pub(crate) fn relay_changes(relay: &Relay) -> Vec<Changes> {
     vec![
         relay.connection().changes(),
         relay.connect_error().changes(),
+        relay.authentication().changes(),
         relay.subscriptions().changes(),
     ]
 }
 
-/// A pool's relays as a list, ordered as the pool orders them: each relay's URL, whether it is
-/// connection state, why its last connection attempt failed, and its REQs.
-fn relay_map_json(relays: &RelayMap) -> serde_json::Value {
+/// A pool's relays as a list, ordered as the pool orders them: each relay's URL, its connection
+/// state, why its last connection attempt failed, its authentication state, and its REQs.
+fn relay_list_json(relays: &[Relay]) -> serde_json::Value {
     relays
         .iter()
-        .map(|(url, relay)| {
+        .map(|relay| {
             json!({
-                "relay": url.to_string(),
+                "relay": relay.url().to_string(),
                 "connection": connection_name(*relay.connection().snapshot()),
                 "connect_error": relay
                     .connect_error()
@@ -518,6 +532,7 @@ fn relay_map_json(relays: &RelayMap) -> serde_json::Value {
                     .as_ref()
                     .as_ref()
                     .map(ToString::to_string),
+                "authentication": auth_state_json(&relay.authentication().snapshot()),
                 "subscriptions": relay
                     .subscriptions()
                     .snapshot()
@@ -702,5 +717,60 @@ mod tests {
             .finalize(PublicKey::from_byte_array([1; 32]));
         let value = Value::Native(Native::Event(Box::new(event.unwrap())));
         assert_eq!(value.to_json()["sig"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn auth_state_json_renders_every_variant() {
+        let pk = PublicKey::from_byte_array([0xab; 32]);
+        assert_eq!(
+            auth_state_json(&RelayAuthState::Unauthenticated),
+            json!("Unauthenticated")
+        );
+        assert_eq!(
+            auth_state_json(&RelayAuthState::Requested),
+            json!("Requested")
+        );
+        assert_eq!(
+            auth_state_json(&RelayAuthState::Authenticating(pk)),
+            json!({ "Authenticating": pk.to_hex() })
+        );
+        assert_eq!(
+            auth_state_json(&RelayAuthState::Authenticated(pk)),
+            json!({ "Authenticated": pk.to_hex() })
+        );
+        assert_eq!(
+            auth_state_json(&RelayAuthState::Rejected("denied".into())),
+            json!({ "Rejected": "denied" })
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_list_json_includes_authentication_for_multiple_sockets_per_url() {
+        let transport = Arc::new(fava_transport_mock::MockTransport::new());
+        let input = fava_event_model::EventInput {
+            record: Arc::new(|_, _| {}),
+            settled: Arc::new(|task| task()),
+        };
+        let pool = FavaRelayPools::builder(transport).build(input);
+        let url: fava_primitives::RelayUrl = "wss://relay.example".parse().unwrap();
+        let bob = PublicKey::from_byte_array([0x11; 32]);
+        let alice = PublicKey::from_byte_array([0x22; 32]);
+
+        let first = pool.relay(url.clone(), Some(bob));
+        let _req = first.request(Vec::new(), fava_relay::ReqOptions::default());
+        first.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+        let _second = pool.relay(url.clone(), Some(alice));
+
+        let relays = pool.relays().snapshot();
+        assert_eq!(relays.len(), 2);
+        let rendered = Value::Native(Native::RelayList(Arc::clone(&relays))).to_json();
+        assert_eq!(rendered.as_array().unwrap().len(), 2);
+        assert_eq!(rendered[0]["relay"], json!(url.to_string()));
+        assert_eq!(
+            rendered[0]["authentication"],
+            json!({ "Authenticated": bob.to_hex() })
+        );
+        assert_eq!(rendered[1]["relay"], json!(url.to_string()));
+        assert_eq!(rendered[1]["authentication"], json!("Unauthenticated"));
     }
 }

@@ -1,5 +1,5 @@
 Feature: Live pool introspection without creating demand
-  fava-relay-pools exposes a live RelayMap of known relays and a live pool-wide open_requests
+  fava-relay-pools exposes a live list of known relays and a live pool-wide open_requests
   count without creating relays or opening connections when read.
 
   # FR-004: 48790/transcript^222 (2026-10-28), 48789/transcript^1249 (2026-10-28), 49079/transcript^342,^492 (2026-11-02, 2026-11-06)
@@ -12,7 +12,7 @@ Feature: Live pool introspection without creating demand
     Then the live relays observer publishes an update containing "wss://a.example"
     When the live relays observer records its revision
     And a clone of pool "primary" looks up relay "wss://a.example/" as "again"
-    And pool "primary" relays map is snapshotted
+    And pool "primary" relays list is snapshotted
     Then the live relays observer revision is unchanged
     And pool "primary" transport has 0 connect attempts for "wss://a.example"
 

@@ -1,6 +1,7 @@
-//! The widgets of a live `RelayMap` and of a `Relay` (A86), in the publication card's visual
+//! The widgets of a live `RelayList` and of a `Relay` (A86), in the publication card's visual
 //! language. The pool card has a row per relay, whose action reads that relay so it gets its own
-//! card; the relay card shows the connection, the NIP-11 document and the REQs on the wire.
+//! card; the relay card shows the connection, authentication state, NIP-11 document and the REQs
+//! on the wire.
 //! Neither ends: the pool and its relays live as long as fava, so each stays on the status bar
 //! until taken off. A chip is the connection's dot with its counts (A89).
 
@@ -8,8 +9,7 @@ use std::sync::Arc;
 
 use fava_live::Changes;
 use fava_primitives::RelayUrl;
-use fava_relay::{Connection, Relay, RelaySubscription, ReqState};
-use fava_relay_pools::RelayMap;
+use fava_relay::{Connection, Relay, RelayAuthState, RelaySubscription, ReqState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -17,8 +17,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
 
 use crate::bindings::card::{
-    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row, styled,
-    tab_bar,
+    AMBER, BAR, BG, BLUE, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row,
+    styled, tab_bar,
 };
 use crate::value::{Native, Value, relay_changes};
 use crate::widget::{Action, Pulse, Row, Widget};
@@ -60,6 +60,21 @@ impl Link {
     }
 }
 
+/// Badge label and colour for non-`Unauthenticated` socket states.
+fn auth_badge(state: &RelayAuthState) -> Option<(String, Color)> {
+    match state {
+        RelayAuthState::Unauthenticated => None,
+        RelayAuthState::Requested => Some(("auth requested".to_owned(), AMBER)),
+        RelayAuthState::Authenticating(pubkey) => {
+            Some((format!("authenticating {}", &pubkey.to_hex()[..8]), AMBER))
+        }
+        RelayAuthState::Authenticated(pubkey) => {
+            Some((format!("auth {}", &pubkey.to_hex()[..8]), BLUE))
+        }
+        RelayAuthState::Rejected(_) => Some(("auth rejected".to_owned(), RED)),
+    }
+}
+
 fn reqs(count: usize) -> String {
     if count == 1 {
         "1 REQ".to_owned()
@@ -86,6 +101,21 @@ pub(crate) fn open_line(url: &RelayUrl) -> String {
     format!("{variable} = $fava.pool().relay(\"{url}\")")
 }
 
+/// The line that opens a specific pooled relay socket, passing its account when attributed.
+fn open_line_for(relay: &Relay) -> String {
+    match &*relay.authentication().snapshot() {
+        RelayAuthState::Authenticating(pubkey) | RelayAuthState::Authenticated(pubkey) => {
+            let hex = pubkey.to_hex();
+            let variable = format!("{}_{}", relay_variable(relay.url()), &hex[..8]);
+            format!(
+                "{variable} = $fava.pool().relay(\"{}\", \"{hex}\")",
+                relay.url()
+            )
+        }
+        _ => open_line(relay.url()),
+    }
+}
+
 /// The terminal instruction that hides the widget of `variable`.
 fn hide(variable: &str) -> Action {
     Action::new('x', "hide", format!("/hide {variable}"))
@@ -104,7 +134,7 @@ struct PoolCounts {
     requests: usize,
 }
 
-fn pool_counts(relays: &RelayMap) -> PoolCounts {
+fn pool_counts(relays: &[Relay]) -> PoolCounts {
     let mut counts = PoolCounts {
         relays: relays.len(),
         connected: 0,
@@ -113,7 +143,7 @@ fn pool_counts(relays: &RelayMap) -> PoolCounts {
         disconnected: 0,
         requests: 0,
     };
-    for relay in relays.values() {
+    for relay in relays {
         match Link::of(relay) {
             Link::Connected => counts.connected += 1,
             Link::Connecting => counts.connecting += 1,
@@ -139,7 +169,7 @@ impl PoolCard {
         }
     }
 
-    fn lines(relays: &RelayMap, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
+    fn lines(relays: &[Relay], focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
         let selection = Selection(focus);
         let counts = pool_counts(relays);
         let colour = Self::colour(&counts);
@@ -178,23 +208,37 @@ impl PoolCard {
             ));
         }
         let column = relays
-            .keys()
-            .map(|url| host(url).chars().count())
+            .iter()
+            .map(|relay| host(relay.url()).chars().count())
             .max()
             .unwrap_or(0)
             + 3;
-        for (index, (url, relay)) in relays.iter().enumerate() {
+        for (index, relay) in relays.iter().enumerate() {
             let index = index + 1;
             let link = Link::of(relay);
             let (mark, word, colour) = link.look();
+            let auth = relay.authentication().snapshot();
             let mut left = vec![
                 selection.margin(index, "  "),
                 styled(mark, colour),
                 Span::raw(" "),
-                styled(pad(&host(url), column), FG),
+                styled(pad(&host(relay.url()), column), FG),
                 bold(pad(word, 15), colour),
-                styled(pad(&reqs(relay.subscriptions().snapshot().len()), 9), DIM),
             ];
+            if let Some((auth_text, auth_colour)) = auth_badge(&auth) {
+                left.push(badge(&auth_text, auth_colour));
+                left.push(Span::raw("  "));
+            }
+            left.push(styled(
+                pad(&reqs(relay.subscriptions().snapshot().len()), 9),
+                DIM,
+            ));
+            if let RelayAuthState::Rejected(reason) = &*auth
+                && !reason.is_empty()
+            {
+                left.push(styled(reason.clone(), RED));
+                left.push(Span::raw("  "));
+            }
             if let Link::Retrying(Some(error)) = link {
                 left.push(styled(error, DIM));
             }
@@ -211,11 +255,11 @@ impl PoolCard {
 }
 
 impl Widget for PoolCard {
-    type State = Arc<RelayMap>;
+    type State = Arc<[Relay]>;
 
-    fn state(value: &Value) -> Option<&Arc<RelayMap>> {
+    fn state(value: &Value) -> Option<&Arc<[Relay]>> {
         match value {
-            Value::Native(Native::RelayMap(relays)) => Some(relays),
+            Value::Native(Native::RelayList(relays)) => Some(relays),
             _ => None,
         }
     }
@@ -223,7 +267,7 @@ impl Widget for PoolCard {
     /// The count of relays in each connection state, each after its mark: `● 3 ◌ 1 ✕ 1 ○ 2`
     /// (connected, connecting, retrying, disconnected), in the card's colours. A state with no relay is
     /// left out; an empty pool reads `no relays`.
-    fn chip(&self, relays: &Arc<RelayMap>, _: Pulse) -> Vec<Span<'static>> {
+    fn chip(&self, relays: &Arc<[Relay]>, _: Pulse) -> Vec<Span<'static>> {
         let counts = pool_counts(relays);
         let mut spans = Vec::new();
         for (count, link) in [
@@ -248,14 +292,14 @@ impl Widget for PoolCard {
         spans
     }
 
-    fn height(&self, relays: &Arc<RelayMap>, _: usize, width: u16) -> u16 {
+    fn height(&self, relays: &Arc<[Relay]>, _: usize, width: u16) -> u16 {
         let lines = Self::lines(relays, None, usize::from(width)).len();
         u16::try_from(lines).unwrap_or(u16::MAX)
     }
 
     fn draw(
         &self,
-        relays: &Arc<RelayMap>,
+        relays: &Arc<[Relay]>,
         _: Pulse,
         _: usize,
         focus: Option<usize>,
@@ -267,21 +311,24 @@ impl Widget for PoolCard {
 
     /// The title bar, then a row per relay, whose `o open` reads that relay for its own card.
     /// Every row offers `x hide`, since the pool never ends.
-    fn rows(&self, relays: &Arc<RelayMap>, variable: &str) -> Vec<Row> {
+    fn rows(&self, relays: &Arc<[Relay]>, variable: &str) -> Vec<Row> {
         let mut rows = vec![Row {
             actions: vec![hide(variable)],
         }];
-        rows.extend(relays.keys().map(|url| Row {
-            actions: vec![Action::new('o', "open", open_line(url)), hide(variable)],
+        rows.extend(relays.iter().map(|relay| Row {
+            actions: vec![
+                Action::new('o', "open", open_line_for(relay)),
+                hide(variable),
+            ],
         }));
         rows
     }
 
-    fn done(&self, _: &Arc<RelayMap>) -> bool {
+    fn done(&self, _: &Arc<[Relay]>) -> bool {
         false
     }
 
-    fn summary(&self, relays: &Arc<RelayMap>) -> Vec<Span<'static>> {
+    fn summary(&self, relays: &Arc<[Relay]>) -> Vec<Span<'static>> {
         let counts = pool_counts(relays);
         let mut text = format!(
             "{} relay{}, {} connected, {} connecting, {} retrying, {} disconnected, {}",
@@ -295,8 +342,8 @@ impl Widget for PoolCard {
         );
         let failures: Vec<String> = relays
             .iter()
-            .filter_map(|(url, relay)| match Link::of(relay) {
-                Link::Retrying(Some(error)) => Some(format!("{}: {error}", host(url))),
+            .filter_map(|relay| match Link::of(relay) {
+                Link::Retrying(Some(error)) => Some(format!("{}: {error}", host(relay.url()))),
                 _ => None,
             })
             .collect();
@@ -360,15 +407,20 @@ impl RelayCard {
         let selection = Selection(focus);
         let link = Link::of(relay);
         let (_, word, colour) = link.look();
+        let auth = relay.authentication().snapshot();
         let subscriptions = relay.subscriptions().snapshot();
+        let mut header_left = vec![selection.margin(0, " "), badge(word, colour)];
+        if let Some((auth_text, auth_colour)) = auth_badge(&auth) {
+            header_left.push(Span::raw(" "));
+            header_left.push(badge(&auth_text, auth_colour));
+        }
+        header_left.extend([
+            Span::raw("  "),
+            bold("Relay", FG),
+            styled(format!("  {}", relay.url()), DIM),
+        ]);
         let mut lines = vec![row(
-            vec![
-                selection.margin(0, " "),
-                badge(word, colour),
-                Span::raw("  "),
-                bold("Relay", FG),
-                styled(format!("  {}", relay.url()), DIM),
-            ],
+            header_left,
             vec![styled(reqs(subscriptions.len()), DIM), Span::raw(" ")],
             width,
             selection.background(0, BAR),
@@ -378,6 +430,20 @@ impl RelayCard {
             lines.push(row(
                 vec![styled(
                     format!("  ✕ last connection attempt failed: {error}"),
+                    RED,
+                )],
+                Vec::new(),
+                width,
+                BG,
+            ));
+            lines.push(blank(width));
+        }
+        if let RelayAuthState::Rejected(reason) = &*auth
+            && !reason.is_empty()
+        {
+            lines.push(row(
+                vec![styled(
+                    format!("  ✕ authentication rejected: {reason}"),
                     RED,
                 )],
                 Vec::new(),
@@ -539,7 +605,7 @@ impl Widget for RelayCard {
 
     fn summary(&self, relay: &Relay) -> Vec<Span<'static>> {
         let requests = reqs(relay.subscriptions().snapshot().len());
-        let text = match Link::of(relay) {
+        let mut text = match Link::of(relay) {
             Link::Connected => format!("{} connected, {requests}", relay.url()),
             Link::Connecting => format!("{} connecting, {requests}", relay.url()),
             Link::Retrying(Some(error)) => format!(
@@ -549,6 +615,9 @@ impl Widget for RelayCard {
             Link::Retrying(None) => format!("{} retrying, {requests}", relay.url()),
             Link::Disconnected => format!("{} disconnected, {requests}", relay.url()),
         };
+        if let Some((auth_text, _)) = auth_badge(&relay.authentication().snapshot()) {
+            text.push_str(&format!(", {auth_text}"));
+        }
         vec![Span::raw(text)]
     }
 
@@ -590,5 +659,112 @@ mod tests {
             "auth_required false · max_subscriptions 20"
         );
         assert_eq!(field_text(&fields["name"]), "relay");
+    }
+
+    fn lines_text(lines: &[Line<'_>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn test_pool() -> fava_relay_pools::FavaRelayPools {
+        let transport = Arc::new(fava_transport_mock::MockTransport::new());
+        let input = fava_event_model::EventInput {
+            record: Arc::new(|_, _| {}),
+            settled: Arc::new(|task| task()),
+        };
+        fava_relay_pools::FavaRelayPools::builder(transport).build(input)
+    }
+
+    #[tokio::test]
+    async fn pool_card_renders_multiple_sockets_per_url_and_auth_badges() {
+        let pool = test_pool();
+        let url: RelayUrl = "wss://relay.example".parse().unwrap();
+        let bob = fava_primitives::PublicKey::from_byte_array([0x11; 32]);
+        let alice = fava_primitives::PublicKey::from_byte_array([0x22; 32]);
+
+        let first = pool.relay(url.clone(), Some(bob));
+        let _req1 = first.request(Vec::new(), fava_relay::ReqOptions::default());
+        first.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+
+        let second = pool.relay(url.clone(), Some(alice));
+        let _req2 = second.request(Vec::new(), fava_relay::ReqOptions::default());
+        second.set_authentication_for_test(RelayAuthState::Rejected("restricted".into()));
+
+        let _third = pool.relay(url.clone(), None);
+
+        let relays = pool.relays().snapshot();
+        assert_eq!(relays.len(), 3);
+
+        let rendered = lines_text(&PoolCard::lines(&relays, None, 120));
+        let joined = rendered.join("\n");
+        let bob_prefix = bob.to_hex()[..8].to_uppercase();
+        assert!(
+            joined.contains(&format!("AUTH {bob_prefix}")),
+            "expected authenticated badge in:\n{joined}"
+        );
+        assert!(
+            joined.contains("AUTH REJECTED"),
+            "expected rejected badge in:\n{joined}"
+        );
+        assert!(
+            joined.contains("restricted"),
+            "expected rejection reason in:\n{joined}"
+        );
+
+        let rows = PoolCard.rows(&relays, "$pool");
+        assert_eq!(rows.len(), 4);
+        assert!(rows[1].actions[0].line.contains(&bob.to_hex()));
+        assert_eq!(rows[3].actions[0].line, open_line(&url));
+    }
+
+    #[tokio::test]
+    async fn relay_card_renders_auth_badge_in_header_only_when_non_unauthenticated() {
+        let pool = test_pool();
+        let url: RelayUrl = "wss://relay.example".parse().unwrap();
+        let bob = fava_primitives::PublicKey::from_byte_array([0xab; 32]);
+        let relay = pool.relay(url, Some(bob));
+
+        let unauth = lines_text(&RelayCard::lines(&relay, 0, None, 100)).join("\n");
+        assert!(!unauth.contains("AUTH"), "unexpected auth badge:\n{unauth}");
+
+        relay.set_authentication_for_test(RelayAuthState::Requested);
+        let requested = lines_text(&RelayCard::lines(&relay, 0, None, 100)).join("\n");
+        assert!(
+            requested.contains("AUTH REQUESTED"),
+            "expected requested badge:\n{requested}"
+        );
+
+        relay.set_authentication_for_test(RelayAuthState::Authenticating(bob));
+        let authenticating = lines_text(&RelayCard::lines(&relay, 0, None, 100)).join("\n");
+        let bob_prefix = bob.to_hex()[..8].to_uppercase();
+        assert!(
+            authenticating.contains(&format!("AUTHENTICATING {bob_prefix}")),
+            "expected authenticating badge:\n{authenticating}"
+        );
+
+        relay.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+        let authed = lines_text(&RelayCard::lines(&relay, 0, None, 100)).join("\n");
+        assert!(
+            authed.contains(&format!("AUTH {bob_prefix}")),
+            "expected authenticated badge:\n{authed}"
+        );
+
+        relay.set_authentication_for_test(RelayAuthState::Rejected("banned".into()));
+        let rejected = lines_text(&RelayCard::lines(&relay, 0, None, 100)).join("\n");
+        assert!(
+            rejected.contains("AUTH REJECTED"),
+            "expected rejected badge:\n{rejected}"
+        );
+        assert!(
+            rejected.contains("authentication rejected: banned"),
+            "expected rejection detail:\n{rejected}"
+        );
     }
 }

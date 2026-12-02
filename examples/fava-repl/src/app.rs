@@ -1164,6 +1164,37 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn pool_relay_accepts_optional_account_and_exposes_authentication() {
+        let outcome = script(&[
+            "$pk = LocalSigner::generate().public_key()",
+            "$r1 = $fava.pool().relay(\"wss://a.example\")",
+            "$r2 = $fava.pool().relay(\"wss://a.example\", null)",
+            "$r3 = $fava.pool().relay(\"wss://a.example\", $pk)",
+            "assert_eq!($r1.authentication(), \"Unauthenticated\")",
+            "assert_eq!($r2.authentication(), \"Unauthenticated\")",
+            "assert_eq!($r3.authentication(), \"Unauthenticated\")",
+            "assert_eq!($fava.pool().relays().count, 1)",
+            "assert_eq!($fava.pool().relays().0.authentication, \"Unauthenticated\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+
+        let too_many = script(&[
+            "$pk = LocalSigner::generate().public_key()",
+            "$fava.pool().relay(\"wss://a.example\", $pk, $pk)",
+        ])
+        .await;
+        assert!(!too_many.passed);
+        assert!(
+            too_many
+                .err
+                .contains("`relay` takes 1 or 2 arguments, got 3"),
+            "{}",
+            too_many.err
+        );
+    }
+
+    #[tokio::test]
     async fn wait_evaluates_again_on_each_change_of_a_live_value_it_read() {
         use crate::value::{LiveView, Native, Value};
         let counter = fava_live::Value::new(0_u64);

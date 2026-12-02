@@ -454,7 +454,7 @@ A widget with local navigation handles keys through `Widget::key`; the screen fo
 to the selected expanded widget. Its view state belongs to the widget.
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
-`PublicationState`, `RelayMap`, `Relay`, `Subscription`, `ValueSubscription`, `Feed`,
+`PublicationState`, `RelayList`, `Relay`, `Subscription`, `ValueSubscription`, `Feed`,
 `TrafficLog`, `TagMapWidget` and `Profile` (including live `Fava::profile`) each bind their own card. A type whose value owns a resource the card must not keep open, such as a `Subscription`
 whose last holder closes its REQs, names the value the screen holds instead (`Widget::kept`).
 
@@ -490,8 +490,8 @@ is from.
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`), and the functions `ids`, `authors`, `event_ids`, `public_keys`, `identifier` (to name, not call, for `flat_map`) |
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
 | `fava_live` | `Live` (`snapshot`) |
-| `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayMap` (its card) |
-| `fava_relay` | `Relay` (`connection`, `connect_error`, `subscriptions`, `nip11`, its card) |
+| `fava_relay_pools` | `FavaRelayPools` (`builder(transport)`, `relays`, `relay`), `FavaRelayPoolsBuilder` (`req_debounce` in seconds, fractions allowed), `RelayList` (its card) |
+| `fava_relay` | `Relay` (`connection`, `connect_error`, `authentication`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `Fava::follows` (`$fava.follows(authors)`, a `LiveQuery` of keys), `followed_keys` (named for `flat_map`), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`; `$fava.publish` takes it) |
 | `fava_profile` | `Fava::profile` (`$fava.profile(key)`, a lazy `LatestQuery<Profile>` whose `.start().live()` is a `Live<Option<Profile>>` with its live card), `Fava::profile_for_edit`, `Profile` (`new`, `from`, `name_to_show`, `name`, `display_name`, `about`, `picture`, `banner`, `website`, `nip05`, `lud16`, `get`, `set_name`, `set_display_name`, `set_about`, `set_picture`, `set_banner`, `set_website`, `set_nip05`, `set_lud16`, `set`, `set_fields`, `pubkey`, `created_at`, its card; `$fava.publish` takes it) |
 | `fava_blossom` | `Fava::blossom_servers` (a lazy `LatestQuery<ServerList>` whose `.start().live()` is a `Live<Option<ServerList>>` with its live card), `Fava::blossom_upload`, `Fava::blossom_download`, `Fava::blossom_list`, `Fava::blossom_delete`, `auth_event`, `ServerUrl`, `BlobHash`, `BlossomUrl`, `ServerList` (its card; `$fava.publish` takes it), `AuthAction`, `UploadSource`, `UploadBuilder`, `DownloadBuilder`, `DownloadStream`, `DownloadChunk`, `ListBuilder`, `DeleteBuilder`, `BlobDescriptor`, `Bytes`, `CancellationToken`, and REPL-only `blob_card`, `blob_list_card`, `server_list_card`, `download_to_file` |

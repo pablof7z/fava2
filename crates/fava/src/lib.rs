@@ -34,7 +34,7 @@ use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
-pub use fava_relay::{Connection, ReqState};
+pub use fava_relay::{Connection, RelayAuthState, ReqState};
 use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
 use fava_routing::{FavaRouting, Router, Routers};
 use fava_scope::Scope;
@@ -216,7 +216,9 @@ impl FavaBuilder {
         let routing = FavaRouting::new();
         let relay_for = {
             let relays = relays.clone();
-            Arc::new(move |url: &RelayUrl| relays.relay(url.clone()))
+            Arc::new(move |url: &RelayUrl, account: Option<PublicKey>| {
+                relays.relay(url.clone(), account)
+            })
         };
         let mut subscriptions = FavaSubscriptions::builder(routing.clone(), relay_for, settled);
         if let Some(capacity) = self.recent_check_capacity {
@@ -240,7 +242,7 @@ impl FavaBuilder {
             .into_iter()
             .fold(Routers::new(), |routers, router| (router.0)(&fava, routers));
         fava.inner.routing.install(routers);
-        let relay_for = move |url| relays.relay(url);
+        let relay_for = move |url, account| relays.relay(url, account);
         fava.inner
             .publications
             .start_delivery(fava.inner.routing.clone(), relay_for);

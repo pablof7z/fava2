@@ -5,9 +5,9 @@ use std::time::Duration;
 use cucumber::{World, given, then, when};
 use fava_event_model::EventInput;
 use fava_live::Live;
-use fava_primitives::{FilterSnapshot, RelayUrl};
-use fava_relay::{Connection, Relay, Req, ReqOptions};
-use fava_relay_pools::{FavaRelayPools, RelayMap};
+use fava_primitives::{FilterSnapshot, PublicKey, RelayUrl};
+use fava_relay::{Connection, Relay, RelayAuthState, Req, ReqOptions, ReqState};
+use fava_relay_pools::FavaRelayPools;
 use fava_transport_mock::MockTransport;
 use tokio::time::timeout;
 
@@ -18,7 +18,7 @@ struct W {
     relays: BTreeMap<String, Relay>,
     requests: BTreeMap<String, Req>,
     recorded_connections: BTreeMap<String, Live<Connection>>,
-    relays_observer: Option<Live<Arc<RelayMap>>>,
+    relays_observer: Option<Live<Arc<[Relay]>>>,
     relays_revision: Option<u64>,
     open_requests_observer: Option<Live<usize>>,
 }
@@ -43,6 +43,18 @@ fn parse_url(text: &str) -> RelayUrl {
     RelayUrl::parse(text).expect("valid relay url")
 }
 
+fn account_key(name: &str) -> PublicKey {
+    let byte = match name {
+        "alice" => 1,
+        "bob" => 2,
+        "charlie" => 3,
+        "dave" => 4,
+        "eve" => 5,
+        other => panic!("unknown test account {other}"),
+    };
+    PublicKey::from_byte_array([byte; 32])
+}
+
 fn parse_connection_state(name: &str) -> Connection {
     match name {
         "Disconnected" => Connection::Disconnected,
@@ -51,6 +63,34 @@ fn parse_connection_state(name: &str) -> Connection {
         "Retrying" => Connection::Retrying,
         other => panic!("unknown connection state {other}"),
     }
+}
+
+fn parse_auth_state(name: &str) -> RelayAuthState {
+    if name == "Unauthenticated" {
+        return RelayAuthState::Unauthenticated;
+    }
+    if name == "Requested" {
+        return RelayAuthState::Requested;
+    }
+    if let Some(account) = name
+        .strip_prefix("Authenticating(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return RelayAuthState::Authenticating(account_key(account));
+    }
+    if let Some(account) = name
+        .strip_prefix("Authenticated(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return RelayAuthState::Authenticated(account_key(account));
+    }
+    if let Some(reason) = name
+        .strip_prefix("Rejected(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return RelayAuthState::Rejected(reason.to_string());
+    }
+    panic!("unknown auth state {name}");
 }
 
 fn create_pool(w: &mut W, name: String, req_debounce: Option<Duration>, silent: bool) {
@@ -85,6 +125,12 @@ fn relay<'a>(w: &'a W, name: &str) -> &'a Relay {
         .unwrap_or_else(|| panic!("unknown relay handle {name}"))
 }
 
+fn request<'a>(w: &'a W, name: &str) -> &'a Req {
+    w.requests
+        .get(name)
+        .unwrap_or_else(|| panic!("unknown request {name}"))
+}
+
 async fn wait_for_connection(relay: &Relay, expected: Connection) {
     let mut state = relay.connection();
     timeout(Duration::from_secs(2), async {
@@ -97,6 +143,22 @@ async fn wait_for_connection(relay: &Relay, expected: Connection) {
         panic!(
             "relay did not reach {expected:?}; current {:?}",
             *state.snapshot()
+        )
+    });
+}
+
+async fn wait_for_req_active(req: &Req) {
+    let mut progress = req.progress();
+    timeout(Duration::from_secs(2), async {
+        while progress.snapshot().state != ReqState::Active {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "request did not reach Active; current {:?}",
+            progress.snapshot().state
         )
     });
 }
@@ -133,14 +195,26 @@ fn given_open_requests_observer(w: &mut W, pool_name: String) {
 
 #[when(expr = "pool {string} looks up relay {string} as {string}")]
 fn lookup_relay(w: &mut W, pool_name: String, url: String, handle_name: String) {
-    let handle = pool(w, &pool_name).relay(parse_url(&url));
+    let handle = pool(w, &pool_name).relay(parse_url(&url), None);
+    w.relays.insert(handle_name, handle);
+}
+
+#[when(expr = "pool {string} looks up relay {string} for account {string} as {string}")]
+fn lookup_relay_for_account(
+    w: &mut W,
+    pool_name: String,
+    url: String,
+    account: String,
+    handle_name: String,
+) {
+    let handle = pool(w, &pool_name).relay(parse_url(&url), Some(account_key(&account)));
     w.relays.insert(handle_name, handle);
 }
 
 #[when(expr = "a clone of pool {string} looks up relay {string} as {string}")]
 fn lookup_relay_on_clone(w: &mut W, pool_name: String, url: String, handle_name: String) {
     let cloned = pool(w, &pool_name).clone();
-    let handle = cloned.relay(parse_url(&url));
+    let handle = cloned.relay(parse_url(&url), None);
     w.relays.insert(handle_name, handle);
 }
 
@@ -149,8 +223,13 @@ fn lookup_many_relays(w: &mut W, pool_name: String, count: usize) {
     let p = pool(w, &pool_name).clone();
     for i in 0..count {
         let url = parse_url(&format!("wss://relay-{i}.example"));
-        let _ = p.relay(url);
+        let _ = p.relay(url, None);
     }
+}
+
+#[when(expr = "handle {string} transitions to auth state {string}")]
+fn set_relay_auth(w: &mut W, handle_name: String, state_name: String) {
+    relay(w, &handle_name).set_authentication_for_test(parse_auth_state(&state_name));
 }
 
 #[when(expr = "handle {string} opens a kind {int} request as {string}")]
@@ -217,7 +296,7 @@ fn record_relays_revision(w: &mut W) {
     w.relays_revision = Some(observer.revision());
 }
 
-#[when(expr = "pool {string} relays map is snapshotted")]
+#[when(expr = "pool {string} relays list is snapshotted")]
 fn snapshot_relays(w: &mut W, pool_name: String) {
     let _ = pool(w, &pool_name).relays().snapshot();
 }
@@ -261,21 +340,26 @@ fn pool_holds_count(w: &mut W, pool_name: String, expected: usize) {
     assert_eq!(actual, expected);
 }
 
-#[then(expr = "pool {string} relays map contains {string}")]
+#[then(expr = "pool {string} relays list contains {string}")]
 fn pool_relays_contains(w: &mut W, pool_name: String, url: String) {
     let key = parse_url(&url);
     assert!(
-        pool(w, &pool_name).relays().snapshot().contains_key(&key),
-        "expected pool {pool_name} relays map to contain {url}"
+        pool(w, &pool_name)
+            .relays()
+            .snapshot()
+            .iter()
+            .any(|r| r.url() == &key),
+        "expected pool {pool_name} relays list to contain {url}"
     );
 }
 
 #[then(expr = "pool {string} relay {string} has connection state {string}")]
 fn pool_relay_has_state(w: &mut W, pool_name: String, url: String, state_name: String) {
     let key = parse_url(&url);
-    let map = pool(w, &pool_name).relays().snapshot();
-    let r = map
-        .get(&key)
+    let list = pool(w, &pool_name).relays().snapshot();
+    let r = list
+        .iter()
+        .find(|r| r.url() == &key)
         .unwrap_or_else(|| panic!("relay {url} not found in pool {pool_name}"));
     assert_eq!(
         *r.connection().snapshot(),
@@ -291,15 +375,38 @@ fn handle_has_state(w: &mut W, handle_name: String, state_name: String) {
     );
 }
 
+#[then(expr = "handle {string} has auth state {string}")]
+fn handle_has_auth_state(w: &mut W, handle_name: String, state_name: String) {
+    assert_eq!(
+        *relay(w, &handle_name).authentication().snapshot(),
+        parse_auth_state(&state_name)
+    );
+}
+
 #[then(expr = "handle {string} reaches connection state {string}")]
 async fn handle_reaches_state(w: &mut W, handle_name: String, state_name: String) {
     wait_for_connection(relay(w, &handle_name), parse_connection_state(&state_name)).await;
+}
+
+#[then(expr = "request {string} is active")]
+async fn request_is_active(w: &mut W, req_name: String) {
+    wait_for_req_active(request(w, &req_name)).await;
 }
 
 #[then(expr = "pool {string} transport has {int} connect attempt for {string}")]
 #[then(expr = "pool {string} transport has {int} connect attempts for {string}")]
 fn transport_connect_attempts(w: &mut W, pool_name: String, expected: usize, url: String) {
     let actual = transport(w, &pool_name).relay(&parse_url(&url)).connects();
+    assert_eq!(actual, expected);
+}
+
+#[then(expr = "pool {string} transport has {int} open session for {string}")]
+#[then(expr = "pool {string} transport has {int} open sessions for {string}")]
+fn transport_open_sessions(w: &mut W, pool_name: String, expected: usize, url: String) {
+    let actual = transport(w, &pool_name)
+        .relay(&parse_url(&url))
+        .sessions()
+        .len();
     assert_eq!(actual, expected);
 }
 
@@ -327,7 +434,7 @@ async fn live_relays_publishes_update(w: &mut W, url: String) {
         .expect("install a live relays observer first");
     let key = parse_url(&url);
     timeout(Duration::from_secs(2), async {
-        while !observer.snapshot().contains_key(&key) {
+        while !observer.snapshot().iter().any(|r| r.url() == &key) {
             observer.changed().await.unwrap();
         }
     })

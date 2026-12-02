@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use fava_event_model::EventInput;
 use fava_live::{Live, Value};
-use fava_primitives::RelayUrl;
-use fava_relay::{Relay, Transport};
+use fava_primitives::{PublicKey, RelayUrl};
+use fava_relay::{Connection, Relay, RelayAccountMatch, Transport};
 
 #[cfg(feature = "uniffi")]
 mod uniffi;
 
-/// Creates and retains one relay per URL, shared by clones.
+/// Pools single-socket [`Relay`] instances per URL, shared by clones.
 #[derive(Clone)]
 pub struct FavaRelayPools {
     inner: Arc<Inner>,
@@ -23,13 +23,12 @@ struct Inner {
     transport: Arc<dyn Transport>,
     input: EventInput,
     req_debounce: Duration,
-    relays: Value<Arc<RelayMap>>,
-    /// Serializes creation so two lookups of one key share one relay.
-    creating: Mutex<()>,
+    /// Authoritative per-URL list of pooled relays (each entry retains at least one relay once
+    /// created). Also serializes selection, creation, pruning, and snapshot publication.
+    by_url: Mutex<BTreeMap<RelayUrl, Vec<Relay>>>,
+    /// Public live flat snapshot ordered by `(url, creation_order)`.
+    relays: Value<Arc<[Relay]>>,
 }
-
-/// Every relay a pool holds, keyed by URL. Equal URLs share one `Relay`.
-pub type RelayMap = BTreeMap<RelayUrl, Relay>;
 
 /// A pool's configuration, completed by [`build`](Self::build) when `Fava::builder` assembles. It
 /// holds the transport and the setup choices, and nothing else.
@@ -63,11 +62,33 @@ impl FavaRelayPoolsBuilder {
                 transport: self.transport,
                 input,
                 req_debounce: self.req_debounce,
-                relays: Value::new(Arc::new(BTreeMap::new())),
-                creating: Mutex::new(()),
+                by_url: Mutex::new(BTreeMap::new()),
+                relays: Value::new(Arc::from([])),
             }),
         }
     }
+}
+
+fn is_prunable_idle(relay: &Relay) -> bool {
+    *relay.connection().snapshot() == Connection::Disconnected && relay.is_idle()
+}
+
+fn prune_redundant_idle(relays: &mut Vec<Relay>) {
+    if relays.len() <= 1 {
+        return;
+    }
+    let has_active = relays.iter().any(|relay| !is_prunable_idle(relay));
+    let mut kept_fallback = false;
+    relays.retain(|relay| {
+        if !is_prunable_idle(relay) {
+            true
+        } else if !has_active && !kept_fallback {
+            kept_fallback = true;
+            true
+        } else {
+            false
+        }
+    });
 }
 
 impl FavaRelayPools {
@@ -80,10 +101,9 @@ impl FavaRelayPools {
         }
     }
 
-    /// Every relay this pool holds, keyed by URL. It
-    /// grows as `relay` creates relays and never shrinks. Reading it creates
-    /// nothing.
-    pub fn relays(&self) -> Live<Arc<RelayMap>> {
+    /// Flat live list of all pooled `Relay` handles ordered by `(url, creation_order)`.
+    /// Reading it creates nothing and opens no connection.
+    pub fn relays(&self) -> Live<Arc<[Relay]>> {
         self.inner.relays.live()
     }
 
@@ -95,7 +115,7 @@ impl FavaRelayPools {
             .live()
             .map(|relays| {
                 relays
-                    .values()
+                    .iter()
                     .map(Relay::subscriptions)
                     .collect::<Vec<_>>()
             })
@@ -103,29 +123,76 @@ impl FavaRelayPools {
             .map(|lists| lists.iter().map(|list| list.len()).sum())
     }
 
-    /// Returns the relay for this URL, creating it on first use.
+    /// Selects or creates a single-socket [`Relay`] for `(url, account)`:
+    /// 1. Prunes redundant extra `Disconnected` + `is_idle()` relays for `url`, always retaining
+    ///    at least one `Relay` per known URL.
+    /// 2. If `account` is `Some`, returns the first `Relay` for `url` whose
+    ///    [`Relay::account_match`] is [`RelayAccountMatch::ExactAccount`].
+    /// 3. Otherwise returns the first `Relay` for `url` whose [`Relay::account_match`] is
+    ///    [`RelayAccountMatch::Unattributed`].
+    /// 4. Otherwise creates, stores, publishes, and returns a new unauthenticated `Relay`.
+    ///
     /// Creation requires a Tokio runtime; requests and sends own connection demand.
-    pub fn relay(&self, url: RelayUrl) -> Relay {
-        let _creating = self
-            .inner
-            .creating
-            .lock()
-            .expect("relay registry lock poisoned");
-        let held = self.inner.relays.snapshot();
-        if let Some(relay) = held.get(&url) {
-            return relay.clone();
+    pub fn relay(&self, url: RelayUrl, account: Option<PublicKey>) -> Relay {
+        let mut by_url = self.inner.by_url.lock().expect("relay pool lock poisoned");
+
+        let mut changed = false;
+        let selected = {
+            let list = by_url.entry(url.clone()).or_default();
+
+            let matched_index = account
+                .and_then(|_| {
+                    list.iter().position(|relay| {
+                        relay.account_match(account) == RelayAccountMatch::ExactAccount
+                    })
+                })
+                .or_else(|| {
+                    list.iter().position(|relay| {
+                        relay.account_match(account) == RelayAccountMatch::Unattributed
+                    })
+                });
+
+            match matched_index {
+                Some(selected_index) => {
+                    let selected = list[selected_index].clone();
+                    let before = list.len();
+                    let mut idx = 0;
+                    list.retain(|relay| {
+                        let keep = idx == selected_index || !is_prunable_idle(relay);
+                        idx += 1;
+                        keep
+                    });
+                    if list.len() != before {
+                        changed = true;
+                    }
+                    selected
+                }
+                None => {
+                    prune_redundant_idle(list);
+                    let relay = Relay::builder(
+                        url,
+                        Arc::clone(&self.inner.transport),
+                        self.inner.input.clone(),
+                    )
+                    .req_debounce(self.inner.req_debounce)
+                    .build();
+                    list.push(relay.clone());
+                    changed = true;
+                    relay
+                }
+            }
+        };
+
+        if changed {
+            let snapshot: Arc<[Relay]> = by_url
+                .values()
+                .flat_map(|relays| relays.iter().cloned())
+                .collect::<Vec<_>>()
+                .into();
+            let _ = self.inner.relays.set(snapshot);
         }
-        let relay = Relay::builder(
-            url.clone(),
-            Arc::clone(&self.inner.transport),
-            self.inner.input.clone(),
-        )
-        .req_debounce(self.inner.req_debounce)
-        .build();
-        let mut grown = RelayMap::clone(&held);
-        grown.insert(url, relay.clone());
-        let _ = self.inner.relays.set(Arc::new(grown));
-        relay
+
+        selected
     }
 }
 
@@ -135,27 +202,83 @@ impl FavaRelayPools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_primitives::FilterSnapshot;
+    use fava_relay::{RelayAuthState, ReqOptions, ReqState};
     use fava_transport_mock::MockTransport;
+    use tokio::time::timeout;
 
-    fn registry() -> FavaRelayPools {
-        FavaRelayPools::builder(Arc::new(MockTransport::new())).build(EventInput {
+    fn account(id: u8) -> PublicKey {
+        PublicKey::from_byte_array([id; 32])
+    }
+
+    fn registry_with_transport() -> (FavaRelayPools, MockTransport) {
+        let transport = MockTransport::new();
+        let pools = FavaRelayPools::builder(Arc::new(transport.clone())).build(EventInput {
             record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
+        });
+        (pools, transport)
+    }
+
+    fn registry() -> FavaRelayPools {
+        registry_with_transport().0
+    }
+
+    fn filters(kind: u16) -> Vec<FilterSnapshot> {
+        vec![FilterSnapshot::new().kind(kind)]
+    }
+
+    fn ungrouped() -> ReqOptions {
+        ReqOptions {
+            groupable: false,
+            ..Default::default()
+        }
+    }
+
+    async fn wait_for_connection(relay: &Relay, expected: Connection) {
+        let mut state = relay.connection();
+        timeout(Duration::from_secs(2), async {
+            while *state.snapshot() != expected {
+                state.changed().await.unwrap();
+            }
         })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "relay did not reach {expected:?}; current {:?}",
+                *state.snapshot()
+            )
+        });
+    }
+
+    async fn wait_for_req_active(req: &fava_relay::Req) {
+        let mut progress = req.progress();
+        timeout(Duration::from_secs(2), async {
+            while progress.snapshot().state != ReqState::Active {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "req did not reach Active; current {:?}",
+                progress.snapshot().state
+            )
+        });
     }
 
     #[tokio::test]
     async fn clones_reuse_a_url_across_idle_periods() {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let relay = pools.relay(url.clone());
+        let relay = pools.relay(url.clone(), None);
         let state = relay.connection();
         drop(relay);
         tokio::task::yield_now().await;
 
-        let reused = pools.clone().relay(url);
+        let reused = pools.clone().relay(url, None);
         assert!(state.ptr_eq(&reused.connection()));
-        assert_eq!(*state.snapshot(), fava_relay::Connection::Disconnected);
+        assert_eq!(*state.snapshot(), Connection::Disconnected);
     }
 
     #[tokio::test]
@@ -165,15 +288,19 @@ mod tests {
         assert!(relays.snapshot().is_empty());
 
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let first = pools.relay(url.clone());
+        let first = pools.relay(url.clone(), None);
         relays.changed().await.unwrap();
         assert_eq!(
-            relays.snapshot().keys().cloned().collect::<Vec<_>>(),
+            relays
+                .snapshot()
+                .iter()
+                .map(|relay| relay.url().clone())
+                .collect::<Vec<_>>(),
             vec![url.clone()]
         );
 
         // A repeat lookup and a read publish nothing new.
-        let again = pools.clone().relay(url.clone());
+        let again = pools.clone().relay(url.clone(), Some(account(1)));
         assert!(first.connection().ptr_eq(&again.connection()));
         let revision = relays.revision();
         let _ = pools.relays().snapshot();
@@ -191,13 +318,8 @@ mod tests {
         let open = pools.open_requests();
         assert_eq!(*open.snapshot(), 0);
 
-        let filters = |kind| vec![fava_primitives::FilterSnapshot::new().kind(kind)];
-        let first = pools.relay(RelayUrl::parse("wss://a.example").unwrap());
-        let second = pools.relay(RelayUrl::parse("wss://b.example").unwrap());
-        let ungrouped = || fava_relay::ReqOptions {
-            groupable: false,
-            ..Default::default()
-        };
+        let first = pools.relay(RelayUrl::parse("wss://a.example").unwrap(), None);
+        let second = pools.relay(RelayUrl::parse("wss://b.example").unwrap(), None);
         let a = first.request(filters(1), ungrouped());
         let a_too = first.request(filters(2), ungrouped());
         let b = second.request(filters(1), ungrouped());
@@ -213,24 +335,215 @@ mod tests {
     async fn relays_keeps_a_relay_after_every_handle_is_dropped() {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        drop(pools.relay(url.clone()));
+        drop(pools.relay(url.clone(), None));
         tokio::task::yield_now().await;
-        assert!(pools.relays().snapshot().contains_key(&url));
+        assert!(
+            pools
+                .relays()
+                .snapshot()
+                .iter()
+                .any(|relay| relay.url() == &url)
+        );
     }
 
     #[tokio::test]
     async fn urls_and_registries_have_distinct_identity() {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let state = pools.relay(url.clone()).connection();
+        let state = pools.relay(url.clone(), None).connection();
 
         assert!(
             !state.ptr_eq(
                 &pools
-                    .relay(RelayUrl::parse("wss://other.example").unwrap())
+                    .relay(RelayUrl::parse("wss://other.example").unwrap(), None)
                     .connection()
             )
         );
-        assert!(!state.ptr_eq(&registry().relay(url).connection()));
+        assert!(!state.ptr_eq(&registry().relay(url, None).connection()));
+    }
+
+    #[tokio::test]
+    async fn five_unauthenticated_accounts_and_anonymous_share_one_relay_and_socket() {
+        let (pools, transport) = registry_with_transport();
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+
+        let first = pools.relay(url.clone(), Some(account(1)));
+        let handles: Vec<Relay> = (2..=5)
+            .map(|id| pools.relay(url.clone(), Some(account(id))))
+            .chain(std::iter::once(pools.relay(url.clone(), None)))
+            .collect();
+
+        for handle in &handles {
+            assert!(first.connection().ptr_eq(&handle.connection()));
+        }
+        assert_eq!(pools.relays().snapshot().len(), 1);
+
+        let req_a = first.request(filters(1), ungrouped());
+        let req_b = handles[0].request(filters(2), ungrouped());
+        wait_for_connection(&first, Connection::Connected).await;
+        assert_eq!(transport.relay(&url).connects(), 1);
+        assert_eq!(transport.relay(&url).sessions().len(), 1);
+
+        drop((req_a, req_b));
+        wait_for_connection(&first, Connection::Disconnected).await;
+        assert_eq!(pools.relays().snapshot().len(), 1);
+
+        // Known relay is retained and reused after idle disconnect.
+        let after_idle = pools.relay(url, Some(account(3)));
+        assert!(first.connection().ptr_eq(&after_idle.connection()));
+        assert_eq!(pools.relays().snapshot().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn in_place_attribution_splits_new_work_and_runs_concurrent_sockets() {
+        let (pools, transport) = registry_with_transport();
+        transport.silent(true);
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let alice = account(1);
+        let bob = account(2);
+        let charlie = account(3);
+
+        let open = pools.open_requests();
+
+        let relay1 = pools.relay(url.clone(), Some(alice));
+        let alice_req_1 = relay1.request(filters(1), ungrouped());
+        wait_for_connection(&relay1, Connection::Connected).await;
+        wait_for_req_active(&alice_req_1).await;
+        assert_eq!(transport.relay(&url).sessions().len(), 1);
+        assert_eq!(*open.snapshot(), 1);
+
+        // Authenticating(bob) and Authenticated(bob) both attribute relay1 to Bob in place.
+        relay1.set_authentication_for_test(RelayAuthState::Authenticating(bob));
+        assert!(
+            relay1
+                .connection()
+                .ptr_eq(&pools.relay(url.clone(), Some(bob)).connection())
+        );
+
+        relay1.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+        let bob_relay = pools.relay(url.clone(), Some(bob));
+        assert!(relay1.connection().ptr_eq(&bob_relay.connection()));
+        assert_eq!(pools.relays().snapshot().len(), 1);
+
+        // Alice's existing REQ remains alive on relay1.
+        assert_eq!(alice_req_1.progress().snapshot().state, ReqState::Active);
+        assert_eq!(relay1.subscriptions().snapshot().len(), 1);
+
+        // Alice's new lookup spawns relay2 (Unauthenticated).
+        let relay2 = pools.relay(url.clone(), Some(alice));
+        assert!(!relay1.connection().ptr_eq(&relay2.connection()));
+        assert_eq!(
+            *relay2.authentication().snapshot(),
+            RelayAuthState::Unauthenticated
+        );
+        assert_eq!(pools.relays().snapshot().len(), 2);
+
+        // Charlie and anonymous reuse relay2 without spawning a third relay.
+        let charlie_relay = pools.relay(url.clone(), Some(charlie));
+        let anon_relay = pools.relay(url.clone(), None);
+        assert!(relay2.connection().ptr_eq(&charlie_relay.connection()));
+        assert!(relay2.connection().ptr_eq(&anon_relay.connection()));
+        assert_eq!(pools.relays().snapshot().len(), 2);
+
+        // Opening work on relay2 brings up a second concurrent socket on the same URL.
+        let alice_req_2 = relay2.request(filters(2), ungrouped());
+        wait_for_connection(&relay2, Connection::Connected).await;
+        wait_for_req_active(&alice_req_2).await;
+
+        assert_eq!(*relay1.connection().snapshot(), Connection::Connected);
+        assert_eq!(*relay2.connection().snapshot(), Connection::Connected);
+        assert_eq!(transport.relay(&url).sessions().len(), 2);
+        assert_eq!(transport.relay(&url).connects(), 2);
+        assert_eq!(*open.snapshot(), 2);
+
+        // Snapshot keeps deterministic (url, creation_order).
+        let snapshot = pools.relays().snapshot();
+        assert_eq!(snapshot.len(), 2);
+        assert!(snapshot[0].connection().ptr_eq(&relay1.connection()));
+        assert!(snapshot[1].connection().ptr_eq(&relay2.connection()));
+
+        drop(alice_req_2);
+        drop(alice_req_1);
+    }
+
+    #[tokio::test]
+    async fn prunes_redundant_disconnected_idle_extras_while_retaining_at_least_one() {
+        let (pools, _transport) = registry_with_transport();
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let alice = account(1);
+        let bob = account(2);
+
+        let relay1 = pools.relay(url.clone(), Some(bob));
+        let bob_req = relay1.request(filters(1), ungrouped());
+        wait_for_connection(&relay1, Connection::Connected).await;
+        relay1.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+
+        // Spawn relay2 for Alice, connect it, then let it go idle and disconnect.
+        let relay2 = pools.relay(url.clone(), Some(alice));
+        let alice_req = relay2.request(filters(2), ungrouped());
+        wait_for_connection(&relay2, Connection::Connected).await;
+        assert_eq!(pools.relays().snapshot().len(), 2);
+
+        drop(alice_req);
+        wait_for_connection(&relay2, Connection::Disconnected).await;
+        assert!(relay2.is_idle());
+
+        // Looking up Bob selects relay1 and prunes disconnected idle relay2.
+        let reused_bob = pools.relay(url.clone(), Some(bob));
+        assert!(relay1.connection().ptr_eq(&reused_bob.connection()));
+        assert_eq!(pools.relays().snapshot().len(), 1);
+        assert!(
+            pools.relays().snapshot()[0]
+                .connection()
+                .ptr_eq(&relay1.connection())
+        );
+
+        // Spawn a fresh extra relay2, then disconnect BOTH relays and verify pruning keeps >= 1.
+        let relay2_again = pools.relay(url.clone(), Some(alice));
+        let alice_req_again = relay2_again.request(filters(3), ungrouped());
+        wait_for_connection(&relay2_again, Connection::Connected).await;
+        assert_eq!(pools.relays().snapshot().len(), 2);
+
+        drop((bob_req, alice_req_again));
+        wait_for_connection(&relay1, Connection::Disconnected).await;
+        wait_for_connection(&relay2_again, Connection::Disconnected).await;
+        assert_eq!(
+            *relay1.authentication().snapshot(),
+            RelayAuthState::Unauthenticated
+        );
+
+        let retained = pools.relay(url.clone(), Some(alice));
+        assert!(relay1.connection().ptr_eq(&retained.connection()));
+        assert_eq!(pools.relays().snapshot().len(), 1);
+
+        // A further lookup on the sole idle relay never prunes below 1.
+        let still_retained = pools.relay(url, None);
+        assert!(relay1.connection().ptr_eq(&still_retained.connection()));
+        assert_eq!(pools.relays().snapshot().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn relays_snapshot_is_ordered_by_url_then_creation_order() {
+        let pools = registry();
+        let url_a = RelayUrl::parse("wss://a.example").unwrap();
+        let url_b = RelayUrl::parse("wss://b.example").unwrap();
+        let alice = account(1);
+        let bob = account(2);
+
+        let b1 = pools.relay(url_b, None);
+        let a1 = pools.relay(url_a.clone(), Some(bob));
+        let a1_req = a1.request(filters(1), ungrouped());
+        wait_for_connection(&a1, Connection::Connected).await;
+        a1.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+
+        let a2 = pools.relay(url_a, Some(alice));
+
+        let snapshot = pools.relays().snapshot();
+        assert_eq!(snapshot.len(), 3);
+        assert!(snapshot[0].connection().ptr_eq(&a1.connection()));
+        assert!(snapshot[1].connection().ptr_eq(&a2.connection()));
+        assert!(snapshot[2].connection().ptr_eq(&b1.connection()));
+
+        drop(a1_req);
     }
 }

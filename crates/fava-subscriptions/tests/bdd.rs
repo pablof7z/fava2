@@ -176,7 +176,7 @@ impl W {
         let pool = Arc::clone(&self.pool);
         let mut builder = FavaSubscriptions::builder(
             self.routing.clone(),
-            Arc::new(move |url| {
+            Arc::new(move |url, _| {
                 factory_calls.fetch_add(1, Ordering::AcqRel);
                 pool.lock()
                     .unwrap()

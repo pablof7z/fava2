@@ -12,8 +12,8 @@ use fava_primitives::{
     Event, EventId, FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, RelayUrl, Timestamp,
 };
 use fava_relay::{
-    ClientMessage, Connection, DEFAULT_REQ_DEBOUNCE, Relay, RelaySubscription, Req, ReqOptions,
-    ReqProgress, ReqState, SendOutcome, TransportError,
+    ClientMessage, Connection, DEFAULT_REQ_DEBOUNCE, Relay, RelayAccountMatch, RelayAuthState,
+    RelaySubscription, Req, ReqOptions, ReqProgress, ReqState, SendOutcome, TransportError,
 };
 use fava_test_support::TestAccount;
 use fava_transport_mock::{Connect, MockRelay, MockTransport};
@@ -2688,4 +2688,191 @@ async fn an_idle_relay_lets_go_of_its_transport_after_the_last_handle_drops() {
     .await
     .expect("the relay still held its transport after the last handle dropped");
     assert_eq!(mock.connects(), 1, "an idle relay does not reconnect");
+}
+
+#[tokio::test]
+async fn authentication_defaults_to_unauthenticated_without_connecting() {
+    let (relay, dial) = stepped(discarded_records());
+
+    let auth = relay.authentication();
+    assert_eq!(*auth.snapshot(), RelayAuthState::Unauthenticated);
+    assert_eq!(*relay.connection().snapshot(), Connection::Disconnected);
+    assert_eq!(dial.0.connects(), 0);
+}
+
+#[tokio::test]
+async fn authentication_resets_to_unauthenticated_on_transport_disconnect() {
+    let (relay, mut dial) = stepped(discarded_records());
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+    let mut auth = relay.authentication();
+    let mut connection = relay.connection();
+
+    let req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        Default::default(),
+    );
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    reaches(&mut connection, Connection::Connected).await;
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
+
+    // Server-side disconnect while demand stays active resets auth back to Unauthenticated.
+    relay.set_authentication_for_test(RelayAuthState::Authenticated(alice));
+    assert_eq!(*auth.snapshot(), RelayAuthState::Authenticated(alice));
+    drop(incoming);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while *auth.snapshot() != RelayAuthState::Unauthenticated {
+            auth.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("authentication did not reset on disconnect");
+
+    // Reconnect, authenticate as another account, then drop all demand to disconnect idly.
+    let (mut writes, _incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    reaches(&mut connection, Connection::Connected).await;
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
+    relay.set_authentication_for_test(RelayAuthState::Authenticating(bob));
+    assert_eq!(*auth.snapshot(), RelayAuthState::Authenticating(bob));
+
+    drop(req);
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Close { .. })
+    ));
+    reaches(&mut connection, Connection::Disconnected).await;
+    assert_eq!(*auth.snapshot(), RelayAuthState::Unauthenticated);
+}
+
+#[tokio::test]
+async fn account_match_reflects_socket_authentication_state() {
+    let (relay, _dial) = stepped(discarded_records());
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+
+    assert_eq!(relay.account_match(None), RelayAccountMatch::Unattributed);
+    assert_eq!(
+        relay.account_match(Some(alice)),
+        RelayAccountMatch::Unattributed
+    );
+    assert_eq!(
+        relay.account_match(Some(bob)),
+        RelayAccountMatch::Unattributed
+    );
+
+    relay.set_authentication_for_test(RelayAuthState::Requested);
+    assert_eq!(relay.account_match(None), RelayAccountMatch::Unattributed);
+    assert_eq!(
+        relay.account_match(Some(alice)),
+        RelayAccountMatch::Unattributed
+    );
+
+    relay.set_authentication_for_test(RelayAuthState::Authenticating(bob));
+    assert_eq!(
+        relay.account_match(Some(bob)),
+        RelayAccountMatch::ExactAccount
+    );
+    assert_eq!(
+        relay.account_match(Some(alice)),
+        RelayAccountMatch::Incompatible
+    );
+    assert_eq!(relay.account_match(None), RelayAccountMatch::Incompatible);
+
+    relay.set_authentication_for_test(RelayAuthState::Authenticated(bob));
+    assert_eq!(
+        relay.account_match(Some(bob)),
+        RelayAccountMatch::ExactAccount
+    );
+    assert_eq!(
+        relay.account_match(Some(alice)),
+        RelayAccountMatch::Incompatible
+    );
+    assert_eq!(relay.account_match(None), RelayAccountMatch::Incompatible);
+
+    relay.set_authentication_for_test(RelayAuthState::Rejected("declined".into()));
+    assert_eq!(
+        relay.account_match(Some(bob)),
+        RelayAccountMatch::Incompatible
+    );
+    assert_eq!(
+        relay.account_match(Some(alice)),
+        RelayAccountMatch::Incompatible
+    );
+    assert_eq!(relay.account_match(None), RelayAccountMatch::Incompatible);
+}
+
+#[tokio::test]
+async fn is_idle_tracks_active_requests_and_pending_sends() {
+    let (relay, mut dial) = stepped(discarded_records());
+    let mut connection = relay.connection();
+    assert!(relay.is_idle());
+
+    // A retained Req makes the relay non-idle immediately, before and while connected.
+    let req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        Default::default(),
+    );
+    assert!(!relay.is_idle());
+
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
+    assert!(!relay.is_idle());
+
+    // Adding a SendHandle while Req is held keeps the relay non-idle even after Req drops.
+    let first = event("idle-check-1").await;
+    let send = relay.send(first.clone());
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Event(written)) if written.id == first.id
+    ));
+    drop(req);
+    assert!(!relay.is_idle());
+
+    // Releasing the SendHandle ends active send demand, returning is_idle() to true.
+    let _reply = send.release();
+    assert!(relay.is_idle());
+
+    // End the first session so the next send opens a clean session deterministically.
+    drop(incoming);
+    reaches(&mut connection, Connection::Disconnected).await;
+
+    // An unanswered SendHandle stays non-idle until its OK arrives.
+    let second = event("idle-check-2").await;
+    let send = relay.send(second.clone());
+    assert!(!relay.is_idle());
+    let (mut writes, incoming, session) = dial.session();
+    assert!(dial.recv().await.unwrap().send(session).is_ok());
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Event(written)) if written.id == second.id
+    ));
+    assert!(!relay.is_idle());
+    incoming
+        .send(Ok(RelayMessage::Ok {
+            event_id: second.id,
+            accepted: true,
+            message: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        send.await,
+        Some(SendOutcome::Accepted {
+            message: String::new()
+        })
+    );
+    assert!(relay.is_idle());
+    drop(incoming);
 }

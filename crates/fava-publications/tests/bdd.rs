@@ -296,7 +296,7 @@ impl W {
         let routing = self.routing.clone().unwrap_or_default();
         let transport = self.transport.clone();
         let relays = Arc::clone(&self.relays);
-        self.pubs().start_delivery(routing, move |url| {
+        self.pubs().start_delivery(routing, move |url, _account| {
             let mut map = relays.lock().unwrap();
             map.entry(url.clone())
                 .or_insert_with(|| {

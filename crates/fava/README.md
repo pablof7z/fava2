@@ -79,10 +79,10 @@ cache.count();                        // events stored: the cache passed to Fava
 fava.subscriptions_open();            // subscriptions the app opened and has not stopped or dropped
 let relays = fava.pool().relays().snapshot();
 relays.len();                         // known relays: every relay the pool created
-relays.values()
+relays.iter()
     .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
     .count();                         // connections
-relays.values()
+relays.iter()
     .map(|relay| relay.subscriptions().snapshot().len())
     .sum::<usize>();                  // subscriptions as REQs on the wire
 ```
@@ -97,7 +97,7 @@ let installed = fava.router::<AppRouter>();
 ```
 
 ```rust,ignore
-let relay = fava.pool().relay(url);
+let relay = fava.pool().relay(url, None);
 ```
 
 ## Choose an operation's relays and session

@@ -1,10 +1,11 @@
-//! `fava_relay_pools`: `FavaRelayPools` and its `RelayMap`, and the builder `Fava::builder` takes. A
-//! live `RelayMap` is drawn as a card (A85, A86).
+//! `fava_relay_pools`: `FavaRelayPools` and its `RelayList`, and the builder `Fava::builder`
+//! takes. A live `RelayList` is drawn as a card (A85, A86).
 
 use std::sync::Arc;
 
 use fava_live::Live;
-use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder, RelayMap};
+use fava_relay::Relay;
+use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
 
 use super::fava_relay::PoolCard;
 use super::fava_transport_websocket::TransportObject;
@@ -12,12 +13,12 @@ use super::network::NetworkObject;
 use super::objects::{Once, app, moved_object, take};
 use super::{native, params, this};
 use crate::convert;
-use crate::module::{Function, Module, Receiver, TypeBinding};
+use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{AppObject, LiveView, Native, Value, relay_changes};
 
 pub fn fava_relay_pools() -> Module {
     Module::new("fava_relay_pools")
-        .with_type(TypeBinding::new("RelayMap", Vec::new()).with_widget(PoolCard))
+        .with_type(TypeBinding::new("RelayList", Vec::new()).with_widget(PoolCard))
         .with_type(TypeBinding::new(
             "FavaRelayPoolsBuilder",
             vec![req_debounce_method()],
@@ -30,8 +31,8 @@ pub fn fava_relay_pools() -> Module {
                 "relays",
                 Some(Receiver::Ref),
                 params![],
-                "pub fn relays(&self) -> Live<Arc<RelayMap>>",
-                "Every relay the pool holds, by URL, each with its connection state, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
+                "pub fn relays(&self) -> Live<Arc<[Relay]>>",
+                "Every relay the pool holds, ordered by URL and creation order, each with its connection state, why its last connection attempt failed, its authentication state, and the REQs on its wire. Creates and connects nothing.",
                 |call| {
                     Ok(native!(
                         Live,
@@ -42,29 +43,41 @@ pub fn fava_relay_pools() -> Module {
             Function::sync(
                 "relay",
                 Some(Receiver::Ref),
-                params![("url", "RelayUrl")],
-                "pub fn relay(&self, url: RelayUrl) -> Relay",
-                "The relay for this URL, created on first use.",
+                params![("url", "RelayUrl"), ("account", "Option<PublicKey>")],
+                "pub fn relay(&self, url: RelayUrl, account: Option<PublicKey>) -> Relay",
+                "Selects or creates a single-socket relay for this URL and optional acting account (defaults to null).",
                 |call| {
+                    if call.args.len() > 2 {
+                        return Err(Failure::repl(format!(
+                            "`relay` takes 1 or 2 arguments, got {}",
+                            call.args.len()
+                        )));
+                    }
                     let url = call.relay_url(0)?;
-                    Ok(native!(Relay, this!(call, RelayPools).relay(url)))
+                    let account = if call.args.len() == 2 {
+                        call.convert(1, |value| convert::optional(value, convert::public_key))?
+                    } else {
+                        None
+                    };
+                    Ok(native!(Relay, this!(call, RelayPools).relay(url, account)))
                 },
-            ),
+            )
+            .variadic(),
         ],
     ))
 }
 
 /// The pool's relays, which print as a list ordered as the pool orders them. A relay's own
-/// `Live` fields wake `wait!` and the pool's card too.
-fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
+/// `Live` fields (including authentication) wake `wait!` and the pool's card too.
+fn pool_view(live: &Live<Arc<[Relay]>>) -> LiveView {
     let watched = live.clone();
     LiveView::new(live.clone(), |relays| {
-        Value::Native(Native::RelayMap(Arc::clone(relays)))
+        Value::Native(Native::RelayList(Arc::clone(relays)))
     })
     .also_watching(move || {
         watched
             .snapshot()
-            .values()
+            .iter()
             .flat_map(relay_changes)
             .collect()
     })

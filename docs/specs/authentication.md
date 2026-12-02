@@ -647,24 +647,38 @@ handle names or else the account logged in then. A held subscription keeps it af
   refused work's counts as a decline, and nothing is written. That account check stays
   under the user's under-validate rule, which is firm as a rule and hedged as applied to it
   ([Requested, not met by master](#requested-not-met-by-master)).
-- A11. **One connection per relay URL, unattributed until it authenticates (2026-11-02).**
-  `FavaRelayPools` keeps one `Relay` per URL; no account is part of its key, and no caller passes
-  one. A connection starts as `(relay, unattributed)` and stays that way until it authenticates.
-  When it authenticates as Bob it becomes `(relay, Bob)`. A scope's account never makes a
-  connection by itself, and a relay that never asks for AUTH never gets one per account. This
-  reverses the 2026-09-18 10:14 "yes" to separate read connections per `(relay URL, required
-  account)`. Authenticating needs an account, which is the account of the work the relay refused,
-  or the policy's pick when that work names none (agent decision, replacing "required account").
-  How a `Relay` holds more than one socket once a second account authenticates is decided when
-  AUTH is built; neither the pool nor its callers name accounts for it.
-- A12. **Choosing the connection.** Work as account X, a read or a send, uses `(relay, X)` if one
-  exists, otherwise `(relay, unattributed)`. Work whose scope names no account takes the default
-  scope's account first, so under a default scope with Bob's account everything prefers
-  `(relay, Bob)` over `(relay, unattributed)`, and uses `(relay, unattributed)` when no
-  `(relay, Bob)` exists. Work with no account at all uses `(relay, unattributed)` (agent decision).
-  Work as X never uses a connection authenticated as another account: when neither `(relay, X)`
-  nor `(relay, unattributed)` exists, a fresh unattributed connection opens. A send authenticates
-  as its publishing account (`PublicationRecord.account`), not as the event's author.
+- A11. **Single-socket `Relay` with pool-owned multi-`Relay` selection per URL (2026-11-02;
+  reconciled 2026-12-02).** `fava-relay::Relay` is strictly single-socket (one WebSocket
+  connection, one `Connection` state, one `RelayAuthState`) and never multiplexes sockets
+  ([fava-relay and fava-relay-pools](relays.md) A1). `fava-relay-pools::FavaRelayPools` pools
+  single-socket `Relay` instances per canonical `RelayUrl` (`by_url: BTreeMap<RelayUrl, Vec<Relay>>`,
+  exposed as `relays() -> Live<Arc<[Relay]>>`) and exposes
+  `FavaRelayPools::relay(url, account: Option<PublicKey>) -> Relay`. A `Relay` starts unattributed
+  (`RelayAuthState::Unauthenticated`) and stays shared across any number of accounts until it
+  authenticates. When it authenticates in place as Bob (`Authenticating(bob)` /
+  `Authenticated(bob)`), it becomes attributed to Bob. A scope's account never opens a separate
+  socket by itself, and a relay that never asks for AUTH stays on one shared `Relay` regardless of
+  how many accounts use it. This preserves the 2026-11-02 reversal of the 2026-09-18 10:14 "yes" to
+  separate read connections per `(relay URL, required account)`. Authenticating needs an account,
+  which is the account of the work the relay refused, or the policy's pick when that work names
+  none (agent decision, replacing "required account"). Pool-owned multi-`Relay` selection and
+  public `Relay::authentication()` are built; NIP-42 wire `AUTH` and policy handling remain in
+  `014-nip42-support`.
+- A12. **Choosing the `Relay` (pool-owned selection).** `FavaRelayPools::relay(url, account)`
+  delegates attribution matching to `Relay::account_match(account) -> RelayAccountMatch`. On
+  lookup, the pool prunes redundant extra `Connection::Disconnected` and `Relay::is_idle()`
+  `Relay`s for `url` (always keeping at least one `Relay` per known URL), then selects:
+  1. The first `ExactAccount` match (`account == Some(x)` and the `Relay` is `Authenticating(x)`
+     or `Authenticated(x)`).
+  2. Otherwise the first `Unattributed` match (`Unauthenticated`, `Requested`, or non-terminal
+     `Rejected` not declined for `account`).
+  3. Otherwise creates, stores, publishes, and returns a fresh unauthenticated `Relay` for `url`.
+  `fava-subscriptions` passes the scope's resolved acting account
+  (`scope.session().map(Session::public_key)`, which falls back to the default scope's session),
+  and `fava-publications` passes the publishing session's account (`PublicationRecord.session`),
+  not the event's author (`event.pubkey`) for pre-signed events. Work with no account (`None`) uses
+  an unattributed `Relay` (agent decision). Work as account X never uses a `Relay` attributed to
+  another account (`Incompatible`).
 - A13. **Authenticating (2026-11-02, "option 2; simpler wins").** When a connection authenticates
   as Bob, it is authenticated in place and becomes `(relay, Bob)`. Other accounts' REQs already on
   it keep running. New work from those accounts does not go there (A12). The user's other
@@ -684,16 +698,18 @@ handle names or else the account logged in then. A held subscription keeps it af
 - A17. The AUTH event is signed by the signer the policy returned (A4) through `Signer::signature`; a
   remote signer that cannot answer yet leaves it pending in the signer, with no timer. It is written only as an `AUTH` frame on the connection: it is not
   published, not a publication, and not given to fava-events.
-- A18. A connection's authentication state is private to `fava-relay`. No public API says that a
-  relay asked for authentication or whom a connection is authenticated as; the app learns of a
-  challenge when its policy is called. A REQ's state has no authentication value.
-  Open: whether an app, a read or a write can see authentication as a relay status. The user
-  floated an app-facing relay status with "authed" (2026-07-13), agreed that the app can see which
-  relays are currently asking (2026-08-31 12:36), wrote that reads and writes "CAN see
-  auth-required as a status" (2026-08-31 12:36) and described a relay status including
-  "authentication requested" (2026-09-01 15:05, 15:50), then agreed that they
-  "just need to know i they tried to do something and it was stopped/limited by authentication"
-  (2026-09-01 22:07).
+- A18. **Public per-socket authentication state on `Relay` (reconciled 2026-12-02).**
+  `fava-relay::Relay` exposes its single socket's live NIP-42 authentication state via
+  `Relay::authentication(&self) -> Live<RelayAuthState>`, where `RelayAuthState` is
+  `Unauthenticated | Requested | Authenticating(PublicKey) | Authenticated(PublicKey) | Rejected(String)`
+  ([fava-relay and fava-relay-pools](relays.md) A19). It starts `Unauthenticated` on creation and
+  resets to `Unauthenticated` on every transport disconnect. Because each `Relay` is strictly
+  single-socket and `FavaRelayPools::relays()` returns `Live<Arc<[Relay]>>`, apps and
+  `examples/fava-repl` inspect each socket's connectivity and authentication state directly without
+  multi-socket aggregation. A `Req`'s state and a publication's per-relay outcome still carry no
+  authentication state (`fava-subscriptions` and `fava-publications` do not inspect
+  `Relay::authentication()`). NIP-42 wire `AUTH` and policy handling driving transitions beyond
+  `Unauthenticated` remain in `014-nip42-support`.
 - A19. AUTH lives inside each relay's connection in `fava-relay`; no other crate or owner handles
   it. `AuthenticationSigner` is the relay's seam to signing: `fava-relay` builds the kind 22242
   event (`relay` and `challenge` tags) and hands the builder to `sign(account, builder)`, and
@@ -735,13 +751,17 @@ reconnect starts the connection over (A8).
 
 ### As whom
 
-A relay URL has one connection, unattributed until it authenticates (A11). Work as an account
-uses that account's authenticated connection if there is one, otherwise the unattributed one
-(A12); the scope's account decides which ([fava-scope](scope.md)), and without one the default
-scope's account does. When a connection authenticates as Bob it is authenticated in place and
-becomes Bob's; REQs other accounts already hold on it keep running, and their new work opens a
-fresh unattributed connection (A13). Reads and sends follow the same rule, and a send
-authenticates as the account that publishes it.
+Each `fava-relay::Relay` owns strictly one socket, starting unattributed
+(`RelayAuthState::Unauthenticated`), while `fava-relay-pools::FavaRelayPools` pools `Relay`
+instances per canonical URL (A11). Unauthenticated work across any number of accounts shares one
+`Relay` per URL. On lookup, `FavaRelayPools::relay(url, account)` prunes redundant disconnected
+idle extra `Relay`s for that URL (always keeping at least one `Relay` per known URL) and selects
+`ExactAccount` → `Unattributed` → a newly created unauthenticated `Relay` (A12). `fava-subscriptions`
+passes the scope's resolved session account ([fava-scope](scope.md)) and `fava-publications` passes
+`PublicationRecord.session`. When a `Relay` authenticates in place as Bob it becomes Bob's; REQs
+other accounts already hold on it keep running, Bob's future lookups reuse it, and other accounts'
+new lookups cause `FavaRelayPools` to spawn a fresh unauthenticated `Relay` (A13). Reads and sends
+follow the same rule, and a send authenticates as the account that publishes it.
 
 ### What waits, and how it ends
 
@@ -753,9 +773,14 @@ authentication value ([fava-subscriptions](subscriptions.md)).
 
 ### What the app sees
 
-A relay reports whether it is connected; a reconnect is visible there ([fava-relay and fava-relay-pools](relays.md)). How far
-a connection's authentication has got is not visible (A18). fava-events read over AUTH are visible to
-every scope, whatever account read them (A20).
+Each single-socket `Relay` exposes `Relay::connection()` (where a reconnect is visible) and
+`Relay::authentication() -> Live<RelayAuthState>` (`Unauthenticated`, `Requested`,
+`Authenticating(PublicKey)`, `Authenticated(PublicKey)`, `Rejected(String)`), starting
+`Unauthenticated` and resetting to `Unauthenticated` on every disconnect
+([fava-relay and fava-relay-pools](relays.md), A18). `FavaRelayPools::relays()` exposes
+`Live<Arc<[Relay]>>` so apps inspect every pooled socket directly. NIP-42 wire `AUTH` and policy
+handling driving `RelayAuthState` transitions remain in `014-nip42-support`. Events read over
+`AUTH` are stored in `fava-events` and visible to every scope, whatever account read them (A20).
 
 ### Requested, not met by master
 
@@ -776,13 +801,17 @@ The user decided these; master does not do them.
   connection authenticated as Alice "simply does not match", and a new connection is made
   (2026-09-01 15:50); the same in the first two examples of 2026-09-03 06:11 and in 06:23. Hedged:
   06:24 calls it a high-level description to check against the code, and the third 06:11 example
-  sends Bob's signed event on Alice's connection. Specified for sends and reads alike (A12) and
-  not built: NIP-42 is not built.
+  sends Bob's signed event on Alice's connection. Pool-owned selection
+  (`FavaRelayPools::relay(url, account)`) and acting-account forwarding from `fava-subscriptions`
+  and `fava-publications` are built (A11, A12); NIP-42 wire `AUTH` and policy handling remain
+  unbuilt (`014-nip42-support`).
 - A send authenticates under the acting account's access: the user agreed "yes on storying
   RelayAccess instead of author" (2026-08-30 18:12) and "Eliminate ALL other ways of specifying an
   account other than fava.with_account(bob)" (2026-09-03 06:11). Hedged: the coarse 2026-09-10
   08:21 example resends "on relay becomes authenticated by event.pubkey", "not to be taken
-  literally". A12 authenticates a send as its publishing account; not built.
+  literally". A12 routes sends through `FavaRelayPools::relay(url, record.session)` using the
+  publishing account (built); NIP-42 wire `AUTH` execution itself remains unbuilt
+  (`014-nip42-support`).
 - Policies fava ships, such as authenticating to the user's own relays (the user's NIP-65 list)
   and never to relays their follows blocked, and a chain of policies asked one by one, the first
   decision winning, with an explicit fallback (2026-09-03 10:08, 2026-09-07 08:34 and 08:58).

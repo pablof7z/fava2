@@ -1,7 +1,7 @@
 Feature: Shared relay identity, canonical URL reuse, and pool configuration
-  fava-relay-pools owns one shared Relay per canonical RelayUrl across pool clones, applies
-  setup-time req_debounce to every created relay, and enforces no global relay caps or
-  local-address filtering.
+  fava-relay-pools pools single-socket Relay handles per canonical RelayUrl across pool clones,
+  shares one unauthenticated Relay across accounts, applies setup-time req_debounce to every
+  created relay, and enforces no global relay caps or local-address filtering.
 
   # FR-001: 986/transcript^1387 (2026-09-09), 019ff067 (2026-08-12), 48995/transcript^94,^118 (2026-11-02)
   @FR-001
@@ -13,6 +13,34 @@ Feature: Shared relay identity, canonical URL reuse, and pool configuration
     Then handles "first" and "with_slash" refer to the same relay
     And handles "first" and "upper_clone" refer to the same relay
     And pool "primary" holds 1 known relay
+
+  # FR-001, US1: Unauthenticated multi-account sharing on one Relay and one socket
+  @FR-001
+  Scenario: Five unauthenticated accounts and anonymous share one relay and one socket
+    Given a relay pool "primary"
+    When pool "primary" looks up relay "wss://relay.example" for account "alice" as "alice_r"
+    And pool "primary" looks up relay "wss://relay.example" for account "bob" as "bob_r"
+    And pool "primary" looks up relay "wss://relay.example" for account "charlie" as "charlie_r"
+    And pool "primary" looks up relay "wss://relay.example" for account "dave" as "dave_r"
+    And pool "primary" looks up relay "wss://relay.example" for account "eve" as "eve_r"
+    And pool "primary" looks up relay "wss://relay.example" as "anon_r"
+    Then handles "alice_r" and "bob_r" refer to the same relay
+    And handles "alice_r" and "charlie_r" refer to the same relay
+    And handles "alice_r" and "dave_r" refer to the same relay
+    And handles "alice_r" and "eve_r" refer to the same relay
+    And handles "alice_r" and "anon_r" refer to the same relay
+    And pool "primary" holds 1 known relay
+    When handle "alice_r" opens an ungrouped kind 1 request as "req_a"
+    And handle "bob_r" opens an ungrouped kind 2 request as "req_b"
+    Then handle "alice_r" reaches connection state "Connected"
+    And pool "primary" transport has 1 connect attempt for "wss://relay.example"
+    And pool "primary" transport has 1 open session for "wss://relay.example"
+    When request "req_a" is dropped
+    And request "req_b" is dropped
+    Then handle "alice_r" reaches connection state "Disconnected"
+    And pool "primary" holds 1 known relay
+    When pool "primary" looks up relay "wss://relay.example" for account "charlie" as "after_idle"
+    Then handles "alice_r" and "after_idle" refer to the same relay
 
   # FR-001: 48262/transcript^6251 (2026-10-23), 1189/transcript^591 (2026-09-15)
   @FR-001
@@ -46,5 +74,5 @@ Feature: Shared relay identity, canonical URL reuse, and pool configuration
     And pool "primary" looks up relay "ws://localhost:8080" as "localhost"
     And pool "primary" looks up 25 distinct remote relays
     Then pool "primary" holds 27 known relays
-    And pool "primary" relays map contains "ws://127.0.0.1:7777"
-    And pool "primary" relays map contains "ws://localhost:8080"
+    And pool "primary" relays list contains "ws://127.0.0.1:7777"
+    And pool "primary" relays list contains "ws://localhost:8080"

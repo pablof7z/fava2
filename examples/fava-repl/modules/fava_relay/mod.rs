@@ -1,5 +1,5 @@
 //! `fava_relay`: `Relay`, drawn as a card when live (A85, A86). `relay_cards` also draws the
-//! `RelayMap` of `fava_relay_pools`: the two cards share their state words and their links.
+//! `RelayList` of `fava_relay_pools`: the two cards share their state words and their links.
 
 use serde_json::json;
 
@@ -9,7 +9,9 @@ mod traffic;
 
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{LiveView, Value, connection_name, relay_subscription_json};
+use crate::value::{
+    LiveView, Value, auth_state_json, connection_name, relay_subscription_json,
+};
 pub(crate) use relay_cards::PoolCard;
 use relay_cards::RelayCard;
 pub(crate) use relay_cards::open_line;
@@ -65,6 +67,21 @@ pub fn fava_relay() -> Module {
                                 .as_ref()
                                 .as_ref()
                                 .map_or(Value::Null, |error| Value::Text(error.to_string()))
+                        })
+                    ))
+                },
+            ),
+            Function::sync(
+                "authentication",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn authentication(&self) -> Live<RelayAuthState>",
+                "The NIP-42 authentication state of this socket: Unauthenticated, Requested, { Authenticating: hex }, { Authenticated: hex } or { Rejected: reason }. Opens no connection.",
+                |call| {
+                    Ok(native!(
+                        Live,
+                        LiveView::new(this!(call, Relay).authentication(), |state| {
+                            Value::from_json(auth_state_json(state))
                         })
                     ))
                 },

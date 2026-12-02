@@ -8,7 +8,7 @@ use fava_primitives::{
 };
 use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
-use fava_scope::Scope;
+use fava_scope::{Scope, Session};
 use lru::LruCache;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
@@ -270,7 +270,7 @@ pub enum Backfill {
     /// Every selected relay sent EOSE or its filters were covered by an accepted recent check.
     Complete,
 }
-type RelayFor = dyn Fn(&RelayUrl) -> Relay + Send + Sync;
+type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync;
 struct HeldRequest {
     relay: Relay,
     /// What was sent: what is wanted from the relay less the authors a recent check covers.
@@ -482,7 +482,7 @@ fn release(checks: &Checks, relay: &RelayUrl, held: &HeldRequest, at: Instant) {
 /// The owner of relay demand for every subscription an app opens.
 ///
 /// A cheap, `Clone` handle onto a shared `fava_routing::FavaRouting` and a relay factory callback
-/// supplied at construction, called to get or create a relay for one relay URL
+/// supplied at construction, called to get or create a relay for one relay URL and acting account
 /// whenever demand needs it — whether that factory pools relays or builds a fresh one each time
 /// is entirely its own choice, not this crate's.
 ///
@@ -529,9 +529,9 @@ impl FavaSubscriptionsBuilder {
 impl FavaSubscriptions {
     /// Begins configuring a subscription owner over `routing` (shared across every subscription
     /// it opens), `relay_for`, called to get or create the `fava_relay::Relay` for one relay URL
-    /// whenever a subscription actually needs to ask that relay for something, and `settled`,
-    /// which orders a skipped relay's hook after the event worker's work, like the relays' own
-    /// `EventInput::settled`.
+    /// and acting account whenever a subscription actually needs to ask that relay for something,
+    /// and `settled`, which orders a skipped relay's hook after the event worker's work, like the
+    /// relays' own `EventInput::settled`.
     ///
     /// See [`FavaSubscriptions::subscribe`]'s example, which constructs a `FavaSubscriptions` this way
     /// before using it.
@@ -566,7 +566,7 @@ impl FavaSubscriptions {
     /// # use fava_live::Value;
     /// # use fava_relay::Relay;
     /// # use fava_routing::FavaRouting;
-    /// # use fava_scope::Scope;
+    /// # use fava_scope::{Scope, Session};
     /// # use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
     /// # use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
     /// # use fava_transport_mock::MockTransport;
@@ -574,7 +574,7 @@ impl FavaSubscriptions {
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let subscriptions = FavaSubscriptions::builder(
     ///     FavaRouting::new(),
-    ///     Arc::new(|url| Relay::builder(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) }).build()),
+    ///     Arc::new(|url, _| Relay::builder(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) }).build()),
     ///     Arc::new(|task| task()),
     /// )
     /// .build();
@@ -815,10 +815,11 @@ fn refresh(
     for (request, filters) in moves {
         request.set_filters(filters);
     }
+    let account = scope.session().map(Session::public_key);
     let opened = opens
         .into_iter()
         .map(|(relay, filters, wanted)| {
-            let connection = relay_for(&relay);
+            let connection = relay_for(&relay, account);
             let completion = wanted.map(|wanted| Completion {
                 wanted,
                 heard: Arc::new(AtomicBool::new(false)),
@@ -1010,9 +1011,9 @@ mod tests {
     use fava_transport_mock::MockTransport;
 
     /// A factory of relays that all connect through `transport`.
-    fn relays_over(transport: &MockTransport) -> Arc<dyn Fn(&RelayUrl) -> Relay + Send + Sync> {
+    fn relays_over(transport: &MockTransport) -> Arc<RelayFor> {
         let transport = transport.clone();
-        Arc::new(move |url| {
+        Arc::new(move |url, _| {
             Relay::builder(
                 url.clone(),
                 Arc::new(transport.clone()),
@@ -1029,7 +1030,7 @@ mod tests {
     fn local_only_filters_need_neither_relay_nor_tokio_runtime() {
         let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
-            Arc::new(|_| panic!("local read created relay")),
+            Arc::new(|_, _| panic!("local read created relay")),
             Arc::new(|task| task()),
         )
         .build();
@@ -1059,7 +1060,7 @@ mod tests {
         let handed_out = made.clone();
         let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
-            Arc::new(move |_| handed_out.clone()),
+            Arc::new(move |_, _| handed_out.clone()),
             Arc::new(|task| task()),
         )
         .build();
@@ -1082,7 +1083,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
-            Arc::new(|url| {
+            Arc::new(|url, _| {
                 Relay::builder(
                     url.clone(),
                     Arc::new(MockTransport::new()),
@@ -1145,7 +1146,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
-            Arc::new(|url| {
+            Arc::new(|url, _| {
                 Relay::builder(
                     url.clone(),
                     Arc::new(MockTransport::new()),
@@ -1241,7 +1242,7 @@ mod tests {
             FavaRouting::new(),
             Arc::new({
                 let (first, answering, refusing) = (first.clone(), answering, refusing);
-                move |url| {
+                move |url, _| {
                     let transport = if *url == first { &answering } else { &refusing };
                     Relay::builder(
                         url.clone(),
@@ -1345,7 +1346,7 @@ mod tests {
         .build();
         let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
-            Arc::new(move |_| relay.clone()),
+            Arc::new(move |_, _| relay.clone()),
             Arc::new(|task| task()),
         )
         .build();
@@ -1694,7 +1695,7 @@ mod tests {
             let (shared, relays) = (transport.clone(), Arc::clone(&settled));
             let owner = FavaSubscriptions::builder(
                 routing,
-                Arc::new(move |url| {
+                Arc::new(move |url, _| {
                     pool.lock()
                         .unwrap()
                         .entry(url.clone())
@@ -2266,7 +2267,7 @@ mod tests {
         .build();
         let owner = FavaSubscriptions::builder(
             FavaRouting::new(),
-            Arc::new(move |_| shared.clone()),
+            Arc::new(move |_, _| shared.clone()),
             Arc::new(|task| task()),
         )
         .build();
@@ -2311,5 +2312,69 @@ mod tests {
         assert_eq!(reqs.len(), 5, "{reqs:?}");
         assert_eq!(reqs[4].2, *metadata.snapshot());
         assert!(asked(&finishing).is_empty());
+    }
+
+    #[tokio::test]
+    async fn relay_for_receives_scope_session_account_or_none() {
+        let alice = fava_test_support::TestAccount::new("alice");
+        let alice_key = alice.public_key();
+        let (r1, r2) = (url("r1"), url("r2"));
+        let transport = MockTransport::new();
+        let seen = Arc::new(Mutex::new(Vec::<(RelayUrl, Option<PublicKey>)>::new()));
+        let (routing, placement) = routed(vec![(alice_key, vec![r1.clone()])]);
+        let owner = FavaSubscriptions::builder(
+            routing,
+            {
+                let seen = Arc::clone(&seen);
+                let transport = transport.clone();
+                Arc::new(move |relay, account| {
+                    seen.lock().unwrap().push((relay.clone(), account));
+                    Relay::builder(
+                        relay.clone(),
+                        Arc::new(transport.clone()),
+                        fava_event_model::EventInput {
+                            record: Arc::new(|_, _| {}),
+                            settled: Arc::new(|task| task()),
+                        },
+                    )
+                    .build()
+                })
+            },
+            Arc::new(|task| task()),
+        )
+        .build();
+
+        let filters = Value::new(vec![
+            FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice_key),
+        ]);
+
+        // Signer session passes Some(alice), including on subsequent routed refreshes.
+        let signer_scope = Scope::default().with_session(alice.signer());
+        assert!(matches!(signer_scope.session(), Some(Session::Signer(_))));
+        let signer_sub = owner.subscribe(SubscribeInput::new(filters.live(), signer_scope));
+        assert_eq!(*seen.lock().unwrap(), vec![(r1.clone(), Some(alice_key))]);
+        placement.set(vec![(alice_key, vec![r1.clone(), r2.clone()])]);
+        until(|| seen.lock().unwrap().len() == 2).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(r1.clone(), Some(alice_key)), (r2.clone(), Some(alice_key))]
+        );
+        signer_sub.close();
+
+        // ReadOnly session passes Some(alice).
+        seen.lock().unwrap().clear();
+        let readonly_scope = Scope::default()
+            .with_exclusive_relays([r1.clone()])
+            .with_session(Session::ReadOnly(alice_key));
+        let readonly_sub = owner.subscribe(SubscribeInput::new(filters.live(), readonly_scope));
+        assert_eq!(*seen.lock().unwrap(), vec![(r1.clone(), Some(alice_key))]);
+        readonly_sub.close();
+
+        // Unscoped passes None.
+        seen.lock().unwrap().clear();
+        let unscoped = Scope::default().with_exclusive_relays([r1.clone()]);
+        let unscoped_sub = owner.subscribe(SubscribeInput::new(filters.live(), unscoped));
+        assert_eq!(*seen.lock().unwrap(), vec![(r1, None)]);
+        unscoped_sub.close();
     }
 }

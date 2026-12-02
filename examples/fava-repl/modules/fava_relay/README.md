@@ -1,7 +1,7 @@
 # fava_relay
 
 REPL binding of [`fava-relay`](../../../../crates/fava-relay/README.md): `Relay`. It also holds the
-cards of the pool, `FavaRelayPools` and its `RelayMap`, whose binding is
+cards of the pool, `FavaRelayPools` and its `RelayList`, whose binding is
 [`../fava_relay_pools.rs`](../fava_relay_pools.rs) ([`fava-relay-pools`](../../../../crates/fava-relay-pools/README.md)).
 The two cards share their state words and their links. Scripts that use it:
 [`relays-pool`](../../showcase/relays-pool/), [`relay-pool-states`](../../showcase/relay-pool-states/)
@@ -32,13 +32,13 @@ wait!($fava.pool().relays().0.subscriptions.0.holders == 1)
 ```
 
 ```rust,ignore
-for (url, relay) in fava.pool().relays().snapshot().iter() {
-    println!("{url} {:?}", relay.connection().snapshot());          // Connection::Connected, ...
+for relay in fava.pool().relays().snapshot().iter() {
+    println!("{} {:?}", relay.url(), relay.connection().snapshot()); // Connection::Connected, ...
     for req in relay.subscriptions().snapshot().iter() {
         println!("  {} holders {}", req.id, req.holders);           // RelaySubscription
     }
 }
-let relay = fava.pool().relay(url);                                   // creates it if the pool has none
+let relay = fava.pool().relay(url, None);                             // creates it if the pool has none
 ```
 
 ## The states of a connection
@@ -61,7 +61,7 @@ $fava.pool().relay("ws://127.0.0.1:9").connect_error()
 `{"Ok": document}` or `{"Err": reason}`.
 
 ```rust,ignore
-let document = fava.pool().relay(url).nip11().snapshot();   // Option<Result<RelayDocument, String>>
+let document = fava.pool().relay(url, None).nip11().snapshot(); // Option<Result<RelayDocument, String>>
 ```
 
 ## Watch raw traffic
@@ -91,7 +91,7 @@ $traffic.stop()           # removes the callback, stops following; the card and 
 ```rust,ignore
 use fava_relay::{Traffic, TrafficCallback};
 
-if let Some(connection) = fava.pool().relay(url).transport() {
+if let Some(connection) = fava.pool().relay(url, None).transport() {
     let callback: TrafficCallback = Arc::new(|relay, traffic| match traffic {
         Traffic::Sending(text) => println!("{relay} sending {text}"),
         Traffic::Sent => {},                                          // local completion, no message

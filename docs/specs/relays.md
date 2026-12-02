@@ -1,7 +1,7 @@
 # fava-relay and fava-relay-pools
 
-One relay: its connection while something needs it, the REQs and sends on it, its NIP-11
-document, and the pool that keeps one relay per URL and account. Which relays to ask is
+One relay: its single connection while something needs it, the REQs and sends on it, its
+authentication state, its NIP-11 document, and the pool of single-socket relays per URL. Which relays to ask is
 [fava-routing](routing.md); what an app observes is [fava-subscriptions](subscriptions.md); accepted events
 are [fava-events](events.md); AUTH decisions are [Authentication](authentication.md); durable sends are
 [fava-publications](publications.md).
@@ -1169,21 +1169,27 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   writes keep their progress during switching. The asynchronous installation returns after both
   directions are active; removal returns after both directions stop calling the callback.
 
-- A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
+- A38. **Relay pool extraction and multi-`Relay` pooling per URL (2026-10-23 agent proposal;
+  reconciled 2026-12-02).** `fava-relay-pools` owns
   `FavaRelayPools::builder(Arc<dyn fava_relay::Transport>)`, whose `.req_debounce(Duration)` is A62's
-  and whose `.build(EventInput)` `Fava::new` calls, and
-  `relay(RelayUrl) -> fava_relay::Relay`. Clones share one registry; lookup
-  creates a relay on first use and retains it for the registry's lifetime. Equal URLs
-  reuse that relay; distinct URLs create distinct handles. The key was `(URL, required account)`
-  until 2026-11-02, when the user reversed it ([Authentication](authentication.md) A11). Retention preserves identity
-  across idle periods without a second eviction policy. This is registry identity, not an AUTH
-  implementation or a new connection-demand policy. fava assembles the owner; fava-relay owns
-  each returned relay's connection work and receives the supplied event callback directly.
-  Caller-held relays and work can outlive the registry. The lookup runs inside a Tokio runtime
-  because relay creation starts fava-relay's task. This replaces A1's assembly-owned registry
-  and resolves A35's ownership split for this slice without moving connection demand.
-  `Fava::pool()` returns the shared owner; relay lookup is exposed only by that owner's
-  `relay` method.
+  and whose `.build(EventInput)` `FavaBuilder::build` calls, and
+  `FavaRelayPools::relay(RelayUrl, Option<PublicKey>) -> fava_relay::Relay`. Clones share one
+  per-URL pool (`BTreeMap<RelayUrl, Vec<Relay>>`). Unauthenticated lookups for equal canonical URLs
+  share one unattributed single-socket `Relay` regardless of account; `relay(url, account)` selects
+  `ExactAccount` → `Unattributed` → a newly created unauthenticated `Relay` via
+  `Relay::account_match(account)`. Distinct URLs create distinct handles. The pool previously used
+  an eager `(URL, required account)` key until 2026-11-02, when the user reversed it
+  ([Authentication](authentication.md) A11), and a 1:1 `RelayMap` until 2026-12-02, when
+  single-socket `Relay` pooling per URL replaced it. On lookup, `FavaRelayPools` prunes redundant
+  extra `Relay`s for that URL that are `Connection::Disconnected` and `Relay::is_idle()`, while
+  always retaining at least one `Relay` per known URL so identity is preserved across idle periods.
+  This is pool selection and identity, not a NIP-42 wire/policy implementation or a connection-demand
+  policy. `fava` assembles the pool; `fava-relay` owns each returned `Relay`'s single-socket
+  connection work, authentication state, and event callback directly. Caller-held relays and work
+  can outlive the pool. Lookup runs inside a Tokio runtime because relay creation starts
+  `fava-relay`'s task. This replaces A1's assembly-owned registry and resolves A35's ownership split
+  without moving connection demand. `Fava::pool()` returns the shared owner; relay lookup is exposed
+  only by that owner's `relay` method.
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters, options)`
   (`ReqOptions`, A44) is the
@@ -1194,14 +1200,19 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   the same demand again for the new filters (A8, A52, A53) and is the only caller-side filter-change door;
   it is a no-op for equal filters. Sharing, covering and the debounce (A6 to A9) are built.
 
-- A1. `fava-relay` is one relay: its connection while it is
-  needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
-  messages and their codec, and the `Transport` contract. `fava-transport-websocket` does the
-  socket I/O and the NIP-11 HTTP fetch. `FavaRelayPools::relay(url)` keeps exactly one
-  `Relay` per URL; no account is part of its identity ([Authentication](authentication.md) A11). The registry never connects or disconnects anything and receives no demand:
-  each `Relay` it returns counts what holds it and connects or disconnects itself.
-  A relay's connection handling, REQ sharing, sends, AUTH and NIP-11 fetch are separate
-  modules of `fava-relay` (A34); only socket I/O is a separate crate.
+- A1. `fava-relay` is strictly one single-socket relay: one WebSocket connection while it is
+  needed, one `Connection` state, one `RelayAuthState` (`Live<RelayAuthState>`), its REQs, sends
+  and notices, its AUTH answers, its NIP-11 document, the NIP-01 messages and their codec, and the
+  `Transport` contract. A `Relay` never multiplexes multiple sockets. `fava-transport-websocket`
+  does the socket I/O and the NIP-11 HTTP fetch. `fava-relay-pools` owns multi-`Relay` pooling per
+  canonical `RelayUrl`: `FavaRelayPools::relay(url, account)` selects `ExactAccount` →
+  `Unattributed` → a new unauthenticated `Relay` (sharing one unattributed `Relay` across accounts
+  until a socket authenticates, [Authentication](authentication.md) A11) and prunes redundant
+  disconnected idle extras while keeping at least one `Relay` per known URL. The pool never
+  connects or disconnects anything and receives no demand: each `Relay` it returns counts what
+  holds it and connects or disconnects itself. A relay's connection handling, REQ sharing, sends,
+  AUTH and NIP-11 fetch are separate modules of `fava-relay` (A34); only socket I/O is a separate
+  crate.
 - A2. What holds a relay's connection: a `RelayConnection` from `Relay::connect`, a `Req`, a
   `Notices` stream, and a `send` future that has not settled. When the last holder drops, the
   connection closes; there is no idle timer. The word "demand" is not in the public API.
@@ -1298,16 +1309,27 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
 - A18. Apps can observe relay `NOTICE` messages, as the user required on 2026-10-07.
   `Relay::notices()` streams their text from then on. A `NOTICE` leaves the connection open.
 - A19. `Relay::connection()` (A51; it was a live `bool`, `connected()`) is `Connection::Connected`
-  while the connection is open: it is how anything learns the connection was reset. There is no public connection number or
-  authentication state on a `Relay`.
-- A20. A relay's connection starts unattributed and stays so until it authenticates, and when it
-  authenticates as Bob it becomes `(relay, Bob)`; REQs of other accounts already on it keep
-  running, and their new work opens a fresh unattributed connection. Work as account X uses
-  `(relay, X)` if one exists, otherwise `(relay, unattributed)`. The user decided this on
-  2026-11-02 ([Authentication](authentication.md) A11 to A13); NIP-42 is not built, so a `Relay`
-  has one connection today. The AUTH event the signer returns is written as given, with no check
-  of it (the user's under-validate rule, [Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every
-  open relay subscription is written again. The rest of AUTH is
+  while the socket is open: it is how anything learns the connection was reset.
+  `Relay::authentication()` exposes the single socket's live NIP-42 authentication state as
+  `Live<RelayAuthState>` (`Unauthenticated`, `Requested`, `Authenticating(PublicKey)`,
+  `Authenticated(PublicKey)`, `Rejected(String)`), starting `Unauthenticated` and resetting to
+  `Unauthenticated` on every transport disconnect ([Authentication](authentication.md) A18).
+  `Relay::account_match(Option<PublicKey>) -> RelayAccountMatch` (`ExactAccount`, `Unattributed`,
+  `Incompatible`) and `Relay::is_idle() -> bool` let `fava-relay-pools` delegate attribution and
+  idle checks to the owning `Relay`. There is no public connection number on a `Relay`.
+- A20. Each `fava-relay::Relay` owns strictly one socket, starting `Unauthenticated` and staying
+  unattributed until it authenticates. When that socket authenticates in place as Bob
+  (`Authenticating(bob)` / `Authenticated(bob)`), REQs of other accounts already on it keep
+  running, Bob's subsequent `FavaRelayPools::relay(url, Some(bob))` lookups reuse it
+  (`ExactAccount`), and other accounts' (or anonymous) new lookups find no matching or unattributed
+  `Relay` and cause `FavaRelayPools` to spawn a fresh unauthenticated `Relay` for that URL. Work as
+  account X selects `ExactAccount` → `Unattributed` → a new unauthenticated `Relay`. The user
+  decided in-place attribution on 2026-11-02 ([Authentication](authentication.md) A11 to A13);
+  pool-owned multi-`Relay` selection and `Relay::authentication()` are built, while NIP-42 wire
+  `AUTH` and policy handling remain unbuilt (`014-nip42-support`). The AUTH event the signer returns
+  is written as given, with no check of it (the user's under-validate rule,
+  [Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every open
+  relay subscription on that `Relay` is written again. The rest of AUTH is
   [Authentication](authentication.md)'s.
 - A21. Each text message from a relay is decoded once, by the transport, with `fava_relay::decode`;
   an `EVENT`'s event is parsed straight from its raw JSON. A message of a type fava does not
@@ -1368,21 +1390,26 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   demands and sharing, and says nothing of the registry. A1 and A2 put connection demand on each
   `Relay`; fava-relay-pools only returns the matching identity.
 - A39. **Pool and relay state are readable (2026-10-28, agent decision from the user's "we also
-  need a way to see the state of the relay pool and inspect that kind of stuff").**
-  `FavaRelayPools::relays()` is a `Live<Arc<RelayMap>>`, where `RelayMap` is `BTreeMap<(RelayUrl, Option<PublicKey>), Relay>` (public, A40): every
-  relay the pool holds. It grows when `relay` creates one and never shrinks (A38); reading it
-  creates nothing. `Relay::subscriptions()` is a `Live<Arc<[RelaySubscription]>>`, one
-  `RelaySubscription { id, filters, holders, progress }` per REQ on the relay, where `holders` is
-  the number of `Req`s referencing it and `progress` is the `ReqProgress` that goes into each holder's (A11, A29, A55).
-  It republishes whenever a REQ opens, closes or changes progress, and a REQ leaves it once
-  its `CLOSE` is written. Both are live because connection state and demand are live. Reading
-  either creates no demand and starts no fetch. NIP-11 (reading `nip11()` starts a fetch, A17)
-  and pending sends are not part of these values.
-- A40. **`RelayMap` is public (2026-10-28, user's "ok, I guess it sounds simple enough").**
-  `fava_relay_pools::RelayMap` is the named `BTreeMap<RelayUrl, Relay>` that
-  `FavaRelayPools::relays()` returns, so an app can name the type. Its doc comment states the key:
-  the relay URL (A1, A38). `fava` does not re-export `FavaRelayPools` types, so `RelayMap` is not
-  re-exported either.
+  need a way to see the state of the relay pool and inspect that kind of stuff"; reconciled
+  2026-12-02).** `FavaRelayPools::relays()` is a `Live<Arc<[Relay]>>`, a flat live snapshot of
+  every single-socket `Relay` currently held by the pool ordered by `(url, creation_order)`
+  (replacing `RelayMap`, A40). It republishes when `FavaRelayPools::relay` creates a `Relay` or
+  prunes redundant disconnected idle extras (always retaining at least one `Relay` per known URL,
+  A38); reading it creates nothing. `FavaRelayPools::open_requests()` is a `Live<usize>` summing
+  `Relay::subscriptions().len()` across all pooled `Relay`s without creating demand.
+  `Relay::authentication()` is a `Live<RelayAuthState>` (A19). `Relay::subscriptions()` is a
+  `Live<Arc<[RelaySubscription]>>`, one `RelaySubscription { id, filters, holders, progress }` per
+  REQ on the relay, where `holders` is the number of `Req`s referencing it and `progress` is the
+  `ReqProgress` that goes into each holder's (A11, A29, A55). It republishes whenever a REQ opens,
+  closes or changes progress, and a REQ leaves it once its `CLOSE` is written. All of these are live
+  because connection state, authentication state and demand are live. Reading any of them creates no
+  demand and starts no fetch. NIP-11 (reading `nip11()` starts a fetch, A17) and pending sends are
+  not part of these values.
+- A40. **`RelayMap` replaced by `Arc<[Relay]>` (2026-10-28, user's "ok, I guess it sounds simple
+  enough"; superseded 2026-12-02).** `fava_relay_pools::RelayMap` (`BTreeMap<RelayUrl, Relay>`) was
+  deleted when `FavaRelayPools` moved from 1:1 per-URL storage to multi-`Relay` pooling per URL and
+  `FavaRelayPools::relays()` became `Live<Arc<[Relay]>>` (A38, A39). `fava` does not re-export
+  `FavaRelayPools` types.
 - A41. **Why a relay did not connect (2026-10-28, user's "yes, keep the reason it didnt connect I
   guess"; agent decisions below).** `Relay::connect_error()` is a `Live<Option<TransportError>>`
   next to `connection()` (A19, A51), reusing the transport's own error type. A failed
@@ -1727,33 +1754,37 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   (`a_req_waits_the_relays_debounce_before_it_is_written`).
 
 - A64. **Connections, REQs on the wire and known relays are read from what the relays hold
-  (2026-11-06, agent decision, for the user's totals, quoted in Requested).** No new API: the pool
-  keeps every `Relay`, and each `Relay` owns its connection state and its REQs.
+  (2026-11-06, agent decision, for the user's totals, quoted in Requested; reconciled 2026-12-02).**
+  The pool keeps every single-socket `Relay` in `FavaRelayPools::relays()` (`Live<Arc<[Relay]>>`),
+  and each `Relay` owns its connection state, authentication state, and REQs.
   ```rust,ignore
-  let relays = fava.pool().relays().snapshot();     // every Relay the pool holds, by URL
+  let relays = fava.pool().relays().snapshot();     // Arc<[Relay]> ordered by (url, creation_order)
 
-  // Total known relays: every relay the pool created a Relay for.
-  let known = relays.len();
+  // Total pooled Relay handles (at least one per known URL).
+  let pooled = relays.len();
 
-  // Total connections: relays with an open session.
+  // Total connections: single-socket relays with an open session.
   let connections = relays
-      .values()
+      .iter()
       .filter(|relay| *relay.connection().snapshot() == Connection::Connected)
       .count();
 
-  // Subscriptions, as REQs on the wire, over all relays.
-  let reqs: usize = relays.values().map(|relay| relay.subscriptions().snapshot().len()).sum();
+  // Subscriptions, as REQs on the wire, over all pooled relays (also available live via
+  // `fava.pool().open_requests()`).
+  let reqs: usize = relays.iter().map(|relay| relay.subscriptions().snapshot().len()).sum();
   ```
-  - `snapshot()` is a plain read of the current value; reading `connection()` or `subscriptions()`
-    opens no connection and creates no demand. `FavaRelayPools` carries no sum: it would be a second
-    door to facts each `Relay` owns.
-  - **Known relays** are the relays `FavaRelayPools::relay` created. The map only grows, so a relay
-    stays known after nothing uses it. Relays named only in cached relay lists join when a read or
-    write is routed to them (the user: "2", quoted in Requested).
-  - **A connection** is a relay whose `connection()` is `Connected`: a transport session is open.
-    `Connecting` and `Retrying` are not connections. A `Relay` has one connection today (A20); when
-    NIP-42 gives it one per author, a sum over relays no longer counts them and this read needs its
-    own source.
+  - `snapshot()` is a plain read of the current value; reading `connection()`, `authentication()`,
+    or `subscriptions()` opens no connection and creates no demand. `FavaRelayPools::open_requests()`
+    provides the live sum of `Relay::subscriptions().len()` across all pooled relays (A39).
+  - **Known relays** are the URLs `FavaRelayPools::relay` created at least one `Relay` for. At
+    least one `Relay` per known URL stays retained after nothing uses it, while redundant
+    disconnected idle extra sockets for a URL are pruned on lookup (A38). Relays named only in
+    cached relay lists join when a read or write is routed to them (the user: "2", quoted in
+    Requested).
+  - **A connection** is a single-socket `Relay` whose `connection()` is `Connected`: a transport
+    session is open. `Connecting` and `Retrying` are not connections. Because each `Relay` is
+    strictly single-socket (A1, A20), counting `Connected` entries in `relays()` counts open
+    sockets directly even when multiple accounts hold concurrent sockets to the same URL.
   - **A subscription on the wire** is one `RelaySubscription` in `Relay::subscriptions()`: one REQ
     kept on one relay. `Req`s with equal groupable filters share one, so this is fewer than the
     `Req`s (each entry's `holders` says how many share it). It includes REQs not yet written
@@ -1778,41 +1809,51 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
 
 ### Crates
 
-`fava-relay` is one relay and `fava-transport-websocket` talks to the network (A1).
-fava-relay-pools owns the per-URL registry and returns `fava_relay::Relay`
-through `FavaRelayPools::relay(url)` (A38). fava assembles the registry with
-its transport and event callback.
+`fava-relay` is one single-socket relay and `fava-transport-websocket` talks to the network (A1).
+`fava-relay-pools` owns the per-URL pool of single-socket `fava_relay::Relay` handles and returns
+one through `FavaRelayPools::relay(url, account)` (A38). `fava` assembles the pool with its
+transport and event callback.
 
 ```rust,ignore
 let pools = FavaRelayPools::builder(transport).build(input); // FavaBuilder::build does this
-let relay = pools.relay("wss://relay.example".parse()?);
-let req = relay.request(vec![FilterSnapshot::new().author(bob)]);
+let relay = pools.relay("wss://relay.example".parse()?, Some(alice));
+let req = relay.request(vec![FilterSnapshot::new().author(bob)], Default::default());
 let progress = req.progress();                          // Live<ReqProgress>
 let sent = relay.send(signed_event).await;              // Option<SendOutcome>
-let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>
-let connection = relay.connection();                   // Live<Connection>
-let why_not = relay.connect_error();                   // Live<Option<TransportError>>
-let reqs = relay.subscriptions();                      // Live<Arc<[RelaySubscription]>>
-let held = pools.relays();                             // Live<Arc<RelayMap>>
+let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
+let connection = relay.connection();                    // Live<Connection>
+let auth = relay.authentication();                      // Live<RelayAuthState>
+let why_not = relay.connect_error();                    // Live<Option<TransportError>>
+let reqs = relay.subscriptions();                       // Live<Arc<[RelaySubscription]>>
+let held = pools.relays();                              // Live<Arc<[Relay]>>
+let open = pools.open_requests();                       // Live<usize>
 ```
 
-### `Relay` identity
+### `Relay` identity and pooling
 
-`FavaRelayPools::relay(url)` gives the registry's one `Relay` for that URL, making it on first
-use. Equal URLs share one relay and its connection, whichever account asks (A1).
-[fava-subscriptions](subscriptions.md) and [fava-publications](publications.md) take the same
-relay (A16, A20). The registry holds no connection and makes no decision about one.
+`FavaRelayPools::relay(url, account)` pools single-socket `Relay` instances per canonical URL
+(A1, A38). Unauthenticated work across any number of accounts shares one `Relay` and one socket per
+URL. On lookup, `FavaRelayPools` prunes redundant `Connection::Disconnected` and `Relay::is_idle()`
+extra `Relay`s for that URL (always retaining at least one `Relay` per known URL), then selects in
+order: `ExactAccount`, then `Unattributed`, then a newly created unauthenticated `Relay` (A20,
+A38). [fava-subscriptions](subscriptions.md) and [fava-publications](publications.md) pass their
+resolved acting account to `FavaRelayPools::relay` (A16, A20). The pool holds no socket and places
+no connection demand itself; `FavaRelayPools::relays()` exposes `Live<Arc<[Relay]>>` ordered by
+`(url, creation_order)` and `FavaRelayPools::open_requests()` sums open REQs across all pooled
+relays (A39).
 
 ### Connection
 
-A `Relay` is connected while something holds it (A2). The first holder starts connecting at once,
-in the background (A3); the last one leaving closes the connection, while the `Relay`, its
-`connection()` value and its document stay. A dropped connection is retried while held, with a
-growing wait capped at 5 min (A4), and every new connection gets back everything still
-held on it (A5). `connection()` says where the connection is: `Disconnected`, `Connecting`,
-`Connected` or `Retrying` (A19, A51), and `connect_error()`
-why the last attempt to open it failed (A41). A relay has one main
-connection, and one more per author whose send must authenticate as that author (A20).
+A `Relay` owns strictly one WebSocket connection while something holds it and never multiplexes
+sockets (A1, A2). The first holder starts connecting at once, in the background (A3); the last one
+leaving closes the connection, while the `Relay`, its `connection()` value and its document stay. A
+dropped connection is retried while held, with a growing wait capped at 5 min (A4), and every new
+connection gets back everything still held on it (A5). `connection()` says where the socket is:
+`Disconnected`, `Connecting`, `Connected` or `Retrying` (A19, A51), `connect_error()` why the last
+attempt to open it failed (A41), and `authentication()` its live `RelayAuthState`, starting
+`Unauthenticated` and resetting to `Unauthenticated` on every disconnect (A19). When multiple
+accounts require separate sockets on one URL, `FavaRelayPools` pools separate single-socket `Relay`
+instances for that URL (A20).
 
 ### REQ
 
@@ -1850,9 +1891,11 @@ on each new connection (A17). `relay.notices()` streams `NOTICE` texts (A18).
 
 ### Authentication
 
-A relay answers AUTH on the connection the relay asked on, through the app's policy and signer,
-and writes held REQs again once authenticated (A20). The policy, the account chosen and what
-ends when AUTH fails are [Authentication](authentication.md)'s.
+A `Relay` exposes its single socket's live NIP-42 state through `Relay::authentication()` (A19) and
+reports whether it can serve an acting account through `Relay::account_match()` for `FavaRelayPools`
+selection (A1, A20). Once NIP-42 wire and policy handling land, a `Relay` answers `AUTH` on its own
+socket through the app's policy and signer and writes held REQs again once authenticated (A20). The
+policy, the account chosen and what ends when `AUTH` fails are [Authentication](authentication.md)'s.
 
 ### Wire and transport
 

@@ -34,7 +34,7 @@ publications.on_stop(Arc::new(|id| println!("stopped event: {id}")));
 # use fava_routing::FavaRouting;
 # use fava_primitives::{PublicKey, RelayUrl};
 # fn example(publications: &FavaPublications, routing: FavaRouting,
-#     relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static) {
+#     relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static) {
 publications.start_delivery(routing, relay_for);
 # }
 ```

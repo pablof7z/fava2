@@ -1,12 +1,13 @@
 # fava-relay-pools
 
-Creates and reuses Nostr relay handles by relay URL.
+Pools single-socket Nostr relay handles per relay URL.
 
-`FavaRelayPools` owns a shared registry of `fava_relay::Relay` handles. The first lookup creates
-a relay with the supplied transport and event callback; later lookups for the same key return
-clones of that handle.
+`FavaRelayPools` owns a shared pool of `fava_relay::Relay` handles. Unauthenticated work across
+any number of accounts shares one `Relay` (one WebSocket) per URL. Once a `Relay` becomes
+attributed to an account, lookups for that account reuse it while lookups for other accounts spawn
+a separate unauthenticated `Relay` for the same URL.
 
-## Create a registry
+## Create a pool
 
 `FavaRelayPools::builder(transport)` takes an `Arc<dyn fava_relay::Transport>`; `build(input)`
 completes it with an `EventInput`. Each relay sends the events it
@@ -33,18 +34,19 @@ let pools = FavaRelayPools::builder(transport)
 # }
 ```
 
-Cloning `FavaRelayPools` shares the registry and its dependencies.
+Cloning `FavaRelayPools` shares the pool and its dependencies.
 
 ## Get a relay
 
-Call `relay(url)` inside a Tokio runtime. One URL is one relay handle, whichever account asks.
+Call `relay(url, account)` inside a Tokio runtime. Selection prefers an exact account match, then
+an unattributed relay, and creates a fresh unauthenticated `Relay` only when neither exists.
 
 ```rust
 # use fava_relay_pools::FavaRelayPools;
 # use fava_primitives::{FilterSnapshot, PublicKey};
 # fn example(pools: FavaRelayPools, alice: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
 let url = "wss://relay.example".parse()?;
-let relay = pools.relay(url);
+let relay = pools.relay(url, Some(alice));
 let request = relay.request(vec![FilterSnapshot::new().author(alice)], Default::default());
 println!("request progress: {:?}", request.progress().snapshot());
 # Ok(())
@@ -55,21 +57,21 @@ Requests and sends on the returned `Relay` drive its connection work and expose 
 
 ## List the relays
 
-`relays()` returns a `Live` map of every relay the registry holds, keyed by
-`RelayUrl`. It republishes when `relay` creates a relay, and the map never
-shrinks. Reading it creates nothing and opens no connection.
+`relays()` returns a `Live<Arc<[Relay]>>` snapshot ordered by `(url, creation_order)`. It
+republishes when `relay` creates a relay or prunes redundant disconnected idle extras, always
+retaining at least one `Relay` per known URL. Reading it creates nothing and opens no connection.
 
 ```rust
 # use fava_relay_pools::FavaRelayPools;
 # fn example(pools: FavaRelayPools) {
-for (url, relay) in pools.relays().snapshot().iter() {
-    println!("{url} {:?}", relay.connection().snapshot());
+for relay in pools.relays().snapshot().iter() {
+    println!("{} {:?}", relay.url(), relay.connection().snapshot());
 }
 # }
 ```
 
-The registry retains each created relay until its last `FavaRelayPools` handle is dropped.
-Returned relay handles and their retained work can outlive the registry.
+The pool retains at least one created relay per URL until its last `FavaRelayPools` handle is
+dropped. Returned relay handles and their retained work can outlive the pool.
 
 ## Swift
 
