@@ -24,7 +24,7 @@ pub trait App: 'static {
 }
 
 /// The init file a person gets when they have none: `examples/fava-repl/init.fava`.
-const DEFAULT_INIT: &str = include_str!("../init.fava");
+pub(crate) const DEFAULT_INIT: &str = include_str!("../init.fava");
 
 const USAGE: &str = "usage: fava-repl [-c <init>] [--var <name>=<text>]... [<file>]
 

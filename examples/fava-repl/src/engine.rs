@@ -10,13 +10,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use fava_live::Changes;
-use ratatui::text::{Line, Text};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span, Text};
 use tokio::time::Instant;
 
 use crate::commands;
 use crate::console::{Console, FormField, Printed};
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
+use crate::pane::{self, PaneHandle, PaneOptions};
 use crate::run::{Reply, ScriptLocation, Source, StatementFile, statements};
 use crate::syntax::{
     self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Path, Statement, Template,
@@ -328,11 +330,11 @@ struct Env<'a> {
     watching: Option<Vec<Changes>>,
 }
 
-type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
+type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + Send + 'a>>;
 
 /// A running command: its last statement's value and the caller's variables that value carries.
 type CommandRun<'a> =
-    Pin<Box<dyn Future<Output = Result<(Value, Vec<String>), CommandError>> + 'a>>;
+    Pin<Box<dyn Future<Output = Result<(Value, Vec<String>), CommandError>> + Send + 'a>>;
 
 struct Mode {
     prompt: String,
@@ -377,6 +379,10 @@ pub(crate) struct Engine {
     mode: Option<Mode>,
     /// Commands captured for this session's orderly shutdown, in registration order.
     exit_hooks: Vec<(String, Vec<Value>)>,
+    /// Interactive side-by-side panes opened from this coordinator session.
+    panes: Vec<PaneHandle>,
+    next_pane_id: usize,
+    is_child_pane: bool,
 }
 
 impl Engine {
@@ -395,6 +401,17 @@ impl Engine {
             aliases: BTreeMap::new(),
             mode: None,
             exit_hooks: Vec::new(),
+            panes: Vec::new(),
+            next_pane_id: 0,
+            is_child_pane: false,
+        }
+    }
+
+    /// A session for a child pane created by `pane!()`.
+    pub(crate) fn new_child(registry: Arc<Registry>, bindings: Bindings) -> Self {
+        Self {
+            is_child_pane: true,
+            ..Self::new(registry, bindings)
         }
     }
 
@@ -970,6 +987,14 @@ impl Engine {
                 supplied,
             } => self.form(binding, &fields, &supplied, line, reader).await,
             Macro::Mode(options) => self.enter_mode(&options, line, reader).await,
+            Macro::Pane {
+                binding,
+                title,
+                options,
+            } => {
+                self.spawn_pane_macro(binding, &title, options.as_ref(), line, reader)
+                    .await
+            }
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
             Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
@@ -1025,6 +1050,10 @@ impl Engine {
   /help                                  lists the loaded client's commands and descriptions
   mode!({prompt, on_line, args, view, exit})
                                          takes literal lines in a custom prompt until its exit line
+  $p = pane!(\"Alice\" [, startup | {startup, init, vars, color}])
+                                         opens an interactive side-by-side REPL pane; drive it with
+                                         `$p.run(line)`, `$p.eval(code)`, `$p.set(name, val)`,
+                                         `$p.get(name)`, `$p.focus()`, `$p.close()`
   $x ?? expr                             $x when it is bound, else expr
   ref!($x.field)                         follows an existing binding path in a presentation
   input!(\"Question\", [[\"Label\", value]])  asks at a terminal: pick an option by number or label,
@@ -1893,6 +1922,9 @@ impl Engine {
         self.source = None;
         self.aliases_before_startup = None;
         self.leave_mode(reader).await;
+        for pane in std::mem::take(&mut self.panes).into_iter().rev() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), pane.close()).await;
+        }
         for (name, args) in std::mem::take(&mut self.exit_hooks) {
             let result = match commands::find(self.commands.as_deref(), &name) {
                 Ok(command) => self.run_command(command, args, reader).await.map(|_| ()),
@@ -1902,6 +1934,404 @@ impl Engine {
                 reader.print(Printed::InitError(format!("on_exit `{name}`: {error}")));
             }
         }
+    }
+
+    pub(crate) fn set_binding(&self, name: &str, value: Value) {
+        self.bindings.bind(name, value);
+    }
+
+    pub(crate) fn get_binding(&self, name: &str) -> Result<Value, CommandError> {
+        let value = self
+            .bindings
+            .read(name)
+            .map_err(|failure| CommandError::new(failure.message()))?;
+        if !value.is_clone() {
+            return Err(CommandError::new(format!(
+                "${name} is not cloneable; use `$pane.eval(...)` to read its fields"
+            )));
+        }
+        Ok(value)
+    }
+
+    fn resolve_pane_script(&self, path: &str) -> Result<StatementFile, CommandError> {
+        let file = FilePath::new(path);
+        let resolved = if file.is_absolute() {
+            file.to_path_buf()
+        } else if let Some(ScriptLocation::File(base)) =
+            self.source.as_ref().and_then(|s| s.location.as_ref())
+        {
+            base.parent()
+                .map_or_else(|| file.to_path_buf(), |parent| parent.join(file))
+        } else {
+            file.to_path_buf()
+        };
+        StatementFile::read(&resolved)
+            .map_err(|error| CommandError::new(format!("{}: {error}", resolved.display())))
+    }
+
+    async fn spawn_pane_macro(
+        &mut self,
+        binding: Option<String>,
+        title: &Expr,
+        options: Option<&Expr>,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        if self.is_child_pane {
+            return Err(CommandError::new(
+                "nested `pane!` calls are not supported; create panes from the coordinator",
+            ));
+        }
+        let Value::Text(title) = self.value_of(title, line, reader).await? else {
+            return Err(CommandError::new(
+                "`pane!` takes a pane title as text: `$alice = pane!(\"Alice\")`",
+            ));
+        };
+        if title.trim().is_empty() {
+            return Err(CommandError::new("a pane title cannot be empty"));
+        }
+        let default_init = || {
+            StatementFile::embedded("init.fava (the default)", crate::app::DEFAULT_INIT)
+        };
+        let mut startup = None;
+        let mut init = Some(default_init());
+        let mut vars = Vec::new();
+        let mut color: Option<Color> = None;
+        if let Some(options_expr) = options {
+            let mut env = Env {
+                reader,
+                line,
+                by_value_chain: false,
+                watching: None,
+            };
+            let evaluated = self
+                .eval(options_expr, &mut env, false)
+                .await
+                .map_err(command_error)?;
+            match &evaluated.value {
+                Value::Text(path) => {
+                    startup = Some(self.resolve_pane_script(path)?);
+                }
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        match key.as_str() {
+                            "startup" => match value {
+                                Value::Null => startup = None,
+                                Value::Text(path) => {
+                                    startup = Some(self.resolve_pane_script(path)?);
+                                }
+                                _ => {
+                                    return Err(CommandError::new(
+                                        "`pane!` option `startup` takes a .fava path as text",
+                                    ));
+                                }
+                            },
+                            "init" => match value {
+                                Value::Null => init = None,
+                                Value::Text(path) => {
+                                    init = Some(self.resolve_pane_script(path)?);
+                                }
+                                _ => {
+                                    return Err(CommandError::new(
+                                        "`pane!` option `init` takes a .fava path as text or null",
+                                    ));
+                                }
+                            },
+                            "color" => match value {
+                                Value::Null => color = None,
+                                Value::Text(name) => {
+                                    color = Some(name.parse::<Color>().map_err(|_| {
+                                        CommandError::new(format!(
+                                            "`pane!` does not know color `{name}`"
+                                        ))
+                                    })?);
+                                }
+                                _ => {
+                                    return Err(CommandError::new(
+                                        "`pane!` option `color` takes a color name as text",
+                                    ));
+                                }
+                            },
+                            "vars" => match value {
+                                Value::Object(map) => {
+                                    for (var_name, var_value) in map {
+                                        if var_name.is_empty()
+                                            || !var_name
+                                                .chars()
+                                                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                                        {
+                                            return Err(CommandError::new(format!(
+                                                "`pane!` var `{var_name}` is not a variable name"
+                                            )));
+                                        }
+                                        vars.push((var_name.clone(), var_value.clone()));
+                                    }
+                                }
+                                _ => {
+                                    return Err(CommandError::new(
+                                        "`pane!` option `vars` takes an object of variable bindings",
+                                    ));
+                                }
+                            },
+                            other => {
+                                return Err(CommandError::new(format!(
+                                    "`pane!` does not know option `{other}`; valid options are `startup`, `init`, `color`, `vars`"
+                                )));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(CommandError::new(
+                        "`pane!` second argument takes a startup .fava path or {startup, init, color, vars}",
+                    ));
+                }
+            }
+            self.consume(&evaluated, line);
+        }
+
+        self.next_pane_id += 1;
+        let id = self.next_pane_id;
+        let coordinator = self
+            .passwords
+            .clone()
+            .unwrap_or_else(|| reader.with_output(true));
+        let handle = pane::spawn_pane(
+            id,
+            title,
+            PaneOptions {
+                startup,
+                init,
+                vars,
+                color,
+            },
+            Arc::clone(&self.registry),
+            self.commands.clone(),
+            coordinator,
+        )
+        .await?;
+        self.panes.push(handle.clone());
+        self.settle(
+            binding,
+            Value::Native(Native::Pane(handle)),
+            Vec::new(),
+            None,
+            false,
+            line,
+            reader,
+        )
+    }
+
+    fn echo_pane_prompt(prompt: &str, text: &str, reader: &Console) {
+        let indent = " ".repeat(prompt.chars().count());
+        let lines: Vec<Line<'static>> = text
+            .split('\n')
+            .enumerate()
+            .map(|(index, line)| {
+                let lead = if index == 0 {
+                    prompt.to_owned()
+                } else {
+                    indent.clone()
+                };
+                Line::from(vec![
+                    Span::styled(lead, Style::new().add_modifier(Modifier::BOLD)),
+                    Span::raw(line.to_owned()),
+                ])
+            })
+            .collect();
+        reader.with_output(true).print(Printed::Text(Text::from(lines)));
+    }
+
+    /// Runs a line driven by the coordinator as if typed into this pane, returning its value.
+    pub(crate) async fn run_pane_line(
+        &mut self,
+        text: &str,
+        line: usize,
+        reader: &Console,
+    ) -> Result<Value, CommandError> {
+        if let Some(mode) = &self.mode {
+            if text == mode.exit {
+                let prompt = mode.prompt.clone();
+                Self::echo_pane_prompt(&prompt, text, reader);
+                self.leave_mode(reader).await;
+                return Ok(Value::Null);
+            }
+            if text.is_empty() {
+                return Ok(Value::Null);
+            }
+            let command = mode.handler.read().map_err(CommandError::new)?;
+            let args = std::iter::once(Value::Text(text.to_owned()))
+                .chain(mode.args.iter().cloned())
+                .collect();
+            let (value, _) = self.run_command(command, args, reader).await?;
+            return Ok(if value.is_clone() { value } else { Value::Null });
+        }
+
+        if let Some(words) = text.trim_start().strip_prefix('/') {
+            let prompt = format!("{}> ", self.prompt_text());
+            Self::echo_pane_prompt(&prompt, text, reader);
+            let (alias, tail) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
+            if let Some(command) = self.aliases.get(alias) {
+                let handler = command.handler.read().map_err(CommandError::new)?;
+                let args = if command.named_fields {
+                    let fields = syntax::slash_fields(tail)?;
+                    if fields.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Value::Object(
+                            fields
+                                .into_iter()
+                                .map(|(key, text)| (key, Value::Text(text)))
+                                .collect(),
+                        )]
+                    }
+                } else {
+                    self.terminal_arguments(tail, line, reader).await?
+                };
+                let (value, _) = self.run_command(handler, args, reader).await?;
+                return Ok(if value.is_clone() { value } else { Value::Null });
+            }
+            let reply = self.screen_instruction(text, reader).await?;
+            reply.print(reader);
+            return Ok(Value::Null);
+        }
+
+        let mut last_value = Value::Null;
+        for (offset, stmt_text) in statements(text) {
+            let stmt_line = line + offset.saturating_sub(1);
+            let Some(statement) = read(&stmt_text)? else {
+                continue;
+            };
+            if statement.input.unwrap_or(true) {
+                let prompt = format!("{}> ", self.prompt_text());
+                Self::echo_pane_prompt(&prompt, &statement.source, reader);
+            }
+            let stmt_reader = reader.with_output(statement.output.unwrap_or(true));
+            let Statement { kind, source, .. } = statement;
+            match kind {
+                Kind::Expr { binding, expr } => {
+                    let (value, reply) = within(
+                        self.passwords.clone(),
+                        Arc::clone(&self.last_wait),
+                        async {
+                            let (outcome, by_value_chain) =
+                                self.evaluate(&expr, stmt_line, &stmt_reader).await;
+                            let (value, carried) = match outcome {
+                                Ok(done) => (done.value, done.origins),
+                                Err(Failure::Call(message)) if binding.is_some() => (
+                                    Value::from_json(
+                                        serde_json::json!({ "error": true, "message": message }),
+                                    ),
+                                    Vec::new(),
+                                ),
+                                Err(failure) => return Err(CommandError::new(failure.message())),
+                            };
+                            let note = if binding.is_none() && by_value_chain {
+                                self.hint(&expr, &value, &source)
+                            } else {
+                                None
+                            };
+                            let returned = if binding.is_none() || value.is_clone() {
+                                value.clone()
+                            } else {
+                                Value::Null
+                            };
+                            let named = matches!(expr, Expr::Var(_));
+                            let reply = self.settle(
+                                binding,
+                                value,
+                                carried,
+                                note,
+                                named,
+                                stmt_line,
+                                &stmt_reader,
+                            )?;
+                            Ok((returned, reply))
+                        },
+                    )
+                    .await?;
+                    reply.print(&stmt_reader);
+                    last_value = value;
+                }
+                Kind::Run {
+                    binding,
+                    name,
+                    args,
+                } => {
+                    let (value, carried) = self
+                        .call_command(&name, &args, stmt_line, &stmt_reader)
+                        .await?;
+                    let returned = if binding.is_none() || value.is_clone() {
+                        value.clone()
+                    } else {
+                        Value::Null
+                    };
+                    let reply = self.settle(
+                        binding,
+                        value,
+                        carried,
+                        None,
+                        false,
+                        stmt_line,
+                        &stmt_reader,
+                    )?;
+                    reply.print(&stmt_reader);
+                    last_value = returned;
+                }
+                Kind::Macro(Macro::Cmd { binding, text }) => {
+                    let value = within(
+                        self.passwords.clone(),
+                        Arc::clone(&self.last_wait),
+                        self.cmd_value(&text, stmt_line, &stmt_reader),
+                    )
+                    .await?;
+                    let returned = value.clone();
+                    let reply = self.settle(
+                        binding,
+                        value,
+                        Vec::new(),
+                        None,
+                        false,
+                        stmt_line,
+                        &stmt_reader,
+                    )?;
+                    reply.print(&stmt_reader);
+                    last_value = returned;
+                }
+                Kind::Macro(call) => {
+                    let reply = within(
+                        self.passwords.clone(),
+                        Arc::clone(&self.last_wait),
+                        self.macro_call(call, stmt_line, &stmt_reader),
+                    )
+                    .await?;
+                    reply.print(&stmt_reader);
+                    last_value = Value::Null;
+                }
+            }
+        }
+        Ok(last_value)
+    }
+
+    /// Evaluates language statement(s) quietly in this pane (bypassing `mode!`), returning the
+    /// final statement's value.
+    pub(crate) async fn eval_pane_code(
+        &mut self,
+        code: &str,
+        reader: &Console,
+    ) -> Result<Value, CommandError> {
+        let body = statements(code);
+        let mut last = Value::Null;
+        for (index, (start, text)) in body.iter().enumerate() {
+            let Some((value, _)) = self
+                .command_statement(text, *start, index + 1 == body.len(), reader)
+                .await?
+            else {
+                return Ok(Value::Null);
+            };
+            last = if value.is_clone() { value } else { Value::Null };
+        }
+        Ok(last)
     }
 
     /// The statements of a command file in order; the last one's value is the command's. A

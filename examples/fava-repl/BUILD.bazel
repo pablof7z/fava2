@@ -181,6 +181,24 @@ sh_test(
 )
 
 sh_test(
+    name = "simple_groups_split_terminal",
+    srcs = ["tests/simple-groups-split.py"],
+    args = [
+        "$(rootpath :fava-repl)",
+        "$(rootpath showcase/simple-groups-split/simple-groups-split.fava)",
+    ],
+    data = [
+        ":fava-repl",
+        "tests/terminal_pty.py",
+    ] + glob([
+        "showcase/simple-groups-chat/*.fava",
+        "showcase/simple-groups-split/*.fava",
+    ]) + FIXTURE,
+    env_inherit = ["PATH"],
+    timeout = "moderate",
+)
+
+sh_test(
     name = "profile_terminal",
     srcs = ["tests/profile-terminal.py"],
     args = [

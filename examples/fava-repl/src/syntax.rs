@@ -169,6 +169,12 @@ pub(crate) enum Macro {
     },
     /// Enters a terminal mode with a literal line handler and a live view.
     Mode(Expr),
+    /// `[ $name = ] pane!(title [, startup_or_options])`: opens an interactive side-by-side pane.
+    Pane {
+        binding: Option<String>,
+        title: Expr,
+        options: Option<Expr>,
+    },
     /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
     Assert(Comparison),
     /// `assert!(expr)`: the value is `true`.
@@ -539,11 +545,12 @@ fn bound_macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
             | "print"
             | "command"
             | "mode"
+            | "pane"
     ) {
         return label("unknown macro; `help!()` lists them");
     }
-    if binding.is_some() && !matches!(macro_name, "cmd" | "run" | "form") {
-        return label("only `cmd!`, `run!` and `form!` can be bound: `$x = cmd!(\"..\")`");
+    if binding.is_some() && !matches!(macro_name, "cmd" | "run" | "form" | "pane") {
+        return label("only `cmd!`, `run!`, `form!` and `pane!` can be bound: `$x = cmd!(\"..\")`");
     }
     gap(input)?;
     alt(('('.void(), |_: &mut Input<'_>| {
@@ -663,6 +670,25 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>, binding: Option<String>) -> 
             _ => label("`mode!` takes an object with prompt, on_line, args, view and exit"),
         },
         ("mode", _) => label("`mode!` takes an object with prompt, on_line, args, view and exit"),
+        ("pane", _) => {
+            let message = "`pane!` takes a title and optional startup script or options: `$alice = pane!(\"Alice\")`";
+            let options = match args.len() {
+                1 => None,
+                2 => match args.pop() {
+                    Some(MacroArg::Expr(options)) => Some(options),
+                    _ => return label(message),
+                },
+                _ => return label(message),
+            };
+            match args.pop() {
+                Some(MacroArg::Expr(title)) => Ok(Macro::Pane {
+                    binding,
+                    title,
+                    options,
+                }),
+                _ => label(message),
+            }
+        }
         ("assert_eq" | "assert_ne", 2) => {
             let (Some(MacroArg::Expr(right)), Some(MacroArg::Expr(left))) =
                 (args.pop(), args.pop())

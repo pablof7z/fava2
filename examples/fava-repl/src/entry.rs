@@ -12,7 +12,7 @@ use ratatui::widgets::Paragraph;
 use ratatui_textarea::{CursorMove, TextArea};
 use regex::Regex;
 use tokio::sync::oneshot;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::complete::LanguageCompleter;
 use crate::syntax;
@@ -178,13 +178,66 @@ fn blank(kind: Kind, lines: Vec<String>) -> TextArea<'static> {
 
 /// Draws the current text using the terminal's cursor rather than a styled cell.
 pub(crate) fn render_area(frame: &mut Frame, area: &TextArea<'_>, bounds: Rect) -> Position {
+    if bounds.width == 0 || bounds.height == 0 {
+        return Position::new(bounds.x, bounds.y);
+    }
     frame.render_widget(area, bounds);
     let cursor = area.screen_cursor();
     let (scroll_row, scroll_column) = area.scroll_offset();
+    let x = bounds.x + (cursor.col as u16).saturating_sub(scroll_column);
+    let y = bounds.y + (cursor.row as u16).saturating_sub(scroll_row);
     Position::new(
-        bounds.x + (cursor.col as u16).saturating_sub(scroll_column),
-        bounds.y + (cursor.row as u16).saturating_sub(scroll_row),
+        x.min(bounds.x + bounds.width.saturating_sub(1)),
+        y.min(bounds.y + bounds.height.saturating_sub(1)),
     )
+}
+
+/// Shortens a prompt that would starve the typing area in a narrow pane, keeping its trailing
+/// delimiter (`> ` or `: `) when there is room.
+fn fit_prompt(prompt: &str, max_width: usize) -> String {
+    if prompt.width() <= max_width {
+        return prompt.to_owned();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    for suffix in ["> ", ": "] {
+        if let Some(prefix) = prompt.strip_suffix(suffix) {
+            let needed = suffix.width() + 1;
+            if max_width >= needed {
+                let budget = max_width - needed;
+                let mut kept = String::new();
+                let mut used = 0;
+                for ch in prefix.chars() {
+                    let w = ch.width().unwrap_or(0);
+                    if used + w > budget {
+                        break;
+                    }
+                    kept.push(ch);
+                    used += w;
+                }
+                return format!("{kept}…{suffix}");
+            }
+            if max_width >= suffix.width() {
+                return suffix.to_owned();
+            }
+        }
+    }
+    if max_width == 1 {
+        return ">".to_owned();
+    }
+    let budget = max_width - 1;
+    let mut kept = String::new();
+    let mut used = 0;
+    for ch in prompt.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > budget {
+            break;
+        }
+        kept.push(ch);
+        used += w;
+    }
+    format!("{kept}…")
 }
 
 impl Entry {
@@ -548,6 +601,9 @@ impl Entry {
         menu: Rect,
         history: &[String],
     ) -> Position {
+        if editor.width == 0 || editor.height == 0 {
+            return Position::new(editor.x, editor.y);
+        }
         let (prompt, area, lines) = match &self.search {
             Some(search) => (
                 "History regex: ",
@@ -556,7 +612,20 @@ impl Entry {
             ),
             None => (self.prompt.as_str(), &self.area, self.menu_lines()),
         };
-        let width = u16::try_from(prompt.width()).unwrap_or(u16::MAX);
+        let min_input = (editor.width / 2)
+            .max(12)
+            .min(editor.width.saturating_sub(2));
+        let max_prompt = usize::from(editor.width.saturating_sub(min_input));
+        let fitted;
+        let prompt = if prompt.width() > max_prompt {
+            fitted = fit_prompt(prompt, max_prompt);
+            fitted.as_str()
+        } else {
+            prompt
+        };
+        let width = u16::try_from(prompt.width())
+            .unwrap_or(u16::MAX)
+            .min(editor.width);
         let [label, text] =
             Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(editor);
         frame.render_widget(
@@ -855,5 +924,14 @@ mod tests {
         assert_eq!(entry.menu_rows(), 8);
         type_text(&mut entry, "S");
         assert_eq!(entry.menu_rows(), 0);
+    }
+
+    #[test]
+    fn narrow_pane_truncates_long_prompt_and_keeps_typing_room() {
+        let fitted = fit_prompt("Very long question prompt> ", 14);
+        assert!(fitted.width() <= 14, "{fitted}");
+        assert!(fitted.ends_with("…> "), "{fitted}");
+        assert_eq!(fit_prompt("fava> ", 14), "fava> ");
+        assert_eq!(fit_prompt("long> ", 2), "> ");
     }
 }

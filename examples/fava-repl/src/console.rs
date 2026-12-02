@@ -137,6 +137,23 @@ pub(crate) enum Ask {
         presentation: Presentation,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Adds a side-by-side interactive pane; returns `None` if a terminal screen took it, or
+    /// returns `asks` back when no terminal screen is attached.
+    AddPane {
+        id: usize,
+        title: String,
+        color: Option<ratatui::style::Color>,
+        asks: mpsc::UnboundedReceiver<Ask>,
+        completer: crate::complete::LanguageCompleter,
+        reply: oneshot::Sender<Option<mpsc::UnboundedReceiver<Ask>>>,
+    },
+    /// Removes a previously added pane from the screen.
+    RemovePane {
+        id: usize,
+        reply: oneshot::Sender<()>,
+    },
+    /// Moves focus to a pane (`0` is the coordinator).
+    FocusPane { id: usize },
     /// Everything before this is served; the server ends.
     Finish { reply: oneshot::Sender<()> },
 }
@@ -328,6 +345,47 @@ impl Console {
         answer.await.unwrap_or_else(|_| Err(gone()))
     }
 
+    /// Registers a child pane with the terminal screen. Returns `None` if the screen took
+    /// ownership of `asks`, or `Some(asks)` when running without a terminal screen.
+    pub(crate) async fn add_pane(
+        &self,
+        id: usize,
+        title: String,
+        color: Option<ratatui::style::Color>,
+        asks: mpsc::UnboundedReceiver<Ask>,
+        completer: crate::complete::LanguageCompleter,
+    ) -> Option<mpsc::UnboundedReceiver<Ask>> {
+        let (reply, accepted) = oneshot::channel();
+        if self
+            .asks
+            .send(Ask::AddPane {
+                id,
+                title,
+                color,
+                asks,
+                completer,
+                reply,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        accepted.await.ok().flatten()
+    }
+
+    /// Removes a child pane from the terminal screen.
+    pub(crate) async fn remove_pane(&self, id: usize) {
+        let (reply, removed) = oneshot::channel();
+        if self.asks.send(Ask::RemovePane { id, reply }).is_ok() {
+            let _ = removed.await;
+        }
+    }
+
+    /// Moves focus to pane `id` (`0` is the coordinator).
+    pub(crate) fn focus_pane(&self, id: usize) {
+        let _ = self.asks.send(Ask::FocusPane { id });
+    }
+
     /// Returns once the server has served everything sent before.
     pub(crate) async fn finish(&self) {
         let (reply, finished) = oneshot::channel();
@@ -444,6 +502,13 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
             Ask::Present { reply, .. } => {
                 let _ = reply.send(Err("there is no terminal screen".to_owned()));
             }
+            Ask::AddPane { asks, reply, .. } => {
+                let _ = reply.send(Some(asks));
+            }
+            Ask::RemovePane { reply, .. } => {
+                let _ = reply.send(());
+            }
+            Ask::FocusPane { .. } => {}
             Ask::Finish { reply } => {
                 let _ = reply.send(());
                 break;

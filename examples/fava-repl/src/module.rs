@@ -334,6 +334,15 @@ impl Registry {
                 }
             }
         }
+        let pane = crate::pane::pane_type_binding();
+        let entry = methods.entry(pane.name).or_default();
+        for function in pane.functions {
+            if function.receiver.is_some()
+                && !entry.iter().any(|known| known.name == function.name)
+            {
+                entry.push(function);
+            }
+        }
         Self {
             mounted: mounted
                 .into_iter()
