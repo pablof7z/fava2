@@ -58,11 +58,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::complete::LanguageCompleter;
 use crate::console::{Ask, Console, Printed};
-use crate::entry::{Entry, Kind, Step};
+use crate::entry::{Entry, Kind, Step, style_command_line};
 use crate::form::{Form, FormStep};
 use crate::history::History;
 use crate::render;
@@ -82,41 +82,53 @@ const FG: Color = Color::Indexed(253);
 /// Bounded tail buffer of printed blocks per pane for fullscreen mode.
 const MAX_RECENT_ENTRIES: usize = 200;
 
-static ALTERNATE_SCREEN: AtomicBool = AtomicBool::new(false);
+/// Visual pacing for `$pane.run(line)` in interactive split-screen mode.
+const FOCUS_BEAT: Duration = Duration::from_millis(220);
+const SUBMIT_BEAT: Duration = Duration::from_millis(150);
+const CHAR_DELAY_MS: u64 = 30;
+const MAX_TYPING_MS: u64 = 1000;
+
+fn typing_char_delay(chars: usize) -> Duration {
+    if chars == 0 {
+        return Duration::ZERO;
+    }
+    let per_char = (MAX_TYPING_MS / (chars as u64)).clamp(10, CHAR_DELAY_MS);
+    Duration::from_millis(per_char)
+}
 
 /// The terminal in raw mode with bracketed paste (and alternate screen when entered), until dropped.
-struct RawMode;
+struct RawMode {
+    alternate: bool,
+}
 
 impl RawMode {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         execute!(stdout(), EnableBracketedPaste)?;
-        Ok(Self)
+        Ok(Self { alternate: false })
     }
 
-    fn enter_alternate() -> io::Result<()> {
-        if !ALTERNATE_SCREEN.swap(true, Ordering::SeqCst) {
+    fn enter_alternate(&mut self) -> io::Result<()> {
+        if !self.alternate {
             execute!(stdout(), EnterAlternateScreen)?;
+            self.alternate = true;
         }
         Ok(())
     }
 
-    fn leave_alternate() {
-        if ALTERNATE_SCREEN.swap(false, Ordering::SeqCst) {
+    fn leave_alternate(&mut self) {
+        if self.alternate {
             let _ = execute!(stdout(), LeaveAlternateScreen);
+            self.alternate = false;
         }
-    }
-
-    fn leave() {
-        Self::leave_alternate();
-        let _ = execute!(stdout(), DisableBracketedPaste, Show);
-        let _ = disable_raw_mode();
     }
 }
 
 impl Drop for RawMode {
     fn drop(&mut self) {
-        Self::leave();
+        self.leave_alternate();
+        let _ = execute!(stdout(), DisableBracketedPaste, Show);
+        let _ = disable_raw_mode();
     }
 }
 
@@ -653,43 +665,48 @@ enum Hint<'a> {
     Row(&'a [Action], bool),
 }
 
-/// The dim row under the bar: how to get into it, or what the selection can do.
-fn hint(hint: &Hint<'_>) -> Line<'static> {
+fn push_hint(spans: &mut Vec<Span<'static>>, keys: &str, what: &str) {
     let dim = Style::new().add_modifier(Modifier::DIM);
     let key = Style::new().add_modifier(Modifier::BOLD);
-    let mut spans = Vec::new();
-    let mut add = |keys: &str, what: &str, last: bool| {
-        spans.push(Span::styled(keys.to_owned(), key));
-        spans.push(Span::styled(
-            format!(" {what}{}", if last { "" } else { "  ·  " }),
-            dim,
-        ));
-    };
+    if spans.last().is_some_and(|span| span.content != " ") {
+        spans.push(Span::styled("  ·  ", dim));
+    }
+    spans.push(Span::styled(keys.to_owned(), key));
+    spans.push(Span::styled(format!(" {what}"), dim));
+}
+
+fn append_hint(spans: &mut Vec<Span<'static>>, hint: &Hint<'_>, esc_label: &str) {
     match hint {
-        Hint::Enter => add("⌥↓", "status bar", true),
+        Hint::Enter => push_hint(spans, "⌥↓", "status bar"),
         Hint::Chip { expanded, tabbed } => {
-            add("←→", "move", false);
-            add("⏎", if *expanded { "collapse" } else { "expand" }, false);
-            add("x", "remove", false);
+            push_hint(spans, "←→", "move");
+            push_hint(spans, "⏎", if *expanded { "collapse" } else { "expand" });
+            push_hint(spans, "x", "remove");
             if *expanded {
-                add("↑", "rows", false);
+                push_hint(spans, "↑", "rows");
                 if *tabbed {
-                    add("tab", "next tab", false);
+                    push_hint(spans, "tab", "next tab");
                 }
             }
-            add("esc", "back to the prompt", true);
+            push_hint(spans, "esc", esc_label);
         }
         Hint::Row(actions, tabbed) => {
             for action in *actions {
-                add(&action.key.to_string(), &action.label, false);
+                push_hint(spans, &action.key.to_string(), &action.label);
             }
             if *tabbed {
-                add("tab", "next tab", false);
+                push_hint(spans, "tab", "next tab");
             }
-            add("↑↓", "move", false);
-            add("esc", "back to the prompt", true);
+            push_hint(spans, "↑↓", "move");
+            push_hint(spans, "esc", esc_label);
         }
     }
+}
+
+/// The dim row under the bar: how to get into it, or what the selection can do.
+fn hint(hint: &Hint<'_>) -> Line<'static> {
+    let mut spans = Vec::new();
+    append_hint(&mut spans, hint, "back to the prompt");
     Line::from(spans)
 }
 
@@ -895,6 +912,7 @@ impl PaneState {
             Ask::AddPane { .. }
             | Ask::RemovePane { .. }
             | Ask::FocusPane { .. }
+            | Ask::AnimateType { .. }
             | Ask::Finish { .. } => {}
         }
         self.replay(inline, root_console);
@@ -911,14 +929,15 @@ impl PaneState {
                     self.scrollback.push(lines);
                 } else {
                     self.ends_blank = true;
+                    self.push_recent(OutputEntry::Card(card));
                 }
-                self.push_recent(OutputEntry::Card(card));
             }
             other => {
                 let lines = match other {
                     Printed::Input(source) => source
                         .lines()
-                        .map(|line| Line::from(format!("> {line}")))
+                        .enumerate()
+                        .map(|(index, line)| style_command_line("> ", line, index == 0))
                         .collect(),
                     Printed::Text(text) | Printed::Help(text) => text.lines,
                     Printed::Json { shown, note } => {
@@ -956,14 +975,16 @@ impl PaneState {
         self.recent.push_back(entry);
     }
 
-    /// Queues `lines` to go above the inline viewport and records them in `recent`.
+    /// Queues `lines` for scrollback (inline mode) or tail-clipped output (fullscreen mode)
+    /// without cloning between the two.
     fn push_lines(&mut self, lines: Vec<Line<'static>>, inline: bool) {
         if let Some(last) = lines.last() {
             self.ends_blank = last.width() == 0;
         }
-        self.push_recent(OutputEntry::Lines(lines.clone()));
         if inline {
             self.scrollback.push(lines);
+        } else {
+            self.push_recent(OutputEntry::Lines(lines));
         }
     }
 
@@ -1240,7 +1261,7 @@ impl PaneState {
             return;
         }
         match event {
-            Event::Key(key) => self.key(key, inline, root_console),
+            Event::Key(key) => self.key(key, inline),
             Event::Paste(text) => {
                 if let Some(question) = &mut self.question {
                     question.paste(&text, self.history.entries());
@@ -1259,7 +1280,7 @@ impl PaneState {
         }
     }
 
-    fn key(&mut self, key: KeyEvent, inline: bool, root_console: &Console) {
+    fn key(&mut self, key: KeyEvent, inline: bool) {
         if let Some(Question::Form(form)) = &mut self.question {
             let submitted = match form.key(key) {
                 FormStep::Stay => return,
@@ -1307,15 +1328,7 @@ impl PaneState {
         match entry.key(key, self.history.entries(), &self.completer) {
             Step::Stay => {}
             Step::Submit(text) => self.submit(&text, inline),
-            Step::Cancel => self.abandon(inline),
-            Step::Eof => {
-                if self.id != 0 {
-                    // Ctrl-D on an empty line in a child pane cleanly exits the split-screen session.
-                    root_console.stop(0);
-                } else {
-                    self.abandon(inline);
-                }
-            }
+            Step::Cancel | Step::Eof => self.abandon(inline),
         }
     }
 
@@ -1409,6 +1422,113 @@ impl PaneState {
         (row_actions, chip_expanded, tabbed)
     }
 
+    /// Shared inner renderer for widgets/mode, input question + cursor, and status bar chips.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_contents(
+        &self,
+        frame: &mut Frame,
+        widget_areas: &[Rect],
+        widget_indices: &[usize],
+        editor_area: Rect,
+        menu_area: Rect,
+        bar_area: Rect,
+        bar: &[Line<'static>],
+        is_active: bool,
+    ) {
+        let mode = self.mode.is_some();
+        let widgets = self.visible_widgets();
+        for (&index, area) in widget_indices.iter().zip(widget_areas) {
+            if area.height == 0 {
+                continue;
+            }
+            let widget = &widgets[index];
+            let row = match self.focus {
+                Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
+                _ => None,
+            };
+            let inner = if mode {
+                *area
+            } else {
+                paint_card(
+                    frame.buffer_mut(),
+                    *area,
+                    &widget.name,
+                    is_active && self.focus.is_some_and(|f| f.widget() == widget.id),
+                )
+            };
+            widget.drawing.draw(
+                &widget.value,
+                Pulse::new(widget.started.elapsed()),
+                widget.tab,
+                row,
+                inner,
+                frame.buffer_mut(),
+            );
+        }
+        if let Some(question) = &self.question {
+            let cursor = match question {
+                Question::Entry(entry) => {
+                    entry.render(frame, editor_area, menu_area, self.history.entries())
+                }
+                Question::Form(form) => form.render(frame, editor_area),
+            };
+            if is_active && self.focus.is_none() {
+                frame.set_cursor_position(cursor);
+            }
+        }
+        if bar_area.height > 0 {
+            let shown = bar.iter().take(usize::from(bar_area.height)).cloned();
+            frame.render_widget(Paragraph::new(Text::from(shown.collect::<Vec<_>>())), bar_area);
+        }
+    }
+
+    fn draw_inline(&self, frame: &mut Frame, plan: &Plan, bar: &[Line<'static>]) {
+        let mut constraints = vec![Constraint::Length(plan.lead)];
+        constraints.extend(
+            plan.widgets
+                .iter()
+                .map(|(_, height)| Constraint::Length(*height)),
+        );
+        constraints.extend([
+            Constraint::Length(plan.editor),
+            Constraint::Length(plan.menu),
+            Constraint::Length(plan.bar),
+            Constraint::Length(plan.hint),
+        ]);
+        let areas = Layout::vertical(constraints).split(frame.area());
+        let widget_indices: Vec<usize> = plan.widgets.iter().map(|(index, _)| *index).collect();
+        let at = areas.len() - 4;
+        self.draw_contents(
+            frame,
+            &areas[1..at],
+            &widget_indices,
+            areas[at],
+            areas[at + 1],
+            areas[at + 2],
+            bar,
+            true,
+        );
+        if plan.hint > 0 {
+            let (row_actions, chip_expanded, tabbed) = self.active_hint_state();
+            let kind = match (&row_actions, self.focus) {
+                (Some(actions), _) => Hint::Row(actions, tabbed),
+                (None, Some(_)) => Hint::Chip {
+                    expanded: chip_expanded,
+                    tabbed,
+                },
+                (None, None) => Hint::Enter,
+            };
+            let mut line = hint(&kind);
+            if plan.hidden > 0 {
+                line.spans.push(Span::styled(
+                    format!("  ·  {} older hidden", plan.hidden),
+                    Style::new().add_modifier(Modifier::DIM),
+                ));
+            }
+            frame.render_widget(Paragraph::new(line), areas[at + 3]);
+        }
+    }
+
     fn draw_fullscreen(&self, frame: &mut Frame, area: Rect, is_active: bool) {
         let accent = self
             .accent
@@ -1468,19 +1588,24 @@ impl PaneState {
         let tail = self.tail_lines(inner.width, usize::from(body));
         let body_plan = plan_pane_body(body, tail.len(), mode, &heights);
 
-        let mut constraints = Vec::new();
-        constraints.push(Constraint::Length(body_plan.output));
-        constraints.push(Constraint::Length(body_plan.separator));
-        if mode {
+        let mut constraints = vec![
+            Constraint::Length(body_plan.output),
+            Constraint::Length(body_plan.separator),
+        ];
+        let widget_indices: Vec<usize> = if mode {
             constraints.push(Constraint::Length(body_plan.mode));
+            vec![0]
         } else {
             for (_, height) in &body_plan.widgets {
                 constraints.push(Constraint::Length(*height));
             }
-        }
-        constraints.push(Constraint::Length(editor));
-        constraints.push(Constraint::Length(menu));
-        constraints.push(Constraint::Length(bar_rows));
+            body_plan.widgets.iter().map(|(index, _)| *index).collect()
+        };
+        constraints.extend([
+            Constraint::Length(editor),
+            Constraint::Length(menu),
+            Constraint::Length(bar_rows),
+        ]);
         let areas = Layout::vertical(constraints).split(inner);
 
         if body_plan.output > 0 {
@@ -1498,62 +1623,89 @@ impl PaneState {
                 areas[1],
             );
         }
-        if mode {
-            if body_plan.mode > 0
-                && let Some(ModeDisplay(widget)) = &self.mode
-            {
-                widget.drawing.draw(
-                    &widget.value,
-                    Pulse::new(widget.started.elapsed()),
-                    widget.tab,
-                    None,
-                    areas[2],
-                    frame.buffer_mut(),
-                );
-            }
-        } else {
-            let widgets = self.visible_widgets();
-            for ((index, _), widget_area) in body_plan.widgets.iter().zip(&areas[2..]) {
-                let widget = &widgets[*index];
-                let row = match self.focus {
-                    Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
-                    _ => None,
-                };
-                let card_inner = paint_card(
-                    frame.buffer_mut(),
-                    *widget_area,
-                    &widget.name,
-                    is_active && self.focus.is_some_and(|f| f.widget() == widget.id),
-                );
-                widget.drawing.draw(
-                    &widget.value,
-                    Pulse::new(widget.started.elapsed()),
-                    widget.tab,
-                    row,
-                    card_inner,
-                    frame.buffer_mut(),
-                );
-            }
-        }
-
         let tail_start = areas.len() - 3;
-        if let Some(question) = &self.question {
-            let cursor = match question {
-                Question::Entry(entry) => {
-                    entry.render(frame, areas[tail_start], areas[tail_start + 1], self.history.entries())
-                }
-                Question::Form(form) => form.render(frame, areas[tail_start]),
-            };
-            if is_active && self.focus.is_none() {
-                frame.set_cursor_position(cursor);
-            }
+        self.draw_contents(
+            frame,
+            &areas[2..tail_start],
+            &widget_indices,
+            areas[tail_start],
+            areas[tail_start + 1],
+            areas[tail_start + 2],
+            &bar,
+            is_active,
+        );
+    }
+}
+
+enum TypingPhase {
+    FocusBeat,
+    Typing,
+    SubmitBeat,
+}
+
+struct TypingAnimation {
+    pane_id: usize,
+    chars: Vec<char>,
+    typed: usize,
+    echo: bool,
+    text: String,
+    per_char: Duration,
+    phase: TypingPhase,
+    next_at: tokio::time::Instant,
+    reply: oneshot::Sender<bool>,
+}
+
+impl TypingAnimation {
+    fn new(
+        pane_id: usize,
+        text: String,
+        echo: bool,
+        reply: oneshot::Sender<bool>,
+    ) -> Self {
+        let chars: Vec<char> = text.chars().collect();
+        let per_char = typing_char_delay(chars.len());
+        Self {
+            pane_id,
+            chars,
+            typed: 0,
+            echo,
+            text,
+            per_char,
+            phase: TypingPhase::FocusBeat,
+            next_at: tokio::time::Instant::now() + FOCUS_BEAT,
+            reply,
         }
-        if bar_rows > 0 {
-            let shown = bar.iter().take(usize::from(bar_rows)).cloned();
-            frame.render_widget(
-                Paragraph::new(Text::from(shown.collect::<Vec<_>>())),
-                areas[tail_start + 2],
-            );
+    }
+
+    /// Advances one animation step against `pane`. Returns `true` if more steps remain, or `false`
+    /// once complete (after echoing and replying).
+    fn advance(mut self, pane: &mut PaneState) -> Option<Self> {
+        match self.phase {
+            TypingPhase::FocusBeat | TypingPhase::Typing => {
+                if let Some(&ch) = self.chars.get(self.typed) {
+                    if let Some(Question::Entry(entry)) = &mut pane.question {
+                        entry.push_char(ch);
+                    }
+                    self.typed += 1;
+                }
+                if self.typed >= self.chars.len() {
+                    self.phase = TypingPhase::SubmitBeat;
+                    self.next_at = tokio::time::Instant::now() + SUBMIT_BEAT;
+                } else {
+                    self.phase = TypingPhase::Typing;
+                    self.next_at = tokio::time::Instant::now() + self.per_char;
+                }
+                Some(self)
+            }
+            TypingPhase::SubmitBeat => {
+                if let Some(Question::Entry(entry)) = pane.question.take()
+                    && self.echo
+                {
+                    pane.push_lines(entry.echo(&self.text), false);
+                }
+                let _ = self.reply.send(true);
+                None
+            }
         }
     }
 }
@@ -1566,9 +1718,13 @@ struct Screen {
     panes: Vec<PaneState>,
     /// Index of the focused pane: `0` is the coordinator, `1..=panes.len()` are child panes.
     active: usize,
+    /// True when `$pane.focus()` explicitly focused a child pane so the next coordinator prompt
+    /// does not snap focus back to the coordinator.
+    explicit_focus: bool,
+    animation: Option<TypingAnimation>,
     wakes: mpsc::UnboundedSender<Wake>,
     console: Console,
-    _raw: RawMode,
+    raw: RawMode,
 }
 
 impl Screen {
@@ -1596,9 +1752,11 @@ impl Screen {
             coordinator,
             panes: Vec::new(),
             active: 0,
+            explicit_focus: false,
+            animation: None,
             wakes,
             console,
-            _raw: raw,
+            raw,
         })
     }
 
@@ -1642,13 +1800,30 @@ impl Screen {
         }
         input.pausing(|| -> io::Result<()> {
             self.clear_viewport()?;
-            RawMode::enter_alternate()?;
+            self.raw.enter_alternate()?;
             self.terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
             self.size = self.terminal.size()?;
             self.terminal.clear()?;
             Ok(())
         })?;
         self.fullscreen = true;
+        Ok(())
+    }
+
+    fn leave_fullscreen(&mut self, input: &Input) -> io::Result<()> {
+        if !self.fullscreen {
+            return Ok(());
+        }
+        input.pausing(|| -> io::Result<()> {
+            self.raw.leave_alternate();
+            self.terminal = make(1)?;
+            self.size = self.terminal.size()?;
+            Ok(())
+        })?;
+        self.fullscreen = false;
+        self.coordinator.recent.clear();
+        self.active = 0;
+        self.explicit_focus = false;
         Ok(())
     }
 
@@ -1673,7 +1848,12 @@ impl Screen {
         Ok(())
     }
 
-    fn remove_pane(&mut self, id: usize) {
+    fn remove_pane(&mut self, id: usize, input: &Input) -> io::Result<()> {
+        if self.animation.as_ref().is_some_and(|anim| anim.pane_id == id)
+            && let Some(anim) = self.animation.take()
+        {
+            let _ = anim.reply.send(false);
+        }
         if let Some(pos) = self.panes.iter().position(|pane| pane.id == id) {
             self.panes.remove(pos);
             let removed_index = pos + 1;
@@ -1683,13 +1863,64 @@ impl Screen {
                 self.active -= 1;
             }
         }
+        if self.panes.is_empty() {
+            self.leave_fullscreen(input)?;
+        }
+        Ok(())
     }
 
-    fn focus_pane(&mut self, id: usize) {
+    fn focus_pane(&mut self, id: usize, explicit: bool) {
         if id == 0 {
             self.active = 0;
+            self.explicit_focus = false;
         } else if let Some(pos) = self.panes.iter().position(|pane| pane.id == id) {
             self.active = pos + 1;
+            self.explicit_focus = explicit;
+        }
+    }
+
+    fn start_animation(
+        &mut self,
+        pane_id: usize,
+        kind: Kind,
+        prompt: String,
+        text: String,
+        echo: bool,
+        reply: oneshot::Sender<bool>,
+    ) {
+        if !self.fullscreen || self.pane_by_id_mut(pane_id).is_none() {
+            let _ = reply.send(false);
+            return;
+        }
+        if let Some(previous) = self.animation.take() {
+            let _ = previous.reply.send(false);
+        }
+        self.focus_pane(pane_id, false);
+        if let Some(pane) = self.pane_by_id_mut(pane_id) {
+            pane.reap_abandoned();
+            pane.focus = None;
+            pane.question = Some(Question::Entry(Box::new(Entry::animated(kind, prompt))));
+        }
+        self.animation = Some(TypingAnimation::new(pane_id, text, echo, reply));
+    }
+
+    fn advance_animation(&mut self) {
+        let Some(anim) = self.animation.take() else {
+            return;
+        };
+        let Some(pane) = self.pane_by_id_mut(anim.pane_id) else {
+            let _ = anim.reply.send(false);
+            return;
+        };
+        self.animation = anim.advance(pane);
+    }
+
+    fn cancel_animation(&mut self) {
+        if let Some(anim) = self.animation.take() {
+            if let Some(pane) = self.pane_by_id_mut(anim.pane_id) {
+                pane.question = None;
+            }
+            let _ = anim.reply.send(false);
         }
     }
 
@@ -1755,9 +1986,7 @@ impl Screen {
                 })?;
             }
         }
-        let mode = self.coordinator.mode.is_some();
         let heights = self.coordinator.widget_heights(width);
-        let focus = self.coordinator.focus;
         let bar = bar_lines(self.coordinator.chips(), width);
         // Two rows of the window always stay above the viewport; see the module's notes.
         let rows = self.size.height.saturating_sub(2).max(1);
@@ -1775,94 +2004,13 @@ impl Screen {
         let shown: u16 = plan.widgets.iter().map(|(_, height)| height).sum();
         let drawn = plan.lead + shown + plan.editor + plan.menu + plan.bar + plan.hint;
         self.fit(input, drawn.max(1))?;
-        let (row_actions, chip_expanded, tabbed) = self.coordinator.active_hint_state();
-        let question = self.coordinator.question.as_ref();
-        let history = self.coordinator.history.entries();
-        let widgets = self.coordinator.visible_widgets();
-        self.terminal.draw(|frame| {
-            let mut constraints = vec![Constraint::Length(plan.lead)];
-            constraints.extend(
-                plan.widgets
-                    .iter()
-                    .map(|(_, height)| Constraint::Length(*height)),
-            );
-            constraints.extend([
-                Constraint::Length(plan.editor),
-                Constraint::Length(plan.menu),
-                Constraint::Length(plan.bar),
-                Constraint::Length(plan.hint),
-            ]);
-            let areas = Layout::vertical(constraints).split(frame.area());
-            for ((index, _), area) in plan.widgets.iter().zip(&areas[1..]) {
-                let widget = &widgets[*index];
-                let row = match focus {
-                    Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
-                    _ => None,
-                };
-                let inner = if mode {
-                    *area
-                } else {
-                    paint_card(
-                        frame.buffer_mut(),
-                        *area,
-                        &widget.name,
-                        focus.is_some_and(|focus| focus.widget() == widget.id),
-                    )
-                };
-                widget.drawing.draw(
-                    &widget.value,
-                    Pulse::new(widget.started.elapsed()),
-                    widget.tab,
-                    row,
-                    inner,
-                    frame.buffer_mut(),
-                );
-            }
-            let at = areas.len() - 4;
-            if let Some(question) = question {
-                let cursor = match question {
-                    Question::Entry(entry) => {
-                        entry.render(frame, areas[at], areas[at + 1], history)
-                    }
-                    Question::Form(form) => form.render(frame, areas[at]),
-                };
-                if focus.is_none() {
-                    frame.set_cursor_position(cursor);
-                }
-            }
-            if plan.bar > 0 {
-                let shown = bar.iter().take(usize::from(plan.bar)).cloned();
-                frame.render_widget(
-                    Paragraph::new(Text::from(shown.collect::<Vec<_>>())),
-                    areas[at + 2],
-                );
-            }
-            if plan.hint > 0 {
-                let kind = match (&row_actions, focus) {
-                    (Some(actions), _) => Hint::Row(actions, tabbed),
-                    (None, Some(_)) => Hint::Chip {
-                        expanded: chip_expanded,
-                        tabbed,
-                    },
-                    (None, None) => Hint::Enter,
-                };
-                let mut line = hint(&kind);
-                if plan.hidden > 0 {
-                    line.spans.push(Span::styled(
-                        format!("  ·  {} older hidden", plan.hidden),
-                        Style::new().add_modifier(Modifier::DIM),
-                    ));
-                }
-                frame.render_widget(Paragraph::new(line), areas[at + 3]);
-            }
-        })?;
+        let coordinator = &self.coordinator;
+        self.terminal
+            .draw(|frame| coordinator.draw_inline(frame, &plan, &bar))?;
         Ok(())
     }
 
     fn coordinator_height(&self, total_width: u16, main_height: u16) -> u16 {
-        if self.panes.is_empty() {
-            return main_height;
-        }
         let inner_width = total_width.saturating_sub(2).max(1);
         let editor = self.coordinator.question.as_ref().map_or(0, Question::rows).min(6);
         let menu = self
@@ -1897,59 +2045,7 @@ impl Screen {
     }
 
     fn fullscreen_footer(&self) -> Line<'static> {
-        let active = self.active_pane();
-        let (row_actions, chip_expanded, tabbed) = active.active_hint_state();
-        let dim = Style::new().add_modifier(Modifier::DIM);
-        let key = Style::new().add_modifier(Modifier::BOLD);
-        let mut spans = vec![Span::raw(" ")];
-        let push = |spans: &mut Vec<Span<'static>>, keys: &str, what: &str, sep: bool| {
-            if sep {
-                spans.push(Span::styled("  ·  ", dim));
-            }
-            spans.push(Span::styled(keys.to_owned(), key));
-            spans.push(Span::styled(format!(" {what}"), dim));
-        };
-        if !self.panes.is_empty() {
-            push(&mut spans, "^O / ⌥←→", "switch pane", false);
-        }
-        match (&row_actions, active.focus) {
-            (Some(actions), _) => {
-                for action in actions {
-                    push(&mut spans, &action.key.to_string(), &action.label, true);
-                }
-                if tabbed {
-                    push(&mut spans, "tab", "next tab", true);
-                }
-                push(&mut spans, "↑↓", "move", true);
-                push(&mut spans, "esc", "prompt", true);
-            }
-            (None, Some(_)) => {
-                push(&mut spans, "←→", "move", true);
-                push(
-                    &mut spans,
-                    "⏎",
-                    if chip_expanded { "collapse" } else { "expand" },
-                    true,
-                );
-                push(&mut spans, "x", "remove", true);
-                if chip_expanded {
-                    push(&mut spans, "↑", "rows", true);
-                    if tabbed {
-                        push(&mut spans, "tab", "next tab", true);
-                    }
-                }
-                push(&mut spans, "esc", "prompt", true);
-            }
-            (None, None) => {
-                if active.mode.is_some() {
-                    push(&mut spans, "PgUp/PgDn", "scroll", !self.panes.is_empty());
-                } else if !active.widgets.is_empty() {
-                    push(&mut spans, "⌥↓", "status bar", !self.panes.is_empty());
-                }
-                push(&mut spans, "^D", "exit", true);
-            }
-        }
-        Line::from(spans)
+        fullscreen_footer_for(self.active_pane(), !self.panes.is_empty())
     }
 
     fn render_fullscreen(&mut self, input: &Input) -> io::Result<()> {
@@ -1968,21 +2064,17 @@ impl Screen {
             let root = frame.area();
             let [main_area, footer_area] =
                 Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(root);
-            if panes.is_empty() {
-                coordinator.draw_fullscreen(frame, main_area, active == 0);
-            } else {
-                let [coord_area, panes_area] = Layout::vertical([
-                    Constraint::Length(coord_height.min(main_area.height)),
-                    Constraint::Min(0),
-                ])
-                .areas(main_area);
-                coordinator.draw_fullscreen(frame, coord_area, active == 0);
-                let count = u32::try_from(panes.len()).unwrap_or(1);
-                let columns = Layout::horizontal(vec![Constraint::Ratio(1, count); panes.len()])
-                    .split(panes_area);
-                for (index, (pane, area)) in panes.iter().zip(columns.iter()).enumerate() {
-                    pane.draw_fullscreen(frame, *area, active == index + 1);
-                }
+            let [coord_area, panes_area] = Layout::vertical([
+                Constraint::Length(coord_height.min(main_area.height)),
+                Constraint::Min(0),
+            ])
+            .areas(main_area);
+            coordinator.draw_fullscreen(frame, coord_area, active == 0);
+            let count = u32::try_from(panes.len().max(1)).unwrap_or(1);
+            let columns = Layout::horizontal(vec![Constraint::Ratio(1, count); panes.len()])
+                .split(panes_area);
+            for (index, (pane, area)) in panes.iter().zip(columns.iter()).enumerate() {
+                pane.draw_fullscreen(frame, *area, active == index + 1);
             }
             frame.render_widget(Paragraph::new(footer), footer_area);
         })?;
@@ -1992,7 +2084,7 @@ impl Screen {
     /// Takes the viewport away and leaves the cursor where it was, for the shell.
     fn close(&mut self) -> io::Result<()> {
         if self.fullscreen {
-            RawMode::leave_alternate();
+            self.raw.leave_alternate();
             Ok(())
         } else {
             self.clear_viewport()
@@ -2000,6 +2092,17 @@ impl Screen {
     }
 
     fn event(&mut self, event: Event) {
+        if self.animation.is_some() {
+            if let Event::Key(key) = &event
+                && key.kind != KeyEventKind::Release
+                && key.code == KeyCode::Char('c')
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+            {
+                self.console.interrupt();
+                self.cancel_animation();
+            }
+            return;
+        }
         if self.fullscreen && !self.panes.is_empty() {
             if let Event::Key(key) = &event
                 && key.kind != KeyEventKind::Release
@@ -2030,6 +2133,39 @@ impl Screen {
             pane.woke(wake, inline);
         }
     }
+}
+
+/// Builds the fullscreen bottom hint line using the same hint vocabulary as inline mode.
+fn fullscreen_footer_for(active: &PaneState, has_panes: bool) -> Line<'static> {
+    let (row_actions, chip_expanded, tabbed) = active.active_hint_state();
+    let mut spans = vec![Span::raw(" ")];
+    if has_panes {
+        push_hint(&mut spans, "^O / ⌥←→", "switch pane");
+    }
+    match (&row_actions, active.focus) {
+        (Some(actions), _) => append_hint(&mut spans, &Hint::Row(actions, tabbed), "prompt"),
+        (None, Some(_)) => append_hint(
+            &mut spans,
+            &Hint::Chip {
+                expanded: chip_expanded,
+                tabbed,
+            },
+            "prompt",
+        ),
+        (None, None) => {
+            if active.mode.is_some() {
+                push_hint(&mut spans, "PgUp/PgDn", "scroll");
+            } else if !active.widgets.is_empty() {
+                append_hint(&mut spans, &Hint::Enter, "prompt");
+            }
+            push_hint(
+                &mut spans,
+                "^D",
+                if active.id == 0 { "exit" } else { "close pane" },
+            );
+        }
+    }
+    Line::from(spans)
 }
 
 /// The screen owns each card's frame; the widget draws only inside it.
@@ -2075,6 +2211,7 @@ pub(crate) async fn serve(
     let mut finished = None;
     loop {
         screen.render(&input)?;
+        let next_anim = screen.animation.as_ref().map(|anim| anim.next_at);
         tokio::select! {
             ask = asks.recv() => match ask {
                 None => break,
@@ -2095,13 +2232,23 @@ pub(crate) async fn serve(
                     let _ = reply.send(None);
                 }
                 Some(Ask::RemovePane { id, reply }) => {
-                    screen.remove_pane(id);
+                    screen.remove_pane(id, &input)?;
                     let _ = reply.send(());
                 }
                 Some(Ask::FocusPane { id }) => {
-                    screen.focus_pane(id);
+                    screen.focus_pane(id, true);
+                }
+                Some(Ask::AnimateType { reply, .. }) => {
+                    let _ = reply.send(false);
                 }
                 Some(ask) => {
+                    if screen.fullscreen && matches!(ask, Ask::Answer { .. } | Ask::Line { .. }) {
+                        if screen.explicit_focus {
+                            screen.explicit_focus = false;
+                        } else {
+                            screen.active = 0;
+                        }
+                    }
                     let width = screen.size.width;
                     let inline = !screen.fullscreen;
                     let root = screen.console.clone();
@@ -2111,6 +2258,15 @@ pub(crate) async fn serve(
             Some((pane_id, ask)) = pane_asks.recv() => match ask {
                 Ask::Finish { reply } => {
                     let _ = reply.send(());
+                }
+                Ask::AnimateType {
+                    kind,
+                    prompt,
+                    text,
+                    echo,
+                    reply,
+                } => {
+                    screen.start_animation(pane_id, kind, prompt, text, echo, reply);
                 }
                 ask => {
                     let width = screen.size.width;
@@ -2132,10 +2288,16 @@ pub(crate) async fn serve(
                     break;
                 },
             },
+            () = async {
+                if let Some(deadline) = next_anim {
+                    tokio::time::sleep_until(deadline).await;
+                }
+            }, if next_anim.is_some() => screen.advance_animation(),
             Some(wake) = woken.recv() => screen.woke(&wake),
             _ = tick.tick(), if screen.has_widgets() => {}
         }
     }
+    screen.cancel_animation();
     screen.coordinator.mode = None;
     for pane in &mut screen.panes {
         pane.mode = None;
@@ -2395,5 +2557,144 @@ mod tests {
             hint(&Hint::Row(&actions, false)).to_string(),
             "r retry  ·  s stop  ·  ↑↓ move  ·  esc back to the prompt"
         );
+    }
+
+    #[test]
+    fn inline_printing_skips_recent_buffer_and_child_ctrl_d_only_abandons_its_own_entry() {
+        let registry = Arc::new(crate::module::Registry::new(Vec::new()));
+        let (wakes, _rx) = mpsc::unbounded_channel();
+        let (root_console, _asks) = Console::new(true);
+        let mut child = PaneState::new(
+            1,
+            "Alice".into(),
+            Some(Color::Cyan),
+            LanguageCompleter::new(Arc::clone(&registry), crate::engine::Bindings::default()),
+            wakes,
+            History::default(),
+        );
+        // Inline print populates scrollback without cloning into `recent`.
+        child.print(Printed::Input("/connect ws://r".into()), 80, true);
+        assert_eq!(child.scrollback.len(), 1);
+        assert!(child.recent.is_empty());
+        assert_eq!(
+            child.scrollback[0][0].spans[1].style.fg,
+            Some(crate::entry::SLASH_COMMAND)
+        );
+        // Fullscreen print populates `recent` directly without touching `scrollback`.
+        child.print(Printed::Input("/join room".into()), 80, false);
+        assert_eq!(child.scrollback.len(), 1);
+        assert_eq!(child.recent.len(), 1);
+
+        // Child footer advertises `^D close pane`; Ctrl-D closes only the child's entry, not root.
+        assert!(fullscreen_footer_for(&child, true).to_string().contains("^D close pane"));
+        let (reply, mut rx) = oneshot::channel();
+        child.ask(
+            Ask::Line {
+                label: "fava".into(),
+                reply,
+            },
+            80,
+            false,
+            &root_console,
+        );
+        child.key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            false,
+        );
+        assert_eq!(rx.try_recv().unwrap(), None);
+        assert_eq!(root_console.exit_status(), None);
+    }
+
+    #[test]
+    fn typing_char_delay_caps_long_lines() {
+        assert_eq!(typing_char_delay(0), Duration::ZERO);
+        assert_eq!(typing_char_delay(10), Duration::from_millis(CHAR_DELAY_MS));
+        assert!(typing_char_delay(120) * 120 <= Duration::from_millis(MAX_TYPING_MS + 250));
+    }
+
+    #[test]
+    fn unified_pane_renderer_draws_fullscreen_border_output_and_colored_slash_entry() {
+        use ratatui::backend::TestBackend;
+
+        let registry = Arc::new(crate::module::Registry::new(Vec::new()));
+        let (wakes, _rx) = mpsc::unbounded_channel();
+        let mut pane = PaneState::new(
+            1,
+            "Bob".into(),
+            Some(Color::Yellow),
+            LanguageCompleter::new(registry, crate::engine::Bindings::default()),
+            wakes,
+            History::default(),
+        );
+        pane.print(Printed::Text(Text::from("Connected")), 40, false);
+        let mut entry = Entry::animated(Kind::Line, "fava> ".into());
+        for ch in "/join room".chars() {
+            entry.push_char(ch);
+        }
+        pane.question = Some(Question::Entry(Box::new(entry)));
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal
+            .draw(|frame| pane.draw_fullscreen(frame, Rect::new(0, 0, 40, 6), true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..6)
+            .map(|y| (0..40).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("● Bob"), "{text}");
+        assert!(text.contains("Connected"), "{text}");
+        assert!(text.contains("fava> /join room"), "{text}");
+        // Find the row containing `fava> /join room` and verify `/join` has SLASH_COMMAND color.
+        let prompt_y = (0..6)
+            .find(|&y| {
+                (0..40)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("fava> /join")
+            })
+            .unwrap();
+        let slash_x = (0..40).find(|&x| buf[(x, prompt_y)].symbol() == "/").unwrap();
+        assert_eq!(buf[(slash_x, prompt_y)].fg, crate::entry::SLASH_COMMAND);
+        assert_eq!(buf[(slash_x + 4, prompt_y)].fg, crate::entry::SLASH_COMMAND);
+        assert_eq!(buf[(slash_x + 6, prompt_y)].fg, Color::Reset);
+    }
+
+    #[tokio::test]
+    async fn typing_animation_types_character_by_character_then_echoes_and_replies() {
+        let registry = Arc::new(crate::module::Registry::new(Vec::new()));
+        let (wakes, _rx) = mpsc::unbounded_channel();
+        let mut pane = PaneState::new(
+            1,
+            "Alice".into(),
+            Some(Color::Cyan),
+            LanguageCompleter::new(registry, crate::engine::Bindings::default()),
+            wakes,
+            History::default(),
+        );
+        pane.question = Some(Question::Entry(Box::new(Entry::animated(
+            Kind::Line,
+            "fava> ".into(),
+        ))));
+        let (tx, mut rx) = oneshot::channel();
+        let mut anim = Some(TypingAnimation::new(1, "/chat".into(), true, tx));
+        let mut snapshots = Vec::new();
+        while let Some(current) = anim {
+            if let Some(Question::Entry(entry)) = &pane.question {
+                snapshots.push(entry.text());
+            }
+            anim = current.advance(&mut pane);
+        }
+        // Starts empty during FocusBeat, then reveals `/`, `/c`, `/ch`, `/cha`, `/chat`.
+        assert_eq!(snapshots, ["", "/", "/c", "/ch", "/cha", "/chat"]);
+        assert!(pane.question.is_none());
+        assert_eq!(rx.try_recv().unwrap(), true);
+        // Echoed command lands in `recent` with SLASH_COMMAND highlight on `/chat`.
+        assert_eq!(pane.recent.len(), 1);
+        let OutputEntry::Lines(lines) = &pane.recent[0] else {
+            panic!("expected echoed lines");
+        };
+        assert_eq!(lines[0].to_string(), "fava> /chat");
+        assert_eq!(lines[0].spans[1].style.fg, Some(crate::entry::SLASH_COMMAND));
     }
 }

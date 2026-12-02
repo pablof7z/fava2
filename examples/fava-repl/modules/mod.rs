@@ -38,6 +38,7 @@ mod fava_transport_websocket;
 mod live;
 mod network;
 mod objects;
+pub(crate) mod pane;
 mod presentation;
 mod primitives;
 mod relay_list;
@@ -108,6 +109,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_publications_store_memory(),
         presentation(),
         command::command(),
+        pane::pane(),
     ]
 }
 

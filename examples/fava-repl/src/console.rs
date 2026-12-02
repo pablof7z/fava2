@@ -7,6 +7,7 @@
 //! request waits.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -154,6 +155,15 @@ pub(crate) enum Ask {
     },
     /// Moves focus to a pane (`0` is the coordinator).
     FocusPane { id: usize },
+    /// Focuses this pane, animates typing `text` into its live prompt box, and optionally echoes
+    /// the completed line before replying. Returns `true` when animated on a terminal screen.
+    AnimateType {
+        kind: crate::entry::Kind,
+        prompt: String,
+        text: String,
+        echo: bool,
+        reply: oneshot::Sender<bool>,
+    },
     /// Everything before this is served; the server ends.
     Finish { reply: oneshot::Sender<()> },
 }
@@ -248,13 +258,18 @@ impl Console {
         answer.await.ok().flatten()
     }
 
+    /// Runs `work` without charging its elapsed time against the statement deadline.
+    pub(crate) async fn pausing_deadline<T>(&self, work: impl Future<Output = T>) -> T {
+        self.waited.lock().unwrap().since = Some(Instant::now());
+        let _waiting = Waiting(&self.waited);
+        work.await
+    }
+
     async fn human_answer<T>(
         &self,
         ask: impl FnOnce(oneshot::Sender<Option<T>>) -> Ask,
     ) -> Option<T> {
-        self.waited.lock().unwrap().since = Some(Instant::now());
-        let _waiting = Waiting(&self.waited);
-        self.request(ask).await
+        self.pausing_deadline(self.request(ask)).await
     }
 
     /// The next command line, or `None` at the end of input.
@@ -386,6 +401,32 @@ impl Console {
         let _ = self.asks.send(Ask::FocusPane { id });
     }
 
+    /// Focuses this console's pane on the terminal screen and animates typing `text` into its live
+    /// input box. Returns `false` immediately when no terminal screen is attached.
+    pub(crate) async fn animate_type(
+        &self,
+        kind: crate::entry::Kind,
+        prompt: String,
+        text: String,
+        echo: bool,
+    ) -> bool {
+        let (reply, done) = oneshot::channel();
+        if self
+            .asks
+            .send(Ask::AnimateType {
+                kind,
+                prompt,
+                text,
+                echo,
+                reply,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        done.await.unwrap_or(false)
+    }
+
     /// Returns once the server has served everything sent before.
     pub(crate) async fn finish(&self) {
         let (reply, finished) = oneshot::channel();
@@ -509,6 +550,9 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
                 let _ = reply.send(());
             }
             Ask::FocusPane { .. } => {}
+            Ask::AnimateType { reply, .. } => {
+                let _ = reply.send(false);
+            }
             Ask::Finish { reply } => {
                 let _ = reply.send(());
                 break;

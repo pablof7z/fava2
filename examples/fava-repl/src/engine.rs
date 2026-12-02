@@ -10,15 +10,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use fava_live::Changes;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
+use ratatui::style::Color;
+use ratatui::text::{Line, Text};
 use tokio::time::Instant;
 
+use crate::bindings::pane::{self, PaneHandle, PaneOptions};
 use crate::commands;
 use crate::console::{Console, FormField, Printed};
 use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Named, Receiver, Registry};
-use crate::pane::{self, PaneHandle, PaneOptions};
 use crate::run::{Reply, ScriptLocation, Source, StatementFile, statements};
 use crate::syntax::{
     self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part, Path, Statement, Template,
@@ -379,6 +379,10 @@ pub(crate) struct Engine {
     mode: Option<Mode>,
     /// Commands captured for this session's orderly shutdown, in registration order.
     exit_hooks: Vec<(String, Vec<Value>)>,
+    /// Init file inherited by child panes unless overridden via `pane!(..., { init: ... })`.
+    default_init: Option<StatementFile>,
+    /// Last statement's native value (if cloneable or unbound), returned by `$pane.run()`.
+    last_value: Value,
     /// Interactive side-by-side panes opened from this coordinator session.
     panes: Vec<PaneHandle>,
     next_pane_id: usize,
@@ -401,6 +405,8 @@ impl Engine {
             aliases: BTreeMap::new(),
             mode: None,
             exit_hooks: Vec::new(),
+            default_init: None,
+            last_value: Value::Null,
             panes: Vec::new(),
             next_pane_id: 0,
             is_child_pane: false,
@@ -419,6 +425,17 @@ impl Engine {
     pub(crate) fn with_commands(mut self, directory: Option<PathBuf>) -> Self {
         self.commands = directory;
         self
+    }
+
+    /// The init file this session ran with, inherited by child panes by default.
+    pub(crate) fn with_default_init(mut self, init: Option<StatementFile>) -> Self {
+        self.default_init = init;
+        self
+    }
+
+    /// Takes the value produced by the most recent `terminal_line` / `line` call.
+    pub(crate) fn take_last_value(&mut self) -> Value {
+        std::mem::replace(&mut self.last_value, Value::Null)
     }
 
     pub(crate) fn begin_file(&mut self, source: Source, startup: bool) {
@@ -1350,6 +1367,11 @@ impl Engine {
         {
             self.show_widget(name, view, drawing, reader);
         }
+        self.last_value = if binding.is_none() || value.is_clone() {
+            value.clone()
+        } else {
+            Value::Null
+        };
         if let Some(name) = binding {
             // `$y = $x` and `$y = [$x]` move what is not `Clone`.
             for origin in carried {
@@ -1644,6 +1666,10 @@ impl Engine {
         self.mode.as_ref().map(|mode| mode.prompt.as_str())
     }
 
+    pub(crate) fn is_mode_exit(&self, text: &str) -> bool {
+        self.mode.as_ref().is_some_and(|mode| text == mode.exit)
+    }
+
     async fn leave_mode(&mut self, reader: &Console) {
         if self.mode.take().is_some() {
             reader.clear_mode().await;
@@ -1657,6 +1683,7 @@ impl Engine {
         line: usize,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
+        self.last_value = Value::Null;
         if let Some(mode) = &self.mode {
             if text == mode.exit {
                 self.leave_mode(reader).await;
@@ -1665,7 +1692,8 @@ impl Engine {
                 let args = std::iter::once(Value::Text(text.to_owned()))
                     .chain(mode.args.iter().cloned())
                     .collect();
-                self.run_command(command, args, reader).await?;
+                let (value, _) = self.run_command(command, args, reader).await?;
+                self.last_value = if value.is_clone() { value } else { Value::Null };
             }
             return Ok(Reply::Silent);
         }
@@ -1693,7 +1721,8 @@ impl Engine {
         } else {
             self.terminal_arguments(tail, line, reader).await?
         };
-        self.run_command(handler, args, reader).await?;
+        let (value, _) = self.run_command(handler, args, reader).await?;
+        self.last_value = if value.is_clone() { value } else { Value::Null };
         Ok(Reply::Silent)
     }
 
@@ -1990,11 +2019,13 @@ impl Engine {
         if title.trim().is_empty() {
             return Err(CommandError::new("a pane title cannot be empty"));
         }
-        let default_init = || {
-            StatementFile::embedded("init.fava (the default)", crate::app::DEFAULT_INIT)
-        };
         let mut startup = None;
-        let mut init = Some(default_init());
+        let mut init = self.default_init.clone().or_else(|| {
+            Some(StatementFile::embedded(
+                "init.fava (the default)",
+                crate::app::DEFAULT_INIT,
+            ))
+        });
         let mut vars = Vec::new();
         let mut color: Option<Color> = None;
         if let Some(options_expr) = options {
@@ -2113,204 +2144,13 @@ impl Engine {
         self.panes.push(handle.clone());
         self.settle(
             binding,
-            Value::Native(Native::Pane(handle)),
+            Value::Native(Native::App(Arc::new(handle))),
             Vec::new(),
             None,
             false,
             line,
             reader,
         )
-    }
-
-    fn echo_pane_prompt(prompt: &str, text: &str, reader: &Console) {
-        let indent = " ".repeat(prompt.chars().count());
-        let lines: Vec<Line<'static>> = text
-            .split('\n')
-            .enumerate()
-            .map(|(index, line)| {
-                let lead = if index == 0 {
-                    prompt.to_owned()
-                } else {
-                    indent.clone()
-                };
-                Line::from(vec![
-                    Span::styled(lead, Style::new().add_modifier(Modifier::BOLD)),
-                    Span::raw(line.to_owned()),
-                ])
-            })
-            .collect();
-        reader.with_output(true).print(Printed::Text(Text::from(lines)));
-    }
-
-    /// Runs a line driven by the coordinator as if typed into this pane, returning its value.
-    pub(crate) async fn run_pane_line(
-        &mut self,
-        text: &str,
-        line: usize,
-        reader: &Console,
-    ) -> Result<Value, CommandError> {
-        if let Some(mode) = &self.mode {
-            if text == mode.exit {
-                let prompt = mode.prompt.clone();
-                Self::echo_pane_prompt(&prompt, text, reader);
-                self.leave_mode(reader).await;
-                return Ok(Value::Null);
-            }
-            if text.is_empty() {
-                return Ok(Value::Null);
-            }
-            let command = mode.handler.read().map_err(CommandError::new)?;
-            let args = std::iter::once(Value::Text(text.to_owned()))
-                .chain(mode.args.iter().cloned())
-                .collect();
-            let (value, _) = self.run_command(command, args, reader).await?;
-            return Ok(if value.is_clone() { value } else { Value::Null });
-        }
-
-        if let Some(words) = text.trim_start().strip_prefix('/') {
-            let prompt = format!("{}> ", self.prompt_text());
-            Self::echo_pane_prompt(&prompt, text, reader);
-            let (alias, tail) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
-            if let Some(command) = self.aliases.get(alias) {
-                let handler = command.handler.read().map_err(CommandError::new)?;
-                let args = if command.named_fields {
-                    let fields = syntax::slash_fields(tail)?;
-                    if fields.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![Value::Object(
-                            fields
-                                .into_iter()
-                                .map(|(key, text)| (key, Value::Text(text)))
-                                .collect(),
-                        )]
-                    }
-                } else {
-                    self.terminal_arguments(tail, line, reader).await?
-                };
-                let (value, _) = self.run_command(handler, args, reader).await?;
-                return Ok(if value.is_clone() { value } else { Value::Null });
-            }
-            let reply = self.screen_instruction(text, reader).await?;
-            reply.print(reader);
-            return Ok(Value::Null);
-        }
-
-        let mut last_value = Value::Null;
-        for (offset, stmt_text) in statements(text) {
-            let stmt_line = line + offset.saturating_sub(1);
-            let Some(statement) = read(&stmt_text)? else {
-                continue;
-            };
-            if statement.input.unwrap_or(true) {
-                let prompt = format!("{}> ", self.prompt_text());
-                Self::echo_pane_prompt(&prompt, &statement.source, reader);
-            }
-            let stmt_reader = reader.with_output(statement.output.unwrap_or(true));
-            let Statement { kind, source, .. } = statement;
-            match kind {
-                Kind::Expr { binding, expr } => {
-                    let (value, reply) = within(
-                        self.passwords.clone(),
-                        Arc::clone(&self.last_wait),
-                        async {
-                            let (outcome, by_value_chain) =
-                                self.evaluate(&expr, stmt_line, &stmt_reader).await;
-                            let (value, carried) = match outcome {
-                                Ok(done) => (done.value, done.origins),
-                                Err(Failure::Call(message)) if binding.is_some() => (
-                                    Value::from_json(
-                                        serde_json::json!({ "error": true, "message": message }),
-                                    ),
-                                    Vec::new(),
-                                ),
-                                Err(failure) => return Err(CommandError::new(failure.message())),
-                            };
-                            let note = if binding.is_none() && by_value_chain {
-                                self.hint(&expr, &value, &source)
-                            } else {
-                                None
-                            };
-                            let returned = if binding.is_none() || value.is_clone() {
-                                value.clone()
-                            } else {
-                                Value::Null
-                            };
-                            let named = matches!(expr, Expr::Var(_));
-                            let reply = self.settle(
-                                binding,
-                                value,
-                                carried,
-                                note,
-                                named,
-                                stmt_line,
-                                &stmt_reader,
-                            )?;
-                            Ok((returned, reply))
-                        },
-                    )
-                    .await?;
-                    reply.print(&stmt_reader);
-                    last_value = value;
-                }
-                Kind::Run {
-                    binding,
-                    name,
-                    args,
-                } => {
-                    let (value, carried) = self
-                        .call_command(&name, &args, stmt_line, &stmt_reader)
-                        .await?;
-                    let returned = if binding.is_none() || value.is_clone() {
-                        value.clone()
-                    } else {
-                        Value::Null
-                    };
-                    let reply = self.settle(
-                        binding,
-                        value,
-                        carried,
-                        None,
-                        false,
-                        stmt_line,
-                        &stmt_reader,
-                    )?;
-                    reply.print(&stmt_reader);
-                    last_value = returned;
-                }
-                Kind::Macro(Macro::Cmd { binding, text }) => {
-                    let value = within(
-                        self.passwords.clone(),
-                        Arc::clone(&self.last_wait),
-                        self.cmd_value(&text, stmt_line, &stmt_reader),
-                    )
-                    .await?;
-                    let returned = value.clone();
-                    let reply = self.settle(
-                        binding,
-                        value,
-                        Vec::new(),
-                        None,
-                        false,
-                        stmt_line,
-                        &stmt_reader,
-                    )?;
-                    reply.print(&stmt_reader);
-                    last_value = returned;
-                }
-                Kind::Macro(call) => {
-                    let reply = within(
-                        self.passwords.clone(),
-                        Arc::clone(&self.last_wait),
-                        self.macro_call(call, stmt_line, &stmt_reader),
-                    )
-                    .await?;
-                    reply.print(&stmt_reader);
-                    last_value = Value::Null;
-                }
-            }
-        }
-        Ok(last_value)
     }
 
     /// Evaluates language statement(s) quietly in this pane (bypassing `mode!`), returning the
@@ -2548,6 +2388,7 @@ impl Engine {
         reader: &Console,
         script: bool,
     ) -> Result<Reply, CommandError> {
+        self.last_value = Value::Null;
         match read(text)? {
             None => Ok(Reply::Silent),
             Some(statement) => {

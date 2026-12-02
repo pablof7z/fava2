@@ -6,7 +6,7 @@
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui_textarea::{CursorMove, TextArea};
@@ -148,11 +148,57 @@ impl Search {
     }
 }
 
+/// Soft periwinkle/indigo accent for leading `/command` tokens in live input and echoed history.
+pub(crate) const SLASH_COMMAND: Color = Color::Indexed(147);
+
+/// Byte range `(start, end)` of a leading `/command` token on a single line (up to the first
+/// whitespace), excluding `//` comments.
+pub(crate) fn slash_command_token(line: &str) -> Option<(usize, usize)> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with('/') || trimmed.starts_with("//") {
+        return None;
+    }
+    let start = line.len() - trimmed.len();
+    let token_len = trimmed
+        .find(char::is_whitespace)
+        .unwrap_or(trimmed.len());
+    Some((start, start + token_len))
+}
+
+/// Formats one echoed input line (`prompt` + `line`), highlighting a leading `/command` token and
+/// its prompt in `SLASH_COMMAND` when `highlight_slash` is true.
+pub(crate) fn style_command_line(prompt: &str, line: &str, highlight_slash: bool) -> Line<'static> {
+    let token = highlight_slash
+        .then(|| slash_command_token(line))
+        .flatten();
+    let prompt_style = match token {
+        Some(_) => Style::new().fg(SLASH_COMMAND).add_modifier(Modifier::BOLD),
+        None => Style::new().add_modifier(Modifier::BOLD),
+    };
+    let mut spans = vec![Span::styled(prompt.to_owned(), prompt_style)];
+    match token {
+        Some((start, end)) => {
+            if start > 0 {
+                spans.push(Span::raw(line[..start].to_owned()));
+            }
+            spans.push(Span::styled(
+                line[start..end].to_owned(),
+                Style::new().fg(SLASH_COMMAND),
+            ));
+            if end < line.len() {
+                spans.push(Span::raw(line[end..].to_owned()));
+            }
+        }
+        None => spans.push(Span::raw(line.to_owned())),
+    }
+    Line::from(spans)
+}
+
 pub(crate) struct Entry {
     kind: Kind,
     prompt: String,
     area: TextArea<'static>,
-    reply: oneshot::Sender<Option<String>>,
+    reply: Option<oneshot::Sender<Option<String>>>,
     menu: Option<Menu>,
     recall: Option<Recall>,
     search: Option<Search>,
@@ -246,10 +292,32 @@ impl Entry {
             kind,
             prompt,
             area: blank(kind, vec![String::new()]),
-            reply,
+            reply: Some(reply),
             menu: None,
             recall: None,
             search: None,
+        }
+    }
+
+    /// A display-only entry used while animating programmatic typing into a pane.
+    pub(crate) fn animated(kind: Kind, prompt: String) -> Self {
+        Self {
+            kind,
+            prompt,
+            area: blank(kind, vec![String::new()]),
+            reply: None,
+            menu: None,
+            recall: None,
+            search: None,
+        }
+    }
+
+    /// Appends one character during programmatic typing animation.
+    pub(crate) fn push_char(&mut self, ch: char) {
+        if ch == '\n' {
+            self.area.insert_newline();
+        } else {
+            self.area.insert_char(ch);
         }
     }
 
@@ -263,7 +331,7 @@ impl Entry {
 
     /// Whether the engine stopped waiting for the answer.
     pub(crate) fn abandoned(&self) -> bool {
-        self.reply.is_closed()
+        self.reply.as_ref().is_some_and(oneshot::Sender::is_closed)
     }
 
     /// The text as it stands, lines joined by `\n`.
@@ -287,19 +355,17 @@ impl Entry {
         } else {
             text
         };
+        let highlight_slash = matches!(self.kind, Kind::Line | Kind::Literal);
         let indent = " ".repeat(self.prompt.width());
         text.split('\n')
             .enumerate()
             .map(|(index, line)| {
                 let lead = if index == 0 {
-                    self.prompt.clone()
+                    self.prompt.as_str()
                 } else {
-                    indent.clone()
+                    indent.as_str()
                 };
-                Line::from(vec![
-                    Span::styled(lead, Style::new().add_modifier(Modifier::BOLD)),
-                    Span::raw(line.to_owned()),
-                ])
+                style_command_line(lead, line, highlight_slash && index == 0)
             })
             .collect()
     }
@@ -307,7 +373,7 @@ impl Entry {
     /// Answers the question and drops the entry. An answer the engine no longer waits for comes
     /// back.
     pub(crate) fn finish(self, answer: Option<String>) -> Option<String> {
-        self.reply.send(answer).err().flatten()
+        self.reply?.send(answer).err().flatten()
     }
 
     pub(crate) fn paste(&mut self, text: &str, history: &[String]) {
@@ -628,11 +694,37 @@ impl Entry {
             .min(editor.width);
         let [label, text] =
             Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(editor);
-        frame.render_widget(
-            Paragraph::new(prompt).style(Style::new().add_modifier(Modifier::BOLD)),
-            label,
-        );
+        let slash_token = if self.search.is_none()
+            && matches!(self.kind, Kind::Line | Kind::Literal)
+        {
+            area.lines()
+                .first()
+                .and_then(|first| slash_command_token(first).map(|(s, e)| (first[..s].width(), first[..e].width())))
+        } else {
+            None
+        };
+        let prompt_style = if slash_token.is_some() {
+            Style::new().fg(SLASH_COMMAND).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::BOLD)
+        };
+        frame.render_widget(Paragraph::new(prompt).style(prompt_style), label);
         let cursor = render_area(frame, area, text);
+        if let Some((col_start, col_end)) = slash_token {
+            let (scroll_row, scroll_col) = area.scroll_offset();
+            if scroll_row == 0 && text.height > 0 {
+                let scroll_col = usize::from(scroll_col);
+                let width = usize::from(text.width);
+                let buffer = frame.buffer_mut();
+                for col in col_start..col_end {
+                    if let Some(rel) = col.checked_sub(scroll_col)
+                        && rel < width
+                    {
+                        buffer[(text.x + rel as u16, text.y)].set_fg(SLASH_COMMAND);
+                    }
+                }
+            }
+        }
         frame.render_widget(Paragraph::new(lines), menu);
         cursor
     }
@@ -933,5 +1025,55 @@ mod tests {
         assert!(fitted.ends_with("…> "), "{fitted}");
         assert_eq!(fit_prompt("fava> ", 14), "fava> ");
         assert_eq!(fit_prompt("long> ", 2), "> ");
+    }
+
+    #[test]
+    fn slash_command_highlighting_colors_prompt_and_command_token_only() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        // Token detection: leading /command highlighted, // comment ignored.
+        assert_eq!(slash_command_token("/connect ws://r"), Some((0, 8)));
+        assert_eq!(slash_command_token("  /join room"), Some((2, 7)));
+        assert_eq!(slash_command_token("/"), Some((0, 1)));
+        assert_eq!(slash_command_token("// comment"), None);
+        assert_eq!(slash_command_token("$x = 1"), None);
+
+        // Live Entry rendering highlights `> ` and `/connect`, leaving arguments in default color.
+        let (mut entry, _) = entry(Kind::Line);
+        type_text(&mut entry, "/connect ws://r");
+        let mut terminal = Terminal::new(TestBackend::new(30, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                entry.render(frame, Rect::new(0, 0, 30, 1), Rect::new(0, 1, 30, 0), &[]);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(0, 0)].symbol(), ">");
+        assert_eq!(buf[(0, 0)].fg, SLASH_COMMAND);
+        assert_eq!(buf[(2, 0)].symbol(), "/");
+        assert_eq!(buf[(2, 0)].fg, SLASH_COMMAND);
+        assert_eq!(buf[(9, 0)].symbol(), "t");
+        assert_eq!(buf[(9, 0)].fg, SLASH_COMMAND);
+        // Space and arguments keep default fg.
+        assert_eq!(buf[(10, 0)].symbol(), " ");
+        assert_eq!(buf[(10, 0)].fg, Color::Reset);
+        assert_eq!(buf[(11, 0)].symbol(), "w");
+        assert_eq!(buf[(11, 0)].fg, Color::Reset);
+
+        // Echo matches live input styling.
+        let echoed = entry.echo("/connect ws://r");
+        assert_eq!(echoed.len(), 1);
+        assert_eq!(echoed[0].spans[0].content, "> ");
+        assert_eq!(echoed[0].spans[0].style.fg, Some(SLASH_COMMAND));
+        assert_eq!(echoed[0].spans[1].content, "/connect");
+        assert_eq!(echoed[0].spans[1].style.fg, Some(SLASH_COMMAND));
+        assert_eq!(echoed[0].spans[2].content, " ws://r");
+        assert_eq!(echoed[0].spans[2].style.fg, None);
+
+        // Non-slash line stays uncolored.
+        let plain = entry.echo("$x = 42");
+        assert_eq!(plain[0].spans[0].style.fg, None);
+        assert_eq!(plain[0].spans[1].style.fg, None);
     }
 }

@@ -17,7 +17,6 @@ mod error;
 mod form;
 mod history;
 mod module;
-mod pane;
 mod query;
 mod render;
 mod run;

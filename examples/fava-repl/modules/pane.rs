@@ -1,20 +1,23 @@
 //! Interactive side-by-side panes driven by a coordinator session via `pane!()` and `$pane.run()`.
 
+use std::any::Any;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ratatui::style::Color;
+use ratatui::text::Text;
 use tokio::sync::{mpsc, oneshot};
 
+use super::params;
 use crate::complete::LanguageCompleter;
-use crate::console::{Ask, Console, Printed};
-use crate::engine::{Bindings, Engine};
+use crate::console::{Console, Input, Printed, serve_input};
+use crate::engine::Bindings;
 use crate::error::CommandError;
-use crate::module::{Failure, Function, Receiver, Registry, TypeBinding};
-use crate::params;
-use crate::run::{Reply, StatementFile, statements};
-use crate::value::{Native, Value};
+use crate::module::{Call, Failure, Function, Module, Receiver, Registry, TypeBinding};
+use crate::run::{Control, StatementFile, drive_pane};
+use crate::value::{AppObject, Native, Value};
 
 /// Options passed when creating a pane via `pane!(title [, startup_or_options])`.
 pub(crate) struct PaneOptions {
@@ -24,49 +27,34 @@ pub(crate) struct PaneOptions {
     pub(crate) color: Option<Color>,
 }
 
-pub(crate) enum PaneCommand {
-    Run {
-        line: String,
-        reply: oneshot::Sender<Result<Value, CommandError>>,
-    },
-    Eval {
-        code: String,
-        reply: oneshot::Sender<Result<Value, CommandError>>,
-    },
-    Set {
-        name: String,
-        value: Value,
-        reply: oneshot::Sender<()>,
-    },
-    Get {
-        name: String,
-        reply: oneshot::Sender<Result<Value, CommandError>>,
-    },
-    Close {
-        reply: oneshot::Sender<()>,
-    },
-}
-
-/// Handle to a running child pane, bound as a `Value::Native(Native::Pane(..))`.
+/// Handle to a running child pane, exposed as an `AppObject` of type `Pane`.
 #[derive(Clone)]
-pub struct PaneHandle {
+pub(crate) struct PaneHandle {
     id: usize,
     title: String,
-    commands: mpsc::UnboundedSender<PaneCommand>,
+    commands: mpsc::UnboundedSender<Control>,
     coordinator: Console,
     closed: Arc<AtomicBool>,
 }
 
 impl PaneHandle {
-    pub(crate) fn title(&self) -> &str {
-        &self.title
-    }
-
     pub(crate) async fn run(&self, line: String) -> Result<Value, Failure> {
+        let (animated_tx, animated_rx) = oneshot::channel();
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(PaneCommand::Run { line, reply })
+            .send(Control::Run {
+                line,
+                animated: animated_tx,
+                reply,
+            })
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?;
+        // Exclude visual typing animation time from the coordinator's 30 s statement deadline,
+        // while still timing the actual execution once typing completes.
+        self.coordinator
+            .pausing_deadline(async {
+                let _ = animated_rx.await;
+            })
+            .await;
         answer
             .await
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?
@@ -76,7 +64,7 @@ impl PaneHandle {
     pub(crate) async fn eval(&self, code: String) -> Result<Value, Failure> {
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(PaneCommand::Eval { code, reply })
+            .send(Control::Eval { code, reply })
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?;
         answer
             .await
@@ -87,7 +75,7 @@ impl PaneHandle {
     pub(crate) async fn set(&self, name: String, value: Value) -> Result<(), Failure> {
         let (reply, done) = oneshot::channel();
         self.commands
-            .send(PaneCommand::Set { name, value, reply })
+            .send(Control::Set { name, value, reply })
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?;
         done.await
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))
@@ -96,7 +84,7 @@ impl PaneHandle {
     pub(crate) async fn get(&self, name: String) -> Result<Value, Failure> {
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(PaneCommand::Get { name, reply })
+            .send(Control::Get { name, reply })
             .map_err(|_| Failure::repl(format!("pane `{}` is closed", self.title)))?;
         answer
             .await
@@ -113,9 +101,84 @@ impl PaneHandle {
             return;
         }
         let (reply, done) = oneshot::channel();
-        if self.commands.send(PaneCommand::Close { reply }).is_ok() {
+        if self.commands.send(Control::Close { reply }).is_ok() {
             let _ = done.await;
         }
+    }
+}
+
+impl AppObject for PaneHandle {
+    fn type_name(&self) -> &'static str {
+        "Pane"
+    }
+
+    fn render(&self) -> serde_json::Value {
+        serde_json::json!({ "pane": self.title })
+    }
+
+    fn field(&self, name: &str) -> Option<Value> {
+        (name == "title").then(|| Value::Text(self.title.clone()))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Non-interactive input source for a child pane running without a terminal screen.
+struct HeadlessInput(bool);
+
+impl Input for HeadlessInput {
+    fn interactive(&self) -> bool {
+        self.0
+    }
+
+    fn line(&mut self) -> Option<String> {
+        None
+    }
+
+    fn answer(&mut self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Forwards each printed line from a headless child pane to the coordinator with a `[Title]` tag.
+#[derive(Clone)]
+struct PrefixedSink {
+    title: String,
+    coordinator: Console,
+    buffer: Vec<u8>,
+}
+
+impl PrefixedSink {
+    fn new(title: String, coordinator: Console) -> Self {
+        Self {
+            title,
+            coordinator,
+            buffer: Vec::new(),
+        }
+    }
+
+    fn flush_lines(&mut self) {
+        while let Some(newline) = self.buffer.iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&self.buffer[..newline]).into_owned();
+            self.buffer.drain(..=newline);
+            self.coordinator
+                .print(Printed::Text(Text::from(format!("[{}] {line}", self.title))));
+        }
+    }
+}
+
+impl Write for PrefixedSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(buf);
+        self.flush_lines();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_lines();
+        Ok(())
     }
 }
 
@@ -142,13 +205,9 @@ pub(crate) fn spawn_pane(
             .await;
         let attached_to_screen = returned_asks.is_none() && interactive;
         if let Some(asks) = returned_asks {
-            let title_for_headless = title.clone();
-            let parent_for_headless = coordinator.clone();
-            tokio::spawn(serve_headless(
-                asks,
-                title_for_headless,
-                parent_for_headless,
-            ));
+            let out = PrefixedSink::new(title.clone(), coordinator.clone());
+            let err = out.clone();
+            std::thread::spawn(move || serve_input(HeadlessInput(interactive), out, err, asks));
         }
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -161,7 +220,7 @@ pub(crate) fn spawn_pane(
             closed: Arc::new(AtomicBool::new(false)),
         };
         let closed = Arc::clone(&handle.closed);
-        tokio::spawn(pane_loop(
+        tokio::spawn(drive_pane(
             id,
             title,
             options.init,
@@ -185,231 +244,9 @@ pub(crate) fn spawn_pane(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn pane_loop(
-    id: usize,
-    title: String,
-    init: Option<StatementFile>,
-    startup: Option<StatementFile>,
-    registry: Arc<Registry>,
-    bindings: Bindings,
-    commands_dir: Option<PathBuf>,
-    console: Console,
-    coordinator: Console,
-    attached_to_screen: bool,
-    mut commands: mpsc::UnboundedReceiver<PaneCommand>,
-    ready: oneshot::Sender<Result<(), CommandError>>,
-    closed: Arc<AtomicBool>,
-) {
-    let mut engine = Engine::new_child(registry, bindings).with_commands(commands_dir);
-    engine.attach(console.clone());
-    let preset = console
-        .interactive()
-        .then(|| crate::commands::bundled("showcase").expect("the showcase preset is bundled"));
-    for (file, is_startup) in [
-        (preset.as_ref(), true),
-        (init.as_ref(), false),
-        (startup.as_ref(), true),
-    ] {
-        if let Some(file) = file
-            && let Err(error) = run_pane_file(&mut engine, file, &console, is_startup).await
-        {
-            engine.exit(&console).await;
-            coordinator.remove_pane(id).await;
-            console.finish().await;
-            closed.store(true, Ordering::SeqCst);
-            let _ = ready.send(Err(CommandError::new(format!("pane `{title}`: {error}"))));
-            return;
-        }
-    }
-    let _ = ready.send(Ok(()));
-
-    let mut line_number = 0usize;
-    let mut close_reply = None;
-    loop {
-        if attached_to_screen {
-            let line_fut = async {
-                match engine.mode_prompt() {
-                    Some(prompt) => console.mode_line(prompt).await,
-                    None => console.line(&engine.prompt_text()).await,
-                }
-            };
-            tokio::select! {
-                biased;
-                command = commands.recv() => {
-                    match command {
-                        None => break,
-                        Some(PaneCommand::Close { reply }) => {
-                            close_reply = Some(reply);
-                            break;
-                        }
-                        Some(command) => {
-                            handle_command(&mut engine, &console, &mut line_number, command).await;
-                        }
-                    }
-                }
-                input = line_fut => {
-                    let Some(text) = input else {
-                        break;
-                    };
-                    let start = line_number + 1;
-                    line_number += text.split('\n').count();
-                    let result = engine.terminal_line(&text, start, &console).await;
-                    match result {
-                        Ok(reply) => reply.print(&console),
-                        Err(error) => console.print(Printed::Error {
-                            line: start,
-                            message: error.to_string(),
-                        }),
-                    }
-                }
-            }
-        } else {
-            let Some(command) = commands.recv().await else {
-                break;
-            };
-            match command {
-                PaneCommand::Close { reply } => {
-                    close_reply = Some(reply);
-                    break;
-                }
-                command => {
-                    handle_command(&mut engine, &console, &mut line_number, command).await;
-                }
-            }
-        }
-    }
-
-    closed.store(true, Ordering::SeqCst);
-    engine.exit(&console).await;
-    coordinator.remove_pane(id).await;
-    console.finish().await;
-    if let Some(reply) = close_reply {
-        let _ = reply.send(());
-    }
-}
-
-async fn handle_command(
-    engine: &mut Engine,
-    console: &Console,
-    line_number: &mut usize,
-    command: PaneCommand,
-) {
-    match command {
-        PaneCommand::Run { line, reply } => {
-            let start = *line_number + 1;
-            *line_number += line.split('\n').count();
-            let result = engine.run_pane_line(&line, start, console).await;
-            if let Err(error) = &result {
-                console.print(Printed::Error {
-                    line: start,
-                    message: error.to_string(),
-                });
-            }
-            let _ = reply.send(result);
-        }
-        PaneCommand::Eval { code, reply } => {
-            let result = engine.eval_pane_code(&code, console).await;
-            let _ = reply.send(result);
-        }
-        PaneCommand::Set { name, value, reply } => {
-            engine.set_binding(&name, value);
-            let _ = reply.send(());
-        }
-        PaneCommand::Get { name, reply } => {
-            let _ = reply.send(engine.get_binding(&name));
-        }
-        PaneCommand::Close { reply } => {
-            let _ = reply.send(());
-        }
-    }
-}
-
-async fn run_pane_file(
-    engine: &mut Engine,
-    file: &StatementFile,
-    console: &Console,
-    startup: bool,
-) -> Result<(), CommandError> {
-    engine.begin_file(file.source.clone(), startup);
-    let mut failure = None;
-    for (start, text) in statements(&file.text) {
-        let reply = if text.trim_start().starts_with('/') {
-            engine.screen_instruction(&text, console).await
-        } else {
-            engine.line(&text, start, console, true).await
-        };
-        match reply {
-            Ok(Reply::EndCommand) => break,
-            Ok(reply) => reply.print(console),
-            Err(error) => {
-                let message = format!("{} line {start}: {error}", file.source.label);
-                console.print(Printed::InitError(message.clone()));
-                failure = Some(CommandError::new(message));
-                break;
-            }
-        }
-    }
-    engine.finish_file(failure.is_none(), console).await;
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-/// Handles a pane's `Ask` messages when running without a terminal screen (e.g. unit tests or
-/// piped scripts).
-async fn serve_headless(
-    mut asks: mpsc::UnboundedReceiver<Ask>,
-    title: String,
-    coordinator: Console,
-) {
-    let interactive = coordinator.interactive();
-    while let Some(ask) = asks.recv().await {
-        match ask {
-            Ask::Line { reply, .. }
-            | Ask::ModeLine { reply, .. }
-            | Ask::Answer { reply, .. }
-            | Ask::Password { reply } => {
-                let _ = reply.send(None);
-            }
-            Ask::Form { reply, .. } => {
-                let _ = reply.send(None);
-            }
-            Ask::Print(printed) => {
-                let (_, text) = printed.plain(interactive);
-                let prefixed = text
-                    .lines()
-                    .map(|line| format!("[{title}] {line}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                coordinator.print(Printed::Text(ratatui::text::Text::from(prefixed)));
-            }
-            Ask::Show(_)
-            | Ask::ShowMode(_)
-            | Ask::Forget { .. }
-            | Ask::Commands(_)
-            | Ask::FocusPane { .. } => {}
-            Ask::ClearMode { reply } | Ask::RemovePane { reply, .. } => {
-                let _ = reply.send(());
-            }
-            Ask::Present { reply, .. } => {
-                let _ = reply.send(Err("there is no terminal screen".to_owned()));
-            }
-            Ask::AddPane { asks, reply, .. } => {
-                let _ = reply.send(Some(asks));
-            }
-            Ask::Finish { reply } => {
-                let _ = reply.send(());
-                break;
-            }
-        }
-    }
-}
-
-/// Method bindings for `Pane` handles returned by `pane!()`.
-pub(crate) fn pane_type_binding() -> TypeBinding {
-    TypeBinding::new(
+/// Module binding the `Pane` handle type returned by `pane!()`.
+pub(super) fn pane() -> Module {
+    Module::new("pane").with_type(TypeBinding::new(
         "Pane",
         vec![
             Function::asynchronous(
@@ -524,12 +361,16 @@ pub(crate) fn pane_type_binding() -> TypeBinding {
                 },
             ),
         ],
-    )
+    ))
 }
 
-fn pane_receiver(call: &crate::module::Call) -> Result<PaneHandle, Failure> {
+fn pane_receiver(call: &Call) -> Result<PaneHandle, Failure> {
     match &call.this {
-        Some(Value::Native(Native::Pane(pane))) => Ok(pane.clone()),
+        Some(Value::Native(Native::App(object))) => object
+            .as_any()
+            .downcast_ref::<PaneHandle>()
+            .cloned()
+            .ok_or_else(|| Failure::repl("internal: the receiver is not a Pane handle")),
         _ => Err(Failure::repl(
             "internal: the receiver is not a Pane handle",
         )),
@@ -538,7 +379,9 @@ fn pane_receiver(call: &crate::module::Call) -> Result<PaneHandle, Failure> {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::tests::script;
+    use crate::app::tests::{Mounts, play_init, script};
+    use crate::engine::Bindings;
+    use crate::run::StatementFile;
 
     #[tokio::test]
     async fn panes_have_isolated_bindings_and_pass_native_values_with_coordinator() {
@@ -565,6 +408,26 @@ mod tests {
             "unexpected error: {}",
             outcome.err
         );
+    }
+
+    #[tokio::test]
+    async fn pane_inherits_custom_init_config_when_init_option_is_omitted() {
+        let custom_init = StatementFile::embedded("custom-init.fava", "$from_init = \"custom\"\n");
+        let outcome = play_init::<Mounts>(
+            Some(custom_init),
+            Bindings::default(),
+            false,
+            &[
+                "assert_eq!($from_init, \"custom\")",
+                "$p = pane!(\"Child\")",
+                "assert_eq!($p.get(\"from_init\"), \"custom\")",
+                "$p.close()",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
     }
 
     #[tokio::test]
@@ -610,18 +473,21 @@ mod tests {
         let (console, asks) = crate::console::Console::new(false);
         let lines = vec![
             "$p = pane!(\"Alice\", { init: null })".to_owned(),
-            format!("$p.eval(\"hook!(\\\"on_exit\\\", \\\"touch_marker\\\", \\\"{}\\\")\")", marker.display()),
+            format!(
+                "$p.eval(\"hook!(\\\"on_exit\\\", \\\"touch_marker\\\", \\\"{}\\\")\")",
+                marker.display()
+            ),
         ];
         let input = std::io::Cursor::new(lines.join("\n"));
         let script = crate::console::Script::new(input, crate::syntax::unfinished);
         let server = std::thread::spawn(move || {
             crate::console::serve_input(script, Vec::new(), Vec::new(), asks)
         });
-        let passed = crate::run::drive::<crate::app::tests::Mounts>(
+        let passed = crate::run::drive::<Mounts>(
             None,
             None,
             None,
-            crate::engine::Bindings::default(),
+            Bindings::default(),
             Some(cmd_dir.clone()),
             console,
         )

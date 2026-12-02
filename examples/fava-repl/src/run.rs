@@ -4,15 +4,19 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ratatui::text::Text;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::app::App;
 use crate::console::{Console, Input, Printed, Script, is_statement};
 use crate::engine::{Bindings, Engine};
+use crate::entry::Kind;
 use crate::error::CommandError;
 use crate::module::Registry;
 use crate::syntax;
+use crate::value::Value;
 
 /// What a statement produced.
 pub(crate) enum Reply {
@@ -156,32 +160,70 @@ fn print_reply(
     true
 }
 
+/// Commands sent from a coordinator session to a child pane's session loop.
+pub(crate) enum Control {
+    Run {
+        line: String,
+        animated: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<Value, CommandError>>,
+    },
+    Eval {
+        code: String,
+        reply: oneshot::Sender<Result<Value, CommandError>>,
+    },
+    Set {
+        name: String,
+        value: Value,
+        reply: oneshot::Sender<()>,
+    },
+    Get {
+        name: String,
+        reply: oneshot::Sender<Result<Value, CommandError>>,
+    },
+    Close {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+struct PaneDrive {
+    title: String,
+    attached_to_screen: bool,
+    control: mpsc::UnboundedReceiver<Control>,
+    ready: oneshot::Sender<Result<(), CommandError>>,
+}
+
 /// Runs the init file's statements as if they had been typed: the same statement splitting as a
-/// script's, the same evaluation and per-statement presentation. The first
-/// failure ends the file, prints `<file> line N: ..` and returns `false`.
+/// script's, the same evaluation and per-statement presentation. The first failure ends the file,
+/// prints `<file> line N: ..` and returns `Err(message)`.
 async fn run_init(
     engine: &mut Engine,
     init: &StatementFile,
     console: &Console,
     startup: bool,
-) -> bool {
+) -> Result<(), String> {
     engine.begin_file(init.source.clone(), startup);
-    let mut passed = true;
+    let mut failure = None;
     for (start, text) in statements(&init.text) {
         let reply = statement(engine, &text, start, console, true).await;
         if matches!(reply, Ok(Reply::EndCommand)) {
             break;
         }
         // An error points at the line the statement starts on.
-        if !print_reply(console, reply, |message| {
-            Printed::InitError(format!("{} line {start}: {message}", init.source.label))
-        }) {
-            passed = false;
-            break;
+        match reply {
+            Ok(reply) => reply.print(console),
+            Err(error) => {
+                let message = format!("{} line {start}: {error}", init.source.label);
+                console.print(Printed::InitError(message.clone()));
+                failure = Some(message);
+                break;
+            }
         }
     }
-    engine.finish_file(passed, console).await;
-    passed
+    engine.finish_file(failure.is_none(), console).await;
+    match failure {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
 }
 
 /// Loads the preset, init, and startup files in order, then reads statements until input ends.
@@ -194,16 +236,151 @@ pub(crate) async fn drive<A: App>(
     commands: Option<PathBuf>,
     console: Console,
 ) -> bool {
-    let mut engine =
-        Engine::new(Arc::new(Registry::new(A::modules())), bindings).with_commands(commands);
+    let mut engine = Engine::new(Arc::new(Registry::new(A::modules())), bindings)
+        .with_commands(commands)
+        .with_default_init(init.clone());
     engine.attach(console.clone());
     let passed = tokio::select! {
-        passed = session(&mut engine, preset.as_ref(), init.as_ref(), file.as_ref(), &console) => passed,
+        (passed, _) = session(&mut engine, preset.as_ref(), init.as_ref(), file.as_ref(), &console, None) => passed,
         () = console.interrupted() => false,
     };
     engine.exit(&console).await;
     console.finish().await;
     passed
+}
+
+/// Drives an independent child pane through the same [`session`] loop, multiplexed with
+/// coordinator [`Control`] messages.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn drive_pane(
+    id: usize,
+    title: String,
+    init: Option<StatementFile>,
+    startup: Option<StatementFile>,
+    registry: Arc<Registry>,
+    bindings: Bindings,
+    commands_dir: Option<PathBuf>,
+    console: Console,
+    coordinator: Console,
+    attached_to_screen: bool,
+    control: mpsc::UnboundedReceiver<Control>,
+    ready: oneshot::Sender<Result<(), CommandError>>,
+    closed: Arc<AtomicBool>,
+) {
+    let mut engine = Engine::new_child(registry, bindings)
+        .with_commands(commands_dir)
+        .with_default_init(init.clone());
+    engine.attach(console.clone());
+    let preset = console
+        .interactive()
+        .then(|| crate::commands::bundled("showcase").expect("the showcase preset is bundled"));
+    let (_, close_reply) = session(
+        &mut engine,
+        preset.as_ref(),
+        init.as_ref(),
+        startup.as_ref(),
+        &console,
+        Some(PaneDrive {
+            title,
+            attached_to_screen,
+            control,
+            ready,
+        }),
+    )
+    .await;
+    closed.store(true, Ordering::SeqCst);
+    engine.exit(&console).await;
+    coordinator.remove_pane(id).await;
+    console.finish().await;
+    if let Some(reply) = close_reply {
+        let _ = reply.send(());
+    }
+}
+
+async fn next_input(engine: &Engine, console: &Console) -> Option<String> {
+    match engine.mode_prompt() {
+        Some(prompt) => console.mode_line(prompt).await,
+        None => console.line(&engine.prompt_text()).await,
+    }
+}
+
+async fn run_controlled_line(
+    engine: &mut Engine,
+    line: &str,
+    start: usize,
+    console: &Console,
+) -> Result<Value, CommandError> {
+    if engine.mode_prompt().is_some() || line.trim_start().starts_with('/') {
+        let reply = engine.terminal_line(line, start, console).await?;
+        reply.print(console);
+        return Ok(engine.take_last_value());
+    }
+    let mut last = Value::Null;
+    for (offset, stmt) in statements(line) {
+        let reply = engine
+            .terminal_line(&stmt, start + offset.saturating_sub(1), console)
+            .await?;
+        reply.print(console);
+        last = engine.take_last_value();
+    }
+    Ok(last)
+}
+
+async fn handle_control(
+    engine: &mut Engine,
+    console: &Console,
+    attached_to_screen: bool,
+    number: &mut usize,
+    command: Control,
+) -> Option<oneshot::Sender<()>> {
+    match command {
+        Control::Run {
+            line,
+            animated,
+            reply,
+        } => {
+            if attached_to_screen {
+                let (kind, prompt, echo) = match engine.mode_prompt() {
+                    Some(prompt) => (Kind::Literal, prompt.to_owned(), engine.is_mode_exit(&line)),
+                    None => (
+                        Kind::Line,
+                        format!("{}> ", engine.prompt_text()),
+                        !matches!(
+                            syntax::parse(&line),
+                            Ok(syntax::Parsed::Statement(statement)) if statement.input == Some(false)
+                        ),
+                    ),
+                };
+                console.animate_type(kind, prompt, line.clone(), echo).await;
+            }
+            let _ = animated.send(());
+            let start = *number + 1;
+            *number += line.split('\n').count();
+            let result = run_controlled_line(engine, &line, start, console).await;
+            if let Err(error) = &result {
+                console.print(Printed::Error {
+                    line: start,
+                    message: error.to_string(),
+                });
+            }
+            let _ = reply.send(result);
+            None
+        }
+        Control::Eval { code, reply } => {
+            let _ = reply.send(engine.eval_pane_code(&code, console).await);
+            None
+        }
+        Control::Set { name, value, reply } => {
+            engine.set_binding(&name, value);
+            let _ = reply.send(());
+            None
+        }
+        Control::Get { name, reply } => {
+            let _ = reply.send(engine.get_binding(&name));
+            None
+        }
+        Control::Close { reply } => Some(reply),
+    }
 }
 
 async fn session(
@@ -212,42 +389,83 @@ async fn session(
     init: Option<&StatementFile>,
     file: Option<&StatementFile>,
     console: &Console,
-) -> bool {
+    pane: Option<PaneDrive>,
+) -> (bool, Option<oneshot::Sender<()>>) {
     let interactive = console.interactive();
     let mut initialized = true;
+    let mut init_error = None;
     for (file, startup) in [(preset, true), (init, false), (file, true)] {
         if let Some(file) = file
-            && !run_init(engine, file, console, startup).await
+            && let Err(message) = run_init(engine, file, console, startup).await
         {
             initialized = false;
+            init_error = Some(message);
             break;
         }
     }
-    let mut passed = initialized || interactive;
-    let mut number = 0;
+    let (mut passed, mut control, accept_input) = match pane {
+        None => (initialized || interactive, None, true),
+        Some(pane) => {
+            if let Some(message) = init_error {
+                let _ = pane.ready.send(Err(CommandError::new(format!(
+                    "pane `{}`: {message}",
+                    pane.title
+                ))));
+                return (false, None);
+            }
+            let _ = pane.ready.send(Ok(()));
+            (true, Some(pane.control), pane.attached_to_screen)
+        }
+    };
+    enum Next {
+        Control(Control),
+        Input(String),
+    }
+    let mut number = 0usize;
+    let mut close_reply = None;
     while passed {
-        let input = match engine.mode_prompt() {
-            Some(prompt) => console.mode_line(prompt).await,
-            None => console.line(&engine.prompt_text()).await,
+        let next = tokio::select! {
+            biased;
+            command = async { control.as_mut().unwrap().recv().await }, if control.is_some() => {
+                match command {
+                    Some(command) => Next::Control(command),
+                    None => break,
+                }
+            }
+            input = next_input(engine, console), if accept_input => {
+                match input {
+                    Some(text) => Next::Input(text),
+                    None => break,
+                }
+            }
         };
-        let Some(text) = input else {
-            break;
-        };
-        // A statement may span lines; an error points at the line it starts on.
-        let start = number + 1;
-        number += text.split('\n').count();
-        let result = if interactive {
-            engine.terminal_line(&text, start, console).await
-        } else {
-            statement(engine, &text, start, console, true).await
-        };
-        // A script stops at its first failure; a person goes on.
-        if !print_reply(console, result, |message| Printed::Error {
-            line: start,
-            message,
-        }) {
-            passed = interactive;
+        match next {
+            Next::Control(command) => {
+                if let Some(reply) =
+                    handle_control(engine, console, accept_input, &mut number, command).await
+                {
+                    close_reply = Some(reply);
+                    break;
+                }
+            }
+            Next::Input(text) => {
+                // A statement may span lines; an error points at the line it starts on.
+                let start = number + 1;
+                number += text.split('\n').count();
+                let result = if interactive {
+                    engine.terminal_line(&text, start, console).await
+                } else {
+                    statement(engine, &text, start, console, true).await
+                };
+                // A script stops at its first failure; a person goes on.
+                if !print_reply(console, result, |message| Printed::Error {
+                    line: start,
+                    message,
+                }) {
+                    passed = interactive;
+                }
+            }
         }
     }
-    passed
+    (passed, close_reply)
 }

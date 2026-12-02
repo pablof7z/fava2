@@ -153,16 +153,18 @@ class Screen:
         return "".join(inner)
 
 
-def wait_screen(term, screen, predicate, description, *, timeout=20.0):
+def wait_screen(term, screen, predicate, description, *, timeout=20.0, observe=None):
     deadline = time.monotonic() + timeout
     while True:
         screen.feed(term.output)
+        if observe is not None:
+            observe(screen)
         if predicate(screen):
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0 or term.fd not in term.readers:
             break
-        term.pump(min(remaining, 0.05))
+        term.pump(min(remaining, 0.02))
     screen.feed(term.output)
     raise AssertionError(f"screen did not satisfy {description}:\n{screen.text()}")
 
@@ -213,17 +215,42 @@ def exercise(binary, showcase):
             assert screen.alt_entered, "split-screen did not enter alternate screen"
 
             # Step 1 -> 2: connect both and Alice creates fava-chat.
+            # Observe that visual focus automatically shifts to Alice and Bob while their
+            # commands animate, then automatically returns to Coordinator at Step 2's input!().
+            seen = {"alice_focus": False, "bob_focus": False, "partial_connect": False}
+
+            def watch_animation(s):
+                left_txt = s.text(col_start=0, col_end=COLS // 2)
+                right_txt = s.text(col_start=COLS // 2, col_end=COLS)
+                if "● Alice" in left_txt:
+                    seen["alice_focus"] = True
+                if "● Bob" in right_txt:
+                    seen["bob_focus"] = True
+                if "/con" in left_txt and "/connect ws://" not in left_txt:
+                    seen["partial_connect"] = True
+
             term.send("\r")
             wait_screen(
                 term,
                 screen,
                 lambda s: (
-                    "Step 2/6 · Connected & group created" in s.text()
+                    "● Coordinator" in s.text()
+                    and "Step 2/6 · Connected & group created" in s.text()
                     and "Press enter for Bob to join fava-chat>" in s.text()
                     and "Created fava-chat" in s.pane_stream(*left)
                     and "Finding groups on" in s.pane_stream(*right)
                 ),
-                "Step 2 connected & group created",
+                "Step 2 connected & group created with auto-focus back to Coordinator",
+                observe=watch_animation,
+            )
+            assert seen["alice_focus"], "expected Alice panel to gain focus during $alice.run()"
+            assert seen["bob_focus"], "expected Bob panel to gain focus during $bob.run()"
+            assert seen["partial_connect"], (
+                "expected to observe character-by-character typing of /connect in Alice's input"
+            )
+            assert b"38;5;147" in term.output, (
+                "expected color-coded slash command ANSI sequence (38;5;147) in PTY output; "
+                f"saw 256-color codes: {sorted(set(re.findall(rb'38;5;\\d+', term.output)))}"
             )
 
             # Step 2 -> 3: Bob joins fava-chat.
@@ -315,12 +342,14 @@ def exercise(binary, showcase):
                 "focus returned to Coordinator via Ctrl+O",
                 timeout=10,
             )
+            # Step 6 -> verify focus auto-returned to Coordinator after Bob's `/chat stop`.
             term.send("\r")
             wait_screen(
                 term,
                 screen,
                 lambda s: (
-                    "Step 6/6 · Walkthrough complete" in s.text()
+                    "● Coordinator" in s.text()
+                    and "Step 6/6 · Walkthrough complete" in s.text()
                     and "Alice: 5" in s.text()
                     and "Bob: 5" in s.text()
                     and "fava>" in s.text()
@@ -328,7 +357,7 @@ def exercise(binary, showcase):
                 "Step 6 walkthrough complete with 5 messages on both sides",
             )
 
-            # Capture the disposable relay supervisor PID and confirm it is alive, then exit cleanly.
+            # Capture the disposable relay supervisor PID and confirm it is alive.
             term.send('print!("RELAY_PID=${ordinary.pid}")\r')
             wait_screen(
                 term,
@@ -341,10 +370,87 @@ def exercise(binary, showcase):
             relay_pid = int(match.group(1))
             assert is_alive(relay_pid), f"expected disposable relay supervisor {relay_pid} to be alive"
 
+            # Ctrl-D in Alice closes ONLY Alice (Bob and Coordinator stay alive in split-screen).
+            term.send("\x0f")
+            wait_screen(
+                term,
+                screen,
+                lambda s: "● Alice" in s.text(col_start=0, col_end=COLS // 2),
+                "focus moved to Alice before child Ctrl-D",
+                timeout=10,
+            )
+            term.send("\x04")
+            wait_screen(
+                term,
+                screen,
+                lambda s: (
+                    "● Coordinator" in s.text()
+                    and "Bob" in s.text()
+                    and "● Alice" not in s.text()
+                    and "┌ Alice " not in s.text()
+                ),
+                "Alice closed alone while Bob and Coordinator remain open",
+                timeout=10,
+            )
+            assert is_alive(relay_pid), "disposable relay should still be alive after closing one child pane"
+
+            # Ctrl-D in Bob closes the last child pane and cleanly leaves alternate screen back to Coordinator.
+            term.send("\x0f")
+            wait_screen(
+                term,
+                screen,
+                lambda s: "● Bob" in s.text(),
+                "focus moved to Bob before closing last child pane",
+                timeout=10,
+            )
+            term.send("\x04")
+            wait_screen(
+                term,
+                screen,
+                lambda s: s.alt_left,
+                "closing last child pane leaves alternate screen cleanly",
+                timeout=10,
+            )
+            assert is_alive(relay_pid), "coordinator and relay should stay alive after closing last child pane"
+
+            # Now Ctrl-D at the Coordinator prompt exits everything and stops the relay.
             term.exit_normally()
             screen.feed(term.output)
             assert screen.alt_left, "split-screen did not leave alternate screen on exit"
             assert wait_dead(relay_pid), f"disposable relay supervisor {relay_pid} stayed alive after exit"
+
+        # Verify Ctrl-C mid-animation interrupts cleanly, leaves alternate screen, and exits 130.
+        with Terminal(binary, directory, [showcase]) as term:
+            screen = Screen()
+            wait_screen(
+                term,
+                screen,
+                lambda s: "Press enter to connect Alice and Bob>" in s.text(),
+                "Step 1 prompt before Ctrl-C check",
+            )
+            term.send("\r")
+            wait_screen(
+                term,
+                screen,
+                lambda s: "● Alice" in s.text(col_start=0, col_end=COLS // 2),
+                "Alice gained focus for animation before Ctrl-C",
+                timeout=10,
+            )
+            term.send("\x03")
+            deadline = time.monotonic() + 10.0
+            status = None
+            while time.monotonic() < deadline:
+                pid, st = os.waitpid(term.pid, os.WNOHANG)
+                if pid:
+                    term.readers.pop(term.fd, None)
+                    os.close(term.fd)
+                    term.pid = None
+                    status = os.waitstatus_to_exitcode(st)
+                    break
+                term.pump(0.02)
+            assert status == 130, f"expected Ctrl-C exit status 130, got {status}"
+            screen.feed(term.output)
+            assert screen.alt_left, "Ctrl-C mid-animation did not leave alternate screen"
 
 
 def main():

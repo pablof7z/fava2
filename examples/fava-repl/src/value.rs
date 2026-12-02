@@ -255,8 +255,6 @@ pub enum Native {
     OutboxRouter(OutboxRouter),
     AppRouter(AppRouter),
     FallbackRouter(FallbackRouter),
-    /// An interactive side-by-side REPL pane created by `pane!()`.
-    Pane(crate::pane::PaneHandle),
     /// A type an app's module defines.
     App(Arc<dyn AppObject>),
 }
@@ -293,7 +291,6 @@ impl Native {
             Self::OutboxRouter(_) => "OutboxRouter",
             Self::AppRouter(_) => "AppRouter",
             Self::FallbackRouter(_) => "FallbackRouter",
-            Self::Pane(_) => "Pane",
             Self::App(object) => object.type_name(),
         }
     }
@@ -361,9 +358,6 @@ impl Native {
                 return Ok(Value::Number(collected.events.snapshot().len().into()));
             }
             (Self::Live(view), _) => return view.read().field(name),
-            (Self::Pane(pane), "title") => {
-                return Ok(Value::Text(pane.title().to_owned()));
-            }
             (Self::App(object), _) => {
                 if let Some(value) = object.field(name) {
                     return Ok(value);
@@ -421,7 +415,6 @@ impl Native {
             Self::AppRouter(app) => json!(format!("{app:?}")),
             Self::Nip19(value) => crate::bindings::render_nip19(value),
             Self::FallbackRouter(_) => json!("FallbackRouter"),
-            Self::Pane(pane) => json!({ "pane": pane.title() }),
             Self::App(object) => object.render(),
             _ => self.render_fava(),
         }
