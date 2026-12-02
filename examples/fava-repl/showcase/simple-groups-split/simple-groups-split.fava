@@ -13,9 +13,13 @@ input!("Press enter to connect Alice and Bob")
 
 $alice.run("/connect ${relay}")
 $bob.run("/connect ${relay}")
+$alice.eval("run!(\"alice\")")
+$bob.eval("run!(\"bob\")")
+$alice.eval("wait!($fava.publication($alice_profile).record.accepted_relays().count == 1)")
+$bob.eval("wait!($fava.publication($bob_profile).record.accepted_relays().count == 1)")
 $alice.run("/create ${group}")
 
-PresentationWidget::new("Step 2/6 · Connected & group created\n", "Both connected to ", {text: $relay, color: "green"}, " and started NIP-29 group discovery.\n", {text: "Alice", color: "cyan"}, " ran ", {text: "/create ${group}", color: "cyan"}, " (kind 9007) and the relay accepted it.") // output=true
+PresentationWidget::new("Step 2/6 · Connected & group created\n", "Both connected to ", {text: $relay, color: "green"}, ", published their kind 0 profiles, and started NIP-29 group discovery.\n", {text: "Alice", color: "cyan"}, " ran ", {text: "/create ${group}", color: "cyan"}, " (kind 9007) and the relay accepted it.") // output=true
 input!("Press enter for Bob to join ${group}")
 
 $bob.run("/join ${group}")

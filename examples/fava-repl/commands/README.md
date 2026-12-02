@@ -23,9 +23,11 @@ run!("plain-sqlite", "/tmp/cache.db")
 
 ## People: `alice`, `bob`, `carol`
 
-`run!("alice")` binds `$alice_signer`, a new `LocalSigner`, and `$alice`, its public key; `bob` and
-`carol` do the same for `$bob_signer`/`$bob` and `$carol_signer`/`$carol`. Each run makes a new
-person, logs in through `$fava.log_in($<name>_signer)`, and returns the public key.
+`run!("alice")` binds `$alice_signer`, a new `LocalSigner`, `$alice`, its public key, and
+`$alice_profile`, the publication of her kind 0 profile (`Profile::new().set_name("Alice")`); `bob`
+and `carol` do the same for `$bob_signer`/`$bob`/`$bob_profile` and
+`$carol_signer`/`$carol`/`$carol_profile`. Each run makes a new person, logs in through
+`$fava.log_in($<name>_signer)`, publishes their kind 0 profile, and returns the public key.
 
 ```text
 run!("alice")

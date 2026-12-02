@@ -16,10 +16,13 @@ assert_eq!($fava.current_pubkey(), null)
 fn people_commands_log_in_through_fava() {
     let script = "run!(\"alice\")
 assert_eq!($fava.current_pubkey(), $alice)
+assert_eq!($fava.profile($alice).start().live().snapshot().name(), \"Alice\")
 run!(\"bob\")
 assert_eq!($fava.current_pubkey(), $bob)
+assert_eq!($fava.profile($bob).start().live().snapshot().name(), \"Bob\")
 run!(\"carol\")
 assert_eq!($fava.current_pubkey(), $carol)
+assert_eq!($fava.profile($carol).start().live().snapshot().name(), \"Carol\")
 ";
     let config = support::config_dir("people-commands");
     let init = support::repository_file("examples/fava-repl/init.fava");

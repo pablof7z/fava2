@@ -266,7 +266,8 @@ def exercise(binary, showcase):
                 "Step 3 Bob joined",
             )
 
-            # Step 3 -> 4: both open /chat and Alice sends the first message -> visible in BOTH panes.
+            # Step 3 -> 4: both open /chat and Alice sends the first message -> visible in BOTH panes
+            # with Alice's kind:0 profile name rather than a raw pubkey.
             term.send("\r")
             wait_screen(
                 term,
@@ -274,13 +275,13 @@ def exercise(binary, showcase):
                 lambda s: (
                     "Step 4/6 · Live NIP-29 group chat" in s.text()
                     and "Press enter for Bob to reply>" in s.text()
-                    and "Hey Bob! Welcome to fava-chat." in s.pane_stream(*left)
-                    and "Hey Bob! Welcome to fava-chat." in s.pane_stream(*right)
+                    and "Alice: Hey Bob! Welcome to fava-chat." in s.pane_stream(*left)
+                    and "Alice: Hey Bob! Welcome to fava-chat." in s.pane_stream(*right)
                 ),
-                "Step 4 Alice's message visible in both Alice and Bob panes",
+                "Step 4 Alice's message visible with kind:0 author name in both Alice and Bob panes",
             )
 
-            # Step 4 -> 5: Bob replies -> visible in BOTH panes.
+            # Step 4 -> 5: Bob replies -> visible in BOTH panes with Bob's kind:0 profile name.
             term.send("\r")
             wait_screen(
                 term,
@@ -289,10 +290,10 @@ def exercise(binary, showcase):
                     "● Coordinator" in s.text()
                     and "Step 5/6 · Your turn — chat live!" in s.text()
                     and "Chat in Alice/Bob (^O), or press enter to wrap up>" in s.text()
-                    and "Hi Alice! Seeing your message live in my pane." in s.pane_stream(*left)
-                    and "Hi Alice! Seeing your message live in my pane." in s.pane_stream(*right)
+                    and "Bob: Hi Alice! Seeing your message live in my pane." in s.pane_stream(*left)
+                    and "Bob: Hi Alice! Seeing your message live in my pane." in s.pane_stream(*right)
                 ),
-                "Step 5 Bob's reply visible in both panes",
+                "Step 5 Bob's reply visible with kind:0 author name in both panes",
             )
 
             # Switch focus to Alice with Ctrl+O and send a live chat message; verify Bob receives it.
@@ -309,10 +310,10 @@ def exercise(binary, showcase):
                 term,
                 screen,
                 lambda s: (
-                    "Live from Alice pane!" in s.pane_stream(*left)
-                    and "Live from Alice pane!" in s.pane_stream(*right)
+                    "Alice: Live from Alice pane!" in s.pane_stream(*left)
+                    and "Alice: Live from Alice pane!" in s.pane_stream(*right)
                 ),
-                "Alice's live message delivered to Bob's pane",
+                "Alice's live message delivered to Bob's pane with kind:0 author name",
             )
 
             # Switch focus to Bob with Ctrl+O and send a live reply; verify Alice receives it.
@@ -329,10 +330,10 @@ def exercise(binary, showcase):
                 term,
                 screen,
                 lambda s: (
-                    "Live from Bob pane!" in s.pane_stream(*left)
-                    and "Live from Bob pane!" in s.pane_stream(*right)
+                    "Bob: Live from Bob pane!" in s.pane_stream(*left)
+                    and "Bob: Live from Bob pane!" in s.pane_stream(*right)
                 ),
-                "Bob's live reply delivered to Alice's pane",
+                "Bob's live reply delivered to Alice's pane with kind:0 author name",
             )
 
             # Cycle focus back to Coordinator with Ctrl+O and advance to Step 6.

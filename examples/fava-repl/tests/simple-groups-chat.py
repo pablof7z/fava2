@@ -18,6 +18,8 @@ PEER = f"{2:064x}"
 INVITEE = f"{3:064x}"
 OWNER_KEY = "79be667ef9dc…"
 PEER_KEY = "c6047f9441ed…"
+OWNER_SHORT = "79be667e…16f81798"
+PEER_SHORT = "c6047f94…5c709ee5"
 INVITEE_KEY = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
 
 
@@ -155,11 +157,12 @@ def exercise(binary, showcase, relay, enforcing):
             draft = owner.send("draft#$alice\x1b[D\x1b[D")
             owner.expect("draft#$alice", draft)
             peer.send("first incoming message\rsecond incoming message\r")
-            owner.expect("first incoming message", draft)
-            owner.expect("second incoming message", draft)
+            owner.expect(f"{PEER_SHORT}: first incoming message", draft)
+            owner.expect(f"{PEER_SHORT}: second incoming message", draft)
             sent = "draft#$ali!ce"
             owner.send("!\r")
-            peer.expect(sent)
+            expected_owner = "Group Owner" if not enforcing else OWNER_SHORT
+            peer.expect(f"{expected_owner}: {sent}")
 
             owner.command("/chat stop", owner_prompt)
             owner.line(

@@ -1,12 +1,11 @@
 # Recent relay checks. Run through the ordinary fixture profile with `--var relay={relay}
 # --var cache=<file>`: $relay is the ordinary relay (A) and $cache the SQLite file of the event
 # cache.
-# $alice comes from the bundled command `alice`: it binds a new LocalSigner as `$alice_signer` and
-# its public key as `$alice`.
 
 run!("relay")
 run!("plain-sqlite", $cache)
-run!("alice")
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
 $bob = LocalSigner::generate().public_key()
 $on_a = [$relay]
 

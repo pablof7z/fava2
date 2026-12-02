@@ -6,6 +6,6 @@ mode!({
     prompt: "${group_id}> ",
     on_line: "chat-send.fava",
     args: [$group],
-    view: Transcript::new($messages),
+    view: Transcript::new($fava, $messages),
     exit: "/chat stop"
 })
