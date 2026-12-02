@@ -4623,7 +4623,8 @@ profile, the user asked for one to be built:
   (2026-09-11); the matching algorithm and the main performance measure are in fava-events.
 - Benchmark data: an agent said a real ~1M-event relay dump could only come from the user; the user
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
-  and Primal relays (2026-09-11).
+  and Primal relays (2026-09-11). On 2026-12-02 the user asked "event-smples can be deletd then?"
+  and approved the tooling's removal with "do it".
 - "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
   (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly.
 - "I want the latest rust and the latest of all my dependencies" (2026-10-27, current

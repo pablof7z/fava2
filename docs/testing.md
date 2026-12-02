@@ -133,18 +133,7 @@ backfill, filtered queries, Rust allocation requests, process RSS and database l
 `ps` must be available for the untimed RSS samples. The workload and captured baseline are in
 [the SQLite ingestion report](measurements/sqlite-ingestion.md).
 
-For separate corpus-driven experiments, generate or refresh the corpora with network access:
-
-```sh
-mkdir -p tmp/bench
-tools/bazelw run -c opt //examples/crates/event-samples:fetch-events -- \
-  --out "$PWD/tmp/bench/real.jsonl" --limit 200000
-tools/bazelw run -c opt //examples/crates/event-samples:sign-events -- \
-  --count 1000000 --out "$PWD/tmp/bench/signed-1m.jsonl" \
-  --from "$PWD/tmp/bench/real.jsonl"
-```
-
-Record commands, corpus size, machine core count, every threshold result, and
+Record commands, workload size, machine core count, every threshold result, and
 any structurally unavailable cell in `docs/specs/verification.md`.
 
 ## relay process cleanup

@@ -11,7 +11,7 @@
 | [Shared operations](foundations.md) | `fava-primitives`, `fava-event-builder`, `fava-live`, `fava-nip19`, `fava-nip49`, `fava-signer`, `fava-signer-local`, `fava-encryption-store`, `fava-encryption-store-fs` |
 | [App protocol operations](protocols.md) | `fava-nip51`, `fava-profile`, `fava-follows`, `fava-simple-groups` |
 | [Swift, native apps, and packages](platform.md) | `fava-cli`, `fava-uniffi`, `fava-uniffi-macros`, `fava-groups-native`, `fava-showcase-native` |
-| [Test and performance support](support.md) | `fava-test-support`, `fava-delivery-bench`, `fava-uniffi-bench`, `e2e-support`, `event-samples`, `fava-e2e-relay-fixture`, `swift-fava-native`, `swift-pipeline-native` |
+| [Test and performance support](support.md) | `fava-test-support`, `fava-delivery-bench`, `fava-uniffi-bench`, `e2e-support`, `fava-e2e-relay-fixture`, `swift-fava-native`, `swift-pipeline-native` |
 | [Terminal example](terminal.md) | `fava-repl` |
 
 [Build inventory](../inventory.md) · [Cross-crate ownership](cross-boundary.md)

@@ -2191,10 +2191,9 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 - A1. **Changed by A87.** One package, `fava-repl` in `examples/fava-repl`, a root workspace
   member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are
   scripts in `examples/fava-repl/showcase/<slug>` (A107, A114), over the bindings in
-  `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`. Example-only shared crates
-  live in `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark
-  samples, see [Verification](verification.md)); `e2e-terminal` (a pseudo-terminal with a screen)
-  is deleted (A117).
+  `examples/fava-repl/modules/<crate>` (A113). There is no `examples/e2e`.
+  `examples/crates/e2e-support` owns the shared relay fixtures. `e2e-terminal` (a pseudo-terminal
+  with a screen) is deleted (A117).
 - A2. **Changed by A87.** `fava-repl` reads statements from its user and runs the same lines as a
   script, as the user demanded on 2026-08-27 20:24. Its showcases are `account`,
   `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
@@ -3318,8 +3317,8 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
   and `events_seen` (verified events seen, repeats included; a forged, deleted or expired event is not counted, [relays](relays.md) A50). Under A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
   request (a scope with no relay work, or routers that chose no relay) `heard` stays empty.
   `subscribe(filters)` is the REPL's `SubscribeBuilder` (A91); Rust closures do not exist in the
-  REPL, so `.start()` passes the collector's callbacks. Per-relay displays (`$sub.requests()`, `event-samples`' per-relay outcome)
-  read `requests()` and `heard`.
+  REPL, so `.start()` passes the collector's callbacks. Per-relay displays read `requests()`
+  and `heard`.
 - A91. **The REPL's `subscribe` is Rust's builder (2026-11-02, agent decision; replaces
   `subscribe_with_staleness`).** The REPL mirrors fava's API, and `groupable(false)` needed a
   second option next to `accepted_staleness`, which a second `subscribe_with_*` function per option

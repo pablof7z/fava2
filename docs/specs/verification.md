@@ -713,6 +713,18 @@ implementation: "implement". The corresponding relay behavior is specified in
 2026-11-24, current Codex conversation (session identifier unavailable). The request follows the
 description of an iPhone app using `fava-simple-groups`.
 
+### Benchmark sample tooling
+
+> event-smples can be deletd then?
+
+2026-12-02 12:18 UTC, Codex session `01a236ad-bd9c-7a11-8185-550421a0c27f`.
+
+> do it
+
+2026-12-02 12:22 UTC, same session. The user approved removing the standalone benchmark sample
+crate, its two manual commands, build entries and usage docs. This retires the standalone tooling
+for the September corpus experiments.
+
 ## Assumptions
 
 - A30. **`fava-transport-mock` is the one controllable in-memory transport (2026-11-06, agent
@@ -824,7 +836,7 @@ description of an iPhone app using `fava-simple-groups`.
   between logical deletion-first steps (2026-10-10).
 - A3. Gates run offline against owned local fixtures only; the user never asked for this (searched
   for `no network|without network|offline`: every hit is about the app being offline). Network is used only to prepare: fetching
-  locked dependencies and building fixture binaries, and fetching benchmark samples by hand.
+  locked dependencies and building fixture binaries.
   The two opt-in tests that talked to an external relay
   (`crates/fava/tests/autonomous_relay.rs`) were deleted in commit `cacb8b0`. The user rejected opt-in
   live tests (2026-08-26 14:46–14:48).
@@ -849,12 +861,8 @@ description of an iPhone app using `fava-simple-groups`.
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
 - A7. Tests sign through `Signer::signature` or `Signer::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
-- A8. Benchmarks are release-only `#[ignore]` tests, run by hand from an idle checkout, not gates.
-  `crates/fava/tests/multiplexing.rs` also holds two non-ignored checks of its own harness that run
-  in the gates. The benchmark data is `tmp/bench/signed-1m.jsonl`: 1,000,000 events signed by
-  `sign-events`, authors drawn Zipf-wise from up to 100,000 keys, timestamps over 30 days, using
-  real events fetched by `fetch-events` from `relay.damus.io` and `relay.primal.net` as templates.
-  `tmp/` is untracked.
+- A8. Benchmarks are release-only `#[ignore]` tests run by hand from an idle checkout, outside the
+  gates.
 - A9. Multiplexing runs first. Its thresholds are agent-set constants: for example `fan_out` p99 at
   most 10 ms for shared filters at k = 10,000 and 136 ms unshared, and single-event
   `observer_latency` p99 at most 10 ms.
@@ -968,8 +976,6 @@ description of an iPhone app using `fava-simple-groups`.
   Cargo and Bazel.
 - A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
   test target, including each crate's `doc`.
-  `//examples/crates/event-samples:{fetch-events,sign-events,tests,doc}` were repaired so those
-  targets build and test again.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
@@ -1047,16 +1053,15 @@ Performance runs are release-only and outside the gates (A8). The current self-c
 [testing](../testing.md), and its measured before/after conditions and results are in
 [the burst report](../measurements/observation-burst.md) (A28).
 
-`examples/crates/event-samples` separately supplies `fetch-events` and `sign-events` for
-corpus-driven experiments (A20). The historical end-to-end multiplexing, `fava-events` matcher/
-ingestion, `fava-subscriptions` synchronization and event-store scale benchmark targets are
-absent. Their A9/A10 thresholds remain unverified by the current burst diagnostic. Each actual
-run records its conditions (A11).
+The current diagnostics leave the A9/A10 thresholds for end-to-end multiplexing,
+`fava-events` matching and ingestion, `fava-subscriptions` synchronization, and event-store scale
+unverified. Each run records its conditions (A11).
 
 #### Historical event-ingest matching measurements (2026-09-24)
 
-These pre-reconciliation results ran on a 14-core machine with
-`tmp/bench/signed-1m.jsonl`. They are historical evidence, not a statement about current master.
+These pre-reconciliation results ran on a 14-core machine with `tmp/bench/signed-1m.jsonl`.
+The corpus held 1,000,000 signed events from up to 100,000 authors sampled from a Zipf distribution,
+with timestamps over 30 days and templates fetched from `relay.damus.io` and `relay.primal.net`.
 The final combined run used:
 
 ```sh
