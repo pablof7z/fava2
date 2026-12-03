@@ -732,6 +732,17 @@ for the September corpus experiments.
 2026-12-02 12:42 UTC, Codex session `01a236ad-bd9c-7a11-8185-550421a0c27f`.
 The launcher was shared by `fava-repl` and the Swift app-flow tests.
 
+### Delivery benchmark directory
+
+> and maybe we can move the bench to ./benchmarks/... or something rust idiomatic like that?
+
+2026-12-02 22:38 UTC, Codex session `01a236ae-b08a-7dc2-b078-15e206fa398c`.
+
+> do it
+
+2026-12-03 08:23 UTC, same session. The user approved the proposal to move the standalone
+`fava-delivery-bench` crate to `benchmarks/fava-delivery-bench/`.
+
 ## Assumptions
 
 - A31. **Shared test server launcher lives under `fixtures/` (2026-12-02, agent decision).**
@@ -832,7 +843,8 @@ The launcher was shared by `fava-repl` and the Swift app-flow tests.
 - A1. Bazel owns repository builds, runs and checks (A29). The gates are three `tools/bazelw` commands in
   `docs/testing.md`: `test //crates/... //examples/... //fixtures/...` (unit, integration,
   end-to-end and doctests, `--nocache_test_results --repository_disable_download`),
-  `build --config=fmt-check` and `build --config=clippy` over the same patterns. Cargo runs no gate. Agents choose and run them; the user did
+  `build --config=fmt-check` and `build --config=clippy` over those patterns and `//benchmarks/...`.
+  Cargo runs no gate. Agents choose and run them; the user did
   not name them (searched fava2 and predecessor messages for
   `nextest|clippy|doctest|cargo fmt|rustfmt|-D warnings`: no request from the user). The user's
   Bazel goal (2026-08-17 08:58) made Bazel the authoritative test system, and a second runner over the
@@ -1038,8 +1050,8 @@ build stays unoptimized. `Event::verify()` per event, 2026-11-06, this machine:
 
 ### Gates
 
-Three Bazel commands cover `//crates/...`, `//examples/...` and `//fixtures/...`: tests without
-cached results, `fmt-check`, and Clippy with `-D warnings` (A1). Bazel builds the fixture
+Bazel runs tests without cached results under `//crates/...`, `//examples/...` and `//fixtures/...`.
+`fmt-check` and Clippy with `-D warnings` also cover `//benchmarks/...` (A1). Bazel builds the fixture
 binaries its tests need. They run offline with only local fixtures (A3). Bazel applies a timeout to
 each test target and keeps its log (A4). These are completion checks over the current workspace
 (A23).
@@ -1062,7 +1074,7 @@ Performance runs are release-only and outside the gates (A8). The current self-c
 `fava-observations` diagnostic is `burst::observation_burst`; its supported command is in
 [testing](../testing.md), and its measured before/after conditions and results are in
 [the burst report](../measurements/observation-burst.md) (A28). The standalone
-[`fava-delivery-bench`](../../crates/fava-delivery-bench/README.md) generates its own events and
+[`fava-delivery-bench`](../../benchmarks/fava-delivery-bench/README.md) generates its own events and
 measures their delivery to observers using SQLite or in-memory storage.
 
 The current diagnostics leave the A9/A10 thresholds for end-to-end multiplexing,

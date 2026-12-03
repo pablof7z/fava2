@@ -10,7 +10,7 @@ tools/bazelw test \
   //crates/fava-event-store:tests //crates/fava-event-store:bdd \
   //crates/event-store/memory:tests //crates/event-store/sqlite:tests \
   //crates/fava-observations:tests //crates/fava:scoped-sdk
-tools/bazelw build //crates/fava-delivery-bench:fava-delivery-bench
+tools/bazelw build //benchmarks/fava-delivery-bench:fava-delivery-bench
 ```
 
 1. Drive arrivals through `fava-events` before and after a deletion. Alice's event is removed

@@ -16,7 +16,7 @@ in a smoke run.
 
 Parse the supported store names once and use that value both to choose and label the backend.
 
-[Arguments](../../../../crates/fava-delivery-bench/README.md#L17-L23) ·
-[Backend selection](../../../../crates/fava-delivery-bench/src/main.rs#L243-L277) ·
-[Reported label](../../../../crates/fava-delivery-bench/src/main.rs#L446-L450) ·
-[Argument read](../../../../crates/fava-delivery-bench/src/main.rs#L485-L497)
+[Arguments](../../../../benchmarks/fava-delivery-bench/README.md#L17-L23) ·
+[Backend selection](../../../../benchmarks/fava-delivery-bench/src/main.rs#L243-L277) ·
+[Reported label](../../../../benchmarks/fava-delivery-bench/src/main.rs#L446-L450) ·
+[Argument read](../../../../benchmarks/fava-delivery-bench/src/main.rs#L485-L497)

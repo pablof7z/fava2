@@ -18,7 +18,7 @@ independently check that rule.
 Fail on an overdue run or wrong count. Verify event/observer pairs in a small untimed run before
 claiming complete delivery.
 
-[Benchmark promise](../../../../crates/fava-delivery-bench/README.md#L3-L7) ·
-[Callback and expectation](../../../../crates/fava-delivery-bench/src/main.rs#L303-L337) ·
-[Paced wait](../../../../crates/fava-delivery-bench/src/main.rs#L345-L369) ·
-[Burst result](../../../../crates/fava-delivery-bench/src/main.rs#L413-L476)
+[Benchmark promise](../../../../benchmarks/fava-delivery-bench/README.md#L3-L7) ·
+[Callback and expectation](../../../../benchmarks/fava-delivery-bench/src/main.rs#L303-L337) ·
+[Paced wait](../../../../benchmarks/fava-delivery-bench/src/main.rs#L345-L369) ·
+[Burst result](../../../../benchmarks/fava-delivery-bench/src/main.rs#L413-L476)

@@ -981,7 +981,7 @@ the storage contract.
   delivery to observers is not measured; one machine. **Revisit** when a harness or capture
   drives saves faster than the writer commits them (pending state grows through the burst) and
   commit time dominates the profile. The
-  [`fava-delivery-bench`](../../crates/fava-delivery-bench/README.md) harness drives that burst
+  [`fava-delivery-bench`](../../benchmarks/fava-delivery-bench/README.md) harness drives that burst
   (`flushed_ev_per_s` is the writer's throughput) and measures delivery to observers.
 
 - A49. **The cache's query limits, admits relays and drops expired events (2026-10-28, user

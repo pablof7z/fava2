@@ -67,7 +67,7 @@ Cross-references all 33 [`specs/crates/*/spec.md`](../../specs/crates/) files ag
 | `fava-publications-store-memory` | [crates/publications-store/memory/](../../crates/publications-store/memory/) | 42 | Trivial in-memory `HashMap` test/ephemeral `PublicationStore` adapter; exercised across `fava-publications` and `fava` BDD. |
 | `fava-test-support` | [crates/fava-test-support/](../../crates/fava-test-support/) | 52 | Internal test fixture helpers (`TestAccount`, deterministic events) shared by crate tests; no product surface. |
 | `fava-transport-mock` | [crates/fava-transport-mock/](../../crates/fava-transport-mock/) | 964 | Controllable in-memory `Transport` test harness for driving `fava-relay`, `fava-feed`, and downstream BDD; no production runtime behavior. |
-| `fava-delivery-bench` | [crates/fava-delivery-bench/](../../crates/fava-delivery-bench/) | 515 | Internal delivery-throughput benchmark harness; no user-facing behavior. |
+| `fava-delivery-bench` | [benchmarks/fava-delivery-bench/](../../benchmarks/fava-delivery-bench/) | 515 | Internal delivery-throughput benchmark harness; no user-facing behavior. |
 | `fava-uniffi-bench` | [crates/fava-uniffi-bench/](../../crates/fava-uniffi-bench/) | 243 | Internal native library behind Swift FFI crossing benchmarks; no user-facing behavior. |
 | `fava-uniffi-macros` | [crates/fava-uniffi-macros/](../../crates/fava-uniffi-macros/) | 63 | Internal proc-macro (`#[export]`) supporting `fava-uniffi` runtime dispatch; verified via UniFFI/Swift builds. |
 | `fava-uniffi` | [crates/fava-uniffi/](../../crates/fava-uniffi/) | 482 | Shared UniFFI runtime and live-value bridge glue; verified via `fava-cli` packaging BDD and Swift test targets. |

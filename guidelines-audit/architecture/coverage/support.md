@@ -3,7 +3,7 @@
 ## Responsibilities
 
 - `fava-test-support` supplies stable identities and signed events. [Test identity](../../../crates/fava-test-support/src/lib.rs)
-- `fava-delivery-bench` measures cache delivery. `fava-uniffi-bench` measures Rust–Swift value and live-feed crossings. [Delivery workload](../../../crates/fava-delivery-bench/src/main.rs) · [Crossings](../../../crates/fava-uniffi-bench/Sources/crossing-bench/main.swift)
+- `fava-delivery-bench` measures cache delivery. `fava-uniffi-bench` measures Rust–Swift value and live-feed crossings. [Delivery workload](../../../benchmarks/fava-delivery-bench/src/main.rs) · [Crossings](../../../crates/fava-uniffi-bench/Sources/crossing-bench/main.swift)
 - `e2e-support` owns fixture process lifetimes, readiness, and controlled faults. `fava-e2e-relay-fixture` pins the external relay. [Fixtures](../../../fixtures/e2e-support/live/README.md) · [Relay fixture](../../../fixtures/nostr-rs-relay/README.md)
 - `swift-fava-native` exercises app flows. `swift-pipeline-native` isolates Swift bindings and live updates. [App-flow fixture](../../../fixtures/swift-fava/README.md) · [Pipeline fixture](../../../fixtures/swift-pipeline/README.md)
 

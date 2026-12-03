@@ -4643,6 +4643,8 @@ profile, the user asked for one to be built:
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
   and Primal relays (2026-09-11). On 2026-12-02 the user asked "event-smples can be deletd then?"
   and approved the tooling's removal with "do it".
+- The user asked "and maybe we can move the bench to ./benchmarks/... or something rust idiomatic
+  like that?" (2026-12-02) and approved the move with "do it" (2026-12-03, same Codex session).
 - "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
   (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly.
 - "I want the latest rust and the latest of all my dependencies" (2026-10-27, current

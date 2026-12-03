@@ -41,7 +41,7 @@ members = [
     "crates/fava-scope",
     "crates/fava-signer-local",
     "crates/fava-subscriptions",
-    "crates/fava-delivery-bench",
+    "benchmarks/fava-delivery-bench",
     "crates/fava-uniffi",
     "crates/fava-uniffi-macros",
     "crates/fava-cli",
