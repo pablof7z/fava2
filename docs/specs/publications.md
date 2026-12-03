@@ -1408,7 +1408,35 @@ separate intended associations in the shared cache's memory, with fava-publicati
 the owner of the plans and forwarding changes as routing and delivery progress. This extends
 the 2026-10-23 confirmed-only handoff rather than persisting intended relays as sightings.
 
+### Drop-triggered delivery teardown
+
+- An agent noted that tearing down `fava-publications`'s detached delivery tasks when `Fava` drops
+  was still outside the routing teardown work and offered to track it alongside the publications
+  durability work; the user agreed ("yes", 2026-12-03 10:38, Antigravity session
+  `bd09f2b9-fa71-49fb-9960-3656d021cba5`). Answered by A45.
+
 ## Assumptions
+
+- A45. **Drop-triggered delivery teardown (2026-12-03; pending implementation).**
+  `FavaPublications` consolidates its shared state behind a single `Arc<Inner>` owning a top-level
+  `shutdown: CancellationToken` cancelled synchronously in `Inner::drop` (lock-free and requiring
+  no Tokio runtime, preserving `FavaPublications::open`'s non-runtime contract). Per-publication
+  cancellation tokens are allocated as children of `shutdown` (`shutdown.child_token()`), so
+  explicit `stop(id)` cancels only that publication while `Inner::drop` cancels every in-flight
+  delivery task. Spawned delivery tasks, `signed_event()`, and the panic-safe `DeliveryGuard` hold
+  only `Weak<Inner>`, upgrading around synchronous state transitions (including reading `Delivery`
+  transiently when opening routes or starting sends) and dropping `Arc<Inner>` before every
+  `.await`. Using `biased;` `tokio::select!` with cancellation first, drop-triggered shutdown
+  exits every active delivery task promptly — aborting `sends` and `replies` `JoinSet`s and
+  dropping `Route`, `SendHandle`, `SendReply`, and `SignerFuture` / `Arc<dyn Signer>` handles — so
+  `FavaPublications`, `FavaRouting`, `OutboxRouter`, `FavaRelayPools`, `FavaEvents`, and
+  `EventStore` tear down cleanly. Drop-triggered shutdown stops only in-memory delivery: it never
+  sets `PublicationRecord.stopped = true`, never calls `PublicationStore::save()`, never deletes
+  persisted records on disk, and invokes no `on_stop`, `on_event`, or `on_intended_relays`
+  callbacks, so reopening `Fava` or `FavaPublications` against the same `PublicationStore` resumes
+  unfinished publications normally. Externally held `Live<PublicationState>` handles continue
+  reading their last snapshot and observe `changed().await` closing cleanly without retaining
+  `Inner`.
 
 - A44. **Current intentions feed the shared cache (2026-11-09, user-approved design).**
   fava-publications supplies complete replacement sets of current intended relays per event.
@@ -1846,6 +1874,11 @@ its target stays unchanged and a later answer remains recordable.
 `publication(id)` returns its live state; callers read `snapshot()` and await `changed()` (A15).
 Retained results stay inspectable in memory, including after stopping. The JSON adapter removes
 durably terminal records (A19/A33). Listing all publications remains the separate proposal in A16.
+
+Dropping the last `FavaPublications` (or `Fava`) handle cancels all in-flight delivery tasks and
+releases their `Route`, `SendHandle`, `SendReply`, and signing handles without marking persisted
+publications stopped, calling `PublicationStore::save()`, deleting durable files, or firing
+callbacks, so reopening resumes unfinished publications normally (A45).
 
 ### Storage and restart
 

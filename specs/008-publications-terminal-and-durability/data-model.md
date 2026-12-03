@@ -131,3 +131,56 @@ impl RelayDelivery {
 |---|---|---|
 | `<directory>/<32-hex-id>.json` | Committed non-terminal `PublicationRecord` JSON | Parsed; if valid, returned in `Vec<PublicationRecord>`; if corrupt/unreadable, skipped so startup still loads valid records. |
 | `<directory>/<32-hex-id>.json.<pid>.<seq>.tmp` | In-flight atomic write staging file before `fs::rename` | Ignored automatically by `.extension() == Some("json")`. |
+
+## Runtime Ownership & Drop Teardown Model (`fava-publications`)
+
+```rust
+#[derive(Clone)]
+pub struct FavaPublications {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    store: Arc<dyn PublicationStore>,
+    records: Mutex<BTreeMap<PublicationId, Value<PublicationState>>>,
+    emitted: Mutex<Option<EventCallback>>,
+    stopped: Mutex<Option<EventStopCallback>>,
+    intended: Mutex<Option<EventIntentionCallback>>,
+    delivery: Mutex<Option<Delivery>>,
+    running: Mutex<BTreeMap<PublicationId, CancellationToken>>,
+    signers: Mutex<BTreeMap<PublicationId, Arc<dyn Signer>>>,
+    bound_signers: Mutex<BTreeMap<PublicKey, Arc<dyn Signer>>>,
+    shutdown: CancellationToken,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+```
+
+### Reference Ownership Graph
+
+| Participant | Reference Held | Dropped When |
+|---|---|---|
+| `Fava` / external callers | `FavaPublications` (`Arc<Inner>`) | Caller drops `Fava` and all external `FavaPublications` clones (`Inner::drop` fires synchronously). |
+| Spawned delivery task (`deliver`) | `Weak<Inner>` + child `CancellationToken` (`shutdown.child_token()`) | Task wakes on `biased;` `cancellation.cancelled()` (or finishes normally) and exits. |
+| `signed_event()` future | `Weak<Inner>` + `Arc<Event>` + transient `Arc<dyn Signer>` / `SignerFuture` | Dropped synchronously when `deliver()` exits on cancellation or completion; never holds `Arc<Inner>` across `.await`. |
+| `DeliveryGuard` | `Weak<Inner>` + `PublicationId` | Dropped on normal exit, cancellation, or unwind; `upgrade()` returns `None` (no-op) after `Inner::drop`. |
+| `Delivery` (`FavaRouting`, `relay_for`) | Owned by `Inner::delivery`; cloned transiently only during synchronous route-open / `start_sends` steps | Dropped with `Inner` (and never held across `.await` in delivery tasks). |
+| Active `Route`, `SendHandle` (`sends` `JoinSet`), `SendReply` (`replies` `JoinSet`) | Owned by `deliver()` task | Aborted (`sends.abort_all()`, `replies.abort_all()`) and dropped when `deliver()` exits on cancellation. |
+| External `Live<PublicationState>` handles | `fava-live` subscriber to `Value<PublicationState>` (no `Arc<Inner>`) | Continues serving its last snapshot and sees `changed().await` close once `Inner::records` drops. |
+
+### Explicit `stop(id)` vs Drop-Triggered Teardown (`Inner::drop`)
+
+| Aspect | Explicit `FavaPublications::stop(id)` | Drop-Triggered Teardown (`Inner::drop`) |
+|---|---|---|
+| Token cancelled | Only `id`'s child `CancellationToken` | Parent `Inner::shutdown` (cancels all child tokens) |
+| Other active publications | Unaffected | All active delivery tasks cancelled |
+| `PublicationRecord.stopped` | Set to `true` | Unchanged (`false` remains `false`) |
+| `PublicationStore::save()` | Called with terminal record | **Not called** |
+| `<id>.json` in `JsonPublicationStore` | Deleted | **Preserved intact on disk** |
+| Callbacks (`on_stop`, `on_event`, `on_intended_relays`) | Updated / `on_stop` fired when last unfinished intent for event stops | **None invoked** |
+| `DeliveryGuard::drop` | Upgrades `Inner`, calls `finish_delivery(id)` (clears `running` & `signers`, no re-resume since `stopped == true`) | `Weak::upgrade()` returns `None` (no-op) |
+| Reopening against same `JsonPublicationStore` | Publication does not reload | Unfinished publications reload and resume delivery normally |

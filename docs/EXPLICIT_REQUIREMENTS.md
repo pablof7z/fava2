@@ -2604,6 +2604,10 @@ fava-scope).
   publication process from where it was left off (i.e. needs to get the signature, or routing, or
   whatever)". The user asked for restart to resume from wherever a publication was left, plainly,
   with no case-split type added on top of it.
+- Drop-triggered delivery teardown (2026-12-03 10:38 UTC, Antigravity session
+  `bd09f2b9-fa71-49fb-9960-3656d021cba5`): an agent noted that tearing down
+  `fava-publications`'s detached delivery tasks when `Fava` drops was still outside the routing
+  teardown work and offered to track it; the user agreed ("yes").
 
 ## fava-routing
 

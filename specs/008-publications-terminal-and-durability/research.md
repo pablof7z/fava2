@@ -1,4 +1,4 @@
-# Research & Design Decisions: Publications Terminality, Enumeration, and Crash-Safe JSON Durability
+# Research & Design Decisions: Publications Terminality, Enumeration, Drop Teardown, and Crash-Safe JSON Durability
 
 ## 1. Separating Local Give-Up (`gave_up`) from Factual Relay Answers (`answers`)
 
@@ -47,10 +47,12 @@
 
 ## 5. Panic-Safe Delivery `Drop` Guard Without Unwind Respawn
 
-- **Decision**: Wrap `deliver()` inside a stack-allocated `DeliveryGuard { publications: FavaPublications, id: PublicationId }` in the spawned Tokio task in `FavaPublications::resume()`.
+- **Decision**: Wrap `deliver()` inside a stack-allocated `DeliveryGuard { inner: Weak<Inner>, id: PublicationId }` in the spawned Tokio task in `FavaPublications::resume()`.
 - **Rationale**:
-  - Under normal exit, `Drop` calls `self.publications.finish_delivery(self.id)` (which removes `id` from `running`, checks `SignerUnavailable` + bound signer, and calls `resume(id)` if a signer was bound concurrently).
-  - When `std::thread::panicking()` is `true`, `Drop` removes `self.id` from `self.publications.running` and `self.publications.signers` ONLY, and explicitly **skips** `self.publications.resume(self.id)`.
+  - Holding `Weak<Inner>` rather than a strong `FavaPublications` clone guarantees the guard itself never prevents `Inner::drop` from firing when external handles drop.
+  - When `self.inner.upgrade()` returns `None` (`Inner` has already dropped), `Drop` exits immediately as a no-op without mutating state, touching the store, or spawning work.
+  - When `Inner` is still alive and exiting normally, `Drop` reconstructs `FavaPublications { inner }` and calls `finish_delivery(self.id)` (which removes `id` from `running`, checks `SignerUnavailable` + bound signer, and calls `resume(id)` if a signer was bound concurrently).
+  - When `Inner` is still alive and `std::thread::panicking()` is `true`, `Drop` removes `self.id` from `running` and `signers` ONLY, and explicitly **skips** `resume(self.id)`.
   - Why skipping `resume` on panic matters: if a custom `Router` or `Signer` panics deterministically, auto-resuming during unwind would spawn an unbounded hot panic loop. Clearing `running` and `signers` unblocks future explicit recovery (e.g., `bind_signer` or `stop`) with zero respawn storm.
   - Lock safety on panic: `running` and `signers` locks are never held across `.await` points inside `deliver()`, so they will not be poisoned by a panic inside a router, signer, or relay call.
 
@@ -65,3 +67,26 @@
   - Adding `<pid>.<seq>` prevents concurrent saves for the same `PublicationId` from racing on the same `.tmp` path.
   - Skipping a corrupt individual `.json` file matches `docs/specs/publications.md` A17 (losing a damaged persistence entry is preferable to trapping the app on launch forever).
   - No `sync_all` / `fsync` directory ceremony or WAL machinery is added — atomic same-directory temp-write + `rename` solves process-crash tearing cleanly with minimal code.
+
+## 7. Drop-Triggered Delivery Teardown (`Arc<Inner>` + Shutdown `CancellationToken` + `Weak<Inner>`)
+
+- **Problem**: `FavaPublications` currently holds nine separate `Arc` fields (`crates/fava-publications/src/lib.rs:397-411`) with no `Drop`, and `resume()` (`:901-925`) spawns detached Tokio tasks owning strong clones of `FavaPublications` and `Delivery` (`FavaRouting`, `relay_for` capturing `FavaRelayPools`), plus live `Route`, `SendHandle`, `SendReply`, and `SignerFuture` handles. If any publication is still retrying an unreachable relay, waiting on a slow/offline signer, awaiting an unfinished route, or awaiting a late `SendReply` when `Fava` (and all external `FavaPublications` handles) drops, the detached task stays alive indefinitely and pins `FavaPublications`, `FavaRouting`, `OutboxRouter`, `FavaRelayPools`, `FavaEvents`, and `EventStore` worker threads. Closing this leak is required for `specs/006-outbox-router-correctness/`'s full `Fava` drop trace and `specs/013-blossom-cli-and-e2e-hardening/`'s `teardown` proof with parked publications (user confirmed 2026-12-03, `docs/specs/publications.md` A45).
+- **Decision**:
+  1. Consolidate `FavaPublications` behind one `Arc<Inner>` owning all shared state plus a top-level `shutdown: CancellationToken` (already available via `tokio-util`, zero new dependencies).
+  2. Implement `Drop for Inner` to call `self.shutdown.cancel()` synchronously.
+  3. Allocate per-publication cancellation tokens as children of `shutdown` (`self.inner.shutdown.child_token()`), so `stop(id)` cancels only that publication while `Inner::drop` cancels every active delivery task at once.
+  4. Pass only `Weak<Inner>` into spawned delivery tasks, `signed_event()`, and `DeliveryGuard`. Upgrade `Weak<Inner>` only around synchronous state transitions (including cloning `Delivery` transiently when opening a `Route` or starting sends) and drop `Arc<Inner>` before every `.await`.
+  5. Use `biased;` in `deliver()`'s `tokio::select!` with `_ = cancellation.cancelled() => { sends.abort_all(); replies.abort_all(); return; }` first.
+  6. Keep drop-triggered shutdown strictly in-memory: never set `PublicationRecord.stopped = true`, never call `PublicationStore::save()`, never delete `<id>.json`, and never invoke `on_stop`, `on_event`, or `on_intended_relays`.
+- **Rationale**:
+  - **Synchronous `Inner::drop` with no Tokio runtime requirement**: `CancellationToken::cancel()` is lock-free and works outside any Tokio runtime, preserving `FavaPublications::open(store)`'s documented contract ("Needs no Tokio runtime").
+  - **Zero strong cycle across `.await`**: Because no spawned task, `signed_event()` future, or `DeliveryGuard` holds an `Arc<Inner>` across an `.await`, dropping `Fava` (and any external `FavaPublications` clones) brings `Inner`'s strong count to `0` synchronously and cancels `shutdown` immediately.
+  - **Transient `Delivery` access**: Reading `Delivery` only under short-lived `Weak::upgrade()` avoids pinning `FavaRouting` or `FavaRelayPools` while a task is parked on a `PendingSigner` or waiting on a late `SendReply`; any active `Route`, `SendHandle`, `SendReply`, and `SignerFuture` still drop promptly as the cancelled task exits.
+  - **Biased cancellation + post-await `Weak::upgrade()` check**: Prevents a concurrent completion (e.g., signer resolving or relay answering right as `Fava` drops) from writing to `PublicationStore` or invoking callbacks after teardown has started.
+  - **Durable restart contract preserved**: Leaving persisted `<id>.json` files intact (`stopped == false`) guarantees that dropping and reopening `Fava` against the same `JsonPublicationStore` resumes unfinished publications normally — cleanly separating process/handle teardown from explicit `stop(id)`.
+  - **External `Live<PublicationState>` handles**: Dropping `Inner::records` drops the `Value<PublicationState>` owners; callers still holding `Live<PublicationState>` retain their last snapshot and observe `changed().await` closing cleanly without retaining `Inner`.
+  - **Consistent with `fava2` RAII teardown**: Matches `fava-relay`'s `Arc<Inner>` + `Drop` shutdown pattern (`crates/fava-relay/src/relay.rs:554`) and `fava-subscriptions`'s drop-driven demand release.
+- **Alternatives considered**:
+  - Adding an explicit `FavaPublications::shutdown()` / `Fava::close()` method: rejected because `fava2` uses Rust `Drop` for runtime teardown across `fava-relay`, `fava-subscriptions`, and `fava-router-outbox`, and requiring an explicit call creates a second lifecycle door apps can forget.
+  - Storing `tokio::task::JoinHandle`s in `Inner` and aborting them in `Inner::drop`: rejected because `Inner::drop` would have to lock a `Mutex`, would not compose cleanly with per-publication `stop(id)` child tokens, and would bypass cooperative cancellation at the `select!` boundary.
+  - Calling `stop(id)` for every active publication inside `Inner::drop`: rejected because `stop(id)` sets `PublicationRecord.stopped = true` and causes `JsonPublicationStore` to delete `<id>.json`, destroying offline-first restart durability.
