@@ -1,0 +1,7 @@
+# One independent disposable NIP-42 scripted relay. Its owner bounds lifetime even after abrupt REPL death.
+# Modes: require-read (default), partial-proactive, require-write, reject-auth.
+$__auth_mode = $1 ?? "require-read"
+$__auth_ttl = $relay_ttl ?? 180
+$__auth_relay = cmd!("s=\"$FAVA_E2E_SUPPORT\"; [ -n \"$s\" ] || s=\"fixtures/e2e-support/live\"; python3 \"$s/run-auth-relay.py\" --mode '${__auth_mode}' --start --ttl ${__auth_ttl}")
+hook!("on_exit", "pid_cleanup", $__auth_relay.pid)
+$__auth_relay.address

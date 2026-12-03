@@ -11,6 +11,7 @@
 //! taken offline. A directory's `README.md` shows how an app uses the feature; the showcase scripts
 //! are in `showcase/`.
 
+mod auth_prompt;
 pub(crate) mod card;
 mod command;
 mod fava;
@@ -41,6 +42,9 @@ mod presentation;
 mod primitives;
 mod relay_list;
 
+pub use auth_prompt::auth_prompt;
+#[cfg(test)]
+pub(crate) use auth_prompt::test_prompt as test_auth_prompt;
 pub(crate) use fava::Ending;
 pub use fava::fava;
 pub use fava_blossom::fava_blossom;
@@ -100,6 +104,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_event_store_sqlite(),
         fava_transport_websocket(),
         network(),
+        auth_prompt(),
         fava_publications_store_memory(),
         presentation(),
         command::command(),

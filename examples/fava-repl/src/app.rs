@@ -240,6 +240,7 @@ pub(crate) mod tests {
                 crate::bindings::fava_event_store_sqlite(),
                 crate::bindings::fava_transport_websocket(),
                 crate::bindings::network(),
+                crate::bindings::auth_prompt(),
                 crate::bindings::fava_publications_store_memory(),
                 hang(),
             ]
@@ -3489,5 +3490,126 @@ command!("bare", "handler.fava")"#,
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn fava_builder_auth_policies_chains_prepared_policies_and_is_cloneable() {
+        let outcome = script(&[
+            "$auth = AuthPrompt::new()",
+            "assert_eq!($auth.pending_count, 0)",
+            "assert_eq!($auth.pending, [])",
+            "assert_eq!($auth.history, [])",
+            "$accept = AcceptUserRelays::prepare()",
+            "$prompt_policy = $auth.policy()",
+            "$decline = Decline::prepare()",
+            "$cache = EventStore::new(MemoryStoreBackend::new(100))",
+            "$built = Fava::builder(MemoryPublicationStore::new(), $cache, FavaRelayPools::builder(WebSocketTransport::new())).auth_policies([$accept, $prompt_policy, $decline]).build()",
+            "assert_eq!($built, \"Fava\")",
+            "$built2 = Fava::builder(MemoryPublicationStore::new(), $cache, FavaRelayPools::builder(WebSocketTransport::new())).auth_policies([AcceptUserRelays::prepare(), $auth.policy(), Decline::prepare()]).build()",
+            "assert_eq!($built2, \"Fava\")",
+            "assert_eq!($accept, \"PreparedAuthPolicy\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn auth_prompt_wait_and_decision_methods_work_in_scripts() {
+        use fava_relay::{AuthenticationChallenge, AuthenticationDecision};
+        use fava_test_support::TestAccount;
+
+        let (prompt_value, policy) = crate::bindings::test_auth_prompt();
+        let bindings = Bindings::default();
+        bindings.bind("auth", prompt_value);
+
+        let alice = TestAccount::new("repl-auth-alice");
+        let alice_pk = alice.public_key();
+        let alice_signer = alice.signer();
+        let policy_bg = Arc::clone(&policy);
+
+        let challenge_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let first = policy_bg
+                .decide(AuthenticationChallenge {
+                    relay: "wss://signed.example".parse().unwrap(),
+                    challenge: "ch-1".into(),
+                    account: Some(alice_pk),
+                    signer: Some(alice_signer),
+                })
+                .await;
+            let second = policy_bg
+                .decide(AuthenticationChallenge {
+                    relay: "wss://anon.example".parse().unwrap(),
+                    challenge: "ch-2".into(),
+                    account: None,
+                    signer: None,
+                })
+                .await;
+            let third = policy_bg
+                .decide(AuthenticationChallenge {
+                    relay: "wss://deny.example".parse().unwrap(),
+                    challenge: "ch-3".into(),
+                    account: None,
+                    signer: None,
+                })
+                .await;
+            let fourth = policy_bg
+                .decide(AuthenticationChallenge {
+                    relay: "wss://pass.example".parse().unwrap(),
+                    challenge: "ch-4".into(),
+                    account: None,
+                    signer: None,
+                })
+                .await;
+            (first, second, third, fourth)
+        });
+
+        let outcome = play_in::<Mounts>(
+            bindings,
+            false,
+            &[
+                "$bob = LocalSigner::generate()",
+                "wait!($auth.pending_count == 1)",
+                "assert_eq!($auth.pending.0.id, 1)",
+                "assert_eq!($auth.pending.0.relay, \"wss://signed.example\")",
+                "assert_eq!($auth.pending.0.has_signer, true)",
+                "$auth.approve(1)",
+                "wait!($auth.pending_count == 1)",
+                "assert_eq!($auth.pending.0.id, 2)",
+                "assert_eq!($auth.pending.0.has_signer, false)",
+                "$missing = $auth.approve(2)",
+                "assert_eq!($missing.error, true)",
+                "assert_eq!($auth.pending_count, 1)",
+                "$auth.approve_as(2, $bob)",
+                "wait!($auth.pending_count == 1)",
+                "assert_eq!($auth.pending.0.id, 3)",
+                "$auth.decline(3)",
+                "wait!($auth.pending_count == 1)",
+                "assert_eq!($auth.pending.0.id, 4)",
+                "$auth.pass(4)",
+                "assert_eq!($auth.pending_count, 0)",
+                "assert_eq!($auth.history.count, 4)",
+                "assert_eq!($auth.history.0.decision, \"approved\")",
+                "assert_eq!($auth.history.1.decision, \"approved\")",
+                "assert_eq!($auth.history.2.decision, \"declined\")",
+                "assert_eq!($auth.history.3.decision, \"passed\")",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+
+        let (first, second, third, fourth) = challenge_task.await.unwrap();
+        assert!(matches!(
+            first,
+            Some(AuthenticationDecision::Authenticate { signer }) if signer.public_key() == alice_pk
+        ));
+        assert!(matches!(
+            second,
+            Some(AuthenticationDecision::Authenticate { .. })
+        ));
+        assert!(matches!(third, Some(AuthenticationDecision::Decline)));
+        assert!(fourth.is_none());
     }
 }

@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use fava::{Fava, FavaBuilder, Filter};
+use fava::{AcceptUserRelays, Decline, Fava, FavaBuilder, Filter, PreparedAuthPolicy};
 use fava_primitives::RelayUrl;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;
@@ -17,7 +17,10 @@ mod value_subscription_card;
 use super::fava_event_store::EventCacheObject;
 use super::fava_publications_store_memory::PublicationStoreObject;
 use super::fava_relay_pools::PoolBuilderObject;
-use super::objects::{Once, PreparedRouterObject, app, moved_object, take};
+use super::objects::{
+    Once, PreparedAuthPolicyObject, PreparedRouterObject, app, moved_object, prepared_auth_policy,
+    take,
+};
 use super::{native, params, this};
 use crate::collect::Subscribing;
 use crate::convert;
@@ -47,6 +50,9 @@ pub fn fava() -> Module {
             by_type(),
             tag_map::binding(),
             transcript::binding(),
+            TypeBinding::new("PreparedAuthPolicy", Vec::new()),
+            accept_user_relays_type(),
+            decline_type(),
         ],
         functions: Vec::new(),
     }
@@ -1092,9 +1098,37 @@ fn query_builder_type() -> TypeBinding {
     }
 }
 
-/// A `FavaBuilder`: moved through `.routers(...)`, `.recent_check_capacity(...)` and `.build()`.
+/// `FavaBuilder`: moved through `.routers(...)`, `.auth_policies(...)`, `.recent_check_capacity(...)` and `.build()`.
 struct FavaBuilderObject(Once<FavaBuilder>);
 moved_object!(FavaBuilderObject, "FavaBuilder");
+
+fn accept_user_relays_type() -> TypeBinding {
+    TypeBinding::new(
+        "AcceptUserRelays",
+        vec![Function::sync(
+            "prepare",
+            None,
+            params![],
+            "pub fn prepare() -> PreparedAuthPolicy",
+            "Prepares the shipped NIP-42 policy that automatically authenticates to relays listed in the acting account's NIP-65 relay list (kind 10002), and passes otherwise.",
+            |_| Ok(prepared_auth_policy(AcceptUserRelays::prepare())),
+        )],
+    )
+}
+
+fn decline_type() -> TypeBinding {
+    TypeBinding::new(
+        "Decline",
+        vec![Function::sync(
+            "prepare",
+            None,
+            params![],
+            "pub fn prepare() -> PreparedAuthPolicy",
+            "Prepares the shipped NIP-42 policy that declines every authentication challenge.",
+            |_| Ok(prepared_auth_policy(PreparedAuthPolicy::from(Decline))),
+        )],
+    )
+}
 
 fn fava_builder_type() -> TypeBinding {
     TypeBinding::new(
@@ -1118,6 +1152,28 @@ fn fava_builder_type() -> TypeBinding {
                         .map(|router| take(router.0.take()))
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(app(FavaBuilderObject(Once::new(builder.routers(routers)))))
+                },
+            ),
+            Function::sync(
+                "auth_policies",
+                Some(Receiver::Value),
+                params![("policies", "impl IntoIterator<Item = PreparedAuthPolicy>")],
+                "pub fn auth_policies(self, policies: impl IntoIterator<Item = PreparedAuthPolicy>) -> Self",
+                "Sets the NIP-42 authentication policies to evaluate in order when a relay sends AUTH (`[]` for none; default declines all).",
+                |call| {
+                    let policies = call.convert(0, |value| {
+                        convert::list(value, |policy| {
+                            convert::app_object::<PreparedAuthPolicyObject>(
+                                policy,
+                                "PreparedAuthPolicy",
+                            )
+                            .map(|object| object.0.clone())
+                        })
+                    })?;
+                    let builder = take(call.app::<FavaBuilderObject>()?.0.take())?;
+                    Ok(app(FavaBuilderObject(Once::new(
+                        builder.auth_policies(policies),
+                    ))))
                 },
             ),
             Function::sync(
@@ -1170,7 +1226,7 @@ pub(super) fn fava_builder() -> Function {
             ("pool", "FavaRelayPoolsBuilder")
         ],
         "pub fn builder(publication_store: impl PublicationStore, event_cache: Arc<dyn EventCache>, pool: FavaRelayPoolsBuilder) -> FavaBuilder",
-        "Begins assembling a Fava over this publication store, event cache and relay pool builder. Chain `.routers(...)` or `.recent_check_capacity(...)` and finish with `.build()`. Consumes the pool builder; the event cache can serve another Fava.",
+        "Begins assembling a Fava over this publication store, event cache and relay pool builder. Chain `.routers(...)`, `.auth_policies(...)` or `.recent_check_capacity(...)` and finish with `.build()`. Consumes the pool builder; the event cache can serve another Fava.",
         |call| {
             let store = call
                 .app_arg::<PublicationStoreObject>(0, "MemoryPublicationStore")?

@@ -74,7 +74,7 @@ pub(crate) fn signature(value: &Value) -> Converted<fava_primitives::Signature> 
     }
 }
 
-fn unsigned(value: &Value) -> Converted<u64> {
+pub(crate) fn unsigned(value: &Value) -> Converted<u64> {
     match value {
         Value::Number(number) => number
             .as_u64()

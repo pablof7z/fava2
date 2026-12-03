@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 
-use fava::PreparedRouter;
+use fava::{PreparedAuthPolicy, PreparedRouter};
 
 use crate::module::Failure;
 use crate::value::{AppObject, Native, Value};
@@ -85,6 +85,16 @@ moved_object!(PreparedRouterObject, "PreparedRouter");
 /// Wraps a `PreparedRouter` as a value.
 pub(super) fn prepared_router(router: PreparedRouter) -> Value {
     app(PreparedRouterObject(Once::new(router)))
+}
+
+/// A `PreparedAuthPolicy`, which auth policies' constructors return. Cloneable, so one recipe can
+/// be listed in more than one `FavaBuilder::auth_policies` call.
+pub(super) struct PreparedAuthPolicyObject(pub(super) PreparedAuthPolicy);
+named_object!(PreparedAuthPolicyObject, "PreparedAuthPolicy");
+
+/// Wraps a `PreparedAuthPolicy` as a value.
+pub(super) fn prepared_auth_policy(policy: PreparedAuthPolicy) -> Value {
+    app(PreparedAuthPolicyObject(policy))
 }
 
 /// What a moved value's handle held; a handle already taken is not reachable from a line, since

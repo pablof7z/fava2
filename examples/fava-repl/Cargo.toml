@@ -72,6 +72,10 @@ path = "modules/fava_router_outbox/tests/scripts.rs"
 name = "fava_scripts"
 path = "modules/fava/tests/scripts.rs"
 
+[[test]]
+name = "auth_prompt_scripts"
+path = "modules/auth_prompt/tests/scripts.rs"
+
 [dependencies]
 fava-publications-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true

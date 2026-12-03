@@ -60,6 +60,18 @@ $fava.subscribe({ kinds: 1 }).only_on_relays([$local.address]).start()
 
 `run!("pid_cleanup", <pid>)` attempts SIGTERM; an owner already expired by TTL needs no action.
 
+## `relays/auth`
+
+`run!("relays/auth", <mode>)` starts one independent disposable loopback NIP-42 scripted relay
+(`require-read` default, `partial-proactive`, `require-write`, or `reject-auth`), registers
+`hook!("on_exit", "pid_cleanup", <pid>)`, and returns the relay URL string. `$relay_ttl ?? 180`
+bounds its absolute lifetime in seconds.
+
+```text
+$r = run!("relays/auth", "require-read")
+$fava.subscribe({ kinds: 1 }).only_on_relays([$r]).start()
+```
+
 ## `blossom`
 
 `run!("blossom")` makes sure `$blossom` is defined and returns it. A `$blossom` already bound (by

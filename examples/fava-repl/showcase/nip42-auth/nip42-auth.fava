@@ -1,0 +1,312 @@
+# Interactive end-to-end NIP-42 relay authentication showcase.
+# Starts self-contained disposable scripted NIP-42 relays via `run!("relays/auth", <mode>)`
+# and exercises AcceptUserRelays (NIP-65 kind 10002), AuthPrompt, Decline, multi-socket
+# pool splitting, partial proactive auth, publish parking/decline/reconnect-retry,
+# relay-side AUTH rejection, logged-out approve_as, and zero kind-22242 cache leakage.
+
+print!({text: "NIP-42 Relay Authentication Showcase", color: "cyan"}) // output=true
+print!("Starting self-contained local scripted NIP-42 relays…") // output=true
+
+$r_read = run!("relays/auth", "require-read")
+$r_partial = run!("relays/auth", "partial-proactive")
+$r_write = run!("relays/auth", "require-write")
+$r_reject = run!("relays/auth", "reject-auth")
+
+# Network controls connectivity for reconnect/retry; AuthPrompt handles interactive challenges
+# between AcceptUserRelays (NIP-65 auto-auth) and Decline (fallback).
+$net = Network::new(WebSocketTransport::new())
+$auth = AuthPrompt::new() // output=true
+$fava = Fava::builder(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder($net),
+).auth_policies([
+    AcceptUserRelays::prepare(),
+    $auth.policy(),
+    Decline::prepare(),
+]).build()
+
+# Separate seeding client with its own cache so seeded events are never already in $fava's store.
+$seeder = Fava::builder(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(200)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+).build()
+
+# Deterministic signers may be pre-bound by tests; otherwise generate fresh keys for Alice and Bob.
+$alice_signer = $alice_signer ?? LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = $bob_signer ?? LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$fava.log_in($alice_signer)
+
+$pool = $fava.pool().relays() // output=true
+/expand $pool
+/expand $auth
+
+# ---------------------------------------------------------------------------
+# 1. Auth required before REQ (require-read)
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "1. Auth required before REQ", color: "cyan"}, " (", $r_read, ")") // output=true
+
+$seed_read = $seeder.publication(
+    $seeder.publish(EventBuilder::new().kind(1).created_at(1700000001).set_content("Secret note behind require-read"))
+        .with_session($alice_signer)
+        .only_on_relays([$r_read])
+        .start()
+)
+wait!($seed_read.record.is_terminal() == true)
+assert_eq!($seed_read.record.accepted_relays(), [$r_read])
+
+$sub_read = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_read]).start()
+wait!($auth.pending_count == 1)
+$relay_read = $fava.pool().relay($r_read, $alice)
+assert_eq!($relay_read.authentication(), "Requested")
+assert_eq!($sub_read.event_count, 0)
+assert_eq!($auth.pending.0.has_signer, true)
+assert_eq!($auth.pending.0.account, $alice)
+
+$id_read = $auth.pending.0.id
+print!("  REQ parked on auth-required; approving challenge #", {text: $id_read, color: "yellow"}, " as Alice…") // output=true
+$auth.approve($id_read)
+wait!($relay_read.authentication() == { Authenticated: $alice })
+wait!($sub_read.event_count == 1)
+wait!($sub_read.heard.eose == [$r_read])
+assert_eq!($sub_read.events.0.content, "Secret note behind require-read")
+print!("  ", {text: "✓", color: "green"}, " Authenticated as Alice; REQ replayed automatically and delivered note + EOSE.") // output=true
+$sub_read.stop()
+
+# ---------------------------------------------------------------------------
+# 2. Partial results unauthed, more after auth (partial-proactive)
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "2. Partial results unauthed, private events after AUTH", color: "cyan"}, " (", $r_partial, ")") // output=true
+
+$seed_pub = $seeder.publication(
+    $seeder.publish(EventBuilder::new().kind(1).created_at(1700000101).set_content("Public note on partial-proactive"))
+        .with_session($alice_signer)
+        .only_on_relays([$r_partial])
+        .start()
+)
+wait!($seed_pub.record.is_terminal() == true)
+assert_eq!($seed_pub.record.accepted_relays(), [$r_partial])
+
+$seed_priv = $seeder.publication(
+    $seeder.publish(EventBuilder::new().kind(1).created_at(1700000102).tag(["visibility", "private"]).set_content("Private note unlocked after AUTH"))
+        .with_session($alice_signer)
+        .only_on_relays([$r_partial])
+        .start()
+)
+wait!($seed_priv.record.is_terminal() == true)
+assert_eq!($seed_priv.record.accepted_relays(), [$r_partial])
+
+$sub_partial = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_partial]).start()
+wait!($sub_partial.heard.eose == [$r_partial])
+wait!($sub_partial.event_count == 1)
+assert_eq!($sub_partial.events.0.content, "Public note on partial-proactive")
+wait!($auth.pending_count == 1)
+$relay_partial = $fava.pool().relay($r_partial, $alice)
+assert_eq!($relay_partial.authentication(), "Requested")
+
+$id_partial = $auth.pending.0.id
+print!("  Public note + EOSE arrived unauthed; approving proactive challenge #", {text: $id_partial, color: "yellow"}, "…") // output=true
+$auth.approve($id_partial)
+wait!($relay_partial.authentication() == { Authenticated: $alice })
+wait!($sub_partial.event_count == 2)
+assert_eq!($sub_partial.events.0.content, "Private note unlocked after AUTH")
+print!("  ", {text: "✓", color: "green"}, " Open REQ replayed automatically; private note streamed into the same subscription.") // output=true
+$sub_partial.stop()
+
+# ---------------------------------------------------------------------------
+# 3. Auth required to publish: decline -> Refused, reconnect -> approve -> Accepted
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "3. Auth required to publish (decline, then reconnect & approve)", color: "cyan"}, " (", $r_write, ")") // output=true
+
+# Keep an unauthenticated read open on $r_write so the socket stays connected across decline.
+$sub_write = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_write]).start()
+wait!($sub_write.heard.eose == [$r_write])
+$relay_write = $fava.pool().relay($r_write, $alice)
+assert_eq!($relay_write.authentication(), "Unauthenticated")
+
+$pub_decline_id = $fava.publish(EventBuilder::new().kind(1).created_at(1700000201).set_content("Publish gated by require-write")).only_on_relays([$r_write]).start()
+$pub_decline = $fava.publication($pub_decline_id)
+wait!($auth.pending_count == 1)
+assert_eq!($relay_write.authentication(), "Requested")
+assert_eq!($pub_decline.record.is_terminal(), false)
+assert_eq!($pub_decline.record.answers.count, 0)
+
+$id_write_decline = $auth.pending.0.id
+print!("  Publication parked while challenge #", {text: $id_write_decline, color: "yellow"}, " waits; declining first…") // output=true
+$auth.decline($id_write_decline)
+wait!($pub_decline.record.is_terminal() == true)
+assert_eq!($pub_decline.record.accepted_relays(), [])
+assert_eq!($pub_decline.record.answers, {"${r_write}": {"Refused": {"message": "auth-required: login to publish"}}})
+assert_eq!($relay_write.authentication(), { Rejected: "authentication declined" })
+print!("  ", {text: "✓", color: "green"}, " Declined challenge ended the publication as Refused.") // output=true
+
+# Drop and restore the network so a fresh socket clears the per-connection decline state.
+$net.offline()
+wait!($relay_write.connection() == "Retrying")
+$net.online()
+wait!($relay_write.connection() == "Connected")
+assert_eq!($relay_write.authentication(), "Unauthenticated")
+
+$pub_retry_id = $fava.publish($pub_decline.record.event).only_on_relays([$r_write]).start()
+$pub_retry = $fava.publication($pub_retry_id)
+wait!($auth.pending_count == 1)
+$id_write_approve = $auth.pending.0.id
+print!("  Reconnected and retried publish; approving challenge #", {text: $id_write_approve, color: "yellow"}, "…") // output=true
+$auth.approve($id_write_approve)
+wait!($pub_retry.record.is_terminal() == true)
+assert_eq!($pub_retry.record.accepted_relays(), [$r_write])
+assert_eq!($relay_write.authentication(), { Authenticated: $alice })
+wait!($sub_write.event_count == 1)
+print!("  ", {text: "✓", color: "green"}, " Retried publish landed Accepted after AUTH.") // output=true
+
+# ---------------------------------------------------------------------------
+# 4. Alice & Bob share unauthed socket, then split in place on auth
+# ---------------------------------------------------------------------------
+print!() // output=true
+$r_shared = run!("relays/auth", "require-write")
+print!({text: "4. Multi-account socket sharing & split on auth", color: "cyan"}, " (", $r_shared, ")") // output=true
+
+$pool_before_shared = $pool.count
+$sub_shared_alice = $fava.subscribe({ kinds: 1, authors: [$bob] }).only_on_relays([$r_shared]).start()
+wait!($sub_shared_alice.heard.eose == [$r_shared])
+$sub_shared_bob = $fava.subscribe({ kinds: 1, authors: [$bob] }).with_session($bob_signer).only_on_relays([$r_shared]).start()
+wait!($sub_shared_bob.heard.eose == [$r_shared])
+assert_eq!($pool.count, 4)
+assert_eq!($fava.pool().relay($r_shared, $bob).authentication(), "Unauthenticated")
+print!("  Alice and Bob share 1 unauthenticated socket on ", $r_shared, ".") // output=true
+
+# Bob publishes -> relay sends AUTH on the shared socket (mixed Alice+Bob identities, so approve_as Bob).
+$pub_bob_id = $fava.publish(EventBuilder::new().kind(1).created_at(1700000301).set_content("Bob authenticates socket #1 in place")).with_session($bob_signer).only_on_relays([$r_shared]).start()
+$pub_bob = $fava.publication($pub_bob_id)
+wait!($auth.pending_count == 1)
+$id_bob = $auth.pending.0.id
+$auth.approve_as($id_bob, $bob_signer)
+wait!($pub_bob.record.is_terminal() == true)
+assert_eq!($pub_bob.record.accepted_relays(), [$r_shared])
+assert_eq!($fava.pool().relay($r_shared, $bob).authentication(), { Authenticated: $bob })
+# Alice's existing REQ on socket #1 still receives Bob's live event!
+wait!($sub_shared_alice.event_count == 1)
+assert_eq!($sub_shared_alice.events.0.content, "Bob authenticates socket #1 in place")
+assert_eq!($pool.count, 4)
+
+# Bob's new REQ reuses socket #1 (still 1 socket for $r_shared).
+$sub_shared_bob2 = $fava.subscribe({ kinds: 1, authors: [$alice] }).with_session($bob_signer).only_on_relays([$r_shared]).start()
+wait!($sub_shared_bob2.heard.eose == [$r_shared])
+assert_eq!($pool.count, 4)
+
+# Alice's new REQ opens socket #2 ($pool now holds 2 sockets for $r_shared: Authenticated(bob) + Unauthenticated).
+$sub_shared_alice2 = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_shared]).start()
+wait!($sub_shared_alice2.heard.eose == [$r_shared])
+assert_eq!($pool.count, 5)
+assert_eq!($fava.pool().relay($r_shared, $alice).authentication(), "Unauthenticated")
+print!("  ", {text: "✓", color: "green"}, " Bob authenticated socket #1 in place; Alice's existing REQ stayed live and her new REQ opened socket #2.") // output=true
+
+# ---------------------------------------------------------------------------
+# 5. AcceptUserRelays (NIP-65 kind 10002) auto-auth without prompting $auth
+# ---------------------------------------------------------------------------
+print!() // output=true
+$r_nip65 = run!("relays/auth", "require-read")
+print!({text: "5. AcceptUserRelays (NIP-65 kind 10002) silent auto-auth", color: "cyan"}, " (", $r_nip65, ")") // output=true
+
+$seed_nip65 = $seeder.publication(
+    $seeder.publish(EventBuilder::new().kind(1).created_at(1700000401).set_content("Auto-authed via NIP-65 kind 10002"))
+        .with_session($alice_signer)
+        .only_on_relays([$r_nip65])
+        .start()
+)
+wait!($seed_nip65.record.is_terminal() == true)
+assert_eq!($seed_nip65.record.accepted_relays(), [$r_nip65])
+
+# Publish Alice's kind 10002 listing $r_nip65 so AcceptUserRelays sees it in $fava's cache.
+$pub_nip65 = $fava.publication(
+    $fava.publish(EventBuilder::new().kind(10002).created_at(1700000400).tag(["r", $r_nip65]))
+        .only_on_relays([$r_nip65])
+        .start()
+)
+wait!($pub_nip65.record.is_terminal() == true)
+assert_eq!($pub_nip65.record.accepted_relays(), [$r_nip65])
+assert_eq!($fava.query({ kinds: [10002], authors: [$alice] }).get().count, 1)
+
+$history_before_nip65 = $auth.history.count
+$sub_nip65 = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_nip65]).start()
+wait!($sub_nip65.event_count == 1)
+wait!($sub_nip65.heard.eose == [$r_nip65])
+assert_eq!($sub_nip65.events.0.content, "Auto-authed via NIP-65 kind 10002")
+assert_eq!($fava.pool().relay($r_nip65, $alice).authentication(), { Authenticated: $alice })
+assert_eq!($auth.pending_count, 0)
+assert_eq!($auth.history.count, $history_before_nip65)
+print!("  ", {text: "✓", color: "green"}, " AcceptUserRelays authenticated silently ($auth stayed at 0 pending).") // output=true
+
+# ---------------------------------------------------------------------------
+# 6. Relay-side AUTH rejection (reject-auth)
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "6. Relay-side AUTH rejection", color: "cyan"}, " (", $r_reject, ")") // output=true
+
+$sub_reject = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_reject]).start()
+wait!($auth.pending_count == 1)
+$relay_reject = $fava.pool().relay($r_reject, $alice)
+assert_eq!($relay_reject.authentication(), "Requested")
+
+$id_reject = $auth.pending.0.id
+$auth.approve($id_reject)
+wait!($relay_reject.authentication() == { Rejected: "restricted: not allowed" })
+wait!($sub_reject.heard.closed == {"${r_reject}": "restricted: not allowed"})
+assert_eq!($sub_reject.requests().0.progress.state, { Closed: "restricted: not allowed" })
+print!("  ", {text: "✓", color: "green"}, " Relay rejected AUTH; socket state is Rejected and parked REQ closed with reason.") // output=true
+
+# ---------------------------------------------------------------------------
+# 7. Logged-out challenge (approve_as)
+# ---------------------------------------------------------------------------
+print!() // output=true
+$r_anon = run!("relays/auth", "require-read")
+print!({text: "7. Logged-out challenge approved explicitly via approve_as", color: "cyan"}, " (", $r_anon, ")") // output=true
+
+$seed_anon = $seeder.publication(
+    $seeder.publish(EventBuilder::new().kind(1).created_at(1700000501).set_content("Secret note unlocked while logged out"))
+        .with_session($alice_signer)
+        .only_on_relays([$r_anon])
+        .start()
+)
+wait!($seed_anon.record.is_terminal() == true)
+assert_eq!($seed_anon.record.accepted_relays(), [$r_anon])
+
+$fava.log_out()
+assert_eq!($fava.current_pubkey(), null)
+
+$sub_anon = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$r_anon]).start()
+wait!($auth.pending_count == 1)
+assert_eq!($auth.pending.0.account, null)
+assert_eq!($auth.pending.0.has_signer, false)
+
+# Plain approve() fails cleanly when no signer is attached, leaving the challenge pending.
+$id_anon = $auth.pending.0.id
+$anon_err = $auth.approve($id_anon)
+assert_eq!($anon_err.error, true)
+assert_eq!($auth.pending_count, 1)
+
+$auth.approve_as($id_anon, $alice_signer)
+wait!($fava.pool().relay($r_anon, $alice).authentication() == { Authenticated: $alice })
+wait!($sub_anon.event_count == 1)
+wait!($sub_anon.heard.eose == [$r_anon])
+assert_eq!($sub_anon.events.0.content, "Secret note unlocked while logged out")
+print!("  ", {text: "✓", color: "green"}, " Authenticated anonymous socket with approve_as($id, $alice_signer) and received note.") // output=true
+
+# ---------------------------------------------------------------------------
+# 8. Zero kind 22242 cache leakage
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "8. Verifying zero kind 22242 cache leakage", color: "cyan"}) // output=true
+assert_eq!($fava.query({ kinds: [22242] }).get().count, 0)
+print!("  ", {text: "✓", color: "green"}, " Event store contains 0 kind-22242 AUTH events.") // output=true
+
+# Log Alice back in so interactive terminal sessions are ready for live exploration.
+$fava.log_in($alice_signer)
+print!() // output=true
+print!({text: "NIP-42 auth showcase passed.", color: "green"}, " Press Alt+Down to inspect $pool / $auth cards, or Ctrl-D to exit and clean up relays.") // output=true

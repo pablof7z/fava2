@@ -319,7 +319,10 @@ mod tests {
                 "fava::LatestSubscription::",
                 "fava::By::",
                 "fava::TagMapWidget::",
-                "fava::Transcript::"
+                "fava::Transcript::",
+                "fava::PreparedAuthPolicy::",
+                "fava::AcceptUserRelays::",
+                "fava::Decline::"
             ]
         );
         assert_eq!(
