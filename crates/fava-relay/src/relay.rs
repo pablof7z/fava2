@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -521,6 +521,10 @@ impl AuthTracker {
     }
 }
 
+const NOT_WAITING: u8 = 0;
+const WAITING: u8 = 1;
+const FORCED: u8 = 2;
+
 /// The demand-wake signal. Held strongly by `run()` so it can wait for new
 /// demand without keeping the much larger `Inner` alive: `Drop for Inner`
 /// calls `notify_one`, which stores a permit if `run()` isn't currently
@@ -529,6 +533,15 @@ impl AuthTracker {
 /// is always enough.
 struct Wake {
     notify: Notify,
+    reconnect_now: Notify,
+    reconnect_wait: AtomicU8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReconnectWait {
+    Elapsed,
+    Forced,
+    Stopped,
 }
 
 struct Inner {
@@ -605,6 +618,8 @@ impl RelayBuilder {
     pub fn build(self) -> Relay {
         let wake = Arc::new(Wake {
             notify: Notify::new(),
+            reconnect_now: Notify::new(),
+            reconnect_wait: AtomicU8::new(NOT_WAITING),
         });
         let relay = Relay(Arc::new(Inner {
             relay: self.relay,
@@ -905,6 +920,30 @@ impl Relay {
         self.0.active_transport.lock().unwrap().clone()
     }
 
+    /// Checks this relay's connection immediately:
+    /// - `Connected`: prompts the active transport to run a liveness probe
+    ///   ([`TransportConnection::check_liveness`]).
+    /// - `Retrying` or post-drop reconnect wait (with active demand): cancels the wait, resets
+    ///   consecutive failures to `0`, and dials immediately.
+    /// - `Connecting` with an in-flight dial: leaves the bounded dial running undisturbed.
+    /// - `Disconnected`: no-op; creates no connection demand.
+    pub fn check_connection(&self) {
+        let active = self.0.active_transport.lock().unwrap().clone();
+        if let Some(transport) = active {
+            transport.check_liveness();
+            return;
+        }
+        if self
+            .0
+            .wake
+            .reconnect_wait
+            .compare_exchange(WAITING, FORCED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.0.wake.reconnect_now.notify_one();
+        }
+    }
+
     /// The URL this relay connects to.
     ///
     /// ```
@@ -962,9 +1001,7 @@ impl Relay {
             }
             InternalAuthPhase::RelayRejected { .. } => RelayAccountMatch::Incompatible,
             InternalAuthPhase::Idle | InternalAuthPhase::Deciding { .. } => match account {
-                Some(pk) if auth.declined_accounts.contains(&pk) => {
-                    RelayAccountMatch::Incompatible
-                }
+                Some(pk) if auth.declined_accounts.contains(&pk) => RelayAccountMatch::Incompatible,
                 _ => RelayAccountMatch::Unattributed,
             },
         }
@@ -1214,10 +1251,19 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                     let _ = strong.connect_error.set(Some(error));
                 }
                 failures = failures.saturating_add(1);
+                wake.reconnect_wait.store(WAITING, Ordering::Release);
                 set_connection(&strong, Connection::Retrying);
                 drop(strong);
-                if !wait_to_reconnect(&inner, &wake, failed_attempt_wait(failures)).await {
-                    return;
+                let wait_result =
+                    wait_to_reconnect(&inner, &wake, failed_attempt_wait(failures)).await;
+                let forced = wake.reconnect_wait.swap(NOT_WAITING, Ordering::AcqRel) == FORCED;
+                match wait_result {
+                    ReconnectWait::Stopped => return,
+                    ReconnectWait::Forced | ReconnectWait::Elapsed => {
+                        if forced {
+                            failures = 0;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1296,17 +1342,29 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
             .reset();
         set_authentication(&strong, RelayAuthState::Unauthenticated);
         // Demand left after the session: the next attempt follows the short wait below.
-        set_connection(
-            &strong,
-            if has_demand(&strong) {
-                Connection::Connecting
-            } else {
-                Connection::Disconnected
-            },
-        );
-        drop(strong);
-        if !wait_to_reconnect(&inner, &wake, RECONNECT_AFTER_DROP).await {
-            return;
+        let demand = has_demand(&strong);
+        if demand {
+            wake.reconnect_wait.store(WAITING, Ordering::Release);
+            set_connection(&strong, Connection::Connecting);
+            drop(strong);
+            let wait_result = wait_to_reconnect(&inner, &wake, RECONNECT_AFTER_DROP).await;
+            let forced = wake.reconnect_wait.swap(NOT_WAITING, Ordering::AcqRel) == FORCED;
+            match wait_result {
+                ReconnectWait::Stopped => return,
+                ReconnectWait::Forced | ReconnectWait::Elapsed => {
+                    if forced {
+                        failures = 0;
+                    }
+                }
+            }
+        } else {
+            set_connection(&strong, Connection::Disconnected);
+            drop(strong);
+            if wait_to_reconnect(&inner, &wake, RECONNECT_AFTER_DROP).await
+                == ReconnectWait::Stopped
+            {
+                return;
+            }
         }
     }
 }
@@ -1345,17 +1403,53 @@ fn failed_attempt_wait(failures: u32) -> std::time::Duration {
     std::time::Duration::from_millis((FIRST_MS << doublings).min(CAP_MS))
 }
 
-/// Sleeps for `wait` without keeping `Inner` alive. Returns false when the
-/// last `Relay` handle dropped meanwhile and the loop should end. Wake-ups for
-/// new demand do not cut the wait short.
-async fn wait_to_reconnect(inner: &Weak<Inner>, wake: &Wake, wait: std::time::Duration) -> bool {
+/// Sleeps for `wait` without keeping `Inner` alive. Returns [`ReconnectWait::Stopped`] when
+/// the last `Relay` handle dropped meanwhile, [`ReconnectWait::Forced`] when
+/// [`Relay::check_connection`] cancelled the wait, or [`ReconnectWait::Elapsed`] once `wait`
+/// passes. Ordinary demand wake-ups do not cut the wait short.
+async fn wait_to_reconnect(
+    inner: &Weak<Inner>,
+    wake: &Wake,
+    wait: std::time::Duration,
+) -> ReconnectWait {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
+        if wake.reconnect_wait.load(Ordering::Acquire) == FORCED {
+            return if inner.strong_count() > 0 {
+                ReconnectWait::Forced
+            } else {
+                ReconnectWait::Stopped
+            };
+        }
+        let forced = wake.reconnect_now.notified();
+        tokio::pin!(forced);
+        forced.as_mut().enable();
+        if wake.reconnect_wait.load(Ordering::Acquire) == FORCED {
+            return if inner.strong_count() > 0 {
+                ReconnectWait::Forced
+            } else {
+                ReconnectWait::Stopped
+            };
+        }
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => return inner.strong_count() > 0,
+            _ = tokio::time::sleep_until(deadline) => {
+                return if inner.strong_count() > 0 {
+                    ReconnectWait::Elapsed
+                } else {
+                    ReconnectWait::Stopped
+                };
+            }
+            _ = forced => {
+                if inner.strong_count() == 0 {
+                    return ReconnectWait::Stopped;
+                }
+                if wake.reconnect_wait.load(Ordering::Acquire) == FORCED {
+                    return ReconnectWait::Forced;
+                }
+            }
             _ = wake.notify.notified() => {
                 if inner.strong_count() == 0 {
-                    return false;
+                    return ReconnectWait::Stopped;
                 }
             }
         }
@@ -1729,11 +1823,7 @@ async fn next_auth_step(in_flight: &mut Option<InFlightAuth>) -> AuthStepOutcome
 
 /// Picks the next candidate identity for NIP-42 authentication and starts policy evaluation
 /// when this socket is idle and has a challenge.
-fn maybe_start_deciding(
-    inner: &Arc<Inner>,
-    in_flight: &mut Option<InFlightAuth>,
-    proactive: bool,
-) {
+fn maybe_start_deciding(inner: &Arc<Inner>, in_flight: &mut Option<InFlightAuth>, proactive: bool) {
     if in_flight.is_some() {
         return;
     }
@@ -2129,18 +2219,14 @@ fn receive(
                     Ok(account) => {
                         set_authentication(inner, RelayAuthState::Authenticated(account));
                         {
-                            let mut requests = inner
-                                .requests
-                                .lock()
-                                .expect("relay requests lock poisoned");
+                            let mut requests =
+                                inner.requests.lock().expect("relay requests lock poisoned");
                             requests.rewrite_all_open();
                             publish_subscriptions(inner, &requests);
                         }
                         {
-                            let mut pending = inner
-                                .pending
-                                .lock()
-                                .expect("relay pending lock poisoned");
+                            let mut pending =
+                                inner.pending.lock().expect("relay pending lock poisoned");
                             for entry in pending.values_mut() {
                                 if entry.waiting_auth.take().is_some() {
                                     entry.sent_on = 0;

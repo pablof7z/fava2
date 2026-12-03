@@ -46,6 +46,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-11-03 18:29–18:59 | `digdig` `49112/transcript^1571`, `^1695`, `^1741`, `^1750` | `fava-new` | Wanted pool status breakdown by relay connection state (`Connected`, `Connecting`, `Retrying`, `Disconnected` — explicitly choosing `Disconnected` over `Idle`). |
 | 2026-11-04 14:22–15:34 | `digdig` `50706/transcript^11`, `^247`, `^1108`, `^1158`, `^1237` | `fava-new` | Configured subscription merge delay (`req_debounce`) once at setup via `FavaRelayPools::builder(transport)` passed into `Fava`, rejecting a runtime setter ("KISS"). |
 | 2026-11-06 11:10 | `digdig` `50733/transcript^11`, `^100` | `fava-new` | Disliked `fava.relays().relays()`; approved `fava.pool().relay(url)` / `fava.pool().relays()`. |
+| 2026-12-03 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava-relay and fava-relay-pools`) | `fava-new` | Added lock-free `FavaRelayPools::check_connections(&self)` fanning out `Relay::check_connection()` across all pooled relays without creating relays or demand. |
 
 ---
 
@@ -102,6 +103,7 @@ An app or status bar observes `FavaRelayPools::relays()` (`Live<Arc<[Relay]>>`, 
 1. **Given** a fresh relay pool with a live `relays()` observer, **When** `"wss://a.example"` is looked up for the first time, **Then** `relays()` publishes an update containing `"wss://a.example"`; **When** `"wss://a.example/"` is looked up again and `relays()` is read again, **Then** the `relays()` revision does not advance and the transport still has `0` connect attempts for `"wss://a.example"`. *(Maps to `FR-004`)*
 2. **Given** a relay pool where `"wss://offline.example"` is offline, **When** a caller opens a request on `"wss://online.example"`, opens a request on `"wss://offline.example"`, and looks up `"wss://idle.example"` without opening a request, **Then** inspecting `relays()` reports `3` known relays with `"wss://online.example"` `Connected`, `"wss://offline.example"` `Retrying`, and `"wss://idle.example"` `Disconnected`. *(Maps to `FR-004`)*
 3. **Given** a fresh silent relay pool with a live `open_requests()` observer, **Then** `open_requests()` starts at `0` with `0` transport connect attempts; **When** callers open `2` ungrouped requests on `"wss://a.example"` and `1` ungrouped request on `"wss://b.example"`, **Then** `open_requests()` reports `3`; **When** all `3` requests are dropped, **Then** `open_requests()` returns to `0`. *(Maps to `FR-005`)*
+4. **Given** a silent relay pool holding two concurrent `Connected` sockets for `"wss://online.example"` and one `Disconnected` `"wss://idle.example"`, **When** `check_connections()` is called on the pool, **Then** both `Connected` sockets receive a liveness check while `"wss://idle.example"` has `0` connect attempts and the pool creates no new relays. *(Maps to `FR-007`)*
 
 ---
 
@@ -170,6 +172,11 @@ An app or status bar observes `FavaRelayPools::relays()` (`Live<Arc<[Relay]>>`, 
     *(2026-09-02 05:12 UTC, Claude Code `034e23e7-a971-407d-9e19-00326637f8f9`, `docs/specs/relays.md` L379)*
     > "* I don't want to filter out 127.0.0.1 relays -- at least not now, maybe later we add some stuff on this space -- update pad"
     *(2026-09-24 08:17 UTC, Claude Code `7ec41cf4-7041-455e-a0e3-c30728765bf5`, `docs/specs/relays.md` L905)*
+
+- **FR-007 (Pool-wide connectivity check via `check_connections`)**: `FavaRelayPools::check_connections(&self)` MUST iterate `relays.snapshot()` lock-free and invoke `Relay::check_connection()` on every pooled single-socket `Relay` (covering all URLs and concurrent NIP-42 account-split sockets) without creating new relays or connection demand.
+  - Verbatim quote:
+    > "the app could tell fava, \"bro! I think we're online but we werent a second ago, check your sockets!\""
+    *(2026-12-03, `docs/EXPLICIT_REQUIREMENTS.md`, `docs/specs/relays.md` A68)*
 
 ### Key Entities
 

@@ -41,6 +41,17 @@ pub fn fava_relay_pools() -> Module {
                 },
             ),
             Function::sync(
+                "check_connections",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn check_connections(&self)",
+                "Checks every pooled relay connection: probes Connected sockets immediately, cancels backoff on Retrying relays, and does nothing on Disconnected relays.",
+                |call| {
+                    this!(call, RelayPools).check_connections();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
                 "relay",
                 Some(Receiver::Ref),
                 params![("url", "RelayUrl"), ("account", "Option<PublicKey>")],
@@ -74,13 +85,7 @@ fn pool_view(live: &Live<Arc<[Relay]>>) -> LiveView {
     LiveView::new(live.clone(), |relays| {
         Value::Native(Native::RelayList(Arc::clone(relays)))
     })
-    .also_watching(move || {
-        watched
-            .snapshot()
-            .iter()
-            .flat_map(relay_changes)
-            .collect()
-    })
+    .also_watching(move || watched.snapshot().iter().flat_map(relay_changes).collect())
 }
 
 /// A `FavaRelayPoolsBuilder`: not `Clone`, so `Fava::builder` and `req_debounce` move it.

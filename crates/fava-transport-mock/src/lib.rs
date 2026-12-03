@@ -176,6 +176,7 @@ impl MockTransport {
             order: Mutex::new(()),
             closed: AtomicBool::new(false),
             ended: tokio::sync::Notify::new(),
+            liveness_checks: AtomicUsize::new(0),
         });
         tokio::spawn(answer_in_order(
             Arc::downgrade(&relay.0),
@@ -287,6 +288,7 @@ struct RelayState {
     silent: Mutex<Option<bool>>,
     refuse: Mutex<Option<bool>>,
     connects: AtomicUsize,
+    liveness_checks: AtomicUsize,
     document: Mutex<Option<serde_json::Value>>,
     stepped: AtomicBool,
     connects_waiting: Queue<Connect>,
@@ -306,6 +308,7 @@ impl RelayState {
             silent: Mutex::default(),
             refuse: Mutex::default(),
             connects: AtomicUsize::default(),
+            liveness_checks: AtomicUsize::default(),
             document: Mutex::default(),
             stepped: AtomicBool::default(),
             connects_waiting: Queue::default(),
@@ -418,6 +421,11 @@ impl MockSession {
     pub fn is_open(&self) -> bool {
         self.session.is_live()
     }
+
+    /// Total `TransportConnection::check_liveness` calls received on this specific session.
+    pub fn liveness_checks(&self) -> usize {
+        self.session.liveness_checks.load(Ordering::Acquire)
+    }
 }
 
 /// What a connection reads from and tells the test about.
@@ -439,6 +447,7 @@ struct Session {
     closed: AtomicBool,
     /// Wakes writes in flight when the connection ends.
     ended: tokio::sync::Notify,
+    liveness_checks: AtomicUsize,
 }
 
 impl Session {
@@ -470,7 +479,11 @@ impl Session {
         }
     }
 
-    fn observe_text(&self, text: impl FnOnce() -> String, traffic: for<'a> fn(&'a str) -> Traffic<'a>) {
+    fn observe_text(
+        &self,
+        text: impl FnOnce() -> String,
+        traffic: for<'a> fn(&'a str) -> Traffic<'a>,
+    ) {
         let callback = self.traffic.lock().unwrap().clone();
         if let Some(callback) = callback {
             let text = text();
@@ -622,6 +635,11 @@ impl MockRelay {
     /// How many connection attempts the transport made to this relay, failed ones included.
     pub fn connects(&self) -> usize {
         self.0.connects.load(Ordering::Acquire)
+    }
+
+    /// Total `TransportConnection::check_liveness` calls received across sessions of this relay.
+    pub fn liveness_checks(&self) -> usize {
+        self.0.liveness_checks.load(Ordering::Acquire)
     }
 
     /// Every currently open connection to this relay, in the order opened.
@@ -990,6 +1008,16 @@ impl TransportConnection for Writer {
         }
     }
 
+    fn check_liveness(&self) {
+        if self.session.closed.load(Ordering::Acquire) {
+            return;
+        }
+        self.session.liveness_checks.fetch_add(1, Ordering::AcqRel);
+        if let Some(relay) = self.relay.upgrade() {
+            relay.liveness_checks.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn on_traffic(
         &self,
         callback: Option<TrafficCallback>,
@@ -1162,7 +1190,14 @@ mod tests {
             document.changed().await.unwrap();
         }
         assert_eq!(
-            document.snapshot().as_ref().as_ref().unwrap().as_ref().unwrap().fields,
+            document
+                .snapshot()
+                .as_ref()
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .fields,
             serde_json::json!({"name": "mock"})
         );
     }
@@ -1252,8 +1287,16 @@ mod tests {
         let (relay_a, seen_a) = recording_relay(&transport);
         let (relay_b, seen_b) = recording_relay(&transport);
 
-        let filter_a = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice.public_key())];
-        let filter_b = vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob.public_key())];
+        let filter_a = vec![
+            FilterSnapshot::new()
+                .kind(KIND_TEXT_NOTE)
+                .author(alice.public_key()),
+        ];
+        let filter_b = vec![
+            FilterSnapshot::new()
+                .kind(KIND_TEXT_NOTE)
+                .author(bob.public_key()),
+        ];
 
         let req_a = relay_a.request(filter_a, ReqOptions::default());
         let req_b = relay_b.request(filter_b, ReqOptions::default());
@@ -1292,7 +1335,10 @@ mod tests {
         let note_b2 = bob.note("still listening", 5).await;
         mock.push(note_b2.clone()).await;
         until(|| seen_b.lock().unwrap().contains(&note_b2.id)).await;
-        assert_eq!(*seen_b.lock().unwrap(), vec![sent_b.id, note_b.id, note_b2.id]);
+        assert_eq!(
+            *seen_b.lock().unwrap(),
+            vec![sent_b.id, note_b.id, note_b2.id]
+        );
         assert_eq!(*seen_a.lock().unwrap(), vec![sent_a.id, note_a.id]);
 
         drop(req_b);
@@ -1367,11 +1413,19 @@ mod tests {
         let (relay_b, seen_b) = recording_relay(&transport);
 
         let req_a = relay_a.request(
-            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice.public_key())],
+            vec![
+                FilterSnapshot::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .author(alice.public_key()),
+            ],
             ReqOptions::default(),
         );
         let req_b = relay_b.request(
-            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(bob.public_key())],
+            vec![
+                FilterSnapshot::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .author(bob.public_key()),
+            ],
             ReqOptions::default(),
         );
 
@@ -1506,5 +1560,26 @@ mod tests {
                 message: Some(msg),
             })) if event_id == auth_event.id && msg.is_empty()
         ));
+    }
+
+    #[tokio::test]
+    async fn liveness_checks_count_per_session_and_per_relay_and_stop_after_close() {
+        let transport = MockTransport::new();
+        let mock = transport.relay(&url());
+        let session = transport.connect(url()).await.unwrap();
+        let mock_session = mock.sessions().pop().unwrap();
+
+        assert_eq!(mock.liveness_checks(), 0);
+        assert_eq!(mock_session.liveness_checks(), 0);
+
+        session.connection.check_liveness();
+        session.connection.check_liveness();
+        assert_eq!(mock.liveness_checks(), 2);
+        assert_eq!(mock_session.liveness_checks(), 2);
+
+        session.connection.close();
+        session.connection.check_liveness();
+        assert_eq!(mock.liveness_checks(), 2);
+        assert_eq!(mock_session.liveness_checks(), 2);
     }
 }

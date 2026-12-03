@@ -170,7 +170,10 @@ async fn nip11_refreshes_on_its_first_connection_and_ignores_a_delayed_fetch() {
     let mut document = relay.nip11();
     let lazy = dial.0.next_document().await;
 
-    let request = relay.request(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)], Default::default());
+    let request = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        Default::default(),
+    );
     let first = dial.recv().await.unwrap();
     let (_writes, _incoming, first_session) = dial.session();
     assert!(first.send(first_session).is_ok());
@@ -2047,8 +2050,7 @@ async fn set_filters_acquires_before_it_releases() {
 }
 
 #[tokio::test]
-async fn removing_a_key_writes_nothing_and_a_covering_request_closes_when_it_contributes_nothing()
-{
+async fn removing_a_key_writes_nothing_and_a_covering_request_closes_when_it_contributes_nothing() {
     let (relay, _keeper, mut writes, _incoming) = open_relay().await;
     let keys: Vec<u8> = (1..=5).collect();
     let x = relay.request(notes_by(&keys), Default::default());
@@ -2963,10 +2965,11 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
     let approve_rx = Arc::new(Mutex::new(Some(approve_rx)));
 
     let policy = fn_policy(move |challenge| {
-        recorded_challenges
-            .lock()
-            .unwrap()
-            .push((challenge.relay.clone(), challenge.challenge.clone(), challenge.account));
+        recorded_challenges.lock().unwrap().push((
+            challenge.relay.clone(),
+            challenge.challenge.clone(),
+            challenge.account,
+        ));
         let rx = approve_rx.lock().unwrap().take();
         async move {
             match rx {
@@ -2988,7 +2991,10 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
 
-    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = writes.recv().await.unwrap()
+    else {
         panic!("expected initial REQ");
     };
     incoming
@@ -3029,12 +3035,19 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
         panic!("expected AUTH frame");
     };
     assert_eq!(*auth.snapshot(), RelayAuthState::Authenticating(alice_pk));
-    assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::ExactAccount);
+    assert_eq!(
+        relay.account_match(Some(alice_pk)),
+        RelayAccountMatch::ExactAccount
+    );
     assert_eq!(auth_event.kind, KIND_AUTH);
     assert_eq!(auth_event.pubkey, alice_pk);
     assert_eq!(auth_event.content, "");
     assert_eq!(
-        auth_event.tags.iter().map(|t| t.as_slice()).collect::<Vec<_>>(),
+        auth_event
+            .tags
+            .iter()
+            .map(|t| t.as_slice())
+            .collect::<Vec<_>>(),
         vec![
             &["relay".to_owned(), url().as_str().to_owned()][..],
             &["challenge".to_owned(), "challenge-proactive".to_owned()][..],
@@ -3052,7 +3065,10 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
         .await
         .unwrap();
     reaches_auth(&mut auth, &RelayAuthState::Authenticated(alice_pk)).await;
-    assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::ExactAccount);
+    assert_eq!(
+        relay.account_match(Some(alice_pk)),
+        RelayAccountMatch::ExactAccount
+    );
 
     let ClientMessage::Req {
         subscription_id: rewritten_id,
@@ -3102,7 +3118,10 @@ async fn nip42_closed_auth_required_parks_req_and_recovers_after_ok_true() {
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
 
-    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = writes.recv().await.unwrap()
+    else {
         panic!("expected REQ");
     };
     // Relay sends CLOSED auth-required BEFORE sending AUTH.
@@ -3238,7 +3257,10 @@ async fn nip42_send_parks_while_policy_pending_and_unrelated_reads_keep_flowing(
         vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
         ReqOptions::default(),
     );
-    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = writes.recv().await.unwrap()
+    else {
         panic!("unrelated REQ must still be written while policy is pending");
     };
     let public_note = TestAccount::new("bob").note("public feed", 11).await;
@@ -3319,8 +3341,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
 
     // 1. Policy Decline ends waiting REQ and waiting send with their auth-required: messages.
     {
-        let (relay, mut dial) =
-            stepped_with_policies(discarded_records(), vec![Arc::new(Decline)]);
+        let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![Arc::new(Decline)]);
         let closed_msg = Arc::new(Mutex::new(None));
         let closed_capture = Arc::clone(&closed_msg);
         let req = relay.request(
@@ -3344,7 +3365,9 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
         let mut sub_id = None;
         for _ in 0..2 {
             match writes.recv().await.unwrap() {
-                ClientMessage::Req { subscription_id, .. } => sub_id = Some(subscription_id),
+                ClientMessage::Req {
+                    subscription_id, ..
+                } => sub_id = Some(subscription_id),
                 ClientMessage::Event(_) => {}
                 other => panic!("unexpected {other:?}"),
             }
@@ -3381,7 +3404,8 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
         );
         tokio::time::timeout(Duration::from_secs(1), async {
             let mut progress = req.progress();
-            while progress.snapshot().state != ReqState::Closed("auth-required: req denied".into()) {
+            while progress.snapshot().state != ReqState::Closed("auth-required: req denied".into())
+            {
                 progress.changed().await.unwrap();
             }
         })
@@ -3395,7 +3419,10 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             *relay.authentication().snapshot(),
             RelayAuthState::Rejected(_)
         ));
-        assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::Incompatible);
+        assert_eq!(
+            relay.account_match(Some(alice_pk)),
+            RelayAccountMatch::Incompatible
+        );
         drop(req);
         drop(incoming);
     }
@@ -3516,7 +3543,9 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
         let mut sub_id = None;
         for _ in 0..2 {
             match writes.recv().await.unwrap() {
-                ClientMessage::Req { subscription_id, .. } => sub_id = Some(subscription_id),
+                ClientMessage::Req {
+                    subscription_id, ..
+                } => sub_id = Some(subscription_id),
                 ClientMessage::Event(_) => {}
                 other => panic!("unexpected {other:?}"),
             }
@@ -3562,8 +3591,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
         );
         tokio::time::timeout(Duration::from_secs(1), async {
             let mut progress = req.progress();
-            while progress.snapshot().state
-                != ReqState::Closed("restricted: unknown pubkey".into())
+            while progress.snapshot().state != ReqState::Closed("restricted: unknown pubkey".into())
             {
                 progress.changed().await.unwrap();
             }
@@ -3613,7 +3641,10 @@ async fn nip42_policy_chain_evaluates_in_order_and_stops_at_first_decision() {
     );
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
-    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
 
     incoming
         .send(Ok(RelayMessage::Auth {
@@ -3653,7 +3684,10 @@ async fn nip42_replacement_auth_during_policy_or_signing_completes_without_cance
         );
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
-        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
 
         incoming
             .send(Ok(RelayMessage::Auth {
@@ -3718,7 +3752,10 @@ async fn nip42_replacement_auth_during_policy_or_signing_completes_without_cance
         );
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
-        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
 
         incoming
             .send(Ok(RelayMessage::Auth {
@@ -3779,7 +3816,10 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
     );
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
-    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
 
     incoming
         .send(Ok(RelayMessage::Auth {
@@ -3798,10 +3838,16 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
         }))
         .await
         .unwrap();
-    let ClientMessage::Req { subscription_id, .. } = writes.recv().await.unwrap() else {
+    let ClientMessage::Req {
+        subscription_id, ..
+    } = writes.recv().await.unwrap()
+    else {
         panic!("expected rewritten REQ");
     };
-    assert_eq!(*relay.authentication().snapshot(), RelayAuthState::Authenticated(alice_pk));
+    assert_eq!(
+        *relay.authentication().snapshot(),
+        RelayAuthState::Authenticated(alice_pk)
+    );
     assert_eq!(policy_calls.load(Ordering::Acquire), 1);
 
     // Another AUTH frame and another auth-required CLOSED/OK false must NOT re-run policy.
@@ -3829,10 +3875,7 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
     .unwrap();
 
     let note = alice.note("post after auth", 9).await;
-    let send = relay.send(
-        note.clone(),
-        Some(AuthIdentity::with_signer(alice_signer)),
-    );
+    let send = relay.send(note.clone(), Some(AuthIdentity::with_signer(alice_signer)));
     assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
     incoming
         .send(Ok(RelayMessage::Ok {
@@ -3884,7 +3927,10 @@ async fn nip42_reconnect_resets_state_clears_declines_and_cancels_in_flight_poli
         );
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
-        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
 
         incoming
             .send(Ok(RelayMessage::Auth {
@@ -3926,7 +3972,10 @@ async fn nip42_reconnect_resets_state_clears_declines_and_cancels_in_flight_poli
 
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
-        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
         incoming
             .send(Ok(RelayMessage::Auth {
                 challenge: "c1".into(),
@@ -3940,17 +3989,26 @@ async fn nip42_reconnect_resets_state_clears_declines_and_cancels_in_flight_poli
         })
         .await
         .unwrap();
-        assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::Incompatible);
+        assert_eq!(
+            relay.account_match(Some(alice_pk)),
+            RelayAccountMatch::Incompatible
+        );
 
         // Disconnect clears declines and resets to Unauthenticated.
         drop(incoming);
         reaches_auth(&mut auth, &RelayAuthState::Unauthenticated).await;
-        assert_eq!(relay.account_match(Some(alice_pk)), RelayAccountMatch::Unattributed);
+        assert_eq!(
+            relay.account_match(Some(alice_pk)),
+            RelayAccountMatch::Unattributed
+        );
 
         // Reconnect: policy runs again and succeeds.
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
-        assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
         incoming
             .send(Ok(RelayMessage::Auth {
                 challenge: "c2".into(),
@@ -3996,7 +4054,10 @@ async fn nip42_writes_signer_signature_verbatim_without_verification_or_event_in
     );
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
-    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
 
     incoming
         .send(Ok(RelayMessage::Auth {
@@ -4008,7 +4069,10 @@ async fn nip42_writes_signer_signature_verbatim_without_verification_or_event_in
         panic!("expected AUTH");
     };
     assert_eq!(auth_event.sig, Some(bogus_sig));
-    assert!(auth_event.verify().is_err(), "bogus signature is written verbatim");
+    assert!(
+        auth_event.verify().is_err(),
+        "bogus signature is written verbatim"
+    );
 
     incoming
         .send(Ok(RelayMessage::Ok {
@@ -4018,8 +4082,14 @@ async fn nip42_writes_signer_signature_verbatim_without_verification_or_event_in
         }))
         .await
         .unwrap();
-    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
-    assert!(received.try_recv().is_err(), "AUTH event must never reach EventInput");
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
+    assert!(
+        received.try_recv().is_err(),
+        "AUTH event must never reach EventInput"
+    );
     drop(incoming);
 }
 
@@ -4047,7 +4117,10 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
 
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
-    assert!(matches!(writes.recv().await, Some(ClientMessage::Req { .. })));
+    assert!(matches!(
+        writes.recv().await,
+        Some(ClientMessage::Req { .. })
+    ));
 
     // Proactive anonymous AUTH is declined.
     incoming
@@ -4063,7 +4136,10 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
     })
     .await
     .unwrap();
-    assert_eq!(relay.account_match(Some(bob_pk)), RelayAccountMatch::Unattributed);
+    assert_eq!(
+        relay.account_match(Some(bob_pk)),
+        RelayAccountMatch::Unattributed
+    );
 
     // Bob's send gets auth-required and authenticates the socket as Bob using stored challenge!
     let bob_note = bob.note("bob publishes", 5).await;
@@ -4122,4 +4198,106 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
         })
     );
     drop(incoming);
+}
+
+#[tokio::test(start_paused = true)]
+async fn check_connection_probes_connected_cancels_retrying_resets_backoff_and_ignores_idle_or_dialing()
+ {
+    let (relay, mut dial) = stepped(discarded_records());
+    let mut state = relay.connection();
+
+    // 1. Disconnected: check_connection() is a strict no-op (zero connects, zero demand).
+    assert_eq!(*state.snapshot(), Connection::Disconnected);
+    relay.check_connection();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dial.0.connects(), 0);
+    assert_eq!(*state.snapshot(), Connection::Disconnected);
+
+    // 2. In-flight dial (Connecting): burst of check_connection() calls does not cancel/duplicate
+    //    the dial AND leaves no stale wakeup when that dial fails.
+    let req = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+        Default::default(),
+    );
+    let first_dial = dial.recv().await.unwrap();
+    reaches(&mut state, Connection::Connecting).await;
+    for _ in 0..5 {
+        relay.check_connection();
+    }
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dial.0.connects(), 1);
+
+    // First dial fails -> must wait the full 200 ms backoff (zero stale wakeup from burst).
+    first_dial.0.refuse();
+    reaches(&mut state, Connection::Retrying).await;
+    tokio::time::advance(Duration::from_millis(199)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dial.0.connects(), 1);
+
+    // Fail 2nd (400 ms) and 3rd (800 ms) attempts to escalate backoff.
+    tokio::time::advance(Duration::from_millis(1)).await;
+    dial.recv().await.unwrap().0.refuse();
+    reaches(&mut state, Connection::Retrying).await;
+    tokio::time::advance(Duration::from_millis(400)).await;
+    dial.recv().await.unwrap().0.refuse();
+    reaches(&mut state, Connection::Retrying).await;
+    assert_eq!(dial.0.connects(), 3);
+
+    // 3. Ordinary demand wakeup while Retrying (opening another Req) preserves the 800 ms backoff.
+    let _req2 = relay.request(
+        vec![FilterSnapshot::new().kind(KIND_METADATA)],
+        Default::default(),
+    );
+    tokio::time::advance(Duration::from_millis(100)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dial.0.connects(), 3);
+
+    // 4. Retrying: check_connection() cancels the remaining 700 ms immediately and resets failures=0.
+    relay.check_connection();
+    let forced_dial = tokio::time::timeout(Duration::from_millis(50), dial.recv())
+        .await
+        .expect("check_connection must dial immediately")
+        .unwrap();
+    assert_eq!(dial.0.connects(), 4);
+
+    // Because failures was reset to 0, failing this dial waits 200 ms (not 1600 ms).
+    forced_dial.0.refuse();
+    reaches(&mut state, Connection::Retrying).await;
+    tokio::time::advance(Duration::from_millis(199)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(dial.0.connects(), 4);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let connected_session = dial.recv().await.unwrap().0.accept();
+    reaches(&mut state, Connection::Connected).await;
+    assert_eq!(dial.0.connects(), 5);
+
+    // 5. Connected: check_connection() forwards to TransportConnection::check_liveness().
+    assert_eq!(connected_session.liveness_checks(), 0);
+    relay.check_connection();
+    assert_eq!(connected_session.liveness_checks(), 1);
+    assert_eq!(dial.0.liveness_checks(), 1);
+    assert_eq!(*state.snapshot(), Connection::Connected);
+
+    // 6. Post-drop pause (Connecting with remaining demand): check_connection() cuts 100 ms short.
+    connected_session.disconnect();
+    reaches(&mut state, Connection::Connecting).await;
+    assert_eq!(dial.0.connects(), 5);
+    relay.check_connection();
+    let post_drop_dial = tokio::time::timeout(Duration::from_millis(20), dial.recv())
+        .await
+        .expect("check_connection must cut post-drop pause short")
+        .unwrap();
+    assert_eq!(dial.0.connects(), 6);
+    drop(post_drop_dial);
+    drop((req, _req2));
 }

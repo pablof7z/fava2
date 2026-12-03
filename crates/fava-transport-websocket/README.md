@@ -8,11 +8,18 @@ everything above the wire and this crate carries it.
 
 ## What it does
 
-- `connect(relay)` opens one WebSocket to `relay` and gives back a `fava_relay::TransportSession`
-  whose `connection` encodes each `ClientMessage` with `fava_relay::encode` and sends it as a text
+- `connect(relay)` opens one WebSocket to `relay` with a 20 second dial deadline (covering DNS,
+  TCP, TLS, and HTTP 101 upgrade) and gives back a `fava_relay::TransportSession` whose
+  `connection` encodes each `ClientMessage` with `fava_relay::encode` and sends it as a text
   frame, and whose `incoming` is fed one `Result<RelayMessage, TransportError>` for each inbound
   text frame `fava_relay::decode` turns into a `RelayMessage`. An `encode` failure (as unlikely as it is for a well-formed message) is itself treated as a write
   failure: `write()` resolves `Err` with it, the same as an actual socket send error.
+- Every open session runs automatic WebSocket liveness monitoring by default: after 30 seconds
+  without any inbound non-Close frame, it sends a WebSocket `Ping` frame; if no inbound non-Close
+  frame arrives within 10 seconds (bounding the `Ping` write itself), the session stops with a
+  `TransportError` so `fava-relay` reconnects and replays held work. Calling
+  `connection.check_liveness()` triggers that `Ping` probe immediately (idempotent while a probe is
+  already pending). `Ping` and `Pong` control frames are excluded from `on_traffic`.
 - `document(relay)` fetches the relay's NIP-11 document over HTTP(S) — the same host and port, with
   `ws(s)://` rewritten to `http(s)://` — sending `Accept: application/nostr+json`, with a 20 second
   deadline and no size limit on the body.
@@ -22,10 +29,12 @@ everything above the wire and this crate carries it.
 - `WebSocketTransport` is a cheap `Clone`/`Default` wrapper around one `reqwest::Client`; cloning it
   shares that client's connection pool. Nothing it holds is tied to any one relay or connection.
 - Each `connect()` call owns its session independently. Either side can end it: dropping every
-  clone of the returned `TransportSession::connection`, or the peer itself closing or erroring the
-  socket (observed on the read side, surfaced as an `Err` item on `incoming`). Either way the
-  *other* side stops too — ordinary connectivity signaling between the two, each ending the other
-  through one shared flag. Nothing joins the two background tasks that do the actual socket I/O.
+  clone of the returned `TransportSession::connection`, a liveness timeout, or the peer itself
+  closing or erroring the socket (observed on the read side, stopping the session first before
+  non-blocking delivery of an `Err` item on `incoming` so a full `incoming` channel cannot
+  deadlock teardown). Either way the *other* side stops too — ordinary connectivity signaling
+  between the two, each ending the other through one shared flag. Nothing joins the two background
+  tasks that do the actual socket I/O.
 - A `write()` call that is in flight when the session is stopped from elsewhere (the writer or any
   of its clones dropping, or the read side ending) resolves `Err(TransportError)` rather than
   hanging; the same is true of a write made after the session has already stopped.

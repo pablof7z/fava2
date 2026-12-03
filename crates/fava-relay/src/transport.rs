@@ -88,6 +88,11 @@ pub trait TransportConnection: Send + Sync + 'static {
             ))
         })
     }
+
+    /// Prompts the transport to verify liveness on this open session (for example by sending a
+    /// WebSocket Ping). Idempotent while a probe is already in flight. Transports without a
+    /// liveness probe keep this default no-op.
+    fn check_liveness(&self) {}
 }
 
 /// One local observation of a raw Nostr text message. WebSocket control frames are not included.

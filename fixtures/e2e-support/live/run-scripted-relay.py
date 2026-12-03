@@ -63,7 +63,7 @@ async def fill(reader, buffer, size):
     return True
 
 
-async def receive_json(reader, buffer):
+async def receive_json(reader, writer, buffer):
     """The next text frame as JSON, or None when the peer closed or sent something unusable."""
     while True:
         if not await fill(reader, buffer, 2):
@@ -90,6 +90,12 @@ async def receive_json(reader, buffer):
             payload = bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
         if opcode == 8:
             return None
+        if opcode == 9:
+            if len(payload) > 125:
+                return None
+            writer.write(bytes([0x8A, len(payload)]) + payload)
+            await writer.drain()
+            continue
         if opcode != 1:
             continue
         try:
@@ -151,7 +157,7 @@ async def serve(mode, cap):
             writer.close()
             return
         while True:
-            frame = await receive_json(reader, buffer)
+            frame = await receive_json(reader, writer, buffer)
             if not isinstance(frame, list) or not frame:
                 break
             if frame[0] == "EVENT" and len(frame) >= 2 and isinstance(frame[1], dict):

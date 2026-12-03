@@ -55,3 +55,29 @@ Feature: Relay connection lifecycle and reconnect backoff
     And the next connection attempt succeeds
     And the relay writes the queued EVENT and REQ immediately
     Then the transport has recorded 2 REQs with the same subscription ID and 2 EVENTs
+
+  # FR-020: 2026-12-03 user wake-check request (020-websocket-liveness-recovery)
+  @FR-020
+  Scenario: check_connection probes Connected, cancels Retrying backoff and resets failures, and ignores Disconnected
+    Given a fresh stepped relay for "wss://relay1.example"
+    When check_connection is called on the relay
+    Then the relay connection state is Disconnected
+    And the transport has made 0 connection attempts
+    When Alice opens a request for kinds [1] and authors [alice] on the relay
+    And the next connection attempt fails
+    Then the relay connection state becomes Retrying
+    When 200 milliseconds elapse
+    And the next connection attempt fails
+    Then the relay connection state is Retrying
+    And the transport has made 2 connection attempts
+    When check_connection is called on the relay
+    And the next connection attempt fails
+    Then the relay connection state is Retrying
+    And the transport has made 3 connection attempts
+    When 199 milliseconds elapse
+    Then the transport has made 3 connection attempts
+    When 1 millisecond elapses
+    And the next connection attempt succeeds
+    Then the relay connection state becomes Connected
+    When check_connection is called on the relay
+    Then the transport has received 1 liveness check

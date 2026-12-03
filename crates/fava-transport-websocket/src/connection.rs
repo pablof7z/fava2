@@ -6,8 +6,11 @@ use fava_relay::{
     TransportError, TransportSession, decode, encode,
 };
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{Error, Message};
+
+use crate::Timings;
 
 struct Command {
     message: ClientMessage,
@@ -82,6 +85,42 @@ struct Session {
     control: watch::Sender<Control>,
     switching: tokio::sync::Mutex<()>,
     order: OnceLock<Arc<Mutex<()>>>,
+    check_liveness: Notify,
+    send_ping: Notify,
+}
+
+struct Liveness {
+    timings: Timings,
+    idle_deadline: Instant,
+    probe_deadline: Option<Instant>,
+}
+
+impl Liveness {
+    fn new(timings: Timings) -> Self {
+        Self {
+            timings,
+            idle_deadline: Instant::now() + timings.idle_ping_interval,
+            probe_deadline: None,
+        }
+    }
+
+    fn next_deadline(&self) -> Instant {
+        self.probe_deadline.unwrap_or(self.idle_deadline)
+    }
+
+    fn note_activity(&mut self) {
+        self.probe_deadline = None;
+        self.idle_deadline = Instant::now() + self.timings.idle_ping_interval;
+    }
+
+    /// Starts a probe if none is already pending. Returns `true` when a new probe started.
+    fn start_probe(&mut self) -> bool {
+        if self.probe_deadline.is_some() {
+            return false;
+        }
+        self.probe_deadline = Some(Instant::now() + self.timings.pong_timeout);
+        true
+    }
 }
 
 impl Session {
@@ -127,6 +166,12 @@ impl TransportConnection for Connection {
 
     fn close(&self) {
         self.session.stop();
+    }
+
+    fn check_liveness(&self) {
+        if !*self.session.stopped.borrow() {
+            self.session.check_liveness.notify_one();
+        }
     }
 
     fn on_traffic(
@@ -175,6 +220,41 @@ impl TransportConnection for Connection {
     }
 }
 
+/// Sends one WebSocket Ping frame without invoking `on_traffic` (docs/specs/relays.md A63).
+/// Returns `true` to continue the write loop or `false` when control changed or the session stopped.
+async fn send_ping<S: Sink<Message, Error = Error> + Unpin>(
+    sink: &mut S,
+    control: &mut watch::Receiver<Control>,
+    session: &Session,
+) -> bool {
+    let sending = sink.send(Message::Ping(Default::default()));
+    tokio::pin!(sending);
+    let result = tokio::select! {
+        _ = control.changed() => {
+            // Changing monitoring must not cancel a partly written Ping frame.
+            let mut stopped = session.stopped.subscribe();
+            let result = if *stopped.borrow() {
+                Err(())
+            } else {
+                tokio::select! {
+                    _ = stopped.changed() => Err(()),
+                    result = &mut sending => result.map_err(|_| ()),
+                }
+            };
+            if result.is_err() {
+                session.stop();
+            }
+            return false;
+        }
+        result = &mut sending => result.map_err(|_| ()),
+    };
+    if result.is_err() {
+        session.stop();
+        return false;
+    }
+    true
+}
+
 /// One implementation, statically specialized for plain or monitored socket I/O. Switching
 /// returns to the outer loop only through the control branch already selected by the socket task.
 async fn write_loop<S: Sink<Message, Error = Error> + Unpin, O: Observe>(
@@ -186,7 +266,14 @@ async fn write_loop<S: Sink<Message, Error = Error> + Unpin, O: Observe>(
 ) {
     loop {
         let command = tokio::select! {
+            biased;
             _ = control.changed() => return,
+            _ = session.send_ping.notified() => {
+                if !send_ping(sink, control, session).await {
+                    return;
+                }
+                continue;
+            }
             command = commands.recv() => command,
         };
         let Some(Command { message, completed }) = command else {
@@ -224,7 +311,7 @@ async fn write_loop<S: Sink<Message, Error = Error> + Unpin, O: Observe>(
                     session.stop();
                 }
                 return;
-            },
+            }
             result = &mut sending => result.map_err(|error| TransportError::new(error.to_string())),
         };
         observer.finished(&result);
@@ -243,39 +330,127 @@ async fn read_loop<S: Stream<Item = Result<Message, Error>> + Unpin, O: Observe>
     control: &mut watch::Receiver<Control>,
     session: &Session,
     observer: &O,
+    liveness: &mut Liveness,
+    pending_incoming: &mut Option<RelayMessage>,
 ) {
     loop {
-        let item = tokio::select! {
-            _ = control.changed() => return,
-            message = stream.next() => match message {
-                Some(Ok(Message::Text(text))) => {
-                    observer.received(text.as_str());
-                    match decode(text.as_str()) {
-                        Ok(Some(message)) => Some(Ok(message)),
-                        Ok(None) | Err(_) => None,
+        if pending_incoming.is_some() {
+            tokio::select! {
+                biased;
+                _ = control.changed() => return,
+                permit = incoming.reserve() => match permit {
+                    Ok(permit) => {
+                        let message = pending_incoming
+                            .take()
+                            .expect("pending_incoming checked Some");
+                        permit.send(Ok(message));
+                    }
+                    Err(_) => {
+                        session.stop();
+                        return;
                     }
                 },
-                Some(Ok(Message::Close(frame))) => Some(Err(TransportError::new(
-                    frame.map(|frame| frame.reason.to_string()).unwrap_or_else(|| "WebSocket closed".into())
-                ))),
-                Some(Ok(_)) => None,
-                Some(Err(error)) => Some(Err(TransportError::new(error.to_string()))),
-                None => Some(Err(TransportError::new("WebSocket stream ended"))),
-            },
+                _ = session.check_liveness.notified() => {
+                    if liveness.start_probe() {
+                        session.send_ping.notify_one();
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep_until(liveness.next_deadline()) => {
+                    if liveness.probe_deadline.is_some() {
+                        session.stop();
+                        let _ = incoming
+                            .try_send(Err(TransportError::new("WebSocket liveness timeout")));
+                        return;
+                    }
+                    if liveness.start_probe() {
+                        session.send_ping.notify_one();
+                    }
+                    continue;
+                }
+            }
+        }
+
+        enum ReadEvent {
+            ControlChanged,
+            Frame(Option<Result<Message, Error>>),
+            CheckLiveness,
+            Deadline,
+        }
+        let next_deadline = liveness.next_deadline();
+        let event = tokio::select! {
+            biased;
+            _ = control.changed() => ReadEvent::ControlChanged,
+            message = stream.next() => ReadEvent::Frame(message),
+            _ = session.check_liveness.notified() => ReadEvent::CheckLiveness,
+            _ = tokio::time::sleep_until(next_deadline) => ReadEvent::Deadline,
         };
-        let Some(item) = item else { continue };
-        let terminal = item.is_err();
-        if incoming.send(item).await.is_err() || terminal {
-            session.stop();
-            return;
+        match event {
+            ReadEvent::ControlChanged => return,
+            ReadEvent::CheckLiveness => {
+                if liveness.start_probe() {
+                    session.send_ping.notify_one();
+                }
+            }
+            ReadEvent::Deadline => {
+                if liveness.probe_deadline.is_some() {
+                    session.stop();
+                    let _ =
+                        incoming.try_send(Err(TransportError::new("WebSocket liveness timeout")));
+                    return;
+                }
+                if liveness.start_probe() {
+                    session.send_ping.notify_one();
+                }
+            }
+            ReadEvent::Frame(message) => match message {
+                Some(Ok(Message::Close(frame))) => {
+                    session.stop();
+                    let _ = incoming.try_send(Err(TransportError::new(
+                        frame
+                            .map(|frame| frame.reason.to_string())
+                            .unwrap_or_else(|| "WebSocket closed".into()),
+                    )));
+                    return;
+                }
+                Some(Err(error)) => {
+                    session.stop();
+                    let _ = incoming.try_send(Err(TransportError::new(error.to_string())));
+                    return;
+                }
+                None => {
+                    session.stop();
+                    let _ = incoming.try_send(Err(TransportError::new("WebSocket stream ended")));
+                    return;
+                }
+                Some(Ok(Message::Text(text))) => {
+                    liveness.note_activity();
+                    observer.received(text.as_str());
+                    if let Ok(Some(message)) = decode(text.as_str()) {
+                        *pending_incoming = Some(message);
+                    }
+                }
+                Some(Ok(_)) => {
+                    // Binary, Ping, Pong, or raw Frame: counts as inbound liveness;
+                    // control frames are never passed to `on_traffic` (docs/specs/relays.md A63).
+                    liveness.note_activity();
+                }
+            },
         }
     }
 }
 
-pub(super) async fn open(relay: RelayUrl) -> Result<TransportSession, TransportError> {
-    let (socket, _) = tokio_tungstenite::connect_async(relay.as_str())
-        .await
-        .map_err(|error| TransportError::new(error.to_string()))?;
+pub(super) async fn open(
+    relay: RelayUrl,
+    timings: Timings,
+) -> Result<TransportSession, TransportError> {
+    let (socket, _) = tokio::time::timeout(
+        timings.connect_deadline,
+        tokio_tungstenite::connect_async(relay.as_str()),
+    )
+    .await
+    .map_err(|_| TransportError::new("WebSocket connect timed out"))?
+    .map_err(|error| TransportError::new(error.to_string()))?;
     let (sink, stream) = socket.split();
     let (commands, command_rx) = mpsc::channel(32);
     let (incoming, incoming_rx) = mpsc::channel(32);
@@ -287,10 +462,18 @@ pub(super) async fn open(relay: RelayUrl) -> Result<TransportSession, TransportE
         control,
         switching: tokio::sync::Mutex::new(()),
         order: OnceLock::new(),
+        check_liveness: Notify::new(),
+        send_ping: Notify::new(),
     });
 
     run_writer(sink, command_rx, Arc::clone(&session));
-    run_reader(stream, incoming, Arc::clone(&session));
+    run_reader(
+        stream,
+        incoming,
+        Arc::clone(&session),
+        Liveness::new(timings),
+        None,
+    );
 
     Ok(TransportSession {
         connection: Arc::new(Connection { commands, session }),
@@ -361,6 +544,8 @@ fn run_reader<S: Stream<Item = Result<Message, Error>> + Unpin + Send + 'static>
     stream: S,
     incoming: mpsc::Sender<Result<RelayMessage, TransportError>>,
     session: Arc<Session>,
+    liveness: Liveness,
+    pending_incoming: Option<RelayMessage>,
 ) {
     let mut reader_control = session.control.subscribe();
     let control = reader_control.borrow_and_update().clone();
@@ -378,6 +563,8 @@ fn run_reader<S: Stream<Item = Result<Message, Error>> + Unpin + Send + 'static>
                 session,
                 monitor,
                 ready,
+                liveness,
+                pending_incoming,
             ));
         }
         None => {
@@ -388,11 +575,14 @@ fn run_reader<S: Stream<Item = Result<Message, Error>> + Unpin + Send + 'static>
                 session,
                 Plain,
                 ready,
+                liveness,
+                pending_incoming,
             ));
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reader_task<
     S: Stream<Item = Result<Message, Error>> + Unpin + Send + 'static,
     O: Observe + 'static,
@@ -403,12 +593,23 @@ async fn reader_task<
     session: Arc<Session>,
     observer: O,
     ready: Option<oneshot::Sender<()>>,
+    mut liveness: Liveness,
+    mut pending_incoming: Option<RelayMessage>,
 ) {
     if let Some(ready) = ready {
         let _ = ready.send(());
     }
-    read_loop(&mut stream, &incoming, &mut control, &session, &observer).await;
-    run_reader(stream, incoming, session);
+    read_loop(
+        &mut stream,
+        &incoming,
+        &mut control,
+        &session,
+        &observer,
+        &mut liveness,
+        &mut pending_incoming,
+    )
+    .await;
+    run_reader(stream, incoming, session, liveness, pending_incoming);
 }
 
 #[cfg(test)]

@@ -301,6 +301,20 @@ fn snapshot_relays(w: &mut W, pool_name: String) {
     let _ = pool(w, &pool_name).relays().snapshot();
 }
 
+#[when(expr = "pool {string} calls check_connections")]
+fn call_check_connections(w: &mut W, pool_name: String) {
+    pool(w, &pool_name).check_connections();
+}
+
+#[then(expr = "pool {string} transport has {int} liveness check for {string}")]
+#[then(expr = "pool {string} transport has {int} liveness checks for {string}")]
+fn transport_liveness_checks(w: &mut W, pool_name: String, expected: usize, url: String) {
+    let actual = transport(w, &pool_name)
+        .relay(&parse_url(&url))
+        .liveness_checks();
+    assert_eq!(actual, expected);
+}
+
 #[then(expr = "handles {string} and {string} refer to the same relay")]
 fn handles_same_relay(w: &mut W, first: String, second: String) {
     assert!(

@@ -123,6 +123,11 @@ is not currently connected — is simply forgotten, since there is nothing on th
 `relay.connection()` is a `Live<Connection>`, `Connection` being `Disconnected` (no session, no attempt:
 initially, and whenever the relay waits with no demand), `Connecting` (an attempt is in flight),
 `Connected` or `Retrying` (the last attempt failed and the relay waits to try again).
+`relay.check_connection()` is a synchronous connectivity check for app wake/network transitions:
+on `Connected` it calls `TransportConnection::check_liveness()` on the active session; on
+`Retrying` or a post-drop pause with remaining demand it cancels the reconnect wait, resets the
+consecutive failure count to `0`, and dials immediately; on an in-flight dial or `Disconnected` it
+is a no-op (creating zero demand).
 `Connected` runs from the moment an actual transport session is acquired
 until the relay stops using it — on a failed initial write, no remaining work, or the session's
 `incoming` ending or erroring. It reflects whether the relay currently has a usable session, not
@@ -224,6 +229,7 @@ impl Relay {
     fn request(&self, filters: Vec<FilterSnapshot>, options: ReqOptions) -> Req
     fn connection(&self) -> Live<Connection>
     fn connect_error(&self) -> Live<Option<TransportError>>
+    fn check_connection(&self)
     fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
 }
@@ -273,6 +279,7 @@ trait TransportConnection: std::marker::Send + Sync + 'static {
     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>>;
     fn close(&self);
     fn on_traffic(&self, callback: Option<TrafficCallback>) -> BoxFuture<Result<(), TransportError>>;
+    fn check_liveness(&self) {}
 }
 struct TransportError(String);            // new(impl Into<String>), Display, Error
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + std::marker::Send + 'static>>;

@@ -1236,6 +1236,23 @@ the user said:
 
 > I think this should be explicit like $traffic = TrafficWidget::new($relay) or something like that
 
+### WebSocket liveness, dial timeout, and app-triggered wake checks
+
+On 2026-12-03 (current session; exact UTC message time unavailable), reviewing the consumer
+incident report in `feedback/websocket-silent-connection.md` and an agent's recommended timings
+(`30 s` idle WebSocket `Ping`, `10 s` `Pong` / inbound-activity timeout, `20 s` dial timeout), the
+user confirmed the timings and dial timeout and asked for an app-triggered wake/online check:
+
+> I think for timing the recommendation is good
+> and for scope it would be worth having this dial timeout
+>
+> some platforms are able to know "I just woke up" so perhaps we can allow apps to call some kind of forced ping or something like that to check if the connections are working or to attempt right now to reconnect? I dont know, but I imagine if I close my laptop for the night and the next morning I open my laptop, an app could have access to see "the computer just woke up" or "the phone just connected to wifi" and the app could tell fava, "bro! I think we're online but we werent a second ago, check your sockets!"
+
+In the same session, the user confirmed including the app-triggered wake/online check and exposing
+`Fava::check_connections(&self)` on `Fava` (Option A, alongside UniFFI `Fava.checkConnections()`,
+`FavaRelayPools::check_connections(&self)`, `Relay::check_connection(&self)`, and
+`TransportConnection::check_liveness(&self)`).
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an

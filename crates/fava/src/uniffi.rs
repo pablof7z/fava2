@@ -190,6 +190,13 @@ impl Fava {
         LiveOpenRequests::new(self.pool().open_requests().map(|open| *open as u64))
     }
 
+    /// Checks every pooled relay connection after system wake or network change:
+    /// `fava.pool().check_connections()`.
+    #[uniffi::method(name = "checkConnections")]
+    fn uniffi_check_connections(&self) {
+        self.check_connections();
+    }
+
     /// Begins a live observation of `filters`.
     #[uniffi::method(name = "subscribe")]
     fn uniffi_subscribe(&self, filters: Vec<Arc<Filter>>) -> Arc<SubscribeBuilder> {

@@ -253,10 +253,7 @@ impl FavaBuilder {
     /// Sets the ordered NIP-42 authentication policies to build and install before routers and
     /// restored publication delivery start. An empty list (the default) declines every challenge.
     /// Replaces an earlier call.
-    pub fn auth_policies(
-        mut self,
-        policies: impl IntoIterator<Item = PreparedAuthPolicy>,
-    ) -> Self {
+    pub fn auth_policies(mut self, policies: impl IntoIterator<Item = PreparedAuthPolicy>) -> Self {
         self.auth_policies = policies.into_iter().collect();
         self
     }
@@ -415,6 +412,12 @@ impl Fava {
     /// The shared relay pool, with lookup by URL.
     pub fn pool(&self) -> FavaRelayPools {
         self.inner.relays.clone()
+    }
+    /// Checks every pooled relay connection (`self.pool().check_connections()`): probes
+    /// `Connected` sockets immediately, cancels backoff on `Retrying` relays, and does nothing
+    /// on `Disconnected` relays.
+    pub fn check_connections(&self) {
+        self.inner.relays.check_connections();
     }
     /// Acts as `session` from now on: a signer, or a read-only key. Later operations, and
     /// unsigned publications restored from the store, use it. A logged-in signer is bound to the
@@ -2114,5 +2117,41 @@ mod tests {
             1,
             "alice was evicted because the shared capacity is 1"
         );
+    }
+
+    #[tokio::test]
+    async fn check_connections_delegates_to_pool_without_creating_demand() {
+        let transport = MockTransport::new();
+        let fava = Fava::builder(
+            MemoryStore::default(),
+            cache(),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .build()
+        .unwrap();
+
+        let url = RelayUrl::parse("wss://wake.example").unwrap();
+        let idle_url = RelayUrl::parse("wss://idle.example").unwrap();
+        let _idle = fava.pool().relay(idle_url.clone(), None);
+
+        let sub = fava
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([url.clone()])
+            .start();
+        let relay = fava.pool().relay(url.clone(), None);
+        let mut conn = relay.connection();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while *conn.snapshot() != Connection::Connected {
+                conn.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(transport.relay(&url).liveness_checks(), 0);
+        fava.check_connections();
+        assert_eq!(transport.relay(&url).liveness_checks(), 1);
+        assert_eq!(transport.relay(&idle_url).connects(), 0);
+        sub.stop();
     }
 }

@@ -683,7 +683,29 @@ the `Fava`–router ownership cycle, the user selected Option B: keep `RouterCon
 `PreparedRouter` in `fava` (zero new crates) with a strict bottom-up runtime DAG instead of
 `WeakFava`. Answered by A58.
 
+### App-triggered connectivity checks
+
+> I think for timing the recommendation is good
+> and for scope it would be worth having this dial timeout
+>
+> some platforms are able to know "I just woke up" so perhaps we can allow apps to call some kind of forced ping or something like that to check if the connections are working or to attempt right now to reconnect? I dont know, but I imagine if I close my laptop for the night and the next morning I open my laptop, an app could have access to see "the computer just woke up" or "the phone just connected to wifi" and the app could tell fava, "bro! I think we're online but we werent a second ago, check your sockets!"
+
+2026-12-03, current session (exact UTC message time unavailable). *Adjacent*
+([fava-relay and fava-relay-pools](relays.md)): in the same session, the user confirmed including
+the app-triggered wake/online check and exposing `Fava::check_connections(&self)` on `Fava`
+(Option A, alongside UniFFI `Fava.checkConnections()`). Answered by A59.
+
 ## Assumptions
+
+- A59. **App-triggered connection checks on `Fava` (2026-12-03; built; Option A confirmed).**
+  Following the user's 2026-12-03 request for an app-triggered wake/online socket check and
+  confirmation of Option A ([fava-relay and fava-relay-pools](relays.md) A68):
+  - `Fava::check_connections(&self)` delegates directly to `self.inner.relays.check_connections()`
+    (probing `Connected` sockets immediately, cancelling backoff and resetting failures on
+    `Retrying` / post-drop waiting relays, leaving in-flight dials running, and doing nothing on
+    `Disconnected` relays without creating demand).
+  - Under `--features uniffi`, `Fava.checkConnections()` projects the exact same top-level call to
+    Swift/macOS/iOS apps for `NSWorkspace.didWakeNotification` / `NWPathMonitor` hooks.
 
 - A58. **Strict bottom-up runtime DAG with `RouterContext` and `AuthContext` (2026-12-03; built;
   amends A4, A49, A56).** Following the user's 2026-12-03 09:50 UTC clarification
@@ -1783,7 +1805,9 @@ The app lists its routers in `FavaBuilder::routers` (A56, A58). Each `PreparedRo
   asks.
 - Relays: `pool()` returns the shared `fava-relay-pools` owner. Its `relay(url, account)` returns a
   managed single-socket `Relay` for that URL; its own operations (REQ, send, NIP-11, authentication
-  state) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
+  state, `check_connection`) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
+  `check_connections()` (and UniFFI `checkConnections()`) delegates to `pool().check_connections()`
+  for app wake/connectivity hooks (A59).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`), the router and NIP-42 authentication
 assembly types (`RouterContext`, `PreparedRouter`, `AuthContext`, `PreparedAuthPolicy`,

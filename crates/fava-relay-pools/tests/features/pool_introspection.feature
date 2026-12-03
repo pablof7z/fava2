@@ -50,3 +50,20 @@ Feature: Live pool introspection without creating demand
     And request "req_b1" is dropped
     And request "req_a2" is dropped
     Then the live open_requests observer reaches 0
+
+  # FR-007: 2026-12-03 user wake-check request (020-websocket-liveness-recovery)
+  @FR-007
+  Scenario: check_connections probes every Connected pooled relay without creating relays or demand
+    Given a silent relay pool "primary"
+    When pool "primary" looks up relay "wss://online.example" for account "alice" as "online_1"
+    And handle "online_1" opens an ungrouped kind 1 request as "req_1"
+    Then handle "online_1" reaches connection state "Connected"
+    When handle "online_1" transitions to auth state "Authenticated(alice)"
+    And pool "primary" looks up relay "wss://online.example" for account "bob" as "online_2"
+    And handle "online_2" opens an ungrouped kind 2 request as "req_2"
+    Then handle "online_2" reaches connection state "Connected"
+    When pool "primary" looks up relay "wss://idle.example" as "idle"
+    And pool "primary" calls check_connections
+    Then pool "primary" transport has 2 liveness checks for "wss://online.example"
+    And pool "primary" transport has 0 connect attempts for "wss://idle.example"
+    And pool "primary" holds 3 known relays

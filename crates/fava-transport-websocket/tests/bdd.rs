@@ -32,6 +32,7 @@ enum ServerCommand {
 struct MockWsServer {
     commands: mpsc::UnboundedSender<ServerCommand>,
     received_frames: mpsc::UnboundedReceiver<String>,
+    received_pings: mpsc::UnboundedReceiver<()>,
     peer_closed: Option<oneshot::Receiver<()>>,
     accepted_connections: Arc<AtomicUsize>,
     task: JoinHandle<()>,
@@ -125,6 +126,7 @@ async fn given_ws_server(w: &mut W) {
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ServerCommand>();
     let (frame_tx, frame_rx) = mpsc::unbounded_channel::<String>();
+    let (ping_tx, ping_rx) = mpsc::unbounded_channel::<()>();
     let (closed_tx, closed_rx) = oneshot::channel::<()>();
     let accepted_connections = Arc::new(AtomicUsize::new(0));
     let accepted = Arc::clone(&accepted_connections);
@@ -159,6 +161,10 @@ async fn given_ws_server(w: &mut W) {
                     Some(Ok(Message::Text(text))) => {
                         let _ = frame_tx.send(text.to_string());
                     }
+                    Some(Ok(Message::Ping(payload))) => {
+                        let _ = socket.send(Message::Pong(payload)).await;
+                        let _ = ping_tx.send(());
+                    }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
                 },
@@ -171,6 +177,7 @@ async fn given_ws_server(w: &mut W) {
     w.ws_server = Some(MockWsServer {
         commands: cmd_tx,
         received_frames: frame_rx,
+        received_pings: ping_rx,
         peer_closed: Some(closed_rx),
         accepted_connections,
         task,
@@ -319,6 +326,21 @@ async fn when_relay_sends_close(w: &mut W, reason: String) {
 async fn when_client_closes(w: &mut W) {
     let session = w.session.as_ref().expect("connect first");
     session.connection.close();
+}
+
+#[when("the client calls check_liveness on the connection")]
+async fn when_client_checks_liveness(w: &mut W) {
+    let session = w.session.as_ref().expect("connect first");
+    session.connection.check_liveness();
+}
+
+#[then("the relay receives a WebSocket Ping and answers Pong")]
+async fn then_relay_receives_ping(w: &mut W) {
+    let server = w.ws_server.as_mut().expect("ws server must be running");
+    timeout(STEP_TIMEOUT, server.received_pings.recv())
+        .await
+        .expect("timed out waiting for WebSocket Ping")
+        .expect("server ping channel closed");
 }
 
 #[when("the client attaches a traffic callback")]

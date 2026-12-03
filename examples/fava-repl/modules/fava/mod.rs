@@ -1032,6 +1032,17 @@ fn fava_type() -> TypeBinding {
                 "The relay pool: every relay fava holds. Reading it creates and connects nothing.",
                 |call| Ok(native!(RelayPools, this!(call, Fava).pool())),
             ),
+            Function::sync(
+                "check_connections",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn check_connections(&self)",
+                "Checks every pooled relay connection: probes Connected sockets immediately, cancels backoff on Retrying relays, and does nothing on Disconnected relays.",
+                |call| {
+                    this!(call, Fava).check_connections();
+                    Ok(Value::Null)
+                },
+            ),
         ],
     }
 }

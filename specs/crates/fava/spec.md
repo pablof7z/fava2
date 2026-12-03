@@ -13,7 +13,7 @@
 `fava` is the thin assembly facade that constructs and connects the fava2 domain owners (`fava-events`, `fava-observations`, `fava-publications`, `fava-routing`, `fava-subscriptions`, and `fava-relay-pools`), manages the live logged-in session, hosts the app-facing live `Filter` and composable `LiveQuery<V>` surface, delegates signing/encryption/decryption with optional decrypt-once caching, and exposes one single entry point for queries, subscriptions, and publications.
 
 - **Owns**:
-  - Single-step assembly via `Fava::builder(publication_store, event_cache, pool)` chaining optional `.routers(...)`, `.encryption_store(...)`, and `.recent_check_capacity(...)` and finishing in `.build()?`, with ordered `PreparedRouter` recipes receiving `&Fava`, installing routers before starting restored and new publication delivery last, and exposing `Fava::router::<R>()`, `Fava::pool()`, and `Fava::subscriptions_open()`.
+  - Single-step assembly via `Fava::builder(publication_store, event_cache, pool)` chaining optional `.routers(...)`, `.auth_policies(...)`, `.encryption_store(...)`, and `.recent_check_capacity(...)` and finishing in `.build()?`, with ordered `PreparedRouter` recipes receiving `&RouterContext`, installing routers before starting restored and new publication delivery last, and exposing `Fava::router::<R>()`, `Fava::pool()`, `Fava::check_connections()` (and UniFFI `Fava.checkConnections()`), and `Fava::subscriptions_open()`.
   - Live session state (`log_in`, `log_out`, `current_pubkey() -> Live<Option<PublicKey>>`, `can_sign() -> Live<bool>`), including binding a logged-in signer to restored unsigned publications for that author without revoking already-bound publications on `log_out()`.
   - One-shot local cache reads via `fava.query(filters).only_on_relays(...).get()`, evaluating plain, mutable, and nested `LiveQuery` filters locally with zero relay work.
   - Live mutable `Filter` handles (`kinds`, `authors`, `ids`, `events`, `pubkeys`, `hashtags`, `identifier`, `coordinates`, `custom_tags`, `since`, `until`, `limit`), mixed value lists, reactive `LiveQuery<V>` composition (`SubscribeBuilder::flat_map`, `LiveQuery::without`, `LiveQuery::intersect`, `LiveQuery::union`, `LiveQuery::flat_map`, `LiveQuery::intersect_by`, `LiveQuery::bind_first`, `LiveQuery::sorted(By::Count | By::Newest | By::Oldest)` with forwarded relay/session/cache setters on `SortedQuery<V>`, `SubscriptionSet`), and lazy single-entity reads (`SubscribeBuilder::latest` -> `LatestQuery<T>` -> `LatestSubscription<T>`, no `Ord` bound on `T`), including outer-to-inner setting inheritance and meeting-point consistency across account switches.
@@ -56,6 +56,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-11-09 10:49 | `digdig` `50752/transcript^222` (`docs/specs/verification.md` L689) | `fava-new` | Do not let `fava` absorb behaviors that belong in their specific crates. |
 | 2026-11-09 15:39–15:40 | `digdig` `50739/transcript^1668`, `^1926`, `^1939` | `fava-new` | Generic reactive `LiveQuery` composition (`union` for OR selection, `intersect_by`, `bind_first`) without protocol knowledge in `fava`. |
 | 2026-12-02 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava`, "Builder consistency") | `fava-new` | Replace positional `Fava::new` and post-construction `with_*` mutators with `Fava::builder(store, cache, pool).routers(...).encryption_store(...).recent_check_capacity(...).build()?` and unify builder conventions across `fava-relay`, `fava-subscriptions`, `fava-router-outbox`, and `fava-router-fallback`. |
+| 2026-12-03 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava-relay and fava-relay-pools`) | `fava-new` | Confirmed Option A: expose `Fava::check_connections(&self)` and UniFFI `Fava.checkConnections()` delegating directly to `FavaRelayPools::check_connections(&self)`. |
 
 ---
 
@@ -237,6 +238,11 @@ An app explicitly releases relay `REQ`s on a held subscription via `close()` whi
     *(2026-10-28 12:58–13:00 UTC, `digdig` `48804/transcript^164`, `^179`)*
     > "things I thing we should be able to peek: * total events in event store * total connections and subscriptions * total known relays"
     *(2026-11-02 07:22 UTC, `digdig` `49079/transcript^342`)*
+
+- **FR-013 (App-triggered wake / connectivity check delegation)**: `Fava::check_connections(&self)` (and UniFFI `Fava.checkConnections()`) MUST delegate synchronously and non-blockingly to `self.inner.relays.check_connections()` without creating relays or connection demand.
+  - Verbatim quote:
+    > "the app could tell fava, \"bro! I think we're online but we werent a second ago, check your sockets!\""
+    *(2026-12-03, `docs/EXPLICIT_REQUIREMENTS.md`, `docs/specs/fava.md` A59; Option A confirmed)*
 
 ### Key Entities
 

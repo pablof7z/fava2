@@ -57,6 +57,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-11-04 | `digdig` `49094/transcript^3165`, `^3383` (`8e21731b-60c2-40e5-b578-f0480060d412`) & Codex `01a1a6bd` | `fava-new` | Growing single-holder REQ folds backfills into a new REQ (`limit: 1`, logical filter kept) and closes old REQs on its `EOSE`; separate REQs never merge post-send; setup-time debounce length; zero-overhead `Relay::transport()` / `on_traffic`. |
 | 2026-11-09 | Codex `01a1bfe2-05e1-7f43-96de-4f4dfe7d6518` (`docs/EXPLICIT_REQUIREMENTS.md` L936–960) | `fava-new` | Intra-crate `fava-relay` BDD scenarios for debounced author aggregation, refcounted close on final drop, and non-grouping of `limit` filters. |
 | 2026-12-01 | `docs/specs/relays.md` L1139–1149, `docs/EXPLICIT_REQUIREMENTS.md` L926–932 | `fava-new` | **Narrows 2026-08-17 superset rule**: `{kinds:[1], authors:[a]}` and `{kinds:[1]}` MUST NOT merge into one REQ (relay default limits on `{kinds:[1]}` can starve author `a`). |
+| 2026-12-03 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava-relay and fava-relay-pools`) | `fava-new` | Added `TransportConnection::check_liveness(&self) {}` and `Relay::check_connection(&self)` for app-triggered wake/online connectivity checks. |
 
 ---
 
@@ -77,6 +78,7 @@ A caller creates a `Relay` and observes its state without triggering network I/O
 1. **Given** a fresh relay for `"wss://relay1.example"`, **When** a caller passively observes `connection()` and `subscriptions()`, **Then** state is `Disconnected` with `0` connection attempts; **When** Alice opens a request, **Then** state becomes `Connected` with `1` attempt; **When** Alice drops her request, **Then** state becomes `Disconnected`. *(Maps to `FR-001`, `FR-002`)*
 2. **Given** a fresh stepped relay, **When** Alice and Bob each send a note and two consecutive connection attempts fail, **Then** both waiting sends share one global reconnect loop (`Retrying`, `connect_error()` set, 1 attempt at failure 1, no retry at 199 ms, 2nd attempt at 200 ms, no retry at 399 ms, 3rd attempt at 400 ms), and when the 3rd attempt succeeds, state becomes `Connected` and `connect_error()` clears. *(Maps to `FR-003`, `FR-004`)*
 3. **Given** a fresh stepped relay with a held request and an unanswered send written on connection 1, **When** the connection drops, 100 ms elapse, and connection 2 succeeds, **Then** the relay rewrites both the held `REQ` (with the same subscription ID) and the unanswered `EVENT`. *(Maps to `FR-005`)*
+4. **Given** a fresh stepped relay, **When** `check_connection()` is called while `Disconnected`, **Then** it is a no-op with `0` attempts; **When** it is called while `Retrying` after failed attempts, **Then** backoff ends immediately and consecutive failures reset so a subsequent failure waits `200 ms`; **When** it is called while `Connected`, **Then** `TransportConnection::check_liveness()` is invoked once. *(Maps to `FR-020`)*
 
 ---
 
@@ -298,9 +300,14 @@ A `Relay` configured with `RelayBuilder::auth_policies(...)` handles `RelayMessa
     > "I think it should be unattributed until someone logs in on that connection"
     *(2026-11-02 09:17 UTC, `docs/specs/authentication.md` L565; multi-`Relay` splitting owned by `fava-relay-pools`)*
 
+- **FR-020 (App-triggered connectivity check via `Relay::check_connection` and `TransportConnection::check_liveness`)**: `TransportConnection` MUST expose `fn check_liveness(&self) {}` (default no-op), and `Relay::check_connection(&self)` MUST synchronously probe an active `Connected` transport, cancel reconnect wait and reset consecutive failures to `0` on `Retrying` or post-drop waiting relays with active demand (while preserving ordinary demand backoff unchanged), leave in-flight `Connecting` dials running with zero stale wakeups, and no-op on `Disconnected` relays without creating demand.
+  - Verbatim quote:
+    > "some platforms are able to know \"I just woke up\" so perhaps we can allow apps to call some kind of forced ping or something like that to check if the connections are working or to attempt right now to reconnect?"
+    *(2026-12-03, `docs/EXPLICIT_REQUIREMENTS.md`, `docs/specs/relays.md` A68)*
+
 ### Key Entities
 
-- **`Relay` / `RelayBuilder`**: Cheaply cloneable handle to one single-socket relay's background runtime, configured via `Relay::builder(url, transport, input).req_debounce(...).auth_policies(...).build()`, exposing `connection()`, `authentication()`, `account_match()`, `is_idle()`, `connect_error()`, `subscriptions()`, `nip11()`, `transport()`, `request()`, and `send(event, auth)`.
+- **`Relay` / `RelayBuilder`**: Cheaply cloneable handle to one single-socket relay's background runtime, configured via `Relay::builder(url, transport, input).req_debounce(...).auth_policies(...).build()`, exposing `connection()`, `check_connection()`, `authentication()`, `account_match()`, `is_idle()`, `connect_error()`, `subscriptions()`, `nip11()`, `transport()`, `request()`, and `send(event, auth)`.
 - **`RelayAuthState` / `RelayAccountMatch`**: Live single-socket NIP-42 state (`Unauthenticated | Requested | Authenticating(PublicKey) | Authenticated(PublicKey) | Rejected(String)`) and pool-matching outcome (`ExactAccount | Unattributed | Incompatible`).
 - **`AuthIdentity` / `AuthenticationChallenge` / `AuthenticationDecision` / `AuthenticationPolicy` / `Decline`**: Public NIP-42 identity and policy chain types in `fava-relay`.
 - **`Req` / `ReqOptions`**: Retained read demand handle carrying `progress() -> Live<ReqProgress>` and `set_filters(...)`; `ReqOptions::with_auth(AuthIdentity)` attaches optional acting identity; dropping releases references and schedules `CLOSE` when the last holder drops.

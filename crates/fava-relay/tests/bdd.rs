@@ -1445,9 +1445,7 @@ fn stepped_relay_ordered_chain(w: &mut W, url: String, who: String) {
     );
 }
 
-#[given(
-    expr = "a fresh stepped relay for {string} that declines once then approves as {word}"
-)]
+#[given(expr = "a fresh stepped relay for {string} that declines once then approves as {word}")]
 fn stepped_relay_decline_once_then_approve(w: &mut W, url: String, who: String) {
     let calls = Arc::clone(&w.auth_policy_calls);
     let signer: Arc<dyn Signer> = account_for(&who).signer();
@@ -1698,12 +1696,7 @@ async fn send_still_pending(w: &mut W, _caller: String) {
 }
 
 #[then(expr = "{word}'s waiting send resolves to {word} with message {string}")]
-async fn waiting_send_resolves_to(
-    w: &mut W,
-    _caller: String,
-    outcome: String,
-    message: String,
-) {
+async fn waiting_send_resolves_to(w: &mut W, _caller: String, outcome: String, message: String) {
     let handle = w.sends.pop().expect("no waiting send");
     let actual = timeout(Duration::from_secs(3), handle)
         .await
@@ -1728,6 +1721,18 @@ fn policy_chain_evaluated(w: &mut W, expected_csv: String) {
 #[then(expr = "the auth policy was invoked {int} time(s)")]
 fn auth_policy_invoked_count(w: &mut W, expected: usize) {
     assert_eq!(w.auth_policy_calls.load(Ordering::Acquire), expected);
+}
+
+#[when("check_connection is called on the relay")]
+async fn check_connection_called(w: &mut W) {
+    w.relay().check_connection();
+    yield_tasks().await;
+}
+
+#[then(expr = "the transport has received {int} liveness check")]
+#[then(expr = "the transport has received {int} liveness checks")]
+fn transport_liveness_checks(w: &mut W, expected: usize) {
+    assert_eq!(w.mock().liveness_checks(), expected);
 }
 
 #[tokio::main(flavor = "current_thread", start_paused = true)]

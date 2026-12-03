@@ -9,9 +9,7 @@ mod traffic;
 
 use super::{native, params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{
-    LiveView, Value, auth_state_json, connection_name, relay_subscription_json,
-};
+use crate::value::{LiveView, Value, auth_state_json, connection_name, relay_subscription_json};
 pub(crate) use relay_cards::PoolCard;
 use relay_cards::RelayCard;
 pub(crate) use relay_cards::open_line;
@@ -51,6 +49,17 @@ pub fn fava_relay() -> Module {
                             connection_name(*connection).to_owned()
                         ))
                     ))
+                },
+            ),
+            Function::sync(
+                "check_connection",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn check_connection(&self)",
+                "Checks this relay's connection immediately: probes a Connected socket, cancels backoff on a Retrying relay, leaves an in-flight dial running, and does nothing when Disconnected.",
+                |call| {
+                    this!(call, Relay).check_connection();
+                    Ok(Value::Null)
                 },
             ),
             Function::sync(

@@ -1155,7 +1155,69 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   bottom-up runtime DAG with `AuthContext` below `fava-relay-pools`; *Adjacent*: [fava](fava.md)
   A58, [Authentication](authentication.md) A1). Answered by A66.
 
+### WebSocket liveness, dial timeout, and app-triggered wake checks
+
+> I think for timing the recommendation is good
+> and for scope it would be worth having this dial timeout
+>
+> some platforms are able to know "I just woke up" so perhaps we can allow apps to call some kind of forced ping or something like that to check if the connections are working or to attempt right now to reconnect? I dont know, but I imagine if I close my laptop for the night and the next morning I open my laptop, an app could have access to see "the computer just woke up" or "the phone just connected to wifi" and the app could tell fava, "bro! I think we're online but we werent a second ago, check your sockets!"
+
+2026-12-03, current session (exact UTC message time unavailable). Confirms `30 s` idle WebSocket
+`Ping`, `10 s` `Pong` / inbound-activity timeout, and `20 s` dial timeout in
+`fava-transport-websocket`, and requests an app-triggered wake/online check (confirmed with Option A
+for `Fava::check_connections`). Answered by A67, A68, and [fava](fava.md) A59.
+
 ## Assumptions
+
+- A68. **App-triggered wake / connectivity check (2026-12-03; built; Option A confirmed).**
+  - `fava-relay::TransportConnection::check_liveness(&self) {}` adds a synchronous, non-blocking
+    probe hook with a default no-op implementation. `fava-transport-websocket` implements it to
+    trigger an immediate WebSocket `Ping` (idempotent while a probe is already pending, never
+    resetting the existing `10 s` probe deadline), `fava-transport-mock` records probe counts
+    (`MockRelay::liveness_checks()` / `MockSession::liveness_checks()`), and `examples/fava-repl`'s
+    `Tracked` wrapper forwards it.
+  - `fava-relay::Relay::check_connection(&self)` is synchronous and non-blocking:
+    - `Connected`: calls `check_liveness()` on the active `TransportConnection`.
+    - `Retrying` or post-drop reconnect wait (`RECONNECT_AFTER_DROP`) with remaining demand:
+      cancels the wait immediately via an atomic reconnect-wait state transition, resets
+      consecutive `failures = 0`, and dials immediately (if that dial fails, backoff restarts at
+      `200 ms`).
+    - `Connecting` with an in-flight `Transport::connect` dial: leaves the bounded dial running
+      undisturbed and stores no stale wakeup.
+    - `Disconnected` (no demand): no-op; creates no connection demand.
+    - Ordinary demand wakeups (`request`, `send`, `set_filters`, `Drop`) continue respecting
+      exponential backoff unchanged (A4).
+  - `fava-relay-pools::FavaRelayPools::check_connections(&self)` iterates `relays.snapshot()`
+    lock-free and calls `Relay::check_connection()` on every pooled single-socket `Relay` (covering
+    all URLs and concurrent NIP-42 account-split sockets) without creating relays or demand.
+  - `fava` exposes `Fava::check_connections(&self)` and UniFFI `Fava.checkConnections()`
+    ([fava](fava.md) A59). Platform wake/reachability detection (`NSWorkspace`, `NWPathMonitor`,
+    Android `ConnectivityManager`) stays in apps; fava2 does no `SystemTime` polling.
+
+- A67. **Default-on WebSocket liveness (`30 s` / `10 s`), `20 s` dial timeout, and deadlock-free
+  teardown (2026-12-03; built; updates A23).**
+  - `fava-transport-websocket` bounds `tokio_tungstenite::connect_async` (DNS + TCP + TLS + HTTP
+    101 upgrade) with `CONNECT_DEADLINE = 20 s` (matching `DOCUMENT_DEADLINE`), returning
+    `TransportError("WebSocket connect timed out")` on expiry so `fava-relay` records
+    `connect_error()` and enters `Connection::Retrying`.
+  - Every open `fava-transport-websocket` session runs automatic liveness monitoring by default
+    with zero runtime feature flags and zero public timeout configuration knobs: after
+    `IDLE_PING_INTERVAL = 30 s` without an inbound non-Close WebSocket frame (`Text`, `Binary`,
+    `Ping`, `Pong`, or raw `Frame`, including unreadable/unhandled text), the reader task arms
+    `PONG_TIMEOUT = 10 s` and signals the writer task to send `Message::Ping(Default::default())`.
+    Because the `10 s` deadline starts at probe initiation, it bounds both writing the `Ping` frame
+    (including stalled TCP writes) and waiting for any inbound non-Close frame. Any inbound
+    non-Close frame resets the `30 s` idle timer and clears any pending probe; an immediate `Ping`
+    write error stops the session right away; expiring the `10 s` probe deadline stops the session
+    with `TransportError("WebSocket liveness timeout")`.
+  - Outbound `Ping` and inbound `Ping`/`Pong` frames are excluded from `on_traffic` (A63). Switching
+    `on_traffic` between plain and monitored loops preserves active liveness deadlines, finishes
+    any in-flight `Sink::send` (`Text` or `Ping`) cleanly, and preserves any buffered decoded
+    `RelayMessage` waiting on `incoming`.
+  - On every terminal read event (`Message::Close`, stream `Err`, stream EOF, or liveness timeout),
+    `read_loop` calls `session.stop()` before non-blocking `incoming.try_send(err)`, and normal
+    frame delivery selects `control.changed()` and liveness deadlines alongside `incoming.reserve()`
+    so a full 32-slot `incoming` channel cannot deadlock session shutdown or observer switching.
 
 - A66. **Build-time auth policies on `FavaRelayPoolsBuilder` (2026-12-03; built;
   amends A65).** `FavaRelayPoolsBuilder::auth_policies(policies: impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>) -> Self`
@@ -1234,7 +1296,9 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   `send` and `notices` return at once, and what they ask waits for the connection.
 - A4. A relay reconnects while anything holds it, as one loop per connection however many
   operations wait: after an open connection drops it waits 100 ms before connecting again; after
-  failed attempts it waits 200 ms, then 400 ms, doubling up to 5 min; a success resets the count.
+  failed attempts it waits 200 ms, then 400 ms, doubling up to 5 min; a success resets the count,
+  and an explicit `Relay::check_connection()` during a reconnect wait cancels the wait and resets
+  the failure count to 0 (A68; ordinary demand wakeups preserve backoff unchanged).
   The 5 min cap is the agent's number (the user: "whatever is easiest"); at 5 s a dead relay was
   redialed about 17,000 times a day. The relay never gives up on a relay that stays unreachable
   while held: giving up is the holder dropping its demand ([fava-publications](publications.md) A12
@@ -1365,12 +1429,16 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   unbounded. The WebSocket adapter passes messages through channels of 32 between the socket tasks
   and the relay, which slows a busy relay rather than dropping anything.
 - A23. `Transport` has `connect(url)`, giving a `TransportSession` whose writer resolves only
-  after the socket write and whose `close` waits until the socket's tasks have ended, and
-  `document(url)`. `WebSocketTransport` fetches NIP-11 over HTTP(S) with `Accept:
+  after the socket write, whose `close` stops the socket's tasks, and whose `check_liveness()`
+  prompts an immediate liveness probe (default no-op, A68), and `document(url)`.
+  `WebSocketTransport` bounds `connect(url)` with a 20 s dial deadline (`CONNECT_DEADLINE`),
+  monitors open sessions by default with a 30 s idle WebSocket `Ping` and 10 s `Pong`/inbound
+  deadline bounding the `Ping` write (A67), and fetches NIP-11 over HTTP(S) with `Accept:
   application/nostr+json` and a 20 s deadline, with no body size limit (the user: "Don’t
   over-validate and artificially limit shit"); a 404 means no document.
-  A WebSocket close, socket read error or ended stream ends the session with a transport error.
-  `channel_transport` is the test transport.
+  A WebSocket close, socket read error, ended stream, or liveness timeout ends the session with a
+  transport error (stopping the session before non-blocking `incoming` delivery).
+  `fava-transport-mock` is the test transport.
 - A25. Relays are named by `fava_primitives::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
@@ -1875,12 +1943,15 @@ A `Relay` owns strictly one WebSocket connection while something holds it and ne
 sockets (A1, A2). The first holder starts connecting at once, in the background (A3); the last one
 leaving closes the connection, while the `Relay`, its `connection()` value and its document stay. A
 dropped connection is retried while held, with a growing wait capped at 5 min (A4), and every new
-connection gets back everything still held on it (A5). `connection()` says where the socket is:
-`Disconnected`, `Connecting`, `Connected` or `Retrying` (A19, A51), `connect_error()` why the last
-attempt to open it failed (A41), and `authentication()` its live `RelayAuthState`, starting
-`Unauthenticated` and resetting to `Unauthenticated` on every disconnect (A19). When multiple
-accounts require separate sockets on one URL, `FavaRelayPools` pools separate single-socket `Relay`
-instances for that URL (A20).
+connection gets back everything still held on it (A5). `Relay::check_connection()` (and pool-wide
+`FavaRelayPools::check_connections()`) lets apps trigger an immediate liveness probe on `Connected`
+relays or cancel backoff and reset failure counts on `Retrying`/post-drop waiting relays while
+leaving in-flight dials and `Disconnected` relays untouched (A68). `connection()` says where the
+socket is: `Disconnected`, `Connecting`, `Connected` or `Retrying` (A19, A51), `connect_error()`
+why the last attempt to open it failed (A41), and `authentication()` its live `RelayAuthState`,
+starting `Unauthenticated` and resetting to `Unauthenticated` on every disconnect (A19). When
+multiple accounts require separate sockets on one URL, `FavaRelayPools` pools separate
+single-socket `Relay` instances for that URL (A20).
 
 ### REQ
 
@@ -1935,10 +2006,14 @@ refusal handling are [Authentication](authentication.md)'s.
 
 `fava-relay` owns `ClientMessage`, `RelayMessage`, `encode`, `decode` and the `Transport`
 contract (A23). Each relay message is decoded once and handed to what it answers (A21). Callers
-use the relay's verbs; nothing outside `fava-relay` builds a `ClientMessage`. `WebSocketTransport` is the
-production transport. It skips unreadable text and unhandled message types within the same
-session, delivers decoded `NOTICE` messages, and reports actual socket termination as a
-transport error (A18, A21, A23). The relay owns reconnection and protocol execution.
+use the relay's verbs; nothing outside `fava-relay` builds a `ClientMessage`. `WebSocketTransport`
+is the production transport. It bounds dialing at `20 s`, monitors every open socket by default
+with `30 s` idle WebSocket `Ping` and `10 s` `Pong`/inbound-activity timeout (excluding control
+frames from `on_traffic` and stopping the session before non-blocking terminal `incoming` delivery,
+A63, A67), skips unreadable text and unhandled message types within the same session, delivers
+decoded `NOTICE` messages, supports immediate probes via `check_liveness()` (A68), and reports
+actual socket termination as a transport error (A18, A21, A23). The relay owns reconnection and
+protocol execution.
 
 ### Not part of relays
 

@@ -65,3 +65,17 @@ Feature: WebSocket relay transport framing and lifecycle
     Given an unreachable loopback relay address on 127.0.0.1
     When WebSocketTransport connects to the relay
     Then connecting fails with a transport error
+
+  # FR-011, FR-012: 2026-12-03 user confirmation & wake-check request (020-websocket-liveness-recovery)
+  @FR-011 @FR-012
+  Scenario: check_liveness sends an immediate WebSocket Ping without reporting control frames to on_traffic
+    Given a loopback WebSocket relay server on 127.0.0.1
+    When WebSocketTransport connects to the relay
+    Then connecting succeeds
+    When the client attaches a traffic callback
+    And the client calls check_liveness on the connection
+    Then the relay receives a WebSocket Ping and answers Pong
+    When the relay sends the raw text frame '["EOSE","after-ping"]'
+    Then the incoming stream yields an EOSE for subscription "after-ping"
+    And the recorded traffic observations in exact order are
+      | read | ["EOSE","after-ping"] |

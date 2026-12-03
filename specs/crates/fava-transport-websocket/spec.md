@@ -13,7 +13,8 @@
 `fava-transport-websocket` is the production `fava_relay::Transport` implementation: it opens real WebSocket connections for `fava-relay`, encodes and decodes NIP-01 text frames on the wire, provides zero-overhead runtime raw traffic callbacks (`on_traffic`), and fetches relay NIP-11 documents over plain HTTP(S).
 
 - **Owns**:
-  - Opening WebSocket connections (`ws://` / `wss://`, including loopback `127.0.0.1`) via `WebSocketTransport::connect` and returning a `fava_relay::TransportSession`.
+  - Opening WebSocket connections (`ws://` / `wss://`, including loopback `127.0.0.1`) via `WebSocketTransport::connect` with a `20 s` dial deadline (`CONNECT_DEADLINE`) and returning a `fava_relay::TransportSession`.
+  - Default-on WebSocket liveness monitoring (`30 s` idle `Ping`, `10 s` `Pong`/inbound-activity timeout bounding the `Ping` write itself, control frames excluded from `on_traffic`, deadlock-free terminal teardown) and immediate idempotent probing via `TransportConnection::check_liveness()`.
   - Encoding outbound `fava_relay::ClientMessage` values with `fava_relay::encode` into WebSocket text frames and single-pass decoding of inbound WebSocket text frames with `fava_relay::decode` into `fava_relay::RelayMessage` values.
   - Skipping unreadable text frames and unhandled Nostr message types without ending the WebSocket session.
   - Ending both read and write halves of a session cleanly on peer WebSocket `Close`/disconnect or local `connection.close()`.
@@ -47,6 +48,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-10-07 | `digdig` `5/transcript^3492` (`01a0fc2a-e960-7d72-9089-ad2ad6f04901`) | `fava-new` | Keep relay `NOTICE` messages as a feature and skip unreadable wire text in the transport without terminating the socket session. |
 | 2026-11-04 | `digdig` `50701/transcript^112`, `^286`, `^437`, `^491`, `^559`, `^628`, `^731`, `^749` (`01a1a6bd-386e-72e0-8bba-2ddb32827aaa`) | `fava-new` | Runtime `on_traffic` attached directly to an active transport connection; exact wire-observation ordering with nothing missing or out of order; zero buffering in transport; zero cost when detached. |
 | 2026-11-30 15:28 | Antigravity `728f8477-45a2-4260-b006-aa7aebf65cb6` (`docs/specs/blossom.md` L58) | `fava-new` | Keep HTTP client internal using a sensible external HTTP crate (`reqwest`) shared by Blossom and NIP-11; no separate NIP-11/HTTP crate. |
+| 2026-12-03 | `docs/EXPLICIT_REQUIREMENTS.md` (`fava-relay and fava-relay-pools`) | `fava-new` | Confirmed `30 s` idle WebSocket `Ping`, `10 s` `Pong`/inbound-activity timeout, `20 s` dial timeout, and app-triggered immediate liveness probing (`check_liveness`). |
 
 ---
 
@@ -69,6 +71,7 @@ A caller connects `WebSocketTransport` to a real loopback `ws://` relay (includi
 3. **Given** an open WebSocket transport session, **When** the peer sends a WebSocket `Close` frame with reason `"going away"`, **Then** `incoming` yields an error containing `"going away"` and subsequent `write` and `on_traffic` calls on that connection fail with a transport error. *(Maps to `FR-005`)*
 4. **Given** an open WebSocket transport session, **When** the caller invokes `connection.close()`, **Then** the peer observes the connection ending and subsequent `write` and `on_traffic` calls fail with a transport error. *(Maps to `FR-005`)*
 5. **Given** a closed loopback TCP port with no listening relay, **When** `WebSocketTransport::connect` dials that `ws://127.0.0.1` URL, **Then** connecting fails with a `TransportError`. *(Maps to `FR-001`, `FR-006`)*
+6. **Given** an open WebSocket transport session with `on_traffic` attached, **When** the client calls `connection.check_liveness()`, **Then** the server immediately receives a WebSocket `Ping` frame and answers `Pong`, subsequent text frames continue on the same session, and zero control frames are reported to `on_traffic`. *(Maps to `FR-011`, `FR-012`)*
 
 ---
 
@@ -176,11 +179,22 @@ A caller fetches a relay's NIP-11 metadata document via `WebSocketTransport::doc
     > "\"Present\" imagine calling it \"present\" ffs! Maybe \"loading\", maybe \"error\", but \"present\", just fucking show the document if it's fucking there"
     *(2026-09-10 18:52 UTC, `digdig` `794/transcript^2969`)*
 
+- **FR-011 (Default-on WebSocket liveness `30 s` / `10 s`, `20 s` dial timeout, and deadlock-free teardown)**: `WebSocketTransport::connect` MUST bound `connect_async` at `20 s` (`CONNECT_DEADLINE`), and every open session MUST send a WebSocket `Ping` after `30 s` without an inbound non-Close frame and terminate with a `TransportError` if no inbound non-Close frame arrives within `10 s` (bounding the `Ping` write itself), stopping the session before non-blocking terminal `incoming` delivery and excluding `Ping`/`Pong` control frames from `on_traffic`.
+  - Verbatim quote:
+    > "I think for timing the recommendation is good
+    > and for scope it would be worth having this dial timeout"
+    *(2026-12-03, `docs/EXPLICIT_REQUIREMENTS.md`, `docs/specs/relays.md` A67)*
+
+- **FR-012 (Immediate idempotent liveness probe via `check_liveness`)**: `TransportConnection::check_liveness(&self)` MUST trigger an immediate WebSocket `Ping` probe bounded by the `10 s` deadline, remaining an idempotent no-op while a probe is already pending or after the session has stopped.
+  - Verbatim quote:
+    > "some platforms are able to know \"I just woke up\" so perhaps we can allow apps to call some kind of forced ping or something like that to check if the connections are working or to attempt right now to reconnect?"
+    *(2026-12-03, `docs/EXPLICIT_REQUIREMENTS.md`, `docs/specs/relays.md` A68)*
+
 ### Key Entities
 
 - **`WebSocketTransport`**: Cloneable, `Default` factory wrapping a shared `reqwest::Client`, implementing `fava_relay::Transport`.
 - **`TransportSession`** (`fava-relay`): Returned by `connect()`, pairing `Arc<dyn TransportConnection>` with `mpsc::Receiver<Result<RelayMessage, TransportError>>`.
-- **`TransportConnection`** (`fava-relay`): Active socket handle supporting `write(ClientMessage)`, `close()`, and `on_traffic(Option<TrafficCallback>)`.
+- **`TransportConnection`** (`fava-relay`): Active socket handle supporting `write(ClientMessage)`, `close()`, `on_traffic(Option<TrafficCallback>)`, and `check_liveness()`.
 - **`Traffic<'a>`** (`fava-relay`): Borrowed synchronous wire observation (`Sending(&str)`, `Sent`, `SendFailed(&TransportError)`, `Received(&str)`).
 
 ---
@@ -205,14 +219,13 @@ These items MUST NOT be implemented in `fava-transport-websocket` or encoded in 
 1. **`TCP_NODELAY` is not enabled (`crates/fava-transport-websocket/src/connection.rs:276`)**: `open()` calls `tokio_tungstenite::connect_async(relay.as_str())`, which leaves Nagle's algorithm enabled (`disable_nagle = false`). Plan `005` FR-005 switches to `connect_async_with_config(relay.as_str(), None, true)`.
 2. **NIP-11 URL scheme rewrite uses `.replacen` (`crates/fava-transport-websocket/src/lib.rs:40-43`)**: `.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1)` corrupts URLs containing an embedded `ws://` in a path or query parameter (e.g., `wss://relay.example/?proxy=ws://foo`). Plan `005` FR-008 replaces it with `strip_prefix("wss://")` / `strip_prefix("ws://")`.
 3. **Non-object JSON accepted as a NIP-11 document (`crates/fava-transport-websocket/src/lib.rs:64-66`)**: `serde_json::from_slice` returns `Ok(Some(value))` for valid non-object JSON (`null`, `true`, `123`, `[]`, `"ok"`). Plan `005` FR-008 rejects non-object JSON roots (`!value.is_object()`).
-4. **`read_loop` terminal-error deadlock when `incoming` is full (`crates/fava-transport-websocket/src/connection.rs:266-272`)**: `read_loop` awaits `incoming.send(item).await` before calling `session.stop()`. If `incoming` (cap 32) is full while the caller is blocked in `write()`, `session.stop()` is never reached. Plan `005` FR-004 calls `session.stop()` first with non-blocking `try_send` on terminal errors and selects `control.changed()` alongside `incoming.send` for non-terminal frames.
-5. **Real-socket TCP / RFC 6455 fault test coverage**: Current tests exercise clean `accept_async` text frames and HTTP 200/404. Plan `005` FR-009 tracks adding raw loopback TCP/RFC 6455 fault tests for captive-portal HTTP 200 HTML on WS upgrade & NIP-11, mid-frame WS truncation + EOF, illegal opcode `[0x83, 0x00]`, abrupt TCP EOF/RST without Close frame, server-initiated `Ping -> Pong` on an idle writer, and fragmented text + binary frames.
+4. **Resolved (2026-12-03, `020-websocket-liveness-recovery`) — `read_loop` terminal-error deadlock when `incoming` is full**: `read_loop` now calls `session.stop()` before non-blocking `incoming.try_send` on terminal errors and selects `control.changed()` and liveness deadlines alongside `incoming.reserve()` for normal frames.
+5. **Real-socket TCP / RFC 6455 fault test coverage**: Current tests exercise clean `accept_async` text frames, dial timeout, silent-socket Ping/Pong liveness recovery, and HTTP 200/404. Plan `005` FR-009 tracks adding raw loopback TCP/RFC 6455 fault tests for captive-portal HTTP 200 HTML on WS upgrade & NIP-11, mid-frame WS truncation + EOF, illegal opcode `[0x83, 0x00]`, abrupt TCP EOF/RST without Close frame, server-initiated `Ping -> Pong` on an idle writer, and fragmented text + binary frames.
 
-### Owner-Gated Decisions (Deferred to Audit Part 2B, `docs/notes/nmp-audit/decisions.md` #3)
+### Owner-Gated Decisions (`docs/notes/nmp-audit/decisions.md` #3)
 
-1. **Connect and socket-write timeout durations (`connection.rs:205, 276`)**: No connect or socket-write timeout exists today (only `DOCUMENT_DEADLINE = 20s` for NIP-11 in `lib.rs:12`). Pending owner confirmation of timeout durations for `docs/specs/relays.md` A23.
-2. **Client-initiated WebSocket `Ping`/`Pong` keepalive & iOS `SystemTime` suspend-gap probe (`connection.rs:240-273`)**: Half-open or iOS-suspended sockets can remain open indefinitely without an error; requires owner sign-off before adding new liveness machinery and intervals (`AGENTS.md`).
-3. **App-configurable `User-Agent` header**: Requested in NMP (`8309/transcript^1`, 2026-06-25: *"ok, does nmp allow apps to set the user-agent so relays know what app it is? it needs to"*); currently omitted on WebSocket upgrades and NIP-11 HTTP requests pending public API confirmation.
+1. **Settled & built (2026-12-03, `020-websocket-liveness-recovery`) — Dial timeout (`20 s`) and default-on WebSocket `Ping`/`Pong` (`30 s` idle / `10 s` probe timeout bounding `Ping` write) + explicit `check_liveness()`**: Promoted to `FR-011` and `FR-012` above (`docs/specs/relays.md` A67–A68).
+2. **App-configurable `User-Agent` header (still open)**: Requested in NMP (`8309/transcript^1`, 2026-06-25: *"ok, does nmp allow apps to set the user-agent so relays know what app it is? it needs to"*); currently omitted on WebSocket upgrades and NIP-11 HTTP requests pending public API confirmation.
 
 ---
 

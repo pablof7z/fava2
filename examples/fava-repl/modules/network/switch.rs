@@ -113,4 +113,8 @@ impl TransportConnection for Tracked {
     ) -> BoxFuture<Result<(), TransportError>> {
         self.0.on_traffic(callback)
     }
+
+    fn check_liveness(&self) {
+        self.0.check_liveness();
+    }
 }

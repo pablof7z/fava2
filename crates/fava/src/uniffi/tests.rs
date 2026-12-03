@@ -324,3 +324,56 @@ async fn uniffi_auth_policies_install_shipped_policies_without_mutating_base_bui
     ));
     session2.disconnect();
 }
+
+#[tokio::test]
+async fn uniffi_check_connections_probes_connected_relays_in_pool() {
+    use std::num::NonZeroUsize;
+
+    use fava_event_store::EventStore;
+    use fava_event_store_memory::MemoryStoreBackend;
+    use fava_publications::PublicationRecord;
+    use fava_relay::Connection;
+    use fava_relay_pools::FavaRelayPools;
+    use fava_transport_mock::MockTransport;
+
+    struct EmptyStore;
+    impl PublicationStore for EmptyStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
+            Ok(())
+        }
+    }
+    impl AnyPublicationStore for EmptyStore {}
+
+    let transport = MockTransport::new();
+    let pool = Arc::new(FavaRelayPools::builder(Arc::new(transport.clone())));
+    let cache: Arc<dyn AnyEventCache> = Arc::new(EventStore::new(MemoryStoreBackend::new(
+        NonZeroUsize::new(100).unwrap(),
+    )));
+    let store: Arc<dyn AnyPublicationStore> = Arc::new(EmptyStore);
+    let fava = FavaBuilder::uniffi_new(store, cache, &pool)
+        .uniffi_build()
+        .unwrap();
+
+    let url = RelayUrl::parse("wss://uniffi-wake.example").unwrap();
+    let sub = fava
+        .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+        .only_on_relays([url.clone()])
+        .start();
+    let relay = fava.pool().relay(url.clone(), None);
+    let mut conn = relay.connection();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while *conn.snapshot() != Connection::Connected {
+            conn.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(transport.relay(&url).liveness_checks(), 0);
+    fava.uniffi_check_connections();
+    assert_eq!(transport.relay(&url).liveness_checks(), 1);
+    sub.stop();
+}

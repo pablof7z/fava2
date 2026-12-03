@@ -122,18 +122,22 @@ impl FavaRelayPools {
         self.inner.relays.live()
     }
 
+    /// Prompts every existing pooled relay to check its connection ([`Relay::check_connection`]).
+    /// Lock-free snapshot traversal; creates no relays and no connection demand.
+    pub fn check_connections(&self) {
+        let relays = self.inner.relays.snapshot();
+        for relay in relays.iter() {
+            relay.check_connection();
+        }
+    }
+
     /// How many REQs are open across every relay of this pool, live: the sum of each relay's
     /// [`Relay::subscriptions`], including relays created later. Reading it creates no demand.
     pub fn open_requests(&self) -> Live<usize> {
         self.inner
             .relays
             .live()
-            .map(|relays| {
-                relays
-                    .iter()
-                    .map(Relay::subscriptions)
-                    .collect::<Vec<_>>()
-            })
+            .map(|relays| relays.iter().map(Relay::subscriptions).collect::<Vec<_>>())
             .all()
             .map(|lists| lists.iter().map(|list| list.len()).sum())
     }
@@ -571,9 +575,9 @@ mod tests {
             challenge: fava_relay::AuthenticationChallenge,
         ) -> fava_relay::AuthenticationDecisionFuture {
             Box::pin(async move {
-                challenge.signer.map(|signer| {
-                    fava_relay::AuthenticationDecision::Authenticate { signer }
-                })
+                challenge
+                    .signer
+                    .map(|signer| fava_relay::AuthenticationDecision::Authenticate { signer })
             })
         }
     }
@@ -661,5 +665,80 @@ mod tests {
         assert_eq!(transport.relay(&url).connects(), 2);
 
         drop((bob_req, alice_req));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn check_connections_fans_out_across_mixed_states_and_split_sockets_without_creating_demand()
+     {
+        let (pools, transport) = registry_with_transport();
+        transport.silent(true);
+
+        let url_connected = RelayUrl::parse("wss://connected.example").unwrap();
+        let url_retrying = RelayUrl::parse("wss://retrying.example").unwrap();
+        let url_dialing = RelayUrl::parse("wss://dialing.example").unwrap();
+        let url_idle = RelayUrl::parse("wss://idle.example").unwrap();
+
+        // 1. Connected URL with TWO NIP-42 account-split sockets.
+        let alice = account(1);
+        let bob = account(2);
+        let connected_1 = pools.relay(url_connected.clone(), Some(alice));
+        let req_c1 = connected_1.request(filters(1), ungrouped());
+        wait_for_connection(&connected_1, Connection::Connected).await;
+        connected_1.set_authentication_for_test(RelayAuthState::Authenticated(alice));
+        let connected_2 = pools.relay(url_connected.clone(), Some(bob));
+        let req_c2 = connected_2.request(filters(2), ungrouped());
+        wait_for_connection(&connected_2, Connection::Connected).await;
+        assert_eq!(transport.relay(&url_connected).sessions().len(), 2);
+
+        // 2. Retrying URL backed off in stepped mode.
+        let mock_retrying = transport.relay(&url_retrying);
+        mock_retrying.stepped(true);
+        let retrying = pools.relay(url_retrying.clone(), None);
+        let req_r = retrying.request(filters(1), ungrouped());
+        mock_retrying.next_connect().await.refuse();
+        wait_for_connection(&retrying, Connection::Retrying).await;
+        assert_eq!(mock_retrying.connects(), 1);
+
+        // 3. Connecting (in-flight dial) URL in stepped mode.
+        let mock_dialing = transport.relay(&url_dialing);
+        mock_dialing.stepped(true);
+        let dialing = pools.relay(url_dialing.clone(), None);
+        let req_d = dialing.request(filters(1), ungrouped());
+        let in_flight = mock_dialing.next_connect().await;
+        wait_for_connection(&dialing, Connection::Connecting).await;
+        assert_eq!(mock_dialing.connects(), 1);
+
+        // 4. Disconnected idle URL with no demand.
+        let idle = pools.relay(url_idle.clone(), None);
+        assert_eq!(*idle.connection().snapshot(), Connection::Disconnected);
+        assert_eq!(pools.relays().snapshot().len(), 5);
+
+        // Fan out check_connections().
+        pools.check_connections();
+
+        // Both split connected sockets received a liveness check.
+        assert_eq!(transport.relay(&url_connected).liveness_checks(), 2);
+        for session in transport.relay(&url_connected).sessions() {
+            assert_eq!(session.liveness_checks(), 1);
+        }
+
+        // Retrying relay redialed immediately without waiting 200 ms.
+        let retry_connect = timeout(Duration::from_millis(20), mock_retrying.next_connect())
+            .await
+            .expect("Retrying relay should dial immediately");
+        assert_eq!(mock_retrying.connects(), 2);
+        drop(retry_connect);
+
+        // In-flight dial was left undisturbed.
+        assert_eq!(mock_dialing.connects(), 1);
+        assert_eq!(*dialing.connection().snapshot(), Connection::Connecting);
+        drop(in_flight);
+
+        // Disconnected relay stayed untouched with zero connects and zero new relays created.
+        assert_eq!(transport.relay(&url_idle).connects(), 0);
+        assert_eq!(*idle.connection().snapshot(), Connection::Disconnected);
+        assert_eq!(pools.relays().snapshot().len(), 5);
+
+        drop((req_c1, req_c2, req_r, req_d));
     }
 }
