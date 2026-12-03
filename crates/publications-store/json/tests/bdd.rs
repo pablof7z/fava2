@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{KIND_TEXT_NOTE, RelayUrl, Timestamp};
 use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, RelayAnswer, StoreFailure,

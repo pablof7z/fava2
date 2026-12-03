@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use fava::{Fava, Filter, LiveQuery, PublishBuilder, Values};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{
     Coordinate, Event, EventId, ParseError, PublicKey, RelayUrl, SingleLetterTag, Tag,
 };

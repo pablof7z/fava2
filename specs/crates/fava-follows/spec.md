@@ -15,7 +15,7 @@
 - **Owns**:
   - `FavaFollows::follows(&self, authors: impl Values<PublicKey>) -> LiveQuery<PublicKey>`: reactive kind-3 DSL built directly over `fava`'s `SubscribeBuilder::flat_map(followed_keys)`, composing into `Filter::authors(fava.follows(...))` or `.start()`ed to observe the live set, accepting fixed keys, live values (such as `fava.current_pubkey()`), or nested queries, with no relay settings of its own.
   - `followed_keys(&Event) -> Vec<PublicKey>`: pure kind-3 decoder extracting readable `p` rows in order while skipping non-kind-3 events, non-`p` tags, and malformed `p` tags.
-  - `FollowList`: typed kind-3 draft built on `fava-nip51::List`, implementing `Draft`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>` (`fava.publish(list)`), providing `FollowList::new()`, `.follow(key)`, and `.unfollow(key)` while preserving relay hints, petnames, unknown/malformed tags, tag order, and event content.
+  - `FollowList`: typed kind-3 draft built on `fava-nip51::List`, implementing `EventBuilderExt`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>` (`fava.publish(list)`), providing `FollowList::new()`, `.follow(key)`, and `.unfollow(key)` while preserving relay hints, petnames, unknown/malformed tags, tag order, and event content.
 - **Does NOT own**:
   - Event verification, storage, relay connections, routing, signing, author pinning, or publication delivery/lifecycles (`fava`, `fava-events`, `fava-event-store`, `fava-publications`, `fava-signer`, `fava-routing`).
   - Generic NIP-51 list semantics (`fava-nip51`) or event-builder setters/finalization (`fava-event-builder`).
@@ -47,7 +47,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-09-10 21:02 | `digdig` `794/transcript^3593` (`d79e31a4-8ffd-46b9-962f-8ad96cbc2317`) | `fava-new` | A subscription with `authors(follows)` updates automatically when a new person is followed. |
 | 2026-10-07 | `digdig` `10090/transcript^3` | `fava-new` | Killed semantic-operation machinery outright ("way too soon to have that complex machinery"). |
 | 2026-11-02 09:53–12:01 | `digdig` `48994/transcript^9`, `^119`, `^254`, `^511`, `^2052` | `fava-new` | Reactive feed of follows updates on follow, unfollow, account switch, and outside follows; `follows` has no relay settings of its own; flagged follow-list write DSL as still needing a cleaner one-call form. |
-| 2026-11-02 11:56 | `digdig` `48997/transcript^572` (`7d04c8c2-9847-46b1-ab8c-cb7172c43e75`) | `fava-new` | Typed lists wrap `fava-nip51::List` on top of `EventBuilder` (`Draft`) and publish via `fava.publish(list)`. |
+| 2026-11-02 11:56 | `digdig` `48997/transcript^572` (`7d04c8c2-9847-46b1-ab8c-cb7172c43e75`) | `fava-new` | Typed lists wrap `fava-nip51::List` on top of `EventBuilder` (`EventBuilderExt`) and publish via `fava.publish(list)`. |
 | 2026-11-03 19:14–19:19 | Claude archive `8e21731b` L11, L96 | `fava-new` | Nested reactive subscription filtering (`authors: <kind:3 of current_pubkey>`) lives at the primitive level (`fava`'s `LiveQuery` / `flat_map`), and `fava-follows` is a thin DSL on top of it. |
 
 ---
@@ -58,7 +58,7 @@ Only behaviors explicitly described by Pablo are encoded in the executable BDD s
 
 ### User Story 1 - Build and edit a NIP-02 `FollowList` without losing existing data (Priority: P1)
 
-A caller creates a brand-new kind-3 contact list when none exists, or starts a `FollowList` from an existing kind-3 event, follows and unfollows public keys using `fava-nip51` semantics and `Draft` setters, and finalizes/publishes it directly as an `EventBuilder` without pinning an author early and without dropping relay hints, petnames, malformed `p` tags, unknown tags, tag order, or content.
+A caller creates a brand-new kind-3 contact list when none exists, or starts a `FollowList` from an existing kind-3 event, follows and unfollows public keys using `fava-nip51` semantics and `EventBuilderExt` setters, and finalizes/publishes it directly as an `EventBuilder` without pinning an author early and without dropping relay hints, petnames, malformed `p` tags, unknown tags, tag order, or content.
 
 **Why this priority**: Kind-3 contact lists on Nostr carry arbitrary legacy content, relay hints, petnames, and malformed tags from other clients; lossless editing on top of `fava-nip51` and `EventBuilder` is the core write contract of `fava-follows`.
 
@@ -102,7 +102,7 @@ An app reads a live set of followed public keys via `fava.follows(authors)` (acc
     > "None of they should pin the author; at least I don’t think either should do that. Is there a reason they are pinning the author explicitly?"
     *(2026-08-29 23:54 UTC, Claude `d65dca15-449d-4cab-9ad6-91d637f1120a`, `docs/specs/protocols.md` L749)*
 
-- **FR-002 (`FollowList` wraps `fava-nip51::List` and `EventBuilder` via `Draft`)**: `FollowList` MUST use the `FollowList` name, build on `fava-nip51::List` and `EventBuilder` (`Draft`), expose `.follow(key)` and `.unfollow(key)` as public list edits (no encryption on kind 3), inherit `Draft` setters (e.g. `created_at`), and convert into an `EventBuilder` so `fava.publish(list)` accepts it without `fava` knowing about `FollowList`.
+- **FR-002 (`FollowList` wraps `fava-nip51::List` and `EventBuilder` via `EventBuilderExt`)**: `FollowList` MUST use the `FollowList` name, build on `fava-nip51::List` and `EventBuilder` (`EventBuilderExt`), expose `.follow(key)` and `.unfollow(key)` as public list edits (no encryption on kind 3), inherit `EventBuilderExt` setters (e.g. `created_at`), and convert into an `EventBuilder` so `fava.publish(list)` accepts it without `fava` knowing about `FollowList`.
   - Verbatim quotes:
     > "FollowList sounds better to me, if we go that route we should use that term consistenly instead of “Contact List""
     *(2026-08-24 22:30 UTC, `digdig` `1911/transcript^2694`)*
@@ -177,7 +177,7 @@ An app reads a live set of followed public keys via `fava.follows(authors)` (acc
 
 - **`FavaFollows`**: Extension trait on `fava::Fava` supplying `fava.follows(authors) -> LiveQuery<PublicKey>`.
 - **`followed_keys`**: Pure function `fn(&Event) -> Vec<PublicKey>` decoding kind-3 `p` tags.
-- **`FollowList`**: Kind-3 `Draft` wrapping `fava_nip51::List` (`new`, `follow`, `unfollow`, `From<&Event>`, `From<Event>`, `Into<EventBuilder>`).
+- **`FollowList`**: Kind-3 `EventBuilderExt` wrapping `fava_nip51::List` (`new`, `follow`, `unfollow`, `From<&Event>`, `From<Event>`, `Into<EventBuilder>`).
 - **`LiveQuery<PublicKey>`** (`fava`): Unstarted reactive query produced by `fava.follows(...)`, accepted by `Filter::authors(...)` or started directly via `.start()`.
 
 ---

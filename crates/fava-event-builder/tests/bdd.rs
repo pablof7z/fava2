@@ -1,7 +1,7 @@
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
 use fava_event_builder::{
-    BuildError, Draft, Encrypted, Encryptor, EventBuilder, Mention, Publishable, content,
+    BuildError, Encrypted, Encryptor, EventBuilder, EventBuilderExt, Mention, Publishable, content,
 };
 use fava_nip19::Nip19;
 use fava_primitives::{Event, EventId, PublicKey, Signature, Tag, Timestamp, VerifyError};
@@ -10,17 +10,17 @@ use std::sync::Mutex;
 
 const NAMES: [&str; 5] = ["alice", "bob", "carol", "dave", "erin"];
 
-/// Minimal wrapper verifying that any type implementing [`Draft`] inherits builder setters and
+/// Minimal wrapper verifying that any type implementing [`EventBuilderExt`] inherits builder setters and
 /// converts into [`Publishable`].
 #[derive(Clone, Debug, Default)]
 struct Wrapper(EventBuilder);
 
-impl Draft for Wrapper {
-    fn draft(&mut self) -> &mut EventBuilder {
+impl EventBuilderExt for Wrapper {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
         &mut self.0
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
+    fn event_builder(&self) -> &EventBuilder {
         &self.0
     }
 }
@@ -372,7 +372,7 @@ fn record_finalize(w: &mut W, result: Result<Event, BuildError>) {
     w.finalize_result = Some(result);
 }
 
-#[given("a custom Draft wrapper")]
+#[given("a custom EventBuilderExt wrapper")]
 fn custom_wrapper(w: &mut W) {
     w.wrapper = Some(Wrapper::default());
 }
@@ -440,7 +440,7 @@ fn wrapper_sets_fields(w: &mut W, kind: u16, content: String, tag_json: String) 
     let wrapper = w
         .wrapper
         .take()
-        .expect("create a custom Draft wrapper first");
+        .expect("create a custom EventBuilderExt wrapper first");
     w.wrapper = Some(wrapper.kind(kind).set_content(content).tag(tag));
 }
 
@@ -449,7 +449,7 @@ fn wrapper_publishable_finalize(w: &mut W, author: String) {
     let wrapper = w
         .wrapper
         .take()
-        .expect("create a custom Draft wrapper first");
+        .expect("create a custom EventBuilderExt wrapper first");
     let publishable = Publishable::from(wrapper);
     let Publishable::Builder(builder) = publishable else {
         panic!("expected Publishable::Builder");

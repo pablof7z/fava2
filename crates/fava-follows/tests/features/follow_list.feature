@@ -1,6 +1,6 @@
 Feature: Reading and editing NIP-02 follow lists
   fava-follows decodes kind-3 contact lists permissively via followed_keys and edits them via
-  FollowList on top of fava-nip51 and Draft, preserving relay hints, petnames, malformed or
+  FollowList on top of fava-nip51 and EventBuilderExt, preserving relay hints, petnames, malformed or
   unknown tags, tag order, and event content.
 
   # FR-001, FR-002: 17748/transcript^2017 (2026-08-14), 1911/transcript^2694 (2026-08-24), 48997/transcript^572 (2026-11-02)

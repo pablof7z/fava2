@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fava_event_builder::{BuildError, Draft, Encryptor};
+use fava_event_builder::{BuildError, Encryptor};
 use fava_primitives::{Tag, Timestamp};
 
 use super::*;

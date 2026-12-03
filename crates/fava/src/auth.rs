@@ -178,7 +178,7 @@ fn relay_list_contains(event: &Event, relay: &RelayUrl) -> bool {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_event_model::{EventChange, EventWithRelays};
     use fava_event_store::{EventCache, EventStore};
     use fava_event_store_memory::MemoryStoreBackend;

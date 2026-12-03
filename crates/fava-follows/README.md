@@ -101,7 +101,7 @@ is the mapping `follows` gives `flat_map`.
 ```rust
 use fava_primitives::Event;
 use fava_follows::followed_keys;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_test_support::TestAccount;
 use fava_primitives::{KIND_CONTACT_LIST, KIND_TEXT_NOTE, Tag};
 
@@ -131,7 +131,7 @@ impl FollowList {
     pub fn unfollow(self, key: PublicKey) -> Self;
 }
 impl From<&Event> for FollowList { .. }   // also From<Event>
-impl Draft for FollowList { .. }          // created_at, tag and the other event-builder setters
+impl EventBuilderExt for FollowList { .. } // created_at, tag and the other event-builder setters
 impl From<FollowList> for EventBuilder { .. }  // fava.publish(list) finalizes it
 ```
 

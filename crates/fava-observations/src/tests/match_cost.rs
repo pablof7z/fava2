@@ -10,7 +10,7 @@
 use super::burst::allocation_stats;
 use super::support::{self, observed};
 use crate::*;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::EventWithRelays;
 use fava_primitives::{
     KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, SingleLetterTag, Tag, Timestamp,

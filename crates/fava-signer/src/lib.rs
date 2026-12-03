@@ -99,7 +99,7 @@ pub trait Signer: Send + Sync + 'static {
     }
 }
 
-/// NIP-44 encryption from the signer's key, for [`fava_event_builder::Draft::encrypt`]. A signer
+/// NIP-44 encryption from the signer's key, for [`fava_event_builder::EventBuilder::encrypt`]. A signer
 /// without NIP-44 is refused at once with [`EncryptionError::NoEncryption`].
 impl Encryptor for dyn Signer {
     type Error = EncryptionError;

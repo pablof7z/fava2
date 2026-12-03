@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{BuildError, Draft, Encrypted, EventBuilder};
+use fava_event_builder::{BuildError, Encrypted, EventBuilder};
 use fava_primitives::{Event, PublicKey, Signature, Tag, Timestamp};
 use fava_signer::{
     Encryption, EncryptionError, SignError, Signer, SignerError, SignerFuture, peer,
@@ -592,7 +592,7 @@ fn finalized_encrypted_draft(w: &mut W, author: String, content: String) {
         .expect("encrypt a draft first")
         .as_ref()
         .expect("draft encryption should have succeeded");
-    // Finalize with a different fallback key to prove Draft::encrypt already pinned the signer's author.
+    // Finalize with a different fallback key to prove EventBuilder::encrypt already pinned the signer's author.
     let event = draft.finalize(key("carol")).unwrap();
     assert_eq!(event.pubkey, key(&author));
     assert_eq!(event.content, content);

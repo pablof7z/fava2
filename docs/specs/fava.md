@@ -695,6 +695,19 @@ the `Fava`–router ownership cycle, the user selected Option B: keep `RouterCon
 the app-triggered wake/online check and exposing `Fava::check_connections(&self)` on `Fava`
 (Option A, alongside UniFFI `Fava.checkConnections()`). Answered by A59.
 
+### Event builder extension trait
+
+> "fava-event-builder::Draft" ??? what's that?
+
+> whats the idiomatic rust way of naming something like this? BuildEvent or EventBuild sounds really confusing when something called EventBuilder exists imho
+
+> ok, lets go with that cleanest rust fit
+
+2026-12-04, current session (exact UTC message time unavailable). *Adjacent*
+([fava-event-builder](event-builder.md)): the user agreed to rename `Draft` (and `fava::Draft`) to
+`EventBuilderExt` and add inherent forwarding methods on `EventBuilder` so plain `EventBuilder`
+callers need no extra trait import. Updates A28 and A50.
+
 ## Assumptions
 
 - A59. **App-triggered connection checks on `Fava` (2026-12-03; built; Option A confirmed).**
@@ -814,7 +827,7 @@ the app-triggered wake/online check and exposing `Fava::check_connections(&self)
   returns the NIP-44 ciphertext from the logged-in signer and records it. `impl Encryptor for
   Fava` is the same operation with `None` for its own key, so `draft.encrypt(&fava)` records too
   ([fava-event-builder](event-builder.md) A26). The session is read when the call is made, as for
-  `fava.sign`. `Encrypted` is re-exported with `Draft`. `fava.publish` knows nothing of encryption:
+  `fava.sign`. `Encrypted` is re-exported with `EventBuilderExt`. `fava.publish` knows nothing of encryption:
   a pending draft fails its finalization with `PublishError::Build(BuildError::Unencrypted)`.
   Agent design, reviewed by Opus.
 - A51. **The encryption store (2026-11-06; builder wiring updated 2026-12-02, A56).** `fava-encryption-store` holds only
@@ -1465,10 +1478,10 @@ the app-triggered wake/online check and exposing `Fava::check_connections(&self)
   fava-subscriptions never reads it (searched `.account()` and `.signer()` in its `src`: no hit),
   and fava-relay does not answer `AUTH` (wire.rs decodes it to `None`).
 
-- A28. **`fava` re-exports `Draft` (2026-11-02, agent decision).** The
-  event-builder setters live in the `Draft` trait, so an app imports it to build events; `pub use
-  fava_event_builder::Draft` lets it write `use fava::Draft;` ([fava-event-builder](event-builder.md)
-  A24).
+- A28. **`fava` re-exports `EventBuilderExt` (2026-11-02; renamed 2026-12-04).** Plain
+  `EventBuilder` calls work without any trait import; `pub use fava_event_builder::EventBuilderExt`
+  lets apps write `use fava::EventBuilderExt;` when calling event-builder methods on wrapper types
+  ([fava-event-builder](event-builder.md) A22, A24).
 - A27. **The subscribe builder is clonable, readable and accumulates hooks (2026-11-02, the
   user's "couldn't it just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
   fava.scoped(....).subscribe(<filter>) ])"; implemented).** [fava-feed](feed.md) takes unstarted

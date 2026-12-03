@@ -359,7 +359,7 @@ impl StoreBackend for SqliteStoreBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{
         KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp,
     };

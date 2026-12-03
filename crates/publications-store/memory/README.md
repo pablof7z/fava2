@@ -25,7 +25,7 @@ use std::sync::Arc;
 use fava_publications_store_memory::MemoryPublicationStore;
 use fava_publications::{FavaPublications, PublicationStore};
 use fava_scope::Scope;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::KIND_TEXT_NOTE;
 use fava_test_support::TestAccount;
 

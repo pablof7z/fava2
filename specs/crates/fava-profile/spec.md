@@ -13,7 +13,7 @@
 `fava-profile` owns NIP-01 kind `0` profile metadata: reading fields, resolving the display name to show, editing a profile draft on top of `fava-event-builder`, and loading a pubkey's live kind `0` profile through `fava`.
 
 - **Owns**:
-  - `Profile`, a kind `0` event draft wrapping `EventBuilder` and implementing `Draft` (`From<&Event>`, `From<Event>`, `Into<EventBuilder>`).
+  - `Profile`, a kind `0` event draft wrapping `EventBuilder` and implementing `EventBuilderExt` (`From<&Event>`, `From<Event>`, `Into<EventBuilder>`).
   - Named NIP field readers/setters (`name`, `display_name`, `about`, `picture`, `banner`, `website`, `nip05`, `lud16`), generic `get`/`set`, NIP-05 bare-domain normalization (`f7z.io` -> `_@f7z.io`), dual encoding (JSON-stringified `Event::content` and per-field tags per `nostr-protocol/nips#1770`), and tolerant decoding that preserves unknown keys and tags across edits.
   - `Profile::name_to_show()` (`display_name` fallback to `name`, returning `None` when neither has text).
   - `FavaProfile::profile(&self, key)` (`fava.profile(pubkey) -> LatestQuery<Profile>`), lazy demand-driven loading of a pubkey's newest kind `0` over `fava`'s routers (call `.start().live()` for `Live<Option<Profile>>`).
@@ -40,7 +40,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-09-03 08:14 | `digdig` `1284/transcript^2101` (`6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`) | `fava-old` | Validate only what is strictly necessary; code must tolerate broken events and still work with them. |
 | 2026-10-28 11:10 | Claude `db811207-3f40-4f03-ae87-698c2e5b1d16` L889 | `fava-new` | `EventBuilder::from(event)` copies event data while leaving `id`, `sig`, `pubkey`, and `created_at` unset. |
 | 2026-11-04 21:40 | `digdig` `49962/transcript^18` (Claude `9417d933` line 19) | `fava-new` | Create `fava-profile` DSL for creating, reading, and editing kind `0` profiles on top of `EventBuilder`, publishable via `fava.publish(profile)`. |
-| 2026-11-05 14:26–14:32 | `digdig` `49962/transcript^146`, `^173`, `^262`, `^280` (Claude `9417d933` lines 152, 181, 275) | `fava-new` | Add generic `get`/`set`; use NIP field names (`about`/`picture`); normalize bare NIP-05 domain to `_@domain`; inherit `EventBuilder` methods automatically (`Draft`); `fava.publish` takes `EventBuilder`. |
+| 2026-11-05 14:26–14:32 | `digdig` `49962/transcript^146`, `^173`, `^262`, `^280` (Claude `9417d933` lines 152, 181, 275) | `fava-new` | Add generic `get`/`set`; use NIP field names (`about`/`picture`); normalize bare NIP-05 domain to `_@domain`; inherit `EventBuilder` methods automatically (`EventBuilderExt`); `fava.publish` takes `EventBuilder`. |
 | 2026-11-05 14:36 | `digdig` `49962/transcript^352` (Claude `9417d933` line 370) | `fava-new` | Read and write kind `0` fields as both JSON-stringified `content` and per-field tags (`nostr-protocol/nips#1770`). |
 | 2026-11-05 20:22 | `digdig` `49962/transcript^491` (Claude `9417d933` line 516) | `fava-new` | `fava.publish` MUST NOT need to know about `Profile` (or any `EventBuilder`-based wrapper). |
 | 2026-11-25 09:09–11:14 | `digdig` `50860/transcript^2138`, `^2375` | `fava-new` | Requested `/profile` REPL command publishing kind `0` edits and approved the plan distinguishing pending lookup from absent profile (`make it so`). |
@@ -54,15 +54,15 @@ Only behaviors grounded in Pablo's verified requirements are encoded in the exec
 
 ### User Story 1 - Create, read, and edit a kind 0 `Profile` draft with dual encoding (Priority: P1)
 
-A caller builds a new kind `0` `Profile` using NIP-named setters, generic `get`/`set`, NIP-05 bare-domain normalization, and `EventBuilder` (`Draft`) setters, or reads and edits an existing profile event encoded in JSON content, in per-field tags, or both, converting it to an `EventBuilder` for finalization or `fava.publish(profile)`.
+A caller builds a new kind `0` `Profile` using NIP-named setters, generic `get`/`set`, NIP-05 bare-domain normalization, and `EventBuilder` (`EventBuilderExt`) setters, or reads and edits an existing profile event encoded in JSON content, in per-field tags, or both, converting it to an `EventBuilder` for finalization or `fava.publish(profile)`.
 
 **Why this priority**: Constructing, reading, and editing kind `0` events as an `EventBuilder`-backed draft with both JSON content and per-field tags is the core purpose of `fava-profile`.
 
-**Independent Test**: Build a `Profile::new()` with NIP fields, custom keys, bare/full NIP-05 values, and `Draft::created_at`; read JSON-only and tag-only kind `0` events; verify finalized kind, JSON content, and per-field tags.
+**Independent Test**: Build a `Profile::new()` with NIP fields, custom keys, bare/full NIP-05 values, and `EventBuilderExt::created_at`; read JSON-only and tag-only kind `0` events; verify finalized kind, JSON content, and per-field tags.
 
 **Acceptance Scenarios** (`crates/fava-profile/tests/features/profile_draft.feature`):
 
-1. **Given** a new empty profile, **When** `name`, `display_name`, `about`, `picture`, `banner`, `website`, `lud16` are set, `nip05` is set to `"f7z.io"`, and creation time is set to `1000` via `Draft`, **Then** finalizing for `alice` produces a kind `0` event with creation time `1000`, JSON content containing every field with `"nip05": "_@f7z.io"`, and one tag per field including `["nip05", "_@f7z.io"]`. *(Maps to `FR-001`, `FR-002`, `FR-003`)*
+1. **Given** a new empty profile, **When** `name`, `display_name`, `about`, `picture`, `banner`, `website`, `lud16` are set, `nip05` is set to `"f7z.io"`, and creation time is set to `1000` via `EventBuilderExt`, **Then** finalizing for `alice` produces a kind `0` event with creation time `1000`, JSON content containing every field with `"nip05": "_@f7z.io"`, and one tag per field including `["nip05", "_@f7z.io"]`. *(Maps to `FR-001`, `FR-002`, `FR-003`)*
 2. **Given** a new empty profile, **When** `nip05` is set to `"pablo@f7z.io"`, generic key `"pronouns"` is set to `"they/them"`, and generic key `"bot"` is set to JSON `true`, **Then** `nip05()` returns `"pablo@f7z.io"`, `get("pronouns")` returns `"they/them"`, and finalizing writes `"bot": true` in JSON content and `["bot", "true"]` in tags alongside `"pronouns"` and `"nip05"`. *(Maps to `FR-002`, `FR-003`)*
 3. **Given** an existing kind `0` event by `alice` whose fields exist only in JSON content `{"name":"Alice","about":"Builder"}`, **When** a profile is read from that event, **Then** `name()` is `"Alice"` and `about()` is `"Builder"`. *(Maps to `FR-003`)*
 4. **Given** an existing kind `0` event by `bob` with empty content and per-field tags `["name", "Bob"]` and `["picture", "https://example.com/bob.png"]`, **When** a profile is read from that event, **Then** `name()` is `"Bob"` and `picture()` is `"https://example.com/bob.png"`. *(Maps to `FR-003`)*
@@ -120,7 +120,7 @@ An app requests `fava.profile(pubkey)` whenever it renders a pubkey — even wit
 
 ### Functional Requirements (Verified User-Described Behaviors)
 
-- **FR-001 (`Profile` draft built on `EventBuilder` / `Draft` and accepted by `fava.publish`)**: `Profile::new()` MUST produce a kind `0` draft implementing `Draft` so all `EventBuilder` setters/readers work on `Profile`, and `Profile` MUST convert into `EventBuilder` so `fava.publish(profile)` accepts it without `fava` knowing about `Profile`.
+- **FR-001 (`Profile` draft built on `EventBuilder` / `EventBuilderExt` and accepted by `fava.publish`)**: `Profile::new()` MUST produce a kind `0` draft implementing `EventBuilderExt` so all `EventBuilder` setters/readers work on `Profile`, and `Profile` MUST convert into `EventBuilder` so `fava.publish(profile)` accepts it without `fava` knowing about `Profile`.
   - Verbatim quotes:
     > "I want to have a fava-profile crate that gives me a nice dsl around reading someone's profile and editing my profile, something like
     > let myProfile = fava_profile::new()
@@ -196,7 +196,7 @@ An app requests `fava.profile(pubkey)` whenever it renders a pubkey — even wit
 
 ### Key Entities
 
-- **`Profile`**: Kind `0` event draft wrapping `EventBuilder`. Implements `Draft`, `Default`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>`.
+- **`Profile`**: Kind `0` event draft wrapping `EventBuilder`. Implements `EventBuilderExt`, `Default`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>`.
 - **`FavaProfile`**: Extension trait implemented for `Fava`, exposing `fava.profile(key) -> LatestQuery<Profile>`.
 - **`profile_for_edit` & `ProfileReadError`**: Finite profile lookup helper returning `Result<Profile, ProfileReadError>` for editing flows (`/profile`) that must distinguish unresolved routing or relay failure from an absent profile.
 

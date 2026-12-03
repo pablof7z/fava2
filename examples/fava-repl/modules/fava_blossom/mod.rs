@@ -18,7 +18,7 @@ use fava_blossom::{
     DownloadBuilder, DownloadChunk, DownloadStream, DownloadTarget, FavaBlossom, ListBuilder,
     ServerList, ServerUrl, UploadBuilder, UploadSource, auth_event,
 };
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -1243,7 +1243,7 @@ impl AppObject for ServerListObject {
     }
 
     fn render(&self) -> serde_json::Value {
-        serde_json::to_value(self.0.draft_ref()).expect("a draft serializes")
+        serde_json::to_value(self.0.event_builder()).expect("a draft serializes")
     }
 
     fn builder(&self) -> Option<EventBuilder> {

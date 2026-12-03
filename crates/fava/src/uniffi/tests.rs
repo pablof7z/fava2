@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::KIND_TEXT_NOTE;
 use fava_test_support::TestAccount;
 use tokio::sync::mpsc;

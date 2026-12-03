@@ -16,7 +16,7 @@ Two audiences use this crate differently:
 
 ```rust
 use fava_routing::RouteRequest;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_test_support::TestAccount;
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, Tag};
 

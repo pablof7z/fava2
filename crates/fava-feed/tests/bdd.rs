@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use cucumber::{World, given, then, when};
 use fava::{Fava, Filter, LiveQuery, SubscribeBuilder, Subscription};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_feed::{Feed, FeedChanges};

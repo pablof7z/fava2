@@ -6,7 +6,7 @@ use std::time::Duration;
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
 use fava::{By, Fava, PreparedRouter, Seen, Signer, Subscription, ValueSubscription};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_live::{Live, Value};
 use fava_napplets::{
     FavaNapplets, KIND_NAPPLET_NAMED, KIND_NAPPLET_ROOT, KIND_NAPPLET_SNAPSHOT, NappletKind,

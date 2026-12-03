@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use fava::Signer;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_live::Live;
 use fava_primitives::{KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};
 use fava_test_support::TestAccount;

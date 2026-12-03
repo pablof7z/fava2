@@ -14,9 +14,9 @@
 
 - **Owns**:
   - `EventBuilder` drafts (empty, from a JSON object via `TryFrom<serde_json::Value>`, or derived from an existing `Event` via `From<&Event>` / `From<Event>`), output-only JSON serialization, and `finalize(&self, pubkey)` (filling unset author, current `created_at`, and canonical id via `fava-primitives::compute_id`, keeping any preset fields, and leaving `sig` unset unless explicitly provided).
-  - The shared `Draft` trait (all setters, `tags()`/`content()` readers, `retain_tags`, and `encrypt`) so wrapper types in other crates (`fava-nip51::List`, `fava-profile::Profile`, etc.) inherit every builder method automatically and convert into `Publishable`.
+  - The shared `EventBuilderExt` trait (all setters, `tags()`/`content()` readers, `retain_tags`, and `encrypt`) so wrapper types in other crates (`fava-nip51::List`, `fava-profile::Profile`, etc.) inherit every builder method automatically and convert into `Publishable`, plus inherent forwarding methods on `EventBuilder` so plain `EventBuilder` callers need no extra trait import.
   - Semantic event and pubkey tagging (`tag_pubkey`, `tag_event`), reply construction (`EventBuilder::reply` for NIP-10 kind `1` and NIP-22 non-kind-`1`), and template content mentions (`content!` producing `nostr:` URIs via `fava-nip19` plus `p`/`q` tags).
-  - Pending content encryption (`Encrypted::to_self`, `Encrypted::to`, `Encryptor`, `Draft::encrypt`, and `BuildError::Unencrypted` on `finalize`).
+  - Pending content encryption (`Encrypted::to_self`, `Encrypted::to`, `Encryptor`, `EventBuilder::encrypt` / `EventBuilderExt::encrypt`, and `BuildError::Unencrypted` on `finalize`).
 - **Does NOT own**:
   - Canonical id calculation, `Event`, or primitive Nostr types (`fava-primitives` owns them).
   - JSON text parsing (the caller parses JSON text and passes a `serde_json::Value` object to `EventBuilder::try_from`).
@@ -39,11 +39,12 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-10-27 11:25 | Codex `01a17d1b-6b6b-7a02-a43d-539c86cc34f3` L12 (`docs/specs/event-builder.md` L43–49) | `fava-new` | User-directed execution of agent plan adding output-only JSON `Serialize` on drafts (expanded 2026-10-28 to all 7 event fields). |
 | 2026-10-27 14:04, 18:25 | Codex `01a17d1b-6b6b-7a02-a43d-539c86cc34f3` L2339, L2956 (`docs/EXPLICIT_REQUIREMENTS.md` L301–330) | `fava-new` | `tag_event`, `tag_pubkey`, no duplicate semantic tags (including after raw `p`), `EventBuilder::reply(event)` (NIP-10 / NIP-22), `content!` template macro with `{}` placeholders (`nprofile`/`naddr`/`nevent` + `p`/`q` tags), persisted as BDD. |
 | 2026-10-28 10:33, 11:10 | Claude `db811207-3f40-4f03-ae87-698c2e5b1d16` L763, L889 (`docs/EXPLICIT_REQUIREMENTS.md` L340–347) | `fava-new` | Rust-idiomatic interfaces (`TryFrom<Value>`, `From<&Event>`); builder can set any event field (`id`, `pubkey`, `sig`) and `finalize` skips recomputing/overwriting preset fields; `EventBuilder::from(&event)` copies kind/tags/content and nulls `id`, `sig`, `pubkey`, `created_at`. |
-| 2026-11-02 11:56–12:35 | Claude `7d04c8c2-9847-46b1-ab8c-cb7172c43e75` L608, L681, L711, L751 (`digdig` `48997/transcript^572, ^640, ^668`) | `fava-new` | Tag/content reads and tag removal on `EventBuilder`; shared `Draft` trait so wrappers inherit setters while list semantics stay out; "Option B" plain readers (`tags()`, `content()`) and `add_tags` / `set_content`. |
+| 2026-11-02 11:56–12:35 | Claude `7d04c8c2-9847-46b1-ab8c-cb7172c43e75` L608, L681, L711, L751 (`digdig` `48997/transcript^572, ^640, ^668`) | `fava-new` | Tag/content reads and tag removal on `EventBuilder`; shared `EventBuilderExt` trait so wrappers inherit setters while list semantics stay out; "Option B" plain readers (`tags()`, `content()`) and `add_tags` / `set_content`. |
 | 2026-11-04 | `docs/specs/event-builder.md` L135–143 (`docs/specs/primitives.md` A21) | `fava-new` | Event kinds are plain numbers (`u16`), not wrapped in a `Kind` type. |
-| 2026-11-05 14:32, 20:22 | Claude `9417d933-227f-4a70-a9e7-fac540112da7` L294, L516 | `fava-new` | Wrappers (`Profile`, `List`, etc.) inherit `EventBuilder` methods via `Draft` and pass into `fava.publish` without `fava` knowing wrapper types. |
+| 2026-11-05 14:32, 20:22 | Claude `9417d933-227f-4a70-a9e7-fac540112da7` L294, L516 | `fava-new` | Wrappers (`Profile`, `List`, etc.) inherit `EventBuilder` methods via `EventBuilderExt` and pass into `fava.publish` without `fava` knowing wrapper types. |
 | 2026-11-06 10:56–11:03 | Claude `9417d933-227f-4a70-a9e7-fac540112da7` L981, L991, L1007, L1014 (`docs/EXPLICIT_REQUIREMENTS.md` L479–491) | `fava-new` | `EventBuilder` holds pending encrypted content; `finalize` fails until `.encrypt(&encryptor)` runs (and fails again after new pending content); `fava.publish` knows nothing of encryption; encrypting inside tags rejected as YAGNI. |
-| 2026-11-09 07:53 | Claude `2d8c4ab5-3119-4060-b120-6b5022b24451` L536 (`docs/EXPLICIT_REQUIREMENTS.md` L3616) | `fava-new` | Group-specific extensions (`.simple_group(...)`) stay out of `EventBuilder`; `fava-simple-groups` adds `h` tags using `Draft`. |
+| 2026-11-09 07:53 | Claude `2d8c4ab5-3119-4060-b120-6b5022b24451` L536 (`docs/EXPLICIT_REQUIREMENTS.md` L3616) | `fava-new` | Group-specific extensions (`.simple_group(...)`) stay out of `EventBuilder`; `fava-simple-groups` adds `h` tags using `EventBuilder`. |
+| 2026-12-04 | Current session (`docs/EXPLICIT_REQUIREMENTS.md`) | `fava2` | Rename `EventBuilderExt` (and `fava::Draft`) to `EventBuilderExt`, with inherent forwarding methods on `EventBuilder` so plain `EventBuilder` callers need no extra trait import. |
 
 ---
 
@@ -53,18 +54,18 @@ Every verified user-described behavior below is backed by executable Cucumber BD
 
 ### User Story 1 - Construct, read, edit, and finalize drafts with plain numeric kinds (Priority: P1)
 
-A caller starts an authorless draft via `EventBuilder::new()`, sets a plain numeric kind, content, tags, and optional `created_at`, reads or filters tags/content via `Draft`, inherits the same setters on wrapper types, and calls `finalize(pubkey)` to produce an unsigned `Event` with computed `id`.
+A caller starts an authorless draft via `EventBuilder::new()`, sets a plain numeric kind, content, tags, and optional `created_at`, reads or filters tags/content directly on `EventBuilder` or via `EventBuilderExt` on wrapper types, and calls `finalize(pubkey)` to produce an unsigned `Event` with computed `id`.
 
 **Why this priority**: This is the foundational DSL every Nostr crate and app uses to assemble events without coupling construction to signing.
 
-**Independent Test**: Build drafts via `EventBuilder::new()` and a wrapper implementing `Draft`, read/filter tags and content, verify `finalize(pubkey)` fills unset `pubkey`/`created_at`/`id` with `sig == None` while honoring explicit `created_at`.
+**Independent Test**: Build drafts via `EventBuilder::new()` and a wrapper implementing `EventBuilderExt`, read/filter tags and content, verify `finalize(pubkey)` fills unset `pubkey`/`created_at`/`id` with `sig == None` while honoring explicit `created_at`.
 
 **Acceptance Scenarios** (`crates/fava-event-builder/tests/features/draft_lifecycle.feature`):
 
 1. **Given** an empty draft, **When** kind `1000`, content `"hello world"`, and tag `["t", "nostr"]` are set without a creation time and finalized for `alice`, **Then** finalizing succeeds with kind `1000`, author `alice`, current creation time, computed `id`, and no signature (`sig == None`). *(Maps to `FR-001`, `FR-002`)*
 2. **Given** an empty draft, **When** kind `1000` and creation time `10000` are set and finalized for `alice`, **Then** finalizing succeeds with creation time `10000`, author `alice`, computed `id`, and no signature. *(Maps to `FR-001`)*
 3. **Given** an empty draft with content `"hello"` and tags `["t", "a"]`, `["t", "b"]`, `["d", "c"]`, **When** tags matching `t` = `"a"` are removed via `retain_tags`, **Then** `content()` reads `"hello"` and `tags()` returns `["t", "b"]`, `["d", "c"]`. *(Maps to `FR-007`)*
-4. **Given** a wrapper type implementing `Draft` and `Into<EventBuilder>`, **When** kind `1`, content `"from wrapper"`, and tag `["t", "nostr"]` are set on the wrapper and converted into `Publishable`, **Then** it produces `Publishable::Builder` whose finalized event for `alice` has kind `1`, content `"from wrapper"`, and tag `["t", "nostr"]`. *(Maps to `FR-007`)*
+4. **Given** a wrapper type implementing `EventBuilderExt` and `Into<EventBuilder>`, **When** kind `1`, content `"from wrapper"`, and tag `["t", "nostr"]` are set on the wrapper and converted into `Publishable`, **Then** it produces `Publishable::Builder` whose finalized event for `alice` has kind `1`, content `"from wrapper"`, and tag `["t", "nostr"]`. *(Maps to `FR-007`)*
 
 ---
 
@@ -103,18 +104,18 @@ A caller overrides any event field (`id`, `pubkey`, `sig`) via JSON or setters s
 
 ### User Story 4 - Pending content encryption gated at finalization (Priority: P1)
 
-A caller sets content as pending encryption (`Encrypted::to_self` or `Encrypted::to(peer, plaintext)`), is blocked from finalizing with `BuildError::Unencrypted` until `Draft::encrypt(&encryptor)` encrypts it (and blocked again if new pending content is set afterward), while plain drafts finalize without invoking any encryptor.
+A caller sets content as pending encryption (`Encrypted::to_self` or `Encrypted::to(peer, plaintext)`), is blocked from finalizing with `BuildError::Unencrypted` until `EventBuilderExt::encrypt(&encryptor)` encrypts it (and blocked again if new pending content is set afterward), while plain drafts finalize without invoking any encryptor.
 
 **Why this priority**: Keeps `fava.publish` unaware of encryption — publishing simply finalizes the draft and `EventBuilder` rejects unencrypted pending content — and lets `fava-nip51::List` reuse the same gate.
 
-**Independent Test**: Attempt `finalize` before and after `Draft::encrypt` with a deterministic test `Encryptor`, verifying `peer` routing (`None` vs `Some(bob)`), post-encrypt re-editing, and no-op on plain drafts.
+**Independent Test**: Attempt `finalize` before and after `EventBuilderExt::encrypt` with a deterministic test `Encryptor`, verifying `peer` routing (`None` vs `Some(bob)`), post-encrypt re-editing, and no-op on plain drafts.
 
 **Acceptance Scenarios** (`crates/fava-event-builder/tests/features/pending_encryption.feature`):
 
 1. **Given** a draft of kind `30078` with content `Encrypted::to_self("secret")`, **When** finalized before encrypting, **Then** finalizing fails with `BuildError::Unencrypted`; **When** encrypted with `alice`'s encryptor and finalized, **Then** the encryptor is called once with `peer = None` and the finalized event carries the ciphertext. *(Maps to `FR-006`)*
 2. **Given** a draft of kind `4` with content `Encrypted::to(bob, "hi")`, **When** finalized before encrypting, **Then** finalizing fails with `BuildError::Unencrypted`; **When** encrypted with `alice`'s encryptor and finalized, **Then** the encryptor is called once with `peer = Some(bob)` and the finalized event carries the ciphertext. *(Maps to `FR-006`)*
 3. **Given** a draft of kind `30078` with `Encrypted::to_self("first")` that has already been encrypted, **When** content is set again to `Encrypted::to_self("second")`, **Then** finalizing fails with `BuildError::Unencrypted`; **When** encrypted again and finalized, **Then** the finalized event carries the ciphertext for `"second"`. *(Maps to `FR-006`)*
-4. **Given** a draft of kind `1` with plain content `"plain"`, **When** `Draft::encrypt` is called and then finalized for `bob`, **Then** the encryptor is never called and the finalized event keeps content `"plain"` and author `bob`. *(Maps to `FR-006`)*
+4. **Given** a draft of kind `1` with plain content `"plain"`, **When** `EventBuilderExt::encrypt` is called and then finalized for `bob`, **Then** the encryptor is never called and the finalized event keeps content `"plain"` and author `bob`. *(Maps to `FR-006`)*
 
 ---
 
@@ -197,7 +198,7 @@ A caller tags public keys and events without duplicating existing semantic tags,
     > $event2 = EventBuilder::from($event1).add_tag([\"new-tag\"]).finalize(\<mypubkey>) --- ::from() here would get the event1's data, null id, sig, pubkey, and created_at, the rest stays the same; the finalized version would be a copy of the original event, adding the \"new-tag\" tag, etc"
     *(2026-10-28 11:10 UTC, Claude `db811207-3f40-4f03-ae87-698c2e5b1d16` L889, `docs/EXPLICIT_REQUIREMENTS.md` L344–347)*
 
-- **FR-006 (Pending content encryption and `finalize` gate)**: `EventBuilder` MUST support content pending encryption (`Encrypted::to_self`, `Encrypted::to`); `finalize` MUST fail with `BuildError::Unencrypted` while pending content is unencrypted (so `fava.publish` needs no knowledge of encryption), `Draft::encrypt(&encryptor)` MUST encrypt pending content so `finalize` succeeds (and be a no-op when nothing is pending), and setting new pending content afterward MUST cause `finalize` to fail again until `encrypt` runs again.
+- **FR-006 (Pending content encryption and `finalize` gate)**: `EventBuilder` MUST support content pending encryption (`Encrypted::to_self`, `Encrypted::to`); `finalize` MUST fail with `BuildError::Unencrypted` while pending content is unencrypted (so `fava.publish` needs no knowledge of encryption), `EventBuilderExt::encrypt(&encryptor)` MUST encrypt pending content so `finalize` succeeds (and be a no-op when nothing is pending), and setting new pending content afterward MUST cause `finalize` to fail again until `encrypt` runs again.
   - Verbatim quotes:
     > "what if event builder supports encryption itself? ...
     > event_builder.finalize() // doesnt work because something wants to be encrypted but encrypt() wasnt used)
@@ -211,7 +212,7 @@ A caller tags public keys and events without duplicating existing semantic tags,
     > "ok, go ahead"
     *(2026-11-06 11:03 UTC, Claude `9417d933-227f-4a70-a9e7-fac540112da7` L1014)*
 
-- **FR-007 (Tag/content reads, tag removal, and `Draft` trait inheritance)**: `fava-event-builder` MUST provide plain-named `tags()` and `content()` readers, `add_tags` / `set_content` setters, and tag removal (`retain_tags`) on the shared `Draft` trait so wrapper types (`List`, `Profile`, etc.) automatically inherit builder methods and convert into `Publishable` without `fava.publish` knowing wrapper types.
+- **FR-007 (Tag/content reads, tag removal, and `EventBuilderExt` trait inheritance)**: `fava-event-builder` MUST provide plain-named `tags()` and `content()` readers, `add_tags` / `set_content` setters, and tag removal (`retain_tags`) on the shared `EventBuilderExt` trait so wrapper types (`List`, `Profile`, etc.) automatically inherit builder methods and convert into `Publishable` without `fava.publish` knowing wrapper types.
   - Verbatim quotes:
     > "\"give no way to read or remove its tags.\" .... just fucking add them to event builder, ffs"
     *(2026-11-02 12:22 UTC, Claude `7d04c8c2-9847-46b1-ab8c-cb7172c43e75` L681, `digdig` `48997/transcript^640`; agreed L711: "I agree with all this")*
@@ -257,11 +258,11 @@ A caller tags public keys and events without duplicating existing semantic tags,
 
 ### Key Entities
 
-- **`EventBuilder`**: Mutable/chained event draft holding `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, and pending `Encrypted` content. Implements `Draft`, `Serialize`, `TryFrom<serde_json::Value>`, `From<&Event>`, `From<Event>`.
-- **`Draft`**: Shared trait providing all draft setters, `tags()`, `content()`, `retain_tags`, and `encrypt` over `EventBuilder` and any wrapper type.
-- **`Content` & `Mention`**: Value passed to `Draft::set_content` — plain text, `content!` mention output (text + `p`/`q` tags), or pending `Encrypted` content.
+- **`EventBuilder`**: Mutable/chained event draft holding `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, and pending `Encrypted` content. Provides all builder setters, readers, and `encrypt` inherently (so plain callers need no trait import) and implements `EventBuilderExt`, `Serialize`, `TryFrom<serde_json::Value>`, `From<&Event>`, `From<Event>`.
+- **`EventBuilderExt`**: Shared trait providing all builder setters, `tags()`, `content()`, `retain_tags`, and `encrypt` over `EventBuilder` and any wrapper type.
+- **`Content` & `Mention`**: Value passed to `EventBuilder::set_content` / `EventBuilderExt::set_content` — plain text, `content!` mention output (text + `p`/`q` tags), or pending `Encrypted` content.
 - **`Encrypted` & `Encryptor`**: Pending plaintext + target (`to_self` / `to(peer, ...)`) and the async encryption trait implemented by `fava::Fava` and `Arc<dyn Signer>`.
-- **`Publishable`**: Enum (`Builder(EventBuilder)` | `Event(Arc<Event>)`) accepting any `T: Draft + Into<EventBuilder>`, `Event`, or `Arc<Event>`.
+- **`Publishable`**: Enum (`Builder(EventBuilder)` | `Event(Arc<Event>)`) accepting any `T: EventBuilderExt + Into<EventBuilder>`, `Event`, or `Arc<Event>`.
 - **`BuildError`**: Finalization failure reason (`MissingKind`, `Unencrypted`, and agent-added `Refused`).
 
 ---
@@ -278,9 +279,9 @@ A caller tags public keys and events without duplicating existing semantic tags,
 
 ### Newly Added 3 `.feature` Files (16 scenarios — closing user-authored BDD gaps)
 
-6. `draft_lifecycle.feature` (8 scenarios): Covers `FR-001`, `FR-002`, `FR-004`, `FR-005`, `FR-007` — `new()` with plain numeric kind and default/explicit `created_at` (unsigned), `tags()`/`content()`/`retain_tags`, wrapper `Draft` inheritance + `Publishable`, preset `id`/`sig`/`pubkey` kept on `finalize` (failing `Event::verify`), and `EventBuilder::from(&event)`.
+6. `draft_lifecycle.feature` (8 scenarios): Covers `FR-001`, `FR-002`, `FR-004`, `FR-005`, `FR-007` — `new()` with plain numeric kind and default/explicit `created_at` (unsigned), `tags()`/`content()`/`retain_tags`, wrapper `EventBuilderExt` inheritance + `Publishable`, preset `id`/`sig`/`pubkey` kept on `finalize` (failing `Event::verify`), and `EventBuilder::from(&event)`.
 7. `json_drafts.feature` (4 scenarios): Covers `FR-003`, `FR-004` — partial JSON object without `kind` failing `MissingKind` then finalizing after `.kind(1)`, JSON preset wrong `id` failing `Event::verify`, rejecting non-object JSON (text string and array), and 7-field output `Serialize` round-trip through `try_from`.
-8. `pending_encryption.feature` (4 scenarios): Covers `FR-006` — `Encrypted::to_self` and `Encrypted::to(peer, ...)` blocking `finalize` with `BuildError::Unencrypted` until `Draft::encrypt(&encryptor)`, re-blocking `finalize` after setting new pending content post-encrypt, and plain drafts bypassing the encryptor.
+8. `pending_encryption.feature` (4 scenarios): Covers `FR-006` — `Encrypted::to_self` and `Encrypted::to(peer, ...)` blocking `finalize` with `BuildError::Unencrypted` until `EventBuilderExt::encrypt(&encryptor)`, re-blocking `finalize` after setting new pending content post-encrypt, and plain drafts bypassing the encryptor.
 
 ---
 
@@ -301,8 +302,8 @@ A caller tags public keys and events without duplicating existing semantic tags,
 
 These behaviors exist in `crates/fava-event-builder/src/lib.rs` and unit tests (`src/tests.rs`), not in newly added BDD scenarios, because they were designed by agents rather than specified by Pablo:
 
-1. **`Draft::refuse` and `BuildError::Refused`** (`src/lib.rs` L505–507, L558–561, L807): Added by an agent on 2026-11-06 (`9417d933` L1176–1206) for `fava-nip51` undecrypted private edits without Pablo replying or choosing refusal-at-finalize over an immediate error.
-2. **`Draft::encrypt` overwriting a preset `pubkey`** (`docs/specs/event-builder.md` A26, `src/lib.rs` L696): Agent design ("reviewed by Opus") so an encrypted event's author matches the encrypting key; not explicitly specified by Pablo.
+1. **`EventBuilderExt::refuse` and `BuildError::Refused`** (`src/lib.rs` L505–507, L558–561, L807): Added by an agent on 2026-11-06 (`9417d933` L1176–1206) for `fava-nip51` undecrypted private edits without Pablo replying or choosing refusal-at-finalize over an immediate error.
+2. **`EventBuilderExt::encrypt` overwriting a preset `pubkey`** (`docs/specs/event-builder.md` A26, `src/lib.rs` L696): Agent design ("reviewed by Opus") so an encrypted event's author matches the encrypting key; not explicitly specified by Pablo.
 3. **`content()` and `Serialize` returning `""` while pending encryption** (A26, `src/tests.rs` L256): Agent design to avoid leaking plaintext before encryption.
 4. **Error precedence `MissingKind` -> `Refused` -> `Unencrypted`** (A26, `src/lib.rs` L504–510): Agent-chosen check ordering in `finalize`.
 5. **Plain `set_content("plain")` clearing pending `Encrypted`** (A26, `src/tests.rs` L300–306): Agent-chosen reset rule.
@@ -326,5 +327,5 @@ These behaviors exist in `crates/fava-event-builder/src/lib.rs` and unit tests (
 
 - **SC-001**: 100% of built, verified user-described requirements (`FR-001` through `FR-010`) are covered by passing, unskipped executable Cucumber BDD scenarios across `crates/fava-event-builder/tests/features/*.feature` (`fail_on_skipped()` enabled), with `FR-011` (`repost`) tracked explicitly as an unbuilt gap.
 - **SC-002**: All 5 pre-existing `.feature` files (58 scenarios) and all 3 newly added `.feature` files (16 scenarios) pass cleanly via `cargo test -p fava-event-builder --test bdd` (74 scenarios total).
-- **SC-003**: No newly added BDD scenario encodes agent-invented requirements (`Draft::refuse`, preset-pubkey overwrite on `encrypt`, etc.) or out-of-crate responsibilities.
+- **SC-003**: No newly added BDD scenario encodes agent-invented requirements (`EventBuilderExt::refuse`, preset-pubkey overwrite on `encrypt`, etc.) or out-of-crate responsibilities.
 - **SC-004**: `fava-event-builder` retains dependencies only on `fava-primitives` and `fava-nip19` among workspace crates, with zero signing, cipher, routing, or publishing dependencies.

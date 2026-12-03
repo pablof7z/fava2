@@ -1,6 +1,6 @@
 Feature: Public lists of any kind
   fava-nip51 edits public list items in an event's tags for any caller-chosen kind, inherits
-  EventBuilder setters through Draft, and leaves untouched content byte for byte.
+  EventBuilder setters through EventBuilderExt, and leaves untouched content byte for byte.
 
   # FR-001, FR-002, FR-003: 48997/transcript^572 (2026-11-02), 17748/transcript^2017 (2026-08-14)
   @FR-001 @FR-002 @FR-003

@@ -1,5 +1,5 @@
 use super::*;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{KIND_METADATA, KIND_TEXT_NOTE, Tag, Tags};
 use fava_test_support::TestAccount;
 use std::sync::atomic::{AtomicUsize, Ordering};

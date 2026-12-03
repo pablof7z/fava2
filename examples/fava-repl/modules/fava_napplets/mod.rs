@@ -1289,7 +1289,7 @@ mod tests {
 
     #[test]
     fn manifest_kind_field_returns_typed_napplet_kind_matching_text_equality() {
-        use fava_event_builder::{Draft, EventBuilder};
+        use fava_event_builder::EventBuilder;
         use fava_primitives::{Tag, Timestamp};
 
         let author = PublicKey::from_byte_array([0x33; 32]);

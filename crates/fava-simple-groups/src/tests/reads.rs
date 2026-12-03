@@ -15,7 +15,7 @@ use crate::{
     SimpleGroup, SimpleGroupAdmin, SimpleGroupMetadata, SimpleGroupPublish, simple_group_filter,
     simple_groups_on, simple_groups_saved_by,
 };
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_relay::{ClientMessage, RelayMessage};
 
 async fn wait_values<V>(subscription: &ValueSubscription<V>, expected: BTreeSet<V>)

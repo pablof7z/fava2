@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays};
 use fava_event_store::StoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;

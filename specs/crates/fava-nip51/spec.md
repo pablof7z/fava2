@@ -12,10 +12,10 @@
 
 `fava-nip51` is the kind-agnostic NIP-51 list primitive that typed list crates (`fava-follows`, `fava-simple-groups`, `fava-blossom`, and future crates such as mutes or bookmarks) build on.
 
-- **Owns**: Generic list semantics on top of `EventBuilder` (`Draft`) for any event kind — public items in event tags, encrypted/private items in event content, synchronous data edits to both sections, and reading decrypted private items.
+- **Owns**: Generic list semantics on top of `EventBuilder` (`EventBuilderExt`) for any event kind — public items in event tags, encrypted/private items in event content, synchronous data edits to both sections, and reading decrypted private items.
 - **Does NOT own**:
   - Any specific list kind or domain concept (kind `10009` belongs to `fava-simple-groups`; kind `3` belongs to `fava-follows`; mutes, bookmarks, pins, follow sets belong to their own crates).
-  - Decryption, encryption, or signer access (`fava` and `fava-signer` own NIP-04/NIP-44 crypto and the optional encryption store; `fava-event-builder` owns pending content encryption via `Draft::encrypt` and `BuildError::Unencrypted`).
+  - Decryption, encryption, or signer access (`fava` and `fava-signer` own NIP-04/NIP-44 crypto and the optional encryption store; `fava-event-builder` owns pending content encryption via `EventBuilderExt::encrypt` and `BuildError::Unencrypted`).
   - Querying, signing, publishing, or rebasing concurrent edits onto newer relay versions.
 
 ### Chronological Rulings & Quote Provenance
@@ -32,7 +32,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-08-24 13:43 | `digdig` `1911/transcript^1587`, `^1595`, `^1637` (`01a03010-045c-7aeb-b3c1-9c0876893281`) | `fava-old` | Rejected moving kind `10009` to a NIP-51 crate ("NIP document numbering does not define crate boundaries"). Crate existence superseded 2026-11-02; kind-ownership rule still holds. |
 | 2026-09-04 14:48 | `digdig` `1153/transcript^5617` (`01a066cf-9f98-747f-ae32-3cbf0abe7980`) | `fava-new` | **Supersedes 2026-08-12 rebasing**: construct edits on top of the best-known version at publish time; no automatic rebasing. |
 | 2026-11-02 11:56 | `digdig` `48997/transcript^572` (`7d04c8c2-9847-46b1-ab8c-cb7172c43e75`) | `fava-new` | **Supersedes 2026-08-24 ban on crate name**: build kind-agnostic `fava-nip51` primitive on top of `EventBuilder` for any kind (e.g. `12345`), wrapped by typed list crates (`fava-simple-groups`, `fava-mutes`, etc.). |
-| 2026-11-02 12:22–12:26 | `digdig` `48997/transcript^640`, `^668` | `fava-new` | Extend `EventBuilder` (`Draft` trait) instead of `into_builder`; keep list semantics in `fava-nip51` rather than `EventBuilder`. (Async `List::finalize(signer)` superseded 2026-11-05/06.) |
+| 2026-11-02 12:22–12:26 | `digdig` `48997/transcript^640`, `^668` | `fava-new` | Extend `EventBuilder` (`EventBuilderExt` trait) instead of `into_builder`; keep list semantics in `fava-nip51` rather than `EventBuilder`. (Async `List::finalize(signer)` superseded 2026-11-05/06.) |
 | 2026-11-05 20:22–22:02 | Claude archive `9417d933` lines 516, 581, 608, 635 (`docs/EXPLICIT_REQUIREMENTS.md` L461–465) | `fava-new` | `fava.publish(list)` works without `fava` knowing about `List`; only lists whose encrypted part was modified require `.encrypt()` before finalizing. |
 | 2026-11-06 09:50–11:03 | Claude archive `9417d933` lines 694, 729, 758, 981, 991, 1007, 1014 (`docs/EXPLICIT_REQUIREMENTS.md` L471–483) | `fava-new` | **Supersedes `PendingList` and `List`-owned decryption**: one `List` type; `add_private_item`/`remove_private_item` never decrypt (`List::from(&decrypted)` receives already-decrypted content); `EventBuilder` holds pending encrypted content and fails `finalize` until `.encrypt()` runs (and again after any later private edit). |
 
@@ -44,7 +44,7 @@ Only behaviors explicitly described by Pablo are encoded in the executable BDD s
 
 ### User Story 1 - Build and edit a public list of any kind (Priority: P1)
 
-A caller constructs a new list of any arbitrary Nostr event kind from scratch or from an existing event, adds and removes public items as tags, uses standard `EventBuilder` (`Draft`) setters, and finalizes it directly as an `EventBuilder` without any encryption step.
+A caller constructs a new list of any arbitrary Nostr event kind from scratch or from an existing event, adds and removes public items as tags, uses standard `EventBuilder` (`EventBuilderExt`) setters, and finalizes it directly as an `EventBuilder` without any encryption step.
 
 **Why this priority**: Public tag lists on arbitrary kinds are the foundational list primitive that every typed list crate (`fava-follows`, `fava-simple-groups`, `fava-blossom`) and ad-hoc consumer depends on.
 
@@ -52,7 +52,7 @@ A caller constructs a new list of any arbitrary Nostr event kind from scratch or
 
 **Acceptance Scenarios** (`crates/fava-nip51/tests/features/public_lists.feature`):
 
-1. **Given** an empty list, **When** its kind is set to `12345`, public items `["p", "{alice}"]` and `["t", "nostr"]` are added, and its creation time is set to `1000` via `Draft`, **Then** converting the list to an `EventBuilder` and finalizing it for `alice` without encrypting produces an event of kind `12345`, creation time `1000`, empty content, and tags `["p", "{alice}"]` and `["t", "nostr"]`. *(Maps to `FR-001`, `FR-002`, `FR-003`)*
+1. **Given** an empty list, **When** its kind is set to `12345`, public items `["p", "{alice}"]` and `["t", "nostr"]` are added, and its creation time is set to `1000` via `EventBuilderExt`, **Then** converting the list to an `EventBuilder` and finalizing it for `alice` without encrypting produces an event of kind `12345`, creation time `1000`, empty content, and tags `["p", "{alice}"]` and `["t", "nostr"]`. *(Maps to `FR-001`, `FR-002`, `FR-003`)*
 2. **Given** an existing event of kind `12345` by `alice` at creation time `1000` with tags `["d", "reading"]`, `["p", "{alice}"]`, and `["p", "{bob}"]`, **When** a list starts from that event, removes public item `["p", "{alice}"]`, adds public item `["p", "{carol}"]`, and finalizes for `alice`, **Then** the finalized event keeps kind `12345` and `["d", "reading"]`, has tags `["d", "reading"]`, `["p", "{bob}"]`, `["p", "{carol}"]`, and has a new id and creation time distinct from the original event. *(Maps to `FR-003`, `FR-008`)*
 
 ---
@@ -103,7 +103,7 @@ A caller mixes public items (tags) and private items (encrypted JSON tag array i
     > "NIP-51, as it stands, is a dumping ground of completely unrealted concepts (mute list, followsets, bookmarks, pinned events) and all they have in common is that the semantics are the same. ALL those examples should be independent crates, whenever we want to support them, that provide that functionality like nmp-bookmarks, nmp-followset, nmp-mutes, etc, etc"
     *(2026-08-12 10:20 UTC, `digdig` `17599/transcript^706`)*
 
-- **FR-002 (Extends `EventBuilder` via `Draft` and converts to `EventBuilder`)**: `List` MUST expose `EventBuilder`'s setters and readers through `Draft` and convert into an `EventBuilder` so `fava.publish(list)` accepts it without `fava` knowing about `List`.
+- **FR-002 (Extends `EventBuilder` via `EventBuilderExt` and converts to `EventBuilder`)**: `List` MUST expose `EventBuilder`'s setters and readers through `EventBuilderExt` and convert into an `EventBuilder` so `fava.publish(list)` accepts it without `fava` knowing about `List`.
   - Verbatim quotes:
     > "and yes, I would imagine this stuff to be built on top of event builder so it inherits all the properties like finalize and whatever else it needs; is that possible?"
     *(2026-11-02 11:56 UTC, `digdig` `48997/transcript^572`, `docs/EXPLICIT_REQUIREMENTS.md` L434)*
@@ -172,7 +172,7 @@ A caller mixes public items (tags) and private items (encrypted JSON tag array i
 
 ### Key Entities
 
-- **`List`**: Event draft wrapping `EventBuilder` plus known private rows (`Option<Vec<serde_json::Value>>`). Implements `Draft`, `From<&Event>`, `From<Event>`, `From<&Decrypted>`, and `Into<EventBuilder>`.
+- **`List`**: Event draft wrapping `EventBuilder` plus known private rows (`Option<Vec<serde_json::Value>>`). Implements `EventBuilderExt`, `From<&Event>`, `From<Event>`, `From<&Decrypted>`, and `Into<EventBuilder>`.
 - **Public item**: A `fava_primitives::Tag` stored in the event's `tags`.
 - **Private item**: A `fava_primitives::Tag` stored as a JSON string array inside the event's encrypted `content` array.
 - **`Decrypted`** (`fava-primitives`): Pairs an `Event` with its already-decrypted `plaintext` string, supplied by `fava.decrypt(&event)` outside `fava-nip51`.
@@ -197,8 +197,8 @@ These items MUST NOT be implemented in `fava-nip51` or encoded in its BDD suite:
 The following behaviors currently exist in `crates/fava-nip51/src/lib.rs` and are covered by unit tests (`crates/fava-nip51/src/tests.rs`), **not** by BDD, because they were proposed or extrapolated by agents rather than explicitly specified by Pablo:
 
 1. **Private edit on an undecrypted event with non-empty content (`docs/specs/nip51.md` A6a)**:
-   - *Current code*: `add_private_item` / `remove_private_item` on `List::from(&event)` with non-empty content calls `Draft::refuse`, causing `finalize` to fail with `BuildError::Refused`.
-   - *Provenance*: On 2026-08-13 (`17539/transcript^22858`), Pablo said *"if editing an event that has encrypted content and the app says 'add this encrypted tag to it' and the signer has no encryption support fucking obviously we can reject immediately"*. On 2026-11-06 (`9417d933` lines 1176–1206), an agent extrapolated that ruling to add `Draft::refuse` + `BuildError::Refused` (surfacing at `finalize`, not immediately on `add_private_item` or `encrypt`) without Pablo replying or choosing between refusal vs immediate error.
+   - *Current code*: `add_private_item` / `remove_private_item` on `List::from(&event)` with non-empty content calls `EventBuilderExt::refuse`, causing `finalize` to fail with `BuildError::Refused`.
+   - *Provenance*: On 2026-08-13 (`17539/transcript^22858`), Pablo said *"if editing an event that has encrypted content and the app says 'add this encrypted tag to it' and the signer has no encryption support fucking obviously we can reject immediately"*. On 2026-11-06 (`9417d933` lines 1176–1206), an agent extrapolated that ruling to add `EventBuilderExt::refuse` + `BuildError::Refused` (surfacing at `finalize`, not immediately on `add_private_item` or `encrypt`) without Pablo replying or choosing between refusal vs immediate error.
    - *Open question for Pablo*: Should refusing private edits on an undecrypted event be promoted into `fava-nip51`'s BDD suite as user-expected behavior, or kept strictly as an internal unit test?
 2. **Prefix-matching deduplication and bare-tag matching (`docs/specs/nip51.md` A3 & A12)**:
    - *Current code*: Two items match when one tag's slice starts with the other (`["p", alice]` matches `["p", alice, "wss://hint"]` in both directions), except a 1-element row such as `["p"]` matches only an identical `["p"]`. Adding a matching item is a no-op; removing deletes every matching item.

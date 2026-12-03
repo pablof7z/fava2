@@ -137,8 +137,9 @@ replaces is the `Signer::sign` contract of `fava-signer`. The session alone choo
 `Event` or `&Event` is re-signed as that signer whoever authored it, and a builder with an explicit
 `pubkey` keeps it for the signer to accept or refuse. Nobody logged in, or a read-only session,
 fails with `SignError::NoSigner`. To sign as another signer, call that signer's `Signer::sign`.
-`fava::Draft` is the event builder's setter trait: import it to call `kind`, `set_content`, `tag`
-and the other setters.
+Plain `EventBuilder` calls work directly without any extra trait import; import
+`fava::EventBuilderExt` when calling builder methods on a wrapper type (`Profile`, `List`,
+`FollowList`, etc.).
 
 ```rust,ignore
 fava.log_in(signer);

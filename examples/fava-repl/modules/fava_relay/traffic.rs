@@ -990,7 +990,6 @@ mod tests {
 
     #[tokio::test]
     async fn auth_frames_show_received_challenge_and_sent_auth_event() {
-        use fava_event_builder::Draft;
         let account = TestAccount::new("auth-traffic");
         let auth_event = account
             .sign(

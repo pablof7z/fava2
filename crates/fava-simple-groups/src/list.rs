@@ -1,4 +1,4 @@
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_primitives::{Decrypted, Event, RelayUrl, Tag};
 
 use crate::{KIND_SIMPLE_GROUP_LIST, SimpleGroup};
@@ -96,13 +96,13 @@ impl List {
     }
 }
 
-impl Draft for List {
-    fn draft(&mut self) -> &mut EventBuilder {
-        self.0.draft()
+impl EventBuilderExt for List {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
+        self.0.event_builder_mut()
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
-        self.0.draft_ref()
+    fn event_builder(&self) -> &EventBuilder {
+        self.0.event_builder()
     }
 }
 

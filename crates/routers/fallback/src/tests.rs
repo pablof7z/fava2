@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::FallbackRouter;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Value};
 use fava_primitives::{
     FilterSnapshot, KIND_COMMENT, KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl,

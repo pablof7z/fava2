@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{
     Event, EventId, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp, public_keys,
 };

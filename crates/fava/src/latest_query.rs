@@ -231,7 +231,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{Event, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};
     use fava_relay_pools::FavaRelayPools;
     use fava_test_support::TestAccount;

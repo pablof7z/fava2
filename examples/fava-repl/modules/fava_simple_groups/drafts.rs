@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 
 use crate::bindings::objects::app;
 use crate::bindings::params;
@@ -15,20 +15,20 @@ pub(super) struct Held<T> {
 
 pub(super) fn held<T>(name: &'static str, value: T) -> Value
 where
-    T: Draft + Clone + Into<EventBuilder> + Send + Sync + 'static,
+    T: EventBuilderExt + Clone + Into<EventBuilder> + Send + Sync + 'static,
 {
     app(Held { name, value })
 }
 
 impl<T> AppObject for Held<T>
 where
-    T: Draft + Clone + Into<EventBuilder> + Send + Sync + 'static,
+    T: EventBuilderExt + Clone + Into<EventBuilder> + Send + Sync + 'static,
 {
     fn type_name(&self) -> &'static str {
         self.name
     }
     fn render(&self) -> serde_json::Value {
-        serde_json::to_value(self.value.draft_ref()).expect("a draft serializes")
+        serde_json::to_value(self.value.event_builder()).expect("a draft serializes")
     }
     fn builder(&self) -> Option<EventBuilder> {
         Some(self.value.clone().into())
@@ -40,7 +40,7 @@ where
 
 pub(super) fn methods<T>(wrap: fn(T) -> Value) -> Vec<Function>
 where
-    T: Draft + Clone + Into<EventBuilder> + Send + Sync + 'static,
+    T: EventBuilderExt + Clone + Into<EventBuilder> + Send + Sync + 'static,
 {
     vec![
         Function::sync(

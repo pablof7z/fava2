@@ -2,7 +2,7 @@
 //! `fava-observations` observer receiving it, through the real `fava-events` worker, the real
 //! observation registry and a real SQLite (or memory) store.
 //! usage: fava-delivery-bench <sqlite|memory> <scenario|every|a,b,...> <N,N,...> [paced] [burst]
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::{DeletionTarget, EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_memory::MemoryStoreBackend;

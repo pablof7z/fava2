@@ -22,7 +22,7 @@
   - `RelayUrl` WebSocket (`ws` / `wss`) parsing and URL normalization for equality and deduplication.
   - `Coordinate` (`<kind>:<pubkey>:<identifier>`) representation, formatting, and parsing.
 - **Does NOT own**:
-  - Event construction DSL, JSON drafts, or finalization (`fava-event-builder` owns `EventBuilder` and `Draft`).
+  - Event construction DSL, JSON drafts, or finalization (`fava-event-builder` owns `EventBuilder` and `EventBuilderExt`).
   - Private keys, key generation, BIP-340 signing, or encryption/decryption (`fava-signer`, `fava-signer-local`, and `fava` own those; `Decrypted` here is a plain data holder with no crypto).
   - Bech32 / NIP-19 encoding or decoding (`npub`, `nsec`, `note`, `nprofile`, `nevent`, `naddr`, `nrelay` belong exclusively to `fava-nip19`).
   - Reactive/live `Filter` handles (`fava` and `fava-observations` own the app-facing `Filter`).

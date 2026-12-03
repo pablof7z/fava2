@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use cucumber::{World, given, then, when};
 use fava::{Fava, PreparedRouter};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_live::{Changes, Value};

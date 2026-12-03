@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use cucumber::{World, given, then, when};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_nip19::Nip19;
 use fava_primitives::{Event, Signature, Timestamp};
 use fava_signer::{SignError, Signer, SignerError};

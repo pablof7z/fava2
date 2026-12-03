@@ -207,7 +207,7 @@ impl StoreBackend for MemoryStoreBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{KIND_EVENT_DELETION, KIND_METADATA, Tag, Timestamp};
     use fava_test_support::TestAccount;
 

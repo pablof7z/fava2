@@ -45,7 +45,7 @@ by the owner.
 ## Publish and observe progress
 
 `publish(impl Into<Publishable>, Scope)` saves the event and the publishing session and
-returns a `PublicationId`. A builder (a `Draft` that converts into an `EventBuilder`) is finalized first, authored
+returns a `PublicationId`. A builder (an `EventBuilderExt` that converts into an `EventBuilder`) is finalized first, authored
 by the scope's session key unless it names an author; an `Event` or `Arc<Event>` is saved as it
 is. A builder with no session fails with `PublishError::NoSigner`, one with no kind with
 `PublishError::Build`.

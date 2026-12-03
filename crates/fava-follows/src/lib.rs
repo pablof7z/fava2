@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use fava::{Fava, Filter, LiveQuery, Values};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_nip51::List;
 use fava_primitives::{Event, KIND_CONTACT_LIST, PublicKey, Tag};
 
@@ -39,7 +39,7 @@ impl FavaFollows for Fava {
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use fava_event_builder::{Draft, EventBuilder};
+/// use fava_event_builder::EventBuilder;
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::{KIND_CONTACT_LIST, Tag};
 ///
@@ -56,7 +56,7 @@ impl FavaFollows for Fava {
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use fava_event_builder::{Draft, EventBuilder};
+/// use fava_event_builder::EventBuilder;
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::{KIND_TEXT_NOTE, Tag};
 ///
@@ -83,7 +83,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 ///
 /// A fresh list is the empty one, [`FollowList::new`]; an existing list is edited from
 /// `FollowList::from(&event)`, normally the newest `Fava::query` returns. `created_at` and the other
-/// event-builder setters work through [`Draft`].
+/// event-builder setters work through [`EventBuilderExt`].
 ///
 /// # Examples
 ///
@@ -109,13 +109,13 @@ impl Default for FollowList {
     }
 }
 
-impl Draft for FollowList {
-    fn draft(&mut self) -> &mut EventBuilder {
-        self.0.draft()
+impl EventBuilderExt for FollowList {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
+        self.0.event_builder_mut()
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
-        self.0.draft_ref()
+    fn event_builder(&self) -> &EventBuilder {
+        self.0.event_builder()
     }
 }
 
@@ -243,7 +243,7 @@ mod tests {
         use std::sync::Arc;
 
         use fava::Signer;
-        use fava_event_builder::{Draft, EventBuilder};
+        use fava_event_builder::{EventBuilder, EventBuilderExt};
         use fava_primitives::{
             Event, KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, Tag, Timestamp,
         };

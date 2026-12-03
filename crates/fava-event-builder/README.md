@@ -22,9 +22,12 @@ println!("{} by {}", event.id, event.pubkey);
 `retain_tags(|tag| …)` removes the tags it rejects, and `created_at(Timestamp)` sets an explicit
 creation time. All return the builder for chaining. `tags()` and `content()` read the draft.
 
-The setters belong to the `Draft` trait: `use fava_event_builder::Draft;` (or `fava::Draft`) to call
-them. A type that wraps an `EventBuilder` implements `Draft` by handing out its builder and gets
-every setter, each returning the wrapper.
+`EventBuilder` provides all of these methods inherently, so plain `EventBuilder` calls need no
+extra trait import. The same methods live in the `EventBuilderExt` trait (`fava_event_builder::EventBuilderExt`,
+re-exported as `fava::EventBuilderExt`): a type that wraps an `EventBuilder` (such as `Profile`,
+`List`, or `FollowList`) implements `EventBuilderExt` by handing out its inner builder and inherits
+every method, each returning the wrapper. Import `EventBuilderExt` when calling builder methods on
+a wrapper type.
 
 `finalize(&self, author)` borrows the draft and returns `Result<Event, BuildError>`. The event
 carries the given author, the explicit `created_at` or else the current time, and the id of the

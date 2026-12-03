@@ -1,6 +1,6 @@
 use super::support::Source;
 use crate::*;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::EventWithRelays;
 use fava_primitives::{Event, Tag, Timestamp};
 use fava_test_support::TestAccount;

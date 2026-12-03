@@ -426,7 +426,7 @@ impl FavaPublications {
     /// use std::collections::BTreeSet;
     /// use std::sync::{Arc, Mutex};
     ///
-    /// use fava_event_builder::{Draft, EventBuilder};
+    /// use fava_event_builder::EventBuilder;
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
@@ -1316,7 +1316,7 @@ mod tests {
         .expect("the EVENTs were written")
     }
 
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
     use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};

@@ -955,7 +955,7 @@ mod uniffi;
 mod tests {
     use super::*;
     use fava::Fava;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{Event, KIND_COMMENT, KIND_CONTACT_LIST, KIND_TEXT_NOTE, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay_pools::FavaRelayPools;

@@ -10,10 +10,10 @@
 
 ## Crate Responsibilities & Boundaries
 
-`fava-publications` is the single publishing door that turns an `EventBuilder` (`Draft`) or an existing `Event` into a durable, independently resumable publication intent, drives async signing, incremental routing, and per-relay delivery, and exposes live progress and callbacks to downstream consumers.
+`fava-publications` is the single publishing door that turns an `EventBuilder` (`EventBuilderExt`) or an existing `Event` into a durable, independently resumable publication intent, drives async signing, incremental routing, and per-relay delivery, and exposes live progress and callbacks to downstream consumers.
 
 - **Owns**:
-  - Single publishing door (`FavaPublications::publish`): admits either a finalized `Event` / `Arc<Event>` as-is (including republishing another author's signed event while retaining the publishing `session` separately) or a `Draft` / `EventBuilder` (finalized once with the scope's session key), allocating a fresh `PublicationId` per publish with no deduplication and rejecting scopes with no delivery path (`PublishError::NoDeliveryPath`) or missing/mismatched signers for unsigned events (`PublishError::NoSigner`, `PublishError::SignerMismatch`).
+  - Single publishing door (`FavaPublications::publish`): admits either a finalized `Event` / `Arc<Event>` as-is (including republishing another author's signed event while retaining the publishing `session` separately) or a `EventBuilderExt` / `EventBuilder` (finalized once with the scope's session key), allocating a fresh `PublicationId` per publish with no deduplication and rejecting scopes with no delivery path (`PublishError::NoDeliveryPath`) or missing/mismatched signers for unsigned events (`PublishError::NoSigner`, `PublishError::SignerMismatch`).
   - Offline-first durability and immediate optimistic local visibility: persists the `PublicationRecord` through an app-provided `PublicationStore` before admitting; emits `EventWithRelays` via `on_event` immediately (with empty confirmed relays, even while unsigned) and projects current unanswered targets via `on_intended_relays`; post-admission store failures do not halt in-memory progress.
   - Async signing and post-restart signer binding: unsigned events retain their fixed authoring `id`, `pubkey`, and `created_at` while awaiting an async `Signer::signature`; signing completion updates the event, persists, emits via `on_event`, and starts relay sends; signing refusal surfaces as live runtime `signing_error` without mutating the durable record; restored unsigned publications report `SignError::SignerUnavailable(author)` until `bind_signer(signer)` supplies the author's signer and resumes delivery.
   - Exclusive relays vs incremental routing: an exclusive relay set is the complete destination set, ignores `on_relays`, skips routing, and sets `routing_finished = true`; otherwise `on_relays` are initial targets and destinations discovered by `FavaRouting` accumulate as they arrive (with no hardcoded router names or stored reasons), starting sends immediately without waiting for slow routes or offline relays.
@@ -57,7 +57,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-10-23 | `digdig` `48267/transcript^1500` (`6f7b4939`) | `fava-new` | Published event enters cache with `relays = []`; confirmed `EventWithRelays::relays` contains only accepting (`OK=true`) relays; `fava-publications` owns intended `targets`; stopping emits `on_stop` so unconfirmed cache entries can be retracted. |
 | 2026-10-24 | `digdig` `48262/transcript^7289` | `fava-new` | Approved live publication progress (`Live<PublicationState>`) for signing state, per-relay pending/accepted/refused status, and completion/cancellation. |
 | 2026-10-28 | `digdig` `48802/transcript^148`, `^234`, `^250`, `^260` | `fava-new` | Unsigned publications restored after restart sit with `SignerUnavailable` until their signer is bound; republishing other people's events is supported and keeps `session` separate from event author. |
-| 2026-11-05 | `digdig` `49962/transcript^262`, `^551` | `fava-new` | `publish` accepts an `EventBuilder` (or any `Draft` converting into one) and finalizes it, as well as an existing `Event`. |
+| 2026-11-05 | `digdig` `49962/transcript^262`, `^551` | `fava-new` | `publish` accepts an `EventBuilder` (or any `EventBuilderExt` converting into one) and finalizes it, as well as an existing `Event`. |
 | 2026-11-09 | `digdig` `50744/transcript^287`, `^458` (`01a1bfc8`) | `fava-new` | `fava-publications` projects current intended relays (`on_intended_relays`) into the shared cache in memory as routing and answers progress, keeping confirmed provenance separate. |
 
 ---
@@ -137,7 +137,7 @@ Calling `stop(id)` marks the publication stopped, persists that terminal transit
 
 ### Functional Requirements (Verified User-Described Behaviors)
 
-- **FR-001 (Single publishing door accepting builders or events, no dedup)**: `FavaPublications::publish` MUST accept either an `EventBuilder` / `Draft` (finalized with the scope's session key unless authored) or an existing `Event` / `Arc<Event>` as-is (including republishing another author's signed event while retaining the caller's `session` separately), and each publish MUST allocate a distinct `PublicationId` without deduplicating repeated publishes of the same event.
+- **FR-001 (Single publishing door accepting builders or events, no dedup)**: `FavaPublications::publish` MUST accept either an `EventBuilder` / `EventBuilderExt` (finalized with the scope's session key unless authored) or an existing `Event` / `Arc<Event>` as-is (including republishing another author's signed event while retaining the caller's `session` separately), and each publish MUST allocate a distinct `PublicationId` without deduplicating repeated publishes of the same event.
   - Verbatim quotes:
     > "as another important note; we must be dilligently sure that there's one way of doing things; one way of signing, one way of querying, one way of publishing"
     *(2026-08-19 21:01 UTC, `digdig` `19589/transcript^558`)*

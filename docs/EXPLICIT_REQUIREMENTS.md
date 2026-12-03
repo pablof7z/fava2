@@ -359,6 +359,22 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   offered two namings for the new tag and content reads: B, rename the appending `tags(iter)`
   setter to `add_tags(iter)` so the reader is plain `tags()`; or keep the setters and call the
   readers `get_tags()`/`get_content()`. The user answered "I prefer option B".
+- On 2026-12-04 (current session; exact UTC message time unavailable), seeing the trait name
+  `fava-event-builder::Draft`, the user asked:
+
+  > "fava-event-builder::Draft" ??? what's that?
+
+  > whats the idiomatic rust way of naming something like this? BuildEvent or EventBuild sounds really confusing when something called EventBuilder exists imho
+
+  An agent proposed renaming `Draft` (and its re-export `fava::Draft`) to `EventBuilderExt` and
+  adding inherent forwarding methods on `EventBuilder` so plain `EventBuilder` callers need no extra
+  trait import while typed wrappers inherit all `EventBuilder` methods through `EventBuilderExt`.
+  The user agreed:
+
+  > ok, lets go with that cleanest rust fit
+
+  This changes the 2026-11-02 design where the trait was named `Draft` and `EventBuilder` had no
+  inherent methods.
 
 ## fava-nip19
 

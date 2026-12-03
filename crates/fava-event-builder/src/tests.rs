@@ -1,7 +1,7 @@
 use fava_primitives::{EventId, KIND_TEXT_NOTE, PublicKey, Signature, Tag, Timestamp, VerifyError};
 use serde_json::json;
 
-use crate::{BuildError, Draft, Encrypted, Encryptor, EventBuilder};
+use crate::{BuildError, Encrypted, Encryptor, EventBuilder};
 
 fn author() -> PublicKey {
     PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").unwrap()

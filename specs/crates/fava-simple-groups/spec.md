@@ -15,7 +15,7 @@
 - **Owns**:
   - `SimpleGroup`: handle holding a non-empty group id (retained as supplied) and a non-empty fixed array of relay URLs (parsing delegated to `fava-primitives::RelayUrl::parse`).
   - Kind-blind group publishing (`SimpleGroupPublish::publish(&fava, draft)`): appends absent `h` tag(s) for one group or a collection of groups and delegates to `fava.publish(draft).only_on_relays(...)` without altering `fava` or introducing a group publisher wrapper.
-  - NIP-29 management drafts (kinds `9000`, `9001`, `9002`, `9005`, `9007`, `9008`, `9009`, `9010`, `9021`, `9022`), returning ordinary `EventBuilder` (or `SimpleGroupMetadataEdit` implementing `Draft`), without pinning an author or over-validating inputs.
+  - NIP-29 management drafts (kinds `9000`, `9001`, `9002`, `9005`, `9007`, `9008`, `9009`, `9010`, `9021`, `9022`), returning ordinary `EventBuilder` (or `SimpleGroupMetadataEdit` implementing `EventBuilderExt`), without pinning an author or over-validating inputs.
   - NIP-29 group state decoding and reads: kind-`39000` metadata (`SimpleGroupMetadata::from_event`, lazy `group.metadata(&fava) -> LatestQuery<SimpleGroupMetadata>` using newest `(created_at, id)` ordering, and `simple_groups_on`), per-relay kind-`39001` administrators (`group.admins(&fava)`) and kind-`39002` members (`group.members(&fava)`), plus handle-owned `group.content_subscribe(&fava, configure)` and `simple_group_filter`.
   - Kind-`10009` saved simple-groups list (`fava_simple_groups::List` built on `fava-nip51::List`) for public and encrypted `group` and `r` rows, plus `saved_simple_groups`, `simple_group_list`, and `simple_groups_saved_by` preserving saver attribution.
   - Reactive attributed group composition (`simple_groups_saved_by`, `simple_groups_admined_by`, `simple_groups_membered_by`, and `SimpleGroupQueries::{with_metadata, content_subscriptions}`) supporting OR (`union`) over live people queries such as follows of the current account.
@@ -178,7 +178,7 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
     > "that's a broken design then -- an event should be able to exist in multiple groups -- how could the dsl/api/architecture support that?"
     *(2026-08-26 12:06 UTC, `digdig` `1860/transcript^74`, `^89`)*
 
-- **FR-004 (NIP-29 management drafts, kinds `9000`–`9022`)**: `SimpleGroup` MUST provide management draft builders for `put_user` (`9000`), `remove_user` (`9001`), `edit_metadata` (`9002`), `delete_event` (`9005`), `create_group` (`9007`), `delete_group` (`9008`), `create_invite` (`9009`), `update_pin_list` (`9010`), `join_request` (`9021`), and `leave_request` (`9022`), each carrying `["h", group.id()]`, pinning no author, returning an editable `EventBuilder`/`Draft`, and applying minimum validation (sending what the caller constructs).
+- **FR-004 (NIP-29 management drafts, kinds `9000`–`9022`)**: `SimpleGroup` MUST provide management draft builders for `put_user` (`9000`), `remove_user` (`9001`), `edit_metadata` (`9002`), `delete_event` (`9005`), `create_group` (`9007`), `delete_group` (`9008`), `create_invite` (`9009`), `update_pin_list` (`9010`), `join_request` (`9021`), and `leave_request` (`9022`), each carrying `["h", group.id()]`, pinning no author, returning an editable `EventBuilder`/`EventBuilderExt`, and applying minimum validation (sending what the caller constructs).
   - Verbatim quotes:
     > "3. nmp doesn't know what 'remove user from group means', but nmp-nip29 crate does and must provide the group.publish.... group.remove_user.... group.join_request... -- and no, it's not \"additive\" in the sense that we can avoid shipping it during this current effort; it's IN SCOPE."
     *(2026-07-28 21:46 UTC, `digdig` `11308/transcript^48`)*
@@ -249,10 +249,10 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
 
 - **`SimpleGroup`**: Immutable group handle pairing a non-empty `String` id with a non-empty fixed `Vec<RelayUrl>`.
 - **`SimpleGroupPublish`**: Trait implemented for `SimpleGroup` and collections of `&SimpleGroup`, appending missing `h` tags and returning `fava::PublishBuilder` pinned to those relays.
-- **`SimpleGroupMetadata` & `SimpleGroupMetadataEdit`**: Typed kind-`39000` decoder retaining all raw `tags` and its kind-`9002` `Draft` editor.
+- **`SimpleGroupMetadata` & `SimpleGroupMetadataEdit`**: Typed kind-`39000` decoder retaining all raw `tags` and its kind-`9002` `EventBuilderExt` editor.
 - **`SimpleGroupAdmin`**: Decoded kind-`39001` entry pairing `pubkey: PublicKey` with `roles: Vec<String>`.
 - **`SimpleGroupPin`**: Kind-`9010` pin entry (`Event(EventId)` or `Coordinate(Coordinate)`).
-- **`List`**: Kind-`10009` `Draft` wrapping `fava_nip51::List` for public and encrypted `group` and `r` rows.
+- **`List`**: Kind-`10009` `EventBuilderExt` wrapping `fava_nip51::List` for public and encrypted `group` and `r` rows.
 - **`SimpleGroupQueries`**: Extension trait on `LiveQuery<(PublicKey, SimpleGroup)>` providing `with_metadata` and `content_subscriptions`.
 
 ---

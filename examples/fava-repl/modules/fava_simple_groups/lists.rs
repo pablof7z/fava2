@@ -1,4 +1,4 @@
-use fava_event_builder::Draft;
+use fava_event_builder::EventBuilderExt;
 use fava_simple_groups::List;
 
 use crate::bindings::params;

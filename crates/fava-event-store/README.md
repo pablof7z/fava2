@@ -12,7 +12,7 @@ visibility, one physical writer and diagnostics. The backend supplies persistenc
 ```rust
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
-# use fava_event_builder::{Draft, EventBuilder};
+# use fava_event_builder::EventBuilder;
 # use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 # use fava_event_store::{EventCache, EventStore};
 # use fava_event_store_sqlite::SqliteStoreBackend;

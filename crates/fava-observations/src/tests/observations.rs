@@ -2,7 +2,7 @@ use super::support::{
     AsInput, CollectedObservation, Source, TestCache, observations, observed, read,
 };
 use crate::*;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays};
 use fava_event_store::EventCache;
 use fava_primitives::{

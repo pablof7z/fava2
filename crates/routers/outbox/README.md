@@ -146,7 +146,7 @@ changes — a route reading `OutboxRouter`'s destinations re-runs its pass then,
 # use fava_publications_store_json::JsonPublicationStore;
 # use fava::Filter;
 # use fava_relay_pools::FavaRelayPools;
-# use fava_event_builder::{Draft, EventBuilder};
+# use fava_event_builder::EventBuilder;
 # use fava_test_support::TestAccount;
 # use fava_transport_mock::MockTransport;
 # use fava_primitives::{KIND_RELAY_LIST, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp};

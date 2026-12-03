@@ -1533,7 +1533,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
   `fava-profile` surface (`new`, `from`, `name_to_show`, `name`, `display_name`, `about`,
   `picture`, `banner`, `website`, `nip05`, `lud16`, `get`, `set_name`, `set_display_name`,
   `set_about`, `set_picture`, `set_banner`, `set_website`, `set_nip05`, `set_lud16`, `set`), the
-  `fava-event-builder` `Draft` setters (`pubkey`, `created_at`), `profile_for_edit`, and the
+  `fava-event-builder` `EventBuilderExt` setters (`pubkey`, `created_at`), `profile_for_edit`, and the
   REPL-only `set_fields` helper.
   The status-bar chip shows `◌ <short npub>` (amber) while waiting and `● <sanitized truncated name
   or short npub or "profile">` (green) when loaded; the expanded card shows the status badge,

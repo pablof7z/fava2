@@ -1,11 +1,11 @@
 Feature: Building, reading, and editing kind 0 profiles
-  fava-profile wraps EventBuilder (Draft) for kind 0 metadata, reads and writes both
+  fava-profile wraps EventBuilder (EventBuilderExt) for kind 0 metadata, reads and writes both
   JSON-stringified content and per-field tags, normalizes bare NIP-05 domains, tolerates
   broken events, and preserves unknown keys and unrelated tags on edit.
 
   # FR-001, FR-002, FR-003: 49962/transcript^18, ^173, ^280, ^352 (2026-11-04/05), 8274/transcript^19 (2026-05-25)
   @FR-001 @FR-002 @FR-003
-  Scenario: Building a new kind 0 profile with NIP fields, NIP-05 normalization, and Draft setters
+  Scenario: Building a new kind 0 profile with NIP fields, NIP-05 normalization, and EventBuilderExt setters
     Given a new empty profile
     When the profile sets the named fields
       | name         | Pablo                           |

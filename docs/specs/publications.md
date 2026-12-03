@@ -1518,16 +1518,16 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
 - A43. **Publish takes a builder or an event (2026-11-05, agent design of the user's ruling).**
   `Fava::publish` and `FavaPublications::publish` take `impl Into<Publishable>`, the
   `fava-event-builder` enum `Builder(EventBuilder) | Event(Arc<Event>)`, the two input kinds of
-  2026-08-17. A builder is any `Draft` that is `Into<EventBuilder>`: an `EventBuilder` or a
+  2026-08-17. A builder is any `EventBuilderExt` that is `Into<EventBuilder>`: an `EventBuilder` or a
   protocol crate's draft such as `fava-profile`'s `Profile` or `fava-follows`' `FollowList`. An
   `Event` or `Arc<Event>` is published as it is, id and signature kept, so republishing someone's
   signed event (2026-07-28) and `fava.publish(fava.sign(builder).await?)` (2026-09-03 sketch)
-  keep the signature. The `Draft` bound keeps `&Event` out: `EventBuilder: From<&Event>` derives
+  keep the signature. The `EventBuilderExt` bound keeps `&Event` out: `EventBuilder: From<&Event>` derives
   a new event (event-builder A19), so `fava.publish(&event)` would silently re-author what one
   `&` away is published as it is; it does not compile, and deriving is written
   `fava.publish(EventBuilder::from(&event))`. The enum lives in `fava-event-builder` because the
   blanket conversion beside `From<Event>` and `From<Arc<Event>>` is accepted by the compiler only
-  in the crate that owns `EventBuilder` and `Draft`. `FavaPublications::publish` finalizes a builder
+  in the crate that owns `EventBuilder` and `EventBuilderExt`. `FavaPublications::publish` finalizes a builder
   first, with the scope's session key as the author unless the builder names one; the result is
   an unsigned `Event` that enters the queue's one existing path (A37), so there is no second
   signing door. `Fava::publish` resolves its session at `start()`, so `with_session` and a later

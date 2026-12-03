@@ -7,14 +7,14 @@ and its rows and wraps `List` in its own type.
 
 ## Edit and publish a list
 
-`List` is an event draft. It implements `fava_event_builder::Draft` (also `fava::Draft`), so every
+`List` is an event draft. It implements `fava_event_builder::EventBuilderExt` (also `fava::EventBuilderExt`), so every
 event-builder setter works on it: `kind`, `created_at`, `tag`, `encrypt` and the rest. It converts
 into an `EventBuilder`, so `fava.publish(list)` publishes it, finalized as the publishing session,
 like any other draft. It adds `add_item(tag)` and `remove_item(tag)` for the public items, and
 `add_private_item(tag)` and `remove_private_item(tag)` for the encrypted ones.
 
 ```rust,ignore
-use fava::Draft;
+use fava::EventBuilderExt;
 use fava_nip51::List;
 
 // Public items: a tag each. Publishes offline too, as an unsigned event.
@@ -75,19 +75,19 @@ NIP-44 the first time an encrypted item is added or removed, and a public-only e
 ## A typed list
 
 A list concept's crate wraps `List`: a constructor that sets its kind, `From<&Event>` and
-`From<&Decrypted>`, `Draft` through one accessor to the inner builder, its domain edits as item
+`From<&Decrypted>`, `EventBuilderExt` through one accessor to the inner builder, its domain edits as item
 calls, and `From<Mutes> for EventBuilder`.
 
 ```rust,ignore
 pub struct Mutes(fava_nip51::List);
 
-impl Draft for Mutes {
-    fn draft(&mut self) -> &mut EventBuilder {
-        self.0.draft()
+impl EventBuilderExt for Mutes {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
+        self.0.event_builder_mut()
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
-        self.0.draft_ref()
+    fn event_builder(&self) -> &EventBuilder {
+        self.0.event_builder()
     }
 }
 

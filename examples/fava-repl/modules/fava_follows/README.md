@@ -82,7 +82,7 @@ let notes = fava
 `followed_keys` is the same reading of one contact-list event, as a function:
 
 ```rust
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_follows::followed_keys;
 use fava_primitives::{Event, KIND_CONTACT_LIST, Tag};
 use fava_test_support::TestAccount;

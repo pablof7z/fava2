@@ -1,4 +1,4 @@
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_nip19::Nip19;
 use fava_primitives::{KIND_TEXT_NOTE, Timestamp};
 

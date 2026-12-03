@@ -35,7 +35,7 @@ pub(crate) fn verify_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{KIND_TEXT_NOTE, RelayUrl, Signature};
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;

@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use fava::{Backfill, Fava, Filter, LatestQuery};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_primitives::{Event, KIND_METADATA, PublicKey, RelayUrl, Tag};
 use fava_relay::ReqState;
 use serde_json::{Map, Value};
@@ -138,7 +138,7 @@ pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, Pr
 /// value as it is and a tag value as a string.
 ///
 /// A fresh profile is [`Profile::new`]; an existing one is edited from `Profile::from(&event)`.
-/// Event-builder setters such as `created_at` work through [`Draft`]. Finish it with
+/// Event-builder setters such as `created_at` work through [`EventBuilderExt`]. Finish it with
 /// `EventBuilder::from(profile)`, or hand it to anything that takes `impl Into<EventBuilder>`.
 ///
 /// # Examples
@@ -166,12 +166,12 @@ impl Default for Profile {
     }
 }
 
-impl Draft for Profile {
-    fn draft(&mut self) -> &mut EventBuilder {
+impl EventBuilderExt for Profile {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
         &mut self.0
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
+    fn event_builder(&self) -> &EventBuilder {
         &self.0
     }
 }

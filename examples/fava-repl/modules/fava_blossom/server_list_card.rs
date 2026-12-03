@@ -8,7 +8,7 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use fava_blossom::{ServerList, ServerUrl};
-use fava_event_builder::Draft;
+use fava_event_builder::EventBuilderExt;
 use fava_live::{Changes, Live};
 use fava_nip19::Nip19;
 use fava_primitives::PublicKey;
@@ -45,7 +45,7 @@ impl AppObject for ServerListFrame {
 
     fn render(&self) -> serde_json::Value {
         match &self.list {
-            Some(list) => serde_json::to_value(list.draft_ref()).expect("a draft serializes"),
+            Some(list) => serde_json::to_value(list.event_builder()).expect("a draft serializes"),
             None => serde_json::Value::Null,
         }
     }
@@ -90,7 +90,7 @@ fn npub(key: PublicKey) -> String {
 }
 
 fn draft_pubkey(list: &ServerList) -> Option<PublicKey> {
-    serde_json::to_value(list.draft_ref())
+    serde_json::to_value(list.event_builder())
         .ok()?
         .get("pubkey")?
         .as_str()

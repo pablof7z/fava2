@@ -668,7 +668,6 @@ impl Value {
 mod tests {
     use super::*;
     use fava::Signer;
-    use fava_event_builder::Draft;
 
     #[test]
     fn a_public_key_prints_hex_and_has_no_fields() {

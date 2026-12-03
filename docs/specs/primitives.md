@@ -218,7 +218,7 @@ type, and no crate converts between representations (A1, A2).
 An app builds an event, finalizes it for an author and asks `Fava` to sign it:
 
 ```rust
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 
 let event = EventBuilder::new()
     .kind(1)

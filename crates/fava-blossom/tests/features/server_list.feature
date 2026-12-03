@@ -1,5 +1,5 @@
 Feature: Kind 10063 media server lists
-  fava-blossom edits BUD-03 kind 10063 server lists via fava-nip51 and Draft, preserves unrelated
+  fava-blossom edits BUD-03 kind 10063 server lists via fava-nip51 and EventBuilderExt, preserves unrelated
   tags and content, publishes through fava's single publish door, and reads reactive updates from
   relays.
 

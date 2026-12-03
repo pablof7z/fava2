@@ -15,7 +15,7 @@ use fava_blossom::{
     DownloadChunk, FavaBlossom, KIND_AUTH, KIND_SERVER_LIST, ServerFailureKind, ServerList,
     ServerUrl, TransferProgress, UploadSource, auth_event,
 };
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_live::Live;
 use fava_primitives::{Event, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};

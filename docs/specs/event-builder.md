@@ -166,6 +166,19 @@ answered "ok, go ahead". This changes A22's "no list support lives here". A26.
 using the ordinary draft interface and delegates publication. Group-specific draft extensions
 and relay hints on `EventBuilder` are superseded ([Protocols](protocols.md) A13â€“A15).
 
+> "fava-event-builder::Draft" ??? what's that?
+
+> whats the idiomatic rust way of naming something like this? BuildEvent or EventBuild sounds really confusing when something called EventBuilder exists imho
+
+An agent proposed renaming `Draft` (and its `fava::Draft` re-export) to `EventBuilderExt` and
+adding inherent forwarding methods on `EventBuilder` so plain `EventBuilder` callers need no extra
+trait import, while typed wrappers (`Profile`, `List`, `FollowList`, `ServerList`, and the rest)
+inherit all `EventBuilder` methods via `EventBuilderExt`. The user agreed:
+
+> ok, lets go with that cleanest rust fit
+
+2026-12-04, current session; exact UTC message time unavailable. This changes A22 and A24.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -427,37 +440,39 @@ and relay hints on `EventBuilder` are superseded ([Protocols](protocols.md) A13â
   stands and refuses an event of another author ([fava-signer](signer.md)). So a preset
   signature survives only on an event that is not signed afterwards, and a preset wrong id still
   fails with `Id` after signing, because `verify` checks the id first. Nothing in signing changes.
-- A22. **The `Draft` trait, reads and removal.** Every setter of
+- A22. **The `EventBuilderExt` trait, inherent forwards on `EventBuilder`, reads and removal (updated 2026-12-04).** Every setter of
   A2 and A10â€“A11 (`kind`, `set_content`, `tag`, `add_tags`, `tag_pubkey`, `tag_event`, `created_at`,
-  `id`, `pubkey`, `sig`; the renames are A23) moves into `pub trait Draft: Sized` as a provided method over its one
-  required method, `fn draft(&mut self) -> &mut EventBuilder`, and returns `Self`. `EventBuilder`
-  implements it with `self`; a wrapper such as `fava_nip51::List` implements it by handing out its
-  inner builder and gets every setter returning the wrapper. There is no second, inherent set of
-  setters. A caller imports `fava_event_builder::Draft` to call them. The new setter
-  `retain_tags(impl FnMut(&Tag) -> bool)` removes the rows it rejects, keeping the others in
-  order. The readers `tags(&self) -> &[Tag]` and `content(&self) -> &str` are provided methods of
-  `Draft` too, over a second required method, `fn draft_ref(&self) -> &EventBuilder`; there is no
-  inherent copy. The rule: every builder method a wrapper should have lives on `Draft`, so a method
-  added to the builder reaches every wrapper at once. `draft()` and `draft_ref()` are
-  `#[doc(hidden)]`: they are for implementing the trait, not for callers. Constructors
-  (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: a wrapper
-  that publishes converts into an `EventBuilder` (A25). `encrypt` is a `Draft` method too (A26), so
-  a list encrypts like any draft.
+  `id`, `pubkey`, `sig`; the renames are A23), `refuse`, `retain_tags(impl FnMut(&Tag) -> bool)`,
+  the readers `tags(&self) -> &[Tag]` and `content(&self) -> &str`, and `encrypt` (A26) live once
+  in `pub trait EventBuilderExt: Sized` as provided methods over two `#[doc(hidden)]` required
+  methods, `fn event_builder_mut(&mut self) -> &mut EventBuilder` and
+  `fn event_builder(&self) -> &EventBuilder`, each setter returning `Self`. `EventBuilder`
+  implements `EventBuilderExt` with `self` and also exposes inherent forwarding methods for every
+  provided method on `EventBuilderExt`, so plain `EventBuilder` callers need no extra trait import.
+  A wrapper such as `fava_nip51::List` or `fava_profile::Profile` implements `EventBuilderExt` by
+  handing out its inner builder and inherits every method returning the wrapper; callers import
+  `EventBuilderExt` to call those methods on wrapper types or in generic `T: EventBuilderExt` code.
+  The rule: every builder method a wrapper should have lives on `EventBuilderExt` (with an inherent
+  forward on `EventBuilder`), so a method added to the builder reaches every wrapper at once.
+  `event_builder_mut()` and `event_builder()` are `#[doc(hidden)]`: they are for implementing the
+  trait, not for ordinary callers. Constructors (`new`, `reply`, `from`, `try_from`) and `finalize`
+  stay inherent on `EventBuilder`: a wrapper that publishes converts into an `EventBuilder` (A25).
+  (Renamed from `Draft` with `draft()`/`draft_ref()` on 2026-12-04; no compatibility alias.)
 - A23. **Readers take the plain names (2026-11-02, the user's "option B").** A reader and a
   setter of the same name would each win or lose depending on whether the receiver is owned or
   borrowed, so the setters give way. The appending `tags(iter)` becomes `add_tags(iter)`, the
   user's choice. The content setter becomes `set_content(impl Into<Content>)`, the agent's choice
   by the same rule: it replaces the content, so `set_`, where `add_tags` appends. `tag(tag)`
   keeps its name: no reader collides with it.
-- A24. **`Draft` comes with `fava` (2026-11-02, agent decision; the user did not object).** A
-  caller imports `fava_event_builder::Draft` to call any setter; `fava` re-exports it, so an app
-  writes `use fava::Draft;` with the rest of its `fava` imports ([fava](fava.md) A28). The
-  alternative, the setters on `EventBuilder` as well, would be a second set of setters.
-- A25. **`Publishable` lives here (2026-11-05, agent decision).** The publish input,
+- A24. **`EventBuilderExt` comes with `fava` (2026-11-02; renamed 2026-12-04).** Plain
+  `EventBuilder` callers need no extra trait import (A22); callers using builder methods on a
+  wrapper type import `fava_event_builder::EventBuilderExt`, and `fava` re-exports it as
+  `fava::EventBuilderExt` ([fava](fava.md) A28).
+- A25. **`Publishable` lives here (2026-11-05, agent decision; updated 2026-12-04 for `EventBuilderExt`).** The publish input,
   `enum Publishable { Builder(EventBuilder), Event(Arc<Event>) }`, converts from any
-  `T: Draft + Into<EventBuilder>`, from `Event` and from `Arc<Event>`. It is defined in this crate
+  `T: EventBuilderExt + Into<EventBuilder>`, from `Event` and from `Arc<Event>`. It is defined in this crate
   because the compiler accepts that blanket conversion beside the two event conversions only
-  where `EventBuilder` and `Draft` are local. The `Draft` bound excludes `&Event`, which A19
+  where `EventBuilder` and `EventBuilderExt` are local. The `EventBuilderExt` bound excludes `&Event`, which A19
   turns into a new draft. Publishing owns what it means ([fava-publications](publications.md)
   A43); this crate only names the two inputs.
 - A26. **Pending encryption (2026-11-06, the user's outline).** `Encrypted::to_self(text)` and
@@ -465,8 +480,8 @@ and relay hints on `EventBuilder` are superseded ([Protocols](protocols.md) A13â
   Content`; `Content` carries the value beside its text and tags). The draft keeps the value apart
   from its content string, which is empty meanwhile, so `content()` reads `""` and the serialized
   draft shows `""`, never the plaintext. `finalize` refuses with `BuildError::Unencrypted` while a
-  value is pending, after the missing-kind check. `Draft::encrypt(self, &E) -> impl Future<Output =
-  Result<Self, E::Error>> + Send` asks the encryptor once for the pending value, sets the
+  value is pending, after the missing-kind check. `EventBuilderExt::encrypt(self, &E) -> impl Future<Output =
+  Result<Self, E::Error>> + Send` (and the inherent forward `EventBuilder::encrypt`) asks the encryptor once for the pending value, sets the
   ciphertext as the content and sets the author to the key the encryptor encrypted from, replacing
   a preset one: the content is readable by that key and the peer only, so a publish as another
   session fails with that session's signer mismatch instead of publishing content its author
@@ -501,8 +516,10 @@ Semantic helpers such as `tag_pubkey`, `tag_event` and `reply` skip a row the dr
 references; raw `tag`, `tags`, `try_from` and `from(&Event)` keep every row as written (A9 to
 A14).
 
-The setters are written once, in the `Draft` trait, so a type that wraps a builder, such as a
-list, takes all of them by handing out its builder (A22).
+The setters and readers are written once, in the `EventBuilderExt` trait, so a type that wraps a
+builder, such as a list or profile, inherits all of them by handing out its builder (A22).
+`EventBuilder` forwards all of them as inherent methods so plain `EventBuilder` callers need no
+extra trait import.
 
 Content can wait to be encrypted (A26). Publishing knows nothing of encryption: it finalizes, and
 the builder refuses.

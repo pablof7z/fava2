@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use fava_primitives::{Event, PublicKey, Timestamp};
 
-use crate::{Draft, EventBuilder};
+use crate::EventBuilder;
 
 // `Publishable::Builder` holds the builder by value.
 fava_uniffi::by_value!(EventBuilder);
 
-/// A setter of the Rust [`Draft`] trait, as a method that returns the changed copy.
+/// A setter of [`EventBuilder`], as a method that returns the changed copy.
 macro_rules! step {
     ($($(#[$meta:meta])* $name:literal $function:ident($($argument:ident: $type:ty),*) => $setter:ident;)+) => {
         #[fava_uniffi::export]

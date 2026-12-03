@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::AppRouter;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
 use fava_routing::{FavaRouting, RouteRequest, Routers};
 use fava_test_support::TestAccount;

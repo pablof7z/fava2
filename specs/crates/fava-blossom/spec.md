@@ -13,7 +13,7 @@
 `fava-blossom` provides client-side Blossom media support (BUD-01, BUD-02, BUD-03) on top of `fava`, `fava-nip51`, `fava-event-builder`, `fava-live`, `fava-primitives`, and `fava-signer`, with optional UniFFI/Swift bindings (`uniffi` Cargo feature).
 
 - **Owns**:
-  - BUD-03 kind `10063` media server list editing (`ServerList`, built on `fava-nip51::List` and `Draft`) and lazy reactive reading (`FavaBlossom::blossom_servers(&self, author) -> LatestQuery<ServerList>`).
+  - BUD-03 kind `10063` media server list editing (`ServerList`, built on `fava-nip51::List` and `EventBuilderExt`) and lazy reactive reading (`FavaBlossom::blossom_servers(&self, author) -> LatestQuery<ServerList>`).
   - BUD-01/BUD-02 kind `24242` HTTP authorization event drafting (`auth_event`, `AuthAction`) signed through `fava`'s single signing door (`fava.sign(...)` / `fava-signer`).
   - Client-side Blossom HTTP operations (`blossom_upload`, `blossom_download`, `blossom_list`, `blossom_delete`) using `reqwest` directly, with chunked streaming, incremental SHA-256 verification on download, automatic multi-server download fallback, progress callbacks, and cancellation.
 - **Does NOT own**:
@@ -47,7 +47,7 @@ Only behaviors explicitly described by Pablo are encoded in the executable BDD s
 
 ### User Story 1 - Read, edit, and publish kind `10063` media server lists (Priority: P1)
 
-A caller builds or edits a BUD-03 kind `10063` `ServerList` using `fava-nip51` and `Draft`, publishes it through `fava.publish(...)`, and observes an author's newest server list reactively through `fava.blossom_servers(author)`.
+A caller builds or edits a BUD-03 kind `10063` `ServerList` using `fava-nip51` and `EventBuilderExt`, publishes it through `fava.publish(...)`, and observes an author's newest server list reactively through `fava.blossom_servers(author)`.
 
 **Why this priority**: Kind `10063` server lists are the Nostr-native discovery layer for Blossom media and demonstrate `fava-blossom`'s composition on `fava-nip51`, `fava-event-builder`, `fava-live`, and `fava`'s single publish door.
 
@@ -115,7 +115,7 @@ A caller lists blobs owned by a public key on a Blossom server (with optional `s
 
 ### Functional Requirements (Verified User-Described Behaviors)
 
-- **FR-001 (Kind `10063` `ServerList` via `fava-nip51` and `Draft`, plus reactive reads)**: `fava-blossom` MUST provide `ServerList` on kind `10063` composed over `fava-nip51::List` and `Draft` with add/remove server edits (`add_server`, `remove_server`), preservation of unrelated tags and content, publishing through `fava.publish(...)`, and lazy reactive reading via `fava.blossom_servers(author)` (`LatestQuery<ServerList>`, started with `.start().live()`) whose subscription closes on drop.
+- **FR-001 (Kind `10063` `ServerList` via `fava-nip51` and `EventBuilderExt`, plus reactive reads)**: `fava-blossom` MUST provide `ServerList` on kind `10063` composed over `fava-nip51::List` and `EventBuilderExt` with add/remove server edits (`add_server`, `remove_server`), preservation of unrelated tags and content, publishing through `fava.publish(...)`, and lazy reactive reading via `fava.blossom_servers(author)` (`LatestQuery<ServerList>`, started with `.start().live()`) whose subscription closes on drop.
   - Verbatim quotes:
     > "1. kind 10063 + upload/get/list/delete"
     *(2026-11-30 15:28 UTC, `digdig` `49293/transcript^20`, `docs/EXPLICIT_REQUIREMENTS.md` L3360)*
@@ -173,7 +173,7 @@ A caller lists blobs owned by a public key on a Blossom server (with optional `s
 
 ### Key Entities
 
-- **`ServerList`**: Kind `10063` media server list wrapping `fava-nip51::List` and implementing `Draft`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>`.
+- **`ServerList`**: Kind `10063` media server list wrapping `fava-nip51::List` and implementing `EventBuilderExt`, `From<&Event>`, `From<Event>`, and `Into<EventBuilder>`.
 - **`ServerUrl`**: Validated `http` or `https` base URL for a Blossom server.
 - **`BlobHash`**: 32-byte SHA-256 digest identifying a Blossom blob.
 - **`BlossomUrl`**: Parsed `<server>/<sha256>[.<ext>]` blob URL carrying server hint, digest, and optional extension.

@@ -966,7 +966,7 @@ impl Widget for LiveNappletCard {
 
 #[cfg(test)]
 mod tests {
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_napplets::{KIND_NAPPLET_NAMED, KIND_NAPPLET_SNAPSHOT};
     use fava_primitives::{Coordinate, Tag, Timestamp};
     use fava_test_support::TestAccount;

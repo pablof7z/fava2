@@ -988,7 +988,7 @@ This explicitly selects OR across the requested relationships, rather than requi
 
 - A1. A protocol crate is not a dependency of `fava` or another owner crate. It depends on the
   owners whose capabilities it uses and composes their existing operations. Event construction
-  returns an `EventBuilder` or a typed `Draft` convertible into one. The user's 2026-11-09
+  returns an `EventBuilder` or a typed `EventBuilderExt` convertible into one. The user's 2026-11-09
   `group.publish` prepares its NIP-29 rows and returns the ordinary `fava::PublishBuilder`;
   signing, connections, publication state and delivery remain with their existing owners.
 - A2. The current account reaches a protocol crate as an ordinary live set of keys that the app
@@ -1004,7 +1004,7 @@ This explicitly selects OR across the requested relationships, rather than requi
   `FollowList::new()` is the empty list; `FollowList::from(&event)` edits the list the app passes,
   an ordinary `fava-primitives` `Event`, and forces kind 3. `follow(key)` is `add_item` and
   `unfollow(key)` is `remove_item` of the public `["p", key]` item. It never encrypts: kind 3 has
-  no encrypted section here. `FollowList` is a `Draft`, so `created_at` stays unset unless the app
+  no encrypted section here. `FollowList` implements `EventBuilderExt`, so `created_at` stays unset unless the app
   sets it, and `fava.publish(list)` finalizes it as the publishing session, setting the author and,
   when unset, the time, and signs it ([fava-publications](publications.md) A43). The earlier
   `max(now, base.created_at + 1)` stamp was an agent mechanism carried from an earlier question,
@@ -1303,7 +1303,7 @@ changing only the fields the app sets. The same handle supplies the edit's publi
 `add_group`, `remove_group`, `add_relay` and `remove_relay`, each with a private variant for
 encrypted rows (`add_private_group` and the rest, [fava-nip51](nip51.md) A6), writing
 `["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A11).
-It is a `Draft` convertible into `EventBuilder`. `groups()` and `relays()` read public rows and
+It implements `EventBuilderExt` and converts into `EventBuilder`. `groups()` and `relays()` read public rows and
 known decrypted rows. Edits retain other rows, content and order through the primitive and use
 the supplied best-known list without later rebasing.
 

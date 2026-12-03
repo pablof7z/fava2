@@ -6,7 +6,7 @@ use std::time::Duration;
 use cucumber::{World, given, then, when};
 use fava::{
     AcceptUserRelays, AuthenticationChallenge, AuthenticationDecision,
-    AuthenticationDecisionFuture, AuthenticationPolicy, By, Decrypted, Draft, Encrypted,
+    AuthenticationDecisionFuture, AuthenticationPolicy, By, Decrypted, Encrypted,
     EncryptionError, Fava, Filter, LiveQuery, PreparedAuthPolicy, PreparedRouter, RelayAuthState,
     RelayRequest, Seen, SignError, Signer, Subscription, ValueSubscription,
 };

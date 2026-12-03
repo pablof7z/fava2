@@ -1,6 +1,6 @@
 Feature: Draft lifecycle, field overrides, and deriving from an event
   EventBuilder starts empty with no pinned author, accepts plain numeric kinds, reads and filters
-  tags/content through Draft (which wrappers inherit), keeps any preset event fields on finalize,
+  tags/content through EventBuilderExt (which wrappers inherit), keeps any preset event fields on finalize,
   never signs, and derives a new draft from an existing event with id, pubkey, created_at and sig
   cleared.
 
@@ -49,8 +49,8 @@ Feature: Draft lifecycle, field overrides, and deriving from an event
 
   # FR-007: 7d04c8c2 L608, L681 (2026-11-02), 9417d933 L294, L516 (2026-11-05)
   @FR-007
-  Scenario: A wrapper implementing Draft inherits setters and converts into Publishable
-    Given a custom Draft wrapper
+  Scenario: A wrapper implementing EventBuilderExt inherits setters and converts into Publishable
+    Given a custom EventBuilderExt wrapper
     When the wrapper sets kind 1, content "from wrapper", and tag '["t", "nostr"]'
     And the wrapper converts into Publishable and finalizes for alice
     Then finalizing succeeds

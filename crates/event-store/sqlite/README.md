@@ -42,7 +42,7 @@ unchanged.
 ```rust
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
-# use fava_event_builder::{Draft, EventBuilder};
+# use fava_event_builder::EventBuilder;
 # use fava_primitives::{KIND_TEXT_NOTE, RelayUrl};
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
@@ -79,7 +79,7 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 ```rust
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
-# use fava_event_builder::{Draft, EventBuilder};
+# use fava_event_builder::EventBuilder;
 # use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;

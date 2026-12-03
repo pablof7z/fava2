@@ -43,8 +43,9 @@ An agent asked whether `set_nip05("f7z.io")` stores `_@f7z.io`; the user answere
 
 > can't it like inherit from EventBuilder so that if a new method is added to it `Profile` automatically gets it?
 
-The same session. Rust's form of this is the `Draft` trait; every `EventBuilder` method a wrapper
-should have lives on it ([fava-event-builder](event-builder.md) A22), so `impl Draft for Profile`
+The same session. Rust's form of this is the `EventBuilderExt` trait (originally named `Draft`,
+renamed 2026-12-04); every `EventBuilder` method a wrapper
+should have lives on it ([fava-event-builder](event-builder.md) A22), so `impl EventBuilderExt for Profile`
 inherits all of them, readers included.
 
 > btw, there was a PR on the nips repo proposing putting the json contents of kind:0s as tags as
@@ -77,7 +78,7 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
   profile. The reader returns the normal unpinned draft. The command names the account as
   author at submission, so normal publish validation handles an account mismatch.
 
-- A1. `Profile` wraps an `EventBuilder` and implements `Draft`, so every event-builder setter works
+- A1. `Profile` wraps an `EventBuilder` and implements `EventBuilderExt`, so every event-builder setter works
   on it, as for `fava_follows::FollowList`.
 - A2. The profile is held in two encodings, the content JSON object and one tag per field
   (`["name", "Pablo"]`), as nips#1770 proposes. Readers parse on each call; each setter rewrites
@@ -128,7 +129,7 @@ broken events still work ([Protocols](protocols.md)); builders do not pin an aut
   is one); each of the eight named keys present in the tags but not the content is set the same
   way. Keys where the content and the first tag already agree are left alone, so extra same-named
   tags survive. Syncing at the exit and not on read keeps `From<&Event>` free of work.
-- A14. Raw `Draft::tag` and `retain_tags` stay raw. Removing a `name` tag with `retain_tags` brings
+- A14. Raw `EventBuilderExt::tag` and `retain_tags` stay raw. Removing a `name` tag with `retain_tags` brings
   it back from the content at the exit.
 - A19. `Profile::name_to_show() -> Option<String>` is the name an app draws, the user's "give me
   the name" (2026-05-25 10:32, [Swift bindings](swift-bindings.md) A22): `display_name`, else
@@ -155,7 +156,7 @@ impl Profile {
 }
 impl From<&Event> for Profile {}  impl From<Event> for Profile {}
 impl From<Profile> for EventBuilder {}
-impl Draft for Profile {}
+impl EventBuilderExt for Profile {}
 ```
 
 ```rust

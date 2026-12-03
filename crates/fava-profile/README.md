@@ -24,7 +24,7 @@ let event = EventBuilder::from(profile).finalize(me).unwrap();
 assert_eq!(event.kind, 0);
 ```
 
-`Profile` implements `Draft`, so every event-builder setter (`created_at`, `tag`, and the rest)
+`Profile` implements `EventBuilderExt`, so every event-builder setter (`created_at`, `tag`, and the rest)
 works on it. `EventBuilder::from(profile)` is the one way out: finalize it, or pass the profile to
 anything that takes `impl Into<EventBuilder>`.
 

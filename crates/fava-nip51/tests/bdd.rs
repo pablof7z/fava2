@@ -1,6 +1,6 @@
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{BuildError, Draft, Encryptor, EventBuilder};
+use fava_event_builder::{BuildError, Encryptor, EventBuilder, EventBuilderExt};
 use fava_nip51::List;
 use fava_primitives::{Decrypted, Event, PublicKey, Tag, Timestamp};
 

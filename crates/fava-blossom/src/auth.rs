@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use fava::{Fava, Session};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{Tag, Timestamp};
 use fava_signer::{SignError, Signer};
 use tokio_util::sync::CancellationToken;

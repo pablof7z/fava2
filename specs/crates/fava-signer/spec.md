@@ -15,7 +15,7 @@
 - **Owns**:
   - The `Signer` trait (`public_key`, asynchronous backend `signature(&Event) -> SignerFuture<Signature>`, optional `nip04()` and `nip44()` parts, provided `sign(draft)` returning a signed `Event` without re-checking the signer's signature, provided `decrypt(peer, ciphertext)` auto-detecting NIP-04 vs NIP-44) and `Arc<S>` forwarding.
   - The `Encryption` trait (`encrypt` and `decrypt` returning `SignerFuture<String>`) and structural capability discovery via `Option<&dyn Encryption>`.
-  - `impl Encryptor for dyn Signer` so `fava-event-builder`'s `Draft::encrypt` writes NIP-44 from the signer's key (upgrading NIP-04 payloads on save).
+  - `impl Encryptor for dyn Signer` so `fava-event-builder`'s `EventBuilderExt::encrypt` writes NIP-44 from the signer's key (upgrading NIP-04 payloads on save).
   - `peer(&Event, reader)` to identify the other party of an event's encrypted content.
   - Shared error types (`SignerError`, `SignError`, `EncryptionError`) and `SignerFuture<T>` (plus optional `uniffi` `AnySigner` projection).
 - **Does NOT own**:
@@ -46,7 +46,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-10-28 10:44–12:14 | `digdig` `48791/transcript^428`, `^676` (`01a181ef-db13-7233-8deb-49cbf0a40588`) | `fava-new` | `Signer` itself accepts `EventBuilder` directly (`signer.sign(event_builder).await?`), and `signer.sign(event)` may wipe author, creation time, id, and signature to derive a fresh event. |
 | 2026-10-28 11:01–11:12 | `digdig` `48802/transcript^9`, `^148` | `fava-new` | **Supersedes `fava-accounts` registry**: signer objects always exist even if remote operations wait inside the signer; scopes receive signers directly; restored publications without a signer surface `"signer for x unavailable"`. |
 | 2026-11-02 08:36–08:57 | `digdig` `48997/transcript^9`, `^192` (`7d04c8c2-9847-46b1-ab8c-cb7172c43e75`) | `fava-new` | Unparks signer encryption: add NIP-04/NIP-44 support to signers; confirm structural `Option<&dyn Encryption>` (`nip04()`, `nip44()`) as the capability check and confirm names `nip04`, `nip44`, `Encryption`, `SignerFuture`. |
-| 2026-11-06 10:33–11:03 | `digdig` `49962/transcript^903`, `^931`, `^962` (`9417d933-227f-4a70-a9e7-fac540112da7`) | `fava-new` | Keep decryption logic out of `fava` and `fava-nip51`: `fava-signer` owns NIP-04/NIP-44 auto-detection (`Signer::decrypt`), `peer(&event, reader)`, and `Encryptor` for `Draft::encrypt(&signer)` (writing NIP-44). |
+| 2026-11-06 10:33–11:03 | `digdig` `49962/transcript^903`, `^931`, `^962` (`9417d933-227f-4a70-a9e7-fac540112da7`) | `fava-new` | Keep decryption logic out of `fava` and `fava-nip51`: `fava-signer` owns NIP-04/NIP-44 auto-detection (`Signer::decrypt`), `peer(&event, reader)`, and `Encryptor` for `EventBuilderExt::encrypt(&signer)` (writing NIP-44). |
 
 ---
 
@@ -92,11 +92,11 @@ A caller checks whether a signer supports NIP-04 or NIP-44 via `signer.nip04()` 
 
 ### User Story 3 - Extract the encryption peer and encrypt drafts with NIP-44 (upgrading legacy NIP-04 payloads) (Priority: P1)
 
-A caller extracts the peer public key of an encrypted event with `fava_signer::peer(&event, reader)` (author when another party wrote it, first `p` tag for a sent message, or self for own replaceable/addressable lists and notes to self), encrypts pending draft content through `Draft::encrypt(&signer)` which always writes NIP-44 (refusing immediately if NIP-44 is absent even when NIP-04 is present), and upgrades decrypted NIP-04 payloads to NIP-44 on save.
+A caller extracts the peer public key of an encrypted event with `fava_signer::peer(&event, reader)` (author when another party wrote it, first `p` tag for a sent message, or self for own replaceable/addressable lists and notes to self), encrypts pending draft content through `EventBuilderExt::encrypt(&signer)` which always writes NIP-44 (refusing immediately if NIP-44 is absent even when NIP-04 is present), and upgrades decrypted NIP-04 payloads to NIP-44 on save.
 
 **Why this priority**: Moving peer resolution, NIP-04/NIP-44 detection, and NIP-44 draft encryption into `fava-signer` keeps `fava` and `fava-nip51` free of crypto policy and delivers Pablo's requirement to read both NIP-04 and NIP-44 while upgrading saved events to NIP-44.
 
-**Independent Test**: Run `fava_signer::peer` on received DMs, sent DMs, notes to self, and own replaceable/addressable lists with public `p` tags; run `Draft::encrypt(&signer)` with `Encrypted::to` and `Encrypted::to_self` against full and NIP-04-only signers; run a NIP-04 decrypt followed by a NIP-44 draft re-encrypt.
+**Independent Test**: Run `fava_signer::peer` on received DMs, sent DMs, notes to self, and own replaceable/addressable lists with public `p` tags; run `EventBuilderExt::encrypt(&signer)` with `Encrypted::to` and `Encrypted::to_self` against full and NIP-04-only signers; run a NIP-04 decrypt followed by a NIP-44 draft re-encrypt.
 
 **Acceptance Scenarios** (`crates/fava-signer/tests/features/peer_and_draft_encryption.feature`):
 
@@ -170,7 +170,7 @@ A caller extracts the peer public key of an encrypted event with `fava_signer::p
     > "ok, go ahead"
     *(2026-11-06 11:03 UTC, `digdig` `49962/transcript^962`)*
 
-- **FR-007 (NIP-44 draft encryption via `impl Encryptor for dyn Signer`)**: `dyn Signer` MUST implement `fava_event_builder::Encryptor` using `nip44()` exclusively (never NIP-04), encrypting to `peer.unwrap_or(self.public_key())`, returning `(self.public_key(), ciphertext)` so `Draft::encrypt(&signer)` sets the draft's author and upgrades any re-saved NIP-04 payload to NIP-44, and failing immediately with `EncryptionError::NoEncryption` when `nip44()` is `None`.
+- **FR-007 (NIP-44 draft encryption via `impl Encryptor for dyn Signer`)**: `dyn Signer` MUST implement `fava_event_builder::Encryptor` using `nip44()` exclusively (never NIP-04), encrypting to `peer.unwrap_or(self.public_key())`, returning `(self.public_key(), ciphertext)` so `EventBuilderExt::encrypt(&signer)` sets the draft's author and upgrades any re-saved NIP-04 payload to NIP-44, and failing immediately with `EncryptionError::NoEncryption` when `nip44()` is `None`.
   - Verbatim quotes:
     > "we should default to supporting both and upgrading any event we find into nip44 (i.e. if we find an old event that has nip04 encryption, when the user .save()s it it uses nip44 encryption)."
     *(2026-08-12 09:35 UTC, `digdig` `17599/transcript^288`)*
@@ -211,7 +211,7 @@ These items MUST NOT be implemented in `fava-signer` or encoded in its BDD suite
 
 The following details exist in `crates/fava-signer/src/lib.rs` and `docs/specs/signer.md` as agent-chosen refinements rather than explicitly authored user requirements:
 
-1. **Concrete `S: Signer` cannot be passed directly to `Draft::encrypt(&signer)`**:
+1. **Concrete `S: Signer` cannot be passed directly to `EventBuilderExt::encrypt(&signer)`**:
    - *Current code*: `impl Encryptor for dyn Signer` works via `Arc<dyn Signer>` (or `&*signer as &dyn Signer`), whereas passing `&local_signer` directly does not satisfy `Encryptor` without coercion or `Arc<dyn Signer>` (due to Rust trait coherence with `fava::Fava`'s `Encryptor` impl).
    - *Provenance*: Agent design in `docs/specs/signer.md` A15 (`crates/fava-signer/src/lib.rs` L104). Pablo's pseudocode wrote `event_builder.encrypt(signer).await?` (`49962/transcript^931`).
 2. **Skipping malformed `p` tags in `fava_signer::peer`**:

@@ -142,7 +142,7 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
   returns): the event through `EventBuilder::from`, so author, creation time, id and signature are
   unset, and the plaintext's rows as the encrypted items. `List::from(&event)` (and from an owned
   `Event`) starts from an event that was not decrypted, for public edits; its encrypted items are
-  known only when the content is empty. `List` implements `Draft`
+  known only when the content is empty. `List` implements `EventBuilderExt`
   ([fava-event-builder](event-builder.md) A22), so every event-builder setter, `encrypt`
   included, works on it and returns the `List`. On a list, `set_content` sets the raw encrypted
   section and leaves the known rows as they were. It adds `add_item(tag)` and `remove_item(tag)`
@@ -166,7 +166,7 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
 - A5. **The encrypted section.** The content holds the encrypted items as the NIP-51 JSON array of
   tags, encrypted to the author's own public key. Reading either NIP is `fava.decrypt`'s, through
   `fava-signer` ([fava-signer](signer.md) A14: `?iv=` is NIP-04, NIP-51's "iv"); empty content has
-  no encrypted items. It is always written with NIP-44 (`Draft::encrypt`), so an old NIP-04 list
+  no encrypted items. It is always written with NIP-44 (`EventBuilderExt::encrypt`), so an old NIP-04 list
   becomes NIP-44 the first time an encrypted item is added or removed. A public-only save leaves
   it NIP-04: the 2026-08-13 words say a public edit does not read the content, which narrows "when
   the user .save()s it" (2026-08-12). An array entry that is not an array of strings is skipped
@@ -187,9 +187,9 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
 - A6a. **A private edit on unknown items is refused (decided under the ruling quoted above).** On a
   `List::from(&event)` whose content is not empty, the encrypted items are unknown
   (`private_items()` is `None`). A public edit adds or removes its tag and leaves the content
-  untouched. A private edit refuses: the list calls `Draft::refuse`, `finalize` (and so `publish`)
+  untouched. A private edit refuses: the list calls `EventBuilder::refuse`, `finalize` (and so `publish`)
   fails with `BuildError::Refused`, and no private item is dropped. The edit chain stays
-  synchronous and `encrypt` is not asked. `Draft::refuse` and `BuildError::Refused` are the
+  synchronous and `encrypt` is not asked. `EventBuilder::refuse` (and `EventBuilderExt::refuse`) and `BuildError::Refused` are the
   builder's generic refusal state, not nip51 vocabulary. Edit private items from
   `List::from(&fava.decrypt(&event).await?)`.
 - A7. **One door to publish.** `List` converts into an `EventBuilder` (`From<List> for
@@ -209,7 +209,7 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
   no kind, or content still to encrypt, fails at publish with `PublishError::Build`; decrypting
   fails in `fava.decrypt` with `fava_signer::EncryptionError`.
 - A11. **Typed lists.** A list concept's crate wraps `fava_nip51::List` in its own type: a
-  constructor that sets its kind, `From<&Event>` and `From<&Decrypted>`, `Draft` through one
+  constructor that sets its kind, `From<&Event>` and `From<&Decrypted>`, `EventBuilderExt` through one
   accessor to the inner list's builder, its domain edits written as item calls (private ones
   included: one type, each edit written once), and `From<its list> for EventBuilder` that
   forwards. It adds no error of its own and reads with `private_items`.
@@ -237,11 +237,11 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
 its rows. A list is an event draft with two sections: public items are tags; encrypted items live
 in the content, read from the decrypted event the list starts from. Every edit is a data edit.
 Decrypting is `fava.decrypt`'s and encrypting is the builder's `encrypt`, the one async step
-([fava-event-builder](event-builder.md) A26). Through `Draft` a list takes every event-builder
+([fava-event-builder](event-builder.md) A26). Through `EventBuilderExt` a list takes every event-builder
 setter, and a `List` converts into an `EventBuilder`, so it is published like one.
 
 ```rust
-use fava::Draft; // fava_event_builder::Draft, re-exported
+use fava::EventBuilderExt; // fava_event_builder::EventBuilderExt, re-exported
 use fava_nip51::List;
 use fava::Filter;
 use fava_primitives::Tag;
@@ -260,7 +260,7 @@ let list = match current.first() {
 let list = list
     .add_group(&group)          // a tag
     .add_private_relay(&relay)  // the encrypted rows, set as content to encrypt
-    .created_at(now)            // any event-builder setter, through Draft
+    .created_at(now)            // any event-builder setter, through EventBuilderExt
     .encrypt(&fava)             // NIP-44 to the logged-in key, recorded in the encryption store
     .await?;
 fava.publish(list).start()?;
@@ -281,13 +281,13 @@ could fit (A11); its NIP-29 design is in [Protocols](protocols.md#fava-simple-gr
 // In fava-simple-groups.
 pub struct List(fava_nip51::List);
 
-impl Draft for List {
-    fn draft(&mut self) -> &mut EventBuilder {
-        self.0.draft()
+impl EventBuilderExt for List {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
+        self.0.event_builder_mut()
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
-        self.0.draft_ref()
+    fn event_builder(&self) -> &EventBuilder {
+        self.0.event_builder()
     }
 }
 
@@ -335,8 +335,8 @@ A mutes crate is the same shape: `mute_pubkey(pubkey)` is
 ### Built on the event builder
 
 Rust has no inheritance, so `List` cannot extend `EventBuilder` and call `super`. It gets the same
-effect from the `Draft` trait: every setter is written once in `fava-event-builder` as a provided
-method over the one accessor `draft(&mut self) -> &mut EventBuilder`, so `EventBuilder`, `List`
+effect from the `EventBuilderExt` trait: every setter is written once in `fava-event-builder` as a provided
+method over the accessors `event_builder_mut(&mut self) -> &mut EventBuilder` and `event_builder(&self) -> &EventBuilder`, so `EventBuilder`, `List`
 and every typed list share the same setters, each returning its own type. The "own finalize" the
 user pictured is the builder's own pending encryption, which every draft has: the builder knows
 only the `Encryptor` trait it defines, which `fava` and `fava-signer` implement, so it needs no

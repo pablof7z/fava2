@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 pub use auth::{AcceptUserRelays, AuthContext, PreparedAuthPolicy};
 use fava_encryption_store::EncryptionStore;
-pub use fava_event_builder::{Draft, Encrypted, Publishable};
+pub use fava_event_builder::{Encrypted, EventBuilderExt, Publishable};
 use fava_event_builder::{Encryptor, EventBuilder};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
@@ -703,7 +703,7 @@ impl QueryBuilder {
 ///
 /// ```no_run
 /// # use std::sync::Arc;
-/// # use fava::{Draft, Fava};
+/// # use fava::Fava;
 /// # use fava_event_builder::EventBuilder;
 /// # use fava_primitives::{Event, RelayUrl};
 /// # fn demo(fava: Fava, seen: Arc<Event>, relay1: RelayUrl) {
@@ -1269,7 +1269,7 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::KIND_TEXT_NOTE;
     use fava_publications::PublicationRecord;
     use fava_test_support::TestAccount;

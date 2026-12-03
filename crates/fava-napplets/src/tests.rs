@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use fava::snapshot;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{Coordinate, Event, EventId, KIND_TEXT_NOTE, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
 

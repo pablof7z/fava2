@@ -2,7 +2,7 @@
 
 use super::support::{AsInput, plain_selection, read};
 use crate::*;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};

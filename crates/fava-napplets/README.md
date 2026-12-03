@@ -12,7 +12,7 @@ event. It checks the manifest kind, the single lowercase-hex `x` artifact hash (
 `server` URLs) are ignored and every original tag is kept in `manifest.tags`.
 
 ```rust
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_napplets::{KIND_NAPPLET_NAMED, NappletConvention, NappletKind, NappletManifest};
 use fava_primitives::Tag;
 use fava_test_support::TestAccount;
@@ -70,7 +70,7 @@ and `lineage_of_filter(...)`.
 ```rust
 # use std::sync::{Arc, Mutex};
 # use fava::{Fava, Signer};
-# use fava_event_builder::{Draft, EventBuilder};
+# use fava_event_builder::EventBuilder;
 # use fava_napplets::{
 #     FavaNapplets, KIND_NAPPLET_NAMED, NappletFilterExt, NappletRef, napplets_filter,
 # };

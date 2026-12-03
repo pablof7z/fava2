@@ -108,7 +108,7 @@ Adjacent demands that apply:
     `uploaded: Timestamp`.
   - `TransferProgress` carries `transferred: u64` and `total: Option<u64>`.
 - A4. **BUD-03 `ServerList`.** `ServerList` wraps `fava_nip51::List` on kind `10063`, implements
-  `Draft`, `Default`, `From<&Event>`, `From<Event>` (forcing kind `10063` and leaving author,
+  `EventBuilderExt`, `Default`, `From<&Event>`, `From<Event>` (forcing kind `10063` and leaving author,
   `created_at`, id, and signature unset), and `From<ServerList> for EventBuilder`.
   - `servers(&self) -> Vec<ServerUrl>` reads valid `["server", url, ...]` tags in order, skipping
     malformed URLs and deduplicating by `ServerUrl` equality (first occurrence wins).
@@ -261,7 +261,7 @@ impl ServerList {
     pub fn add_server(self, url: &ServerUrl) -> Self;
     pub fn remove_server(self, url: &ServerUrl) -> Self;
 }
-impl Draft for ServerList {}
+impl EventBuilderExt for ServerList {}
 impl From<&Event> for ServerList {}
 impl From<Event> for ServerList {}
 impl From<ServerList> for EventBuilder {}

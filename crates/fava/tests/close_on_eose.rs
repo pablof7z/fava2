@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, Filter};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_primitives::{

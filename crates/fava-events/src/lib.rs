@@ -482,7 +482,7 @@ fn expirations(records: &[EventWithRelays]) -> Vec<(EventId, Timestamp)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;

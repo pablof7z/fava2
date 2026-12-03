@@ -314,7 +314,7 @@ fn hydrate(
 mod tests {
     use super::*;
     use crate::SqliteStoreBackend;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_event_model::EventChange;
     use fava_event_store::StoreBackend;
     use fava_primitives::{KIND_METADATA, KIND_TEXT_NOTE, matches_filter};

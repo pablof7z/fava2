@@ -227,7 +227,7 @@ async fn empty_profile_waits_for_route_completion_after_eose() {
         .unwrap()
         .unwrap();
     assert!(blank.name().is_none());
-    assert!(serde_json::to_value(blank.draft_ref()).unwrap()["pubkey"].is_null());
+    assert!(serde_json::to_value(blank.event_builder()).unwrap()["pubkey"].is_null());
 }
 
 #[tokio::test]
@@ -246,7 +246,7 @@ async fn a_profile_read_uses_the_event_before_eose_and_reports_refusal() {
     .unwrap()
     .unwrap();
     assert_eq!(selected.name().as_deref(), Some("Alice"));
-    assert!(serde_json::to_value(selected.draft_ref()).unwrap()["pubkey"].is_null());
+    assert!(serde_json::to_value(selected.event_builder()).unwrap()["pubkey"].is_null());
 
     transport.relay(&relay).refuse(true);
     let known = tokio::time::timeout(

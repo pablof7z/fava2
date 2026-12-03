@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use fava::{Backfill, Fava, Filter, ReqState};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_nip51::List;
 use fava_primitives::{Event, PublicKey, Tag};
 use tokio_util::sync::CancellationToken;
@@ -23,13 +23,13 @@ impl Default for ServerList {
     }
 }
 
-impl Draft for ServerList {
-    fn draft(&mut self) -> &mut EventBuilder {
-        self.0.draft()
+impl EventBuilderExt for ServerList {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
+        self.0.event_builder_mut()
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
-        self.0.draft_ref()
+    fn event_builder(&self) -> &EventBuilder {
+        self.0.event_builder()
     }
 }
 
@@ -64,7 +64,7 @@ impl ServerList {
     pub fn servers(&self) -> Vec<ServerUrl> {
         let mut servers = Vec::new();
         let mut seen = HashSet::new();
-        for tag in self.0.draft_ref().tags() {
+        for tag in self.tags() {
             if let Some(url) = server_tag_url(tag)
                 && seen.insert(url.clone())
             {
@@ -77,8 +77,6 @@ impl ServerList {
     /// Appends `["server", url]` unless an equivalent [`ServerUrl`] is already present.
     pub fn add_server(self, url: &ServerUrl) -> Self {
         let already_present = self
-            .0
-            .draft_ref()
             .tags()
             .iter()
             .any(|tag| server_tag_url(tag).as_ref() == Some(url));
@@ -91,8 +89,6 @@ impl ServerList {
     /// Removes every `server` tag whose value parses to an equal [`ServerUrl`].
     pub fn remove_server(self, url: &ServerUrl) -> Self {
         let matching: Vec<Tag> = self
-            .0
-            .draft_ref()
             .tags()
             .iter()
             .filter(|tag| server_tag_url(tag).as_ref() == Some(url))

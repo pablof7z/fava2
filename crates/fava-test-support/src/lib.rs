@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, KIND_TEXT_NOTE, PublicKey, Timestamp};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;

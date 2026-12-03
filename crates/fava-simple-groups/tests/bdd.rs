@@ -6,7 +6,7 @@ use std::time::Duration;
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
 use fava::{Fava, Filter, Subscription, ValueSubscription};
-use fava_event_builder::{BuildError, Draft, EventBuilder};
+use fava_event_builder::{BuildError, EventBuilder, EventBuilderExt};
 use fava_feed::Feed;
 use fava_follows::{FavaFollows, FollowList};
 use fava_live::Live;

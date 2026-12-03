@@ -8,7 +8,7 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use fava_event_builder::Draft;
+use fava_event_builder::EventBuilderExt;
 use fava_live::{Changes, Live};
 use fava_nip19::Nip19;
 use fava_primitives::PublicKey;
@@ -57,7 +57,7 @@ impl AppObject for ProfileFrame {
 
     fn render(&self) -> serde_json::Value {
         match &self.profile {
-            Some(profile) => serde_json::to_value(profile.draft_ref()).expect("a draft serializes"),
+            Some(profile) => serde_json::to_value(profile.event_builder()).expect("a draft serializes"),
             None => serde_json::Value::Null,
         }
     }
@@ -93,7 +93,7 @@ fn npub(key: PublicKey) -> String {
 }
 
 fn draft_pubkey(profile: &Profile) -> Option<PublicKey> {
-    serde_json::to_value(profile.draft_ref())
+    serde_json::to_value(profile.event_builder())
         .ok()?
         .get("pubkey")?
         .as_str()

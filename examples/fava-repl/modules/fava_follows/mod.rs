@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use fava_event_builder::Draft;
+use fava_event_builder::EventBuilderExt;
 use fava_follows::{FavaFollows, FollowList, followed_keys};
 
 use super::{native, params, this};
@@ -111,7 +111,7 @@ impl AppObject for Listed {
     }
 
     fn render(&self) -> serde_json::Value {
-        serde_json::to_value(self.0.draft_ref()).expect("a draft serializes")
+        serde_json::to_value(self.0.event_builder()).expect("a draft serializes")
     }
 
     fn builder(&self) -> Option<fava_event_builder::EventBuilder> {

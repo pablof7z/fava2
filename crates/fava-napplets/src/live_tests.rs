@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fava::{By, Fava, PreparedRouter, Signer};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_live::Value;
 use fava_primitives::{
     Coordinate, Event, KIND_EVENT_DELETION, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Timestamp,

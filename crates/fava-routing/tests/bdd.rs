@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, FilterSnapshot, KIND_METADATA, PublicKey, RelayUrl, Tag};
 use fava_routing::{

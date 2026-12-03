@@ -316,7 +316,7 @@ mod tests {
     use std::time::Duration;
 
     use fava::Filter;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::{EventBuilder, EventBuilderExt};
     use fava_event_store::EventStore;
     use fava_event_store_memory::MemoryStoreBackend;
     use fava_primitives::{RelayUrl, Timestamp};

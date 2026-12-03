@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava_event_builder::BuildError;
+use fava_event_builder::{BuildError, EventBuilderExt};
 use fava_primitives::{Decrypted, Timestamp};
 use fava_publications_store_memory::MemoryPublicationStore;
 use fava_relay::{ClientMessage, RelayMessage};

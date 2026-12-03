@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use fava::Signer;
-use fava_event_builder::Draft;
+use fava_event_builder::EventBuilderExt;
 use fava_primitives::{RelayUrl, Timestamp};
 use fava_signer::SignError;
 use fava_signer_local::LocalSigner;

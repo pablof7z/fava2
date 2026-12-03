@@ -1,5 +1,5 @@
 Feature: Peer extraction and NIP-44 draft encryption
-  fava_signer::peer identifies the other party of an encrypted event, and Draft::encrypt(&signer)
+  fava_signer::peer identifies the other party of an encrypted event, and EventBuilder::encrypt(&signer)
   always encrypts pending content with NIP-44 so legacy NIP-04 payloads upgrade to NIP-44 on save.
 
   # FR-006: 49962/transcript^870,962 (2026-11-06)
@@ -31,7 +31,7 @@ Feature: Peer extraction and NIP-44 draft encryption
 
   # FR-007: 49962/transcript^931,962 (2026-11-06)
   @FR-007
-  Scenario: Draft::encrypt always writes NIP-44 to the target peer or self and sets the author
+  Scenario: EventBuilder::encrypt always writes NIP-44 to the target peer or self and sets the author
     Given a signer for alice with both NIP-04 and NIP-44 encryption
     When alice encrypts a draft of kind 4 with pending content "hello bob" for peer bob
     Then draft encryption succeeds
@@ -44,7 +44,7 @@ Feature: Peer extraction and NIP-44 draft encryption
 
   # FR-004, FR-007: 17539/transcript^22858 (2026-08-13), 49962/transcript^962 (2026-11-06)
   @FR-004 @FR-007
-  Scenario: Draft::encrypt fails immediately with NoEncryption when the signer lacks NIP-44
+  Scenario: EventBuilder::encrypt fails immediately with NoEncryption when the signer lacks NIP-44
     Given a signer for alice with only NIP-04 encryption
     When alice encrypts a draft of kind 10000 with pending self-encrypted content "secret"
     Then draft encryption fails with no encryption

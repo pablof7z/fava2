@@ -205,7 +205,7 @@ async fn original_public_f7z_followed_groups_list_and_feed() {
 
 #[tokio::test]
 async fn absent_view_input_uses_live_current_account_across_login_logout_and_switch() {
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{Tag, Timestamp};
     use fava_test_support::TestAccount;
 

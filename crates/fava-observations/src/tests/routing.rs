@@ -1,6 +1,6 @@
 use crate::routing::Routing;
 use crate::selection::Generation;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{
     EventId, FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, PreparedEvent, SingleLetterTag, Tag,
     Timestamp,

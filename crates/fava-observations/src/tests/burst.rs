@@ -3,7 +3,7 @@
 
 use super::support::{self, AsInput, plain_selection};
 use crate::*;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
 use fava_primitives::{Event, KIND_TEXT_NOTE, Tag, Timestamp};

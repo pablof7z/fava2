@@ -1,7 +1,7 @@
 //! The NIP-51 list primitive: public items in an event's tags, encrypted items in its content.
 #![doc = include_str!("../README.md")]
 
-use fava_event_builder::{Draft, Encrypted, EventBuilder};
+use fava_event_builder::{Encrypted, EventBuilder, EventBuilderExt};
 use fava_primitives::{Decrypted, Event, Tag};
 use serde_json::Value;
 
@@ -15,7 +15,7 @@ use serde_json::Value;
 /// an [`EventBuilder`], so `fava.publish(list)` publishes it.
 ///
 /// ```
-/// # use fava_event_builder::{BuildError, Draft, EventBuilder, Publishable};
+/// # use fava_event_builder::{BuildError, EventBuilder, EventBuilderExt, Publishable};
 /// # use fava_primitives::{PublicKey, Tag};
 /// # let me = PublicKey::from_byte_array([1; 32]);
 /// let list = fava_nip51::List::new()
@@ -42,12 +42,12 @@ impl Default for List {
     }
 }
 
-impl Draft for List {
-    fn draft(&mut self) -> &mut EventBuilder {
+impl EventBuilderExt for List {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
         &mut self.builder
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
+    fn event_builder(&self) -> &EventBuilder {
         &self.builder
     }
 }
@@ -99,7 +99,7 @@ impl From<&Decrypted> for List {
 }
 
 impl List {
-    /// Starts an empty list. Set its kind with [`Draft::kind`].
+    /// Starts an empty list. Set its kind with [`EventBuilderExt::kind`].
     pub fn new() -> Self {
         Self::default()
     }

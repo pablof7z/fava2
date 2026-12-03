@@ -5,7 +5,7 @@ mod profile_card;
 use std::any::Any;
 use std::sync::Arc;
 
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_profile::{FavaProfile, Profile};
 
 use super::{native, objects::app, params, this};
@@ -404,7 +404,7 @@ impl AppObject for ProfileDraft {
     }
 
     fn render(&self) -> serde_json::Value {
-        serde_json::to_value(self.0.draft_ref()).expect("a draft serializes")
+        serde_json::to_value(self.0.event_builder()).expect("a draft serializes")
     }
 
     fn builder(&self) -> Option<EventBuilder> {

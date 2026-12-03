@@ -53,7 +53,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fava_event_model::{EventWithRelays, merge};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{KIND_TEXT_NOTE, PublicKey, RelayUrl};
 
 let author = PublicKey::from_hex(
@@ -77,7 +77,7 @@ assert_eq!(held.id(), shown.id());
 
 ```rust
 use fava_event_model::expired;
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 use fava_primitives::{KIND_TEXT_NOTE, PublicKey, Tag, Timestamp};
 
 let author = PublicKey::from_hex(

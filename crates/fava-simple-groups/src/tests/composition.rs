@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use fava::{Filter, ValueSubscription};
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_feed::Feed;
 use fava_follows::{FavaFollows, FollowList};
 use fava_live::{Live, Value};

@@ -87,7 +87,7 @@ fn card(rows: &Rows) -> Card {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::{Draft, EventBuilder};
+    use fava_event_builder::EventBuilder;
     use fava_primitives::Tag;
     use fava_simple_groups::KIND_SIMPLE_GROUP_METADATA;
     use fava_test_support::TestAccount;

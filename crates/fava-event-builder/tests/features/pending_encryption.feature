@@ -1,5 +1,5 @@
 Feature: Pending content encryption
-  EventBuilder holds content marked for encryption and refuses finalize until Draft::encrypt runs.
+  EventBuilder holds content marked for encryption and refuses finalize until EventBuilder::encrypt runs.
   Setting new pending encrypted content after encrypting blocks finalize again until encrypted,
   while plain drafts finalize directly without calling the encryptor.
 

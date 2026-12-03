@@ -1,4 +1,4 @@
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_primitives::{Event, Tag};
 
 use crate::{KIND_SIMPLE_GROUP_EDIT_METADATA, KIND_SIMPLE_GROUP_METADATA, SimpleGroup};
@@ -173,12 +173,12 @@ impl SimpleGroupMetadataEdit {
     }
 }
 
-impl Draft for SimpleGroupMetadataEdit {
-    fn draft(&mut self) -> &mut EventBuilder {
+impl EventBuilderExt for SimpleGroupMetadataEdit {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
         &mut self.0
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
+    fn event_builder(&self) -> &EventBuilder {
         &self.0
     }
 }

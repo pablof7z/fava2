@@ -17,12 +17,12 @@ mod uniffi;
 ///
 /// The template is a string literal whose `{}` placeholders take one [`Mention`] each, a
 /// `PublicKey` or an `&Event`, in order; `{{` and `}}` are literal braces. The result is a
-/// [`Content`] for [`Draft::set_content`], or the [`fava_nip19::Error`] of an encoding that
+/// [`Content`] for [`EventBuilder::set_content`] (or [`EventBuilderExt::set_content`]), or the [`fava_nip19::Error`] of an encoding that
 /// failed. The tags follow the order of the arguments, not the order of the placeholders in the
 /// text, so with explicit indices (`"{1} then {0}"`) the text and the tags can differ in order.
 ///
 /// ```
-/// # use fava_event_builder::{Draft, EventBuilder, content};
+/// # use fava_event_builder::{EventBuilder, content};
 /// # use fava_primitives::PublicKey;
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # let alice = PublicKey::from_byte_array([1; 32]);
@@ -56,8 +56,8 @@ macro_rules! content {
     }};
 }
 
-/// The value [`Draft::set_content`] sets: text, and the tags its [`content!`] mentions add, or an
-/// [`Encrypted`] value waiting for [`Draft::encrypt`].
+/// The value [`EventBuilder::set_content`] sets: text, and the tags its [`content!`] mentions add, or an
+/// [`Encrypted`] value waiting for [`EventBuilder::encrypt`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
     text: String,
@@ -75,12 +75,12 @@ impl<T: Into<String>> From<T> for Content {
     }
 }
 
-/// Content still to be encrypted: plaintext and who reads it. Set it with [`Draft::set_content`];
-/// [`EventBuilder::finalize`] refuses with [`BuildError::Unencrypted`] until [`Draft::encrypt`]
+/// Content still to be encrypted: plaintext and who reads it. Set it with [`EventBuilder::set_content`];
+/// [`EventBuilder::finalize`] refuses with [`BuildError::Unencrypted`] until [`EventBuilder::encrypt`]
 /// replaces it with NIP-44 ciphertext.
 ///
 /// ```
-/// # use fava_event_builder::{BuildError, Draft, Encrypted, EventBuilder};
+/// # use fava_event_builder::{BuildError, Encrypted, EventBuilder};
 /// # let me = fava_primitives::PublicKey::from_byte_array([1; 32]);
 /// let draft = EventBuilder::new().kind(30078).set_content(Encrypted::to_self("secret"));
 /// assert_eq!(draft.finalize(me).unwrap_err(), BuildError::Unencrypted);
@@ -128,7 +128,7 @@ impl From<Encrypted> for Content {
     }
 }
 
-/// What [`Draft::encrypt`] encrypts with: `fava::Fava` (its logged-in signer) or a signer.
+/// What [`EventBuilder::encrypt`] (and [`EventBuilderExt::encrypt`]) encrypts with: `fava::Fava` (its logged-in signer) or a signer.
 pub trait Encryptor: Sync {
     /// Why encrypting failed.
     type Error;
@@ -252,10 +252,10 @@ pub struct EventBuilder {
     tags: Vec<Tag>,
     content: String,
     sig: Option<Signature>,
-    /// Content waiting for [`Draft::encrypt`]; `content` is empty meanwhile.
+    /// Content waiting for [`EventBuilder::encrypt`]; `content` is empty meanwhile.
     #[serde(skip)]
     pending: Option<Encrypted>,
-    /// Why an edit cannot be applied; set by [`Draft::refuse`], and finalization fails with it.
+    /// Why an edit cannot be applied; set by [`EventBuilder::refuse`], and finalization fails with it.
     #[serde(skip)]
     refused: Option<&'static str>,
 }
@@ -309,14 +309,14 @@ impl From<Event> for EventBuilder {
 /// What a publication starts from: an event builder, which publishing finalizes for the publishing
 /// session's key, or an event, published as it is with its id and signature (signed or not).
 ///
-/// A [`Draft`] that converts into an [`EventBuilder`] is a builder: an `EventBuilder` or a type that
+/// An [`EventBuilderExt`] that converts into an [`EventBuilder`] is a builder: an `EventBuilder` or a type that
 /// wraps one (a profile, say). An `Event` or an `Arc<Event>` is the event itself. An `&Event` is
 /// neither, so it cannot be re-authored by mistake: a new event from it is
 /// `EventBuilder::from(&event)`.
 ///
 /// ```
 /// # use std::sync::Arc;
-/// # use fava_event_builder::{Draft, EventBuilder, Publishable};
+/// # use fava_event_builder::{EventBuilder, Publishable};
 /// # use fava_primitives::PublicKey;
 /// # let me = PublicKey::from_byte_array([1; 32]);
 /// let draft = EventBuilder::new().kind(1).set_content("hello");
@@ -328,7 +328,7 @@ impl From<Event> for EventBuilder {
 /// ```
 ///
 /// ```compile_fail
-/// # use fava_event_builder::{Draft, EventBuilder, Publishable};
+/// # use fava_event_builder::{EventBuilder, Publishable};
 /// # let event = EventBuilder::new().kind(1).finalize(fava_primitives::PublicKey::from_byte_array([1; 32])).unwrap();
 /// let derived = Publishable::from(&event);
 /// ```
@@ -341,7 +341,7 @@ pub enum Publishable {
     Event(std::sync::Arc<Event>),
 }
 
-impl<T: Draft + Into<EventBuilder>> From<T> for Publishable {
+impl<T: EventBuilderExt + Into<EventBuilder>> From<T> for Publishable {
     fn from(builder: T) -> Self {
         Self::Builder(builder.into())
     }
@@ -499,7 +499,7 @@ impl EventBuilder {
     /// The signature stays `None` unless the draft has one.
     ///
     /// A draft whose content is an [`Encrypted`] value still to encrypt fails with
-    /// [`BuildError::Unencrypted`]; [`Draft::encrypt`] encrypts it.
+    /// [`BuildError::Unencrypted`]; [`Self::encrypt`] encrypts it.
     pub fn finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError> {
         let kind = self.kind.ok_or(BuildError::MissingKind)?;
         if let Some(reason) = self.refused {
@@ -524,51 +524,156 @@ impl EventBuilder {
             sig: self.sig,
         })
     }
+
+    /// The draft's tags, in order.
+    pub fn tags(&self) -> &[Tag] {
+        EventBuilderExt::tags(self)
+    }
+
+    /// The draft's content string; empty while the content is an [`Encrypted`] value still to
+    /// encrypt.
+    pub fn content(&self) -> &str {
+        EventBuilderExt::content(self)
+    }
+
+    /// Marks the draft as an edit that cannot be applied: [`Self::finalize`] fails with
+    /// [`BuildError::Refused`] and `reason`, whatever is edited afterwards.
+    pub fn refuse(self, reason: &'static str) -> Self {
+        EventBuilderExt::refuse(self, reason)
+    }
+
+    /// Sets the event kind.
+    pub fn kind(self, kind: u16) -> Self {
+        EventBuilderExt::kind(self, kind)
+    }
+
+    /// Sets the content, and adds each tag its mentions need unless the draft references it.
+    /// Text sets the content string and nothing else; a [`Content`] from [`content!`] also adds
+    /// its tags. An [`Encrypted`] value is kept for [`Self::encrypt`], and the draft does not
+    /// finalize until then. A second call replaces the text or the value and leaves earlier tags
+    /// in place.
+    pub fn set_content(self, content: impl Into<Content>) -> Self {
+        EventBuilderExt::set_content(self, content)
+    }
+
+    /// Appends one tag.
+    pub fn tag(self, tag: Tag) -> Self {
+        EventBuilderExt::tag(self, tag)
+    }
+
+    /// Appends tags in order.
+    pub fn add_tags(self, tags: impl IntoIterator<Item = Tag>) -> Self {
+        EventBuilderExt::add_tags(self, tags)
+    }
+
+    /// Removes every tag `keep` rejects, keeping the others in order.
+    pub fn retain_tags(self, keep: impl FnMut(&Tag) -> bool) -> Self {
+        EventBuilderExt::retain_tags(self, keep)
+    }
+
+    /// Appends `["p", <hex>]` unless the draft already has a `p` row for that key, however the
+    /// existing row was added. Rows added with [`Self::tag`], [`Self::add_tags`], from JSON or
+    /// from an event are never deduplicated themselves.
+    pub fn tag_pubkey(self, pubkey: PublicKey) -> Self {
+        EventBuilderExt::tag_pubkey(self, pubkey)
+    }
+
+    /// Tags another event, in this order and each row only if the draft does not reference it:
+    /// `["a", "<kind>:<pubkey>:<d>"]` when the event is replaceable or addressable,
+    /// `["e", "<id>", "", "<author>"]` and `["p", "<author>"]`. The empty third value is the
+    /// relay hint slot: the builder knows no relay, and NIP-01 puts the author after it.
+    pub fn tag_event(self, event: &Event) -> Self {
+        EventBuilderExt::tag_event(self, event)
+    }
+
+    /// Sets the creation time; finalization uses the current time otherwise.
+    pub fn created_at(self, created_at: Timestamp) -> Self {
+        EventBuilderExt::created_at(self, created_at)
+    }
+
+    /// Sets the id; finalization keeps it instead of computing the id of the fields, so an id that
+    /// is not their hash makes an event that fails [`Event::verify`] with `Id`.
+    pub fn id(self, id: EventId) -> Self {
+        EventBuilderExt::id(self, id)
+    }
+
+    /// Sets the author; finalization keeps it instead of the public key it is given.
+    pub fn pubkey(self, pubkey: PublicKey) -> Self {
+        EventBuilderExt::pubkey(self, pubkey)
+    }
+
+    /// Sets the signature; finalization keeps it as it is and never checks it.
+    pub fn sig(self, sig: Signature) -> Self {
+        EventBuilderExt::sig(self, sig)
+    }
+
+    /// Encrypts content set as an [`Encrypted`] value with `encryptor`'s NIP-44 and sets the
+    /// ciphertext as the content. The key it encrypted from becomes the author, replacing a preset
+    /// one: only that key and the peer read the content, so publishing it as another session
+    /// fails instead of publishing content its author cannot read. A draft with nothing to
+    /// encrypt is returned as it is and the encryptor is not asked.
+    ///
+    /// ```text
+    /// let draft = EventBuilder::new().kind(30078).set_content(Encrypted::to_self(settings));
+    /// fava.publish(draft.encrypt(&fava).await?).start()?;
+    /// ```
+    ///
+    /// # Arguments
+    ///
+    /// * `encryptor` - `fava::Fava` or a signer
+    pub fn encrypt<E: Encryptor + ?Sized>(
+        self,
+        encryptor: &E,
+    ) -> impl std::future::Future<Output = Result<Self, E::Error>> + Send {
+        EventBuilderExt::encrypt(self, encryptor)
+    }
 }
 
-/// Every setter of an event draft, written once over [`Draft::draft`], so [`EventBuilder`] and any
-/// type that wraps one (a list, say) share the same setters, each returning its own type.
+/// Every setter and reader of an [`EventBuilder`], written once over
+/// [`EventBuilderExt::event_builder_mut`] and [`EventBuilderExt::event_builder`], so types that
+/// wrap an `EventBuilder` (a list or profile, say) inherit the same methods, each returning its
+/// own type.
 ///
-/// Every method a wrapper should have lives here, readers [`Draft::tags`] and [`Draft::content`]
-/// included, so a method added to the builder reaches every wrapper. Implement it by handing out
-/// the inner builder; import it to call the methods. Constructors and `finalize` belong to the
+/// [`EventBuilder`] also exposes all of these methods inherently, so plain `EventBuilder` callers
+/// need no extra trait import. Import `EventBuilderExt` when calling builder methods on a wrapper
+/// type or writing generic `T: EventBuilderExt` code. Constructors and `finalize` belong to the
 /// types themselves.
-pub trait Draft: Sized {
+pub trait EventBuilderExt: Sized {
     /// The builder the setters edit. For implementing the trait, not for callers.
     #[doc(hidden)]
-    fn draft(&mut self) -> &mut EventBuilder;
+    fn event_builder_mut(&mut self) -> &mut EventBuilder;
 
     /// The builder the readers read. For implementing the trait, not for callers.
     #[doc(hidden)]
-    fn draft_ref(&self) -> &EventBuilder;
+    fn event_builder(&self) -> &EventBuilder;
 
     /// The draft's tags, in order.
     fn tags(&self) -> &[Tag] {
-        &self.draft_ref().tags
+        &self.event_builder().tags
     }
 
     /// The draft's content string; empty while the content is an [`Encrypted`] value still to
     /// encrypt.
     fn content(&self) -> &str {
-        &self.draft_ref().content
+        &self.event_builder().content
     }
 
     /// Marks the draft as an edit that cannot be applied: [`EventBuilder::finalize`] fails with
     /// [`BuildError::Refused`] and `reason`, whatever is edited afterwards.
     fn refuse(mut self, reason: &'static str) -> Self {
-        self.draft().refused = Some(reason);
+        self.event_builder_mut().refused = Some(reason);
         self
     }
 
     /// Sets the event kind.
     fn kind(mut self, kind: u16) -> Self {
-        self.draft().kind = Some(kind);
+        self.event_builder_mut().kind = Some(kind);
         self
     }
 
     /// Sets the content, and adds each tag its mentions need unless the draft references it.
     /// Text sets the content string and nothing else; a [`Content`] from [`content!`] also adds
-    /// its tags. An [`Encrypted`] value is kept for [`Draft::encrypt`], and the draft does not
+    /// its tags. An [`Encrypted`] value is kept for [`EventBuilderExt::encrypt`], and the draft does not
     /// finalize until then. A second call replaces the text or the value and leaves earlier tags
     /// in place.
     fn set_content(mut self, content: impl Into<Content>) -> Self {
@@ -577,7 +682,7 @@ pub trait Draft: Sized {
             tags,
             pending,
         } = content.into();
-        let draft = self.draft();
+        let draft = self.event_builder_mut();
         draft.content = text;
         draft.pending = pending;
         for tag in tags {
@@ -590,27 +695,27 @@ pub trait Draft: Sized {
 
     /// Appends one tag.
     fn tag(mut self, tag: Tag) -> Self {
-        self.draft().tags.push(tag);
+        self.event_builder_mut().tags.push(tag);
         self
     }
 
     /// Appends tags in order.
     fn add_tags(mut self, tags: impl IntoIterator<Item = Tag>) -> Self {
-        self.draft().tags.extend(tags);
+        self.event_builder_mut().tags.extend(tags);
         self
     }
 
     /// Removes every tag `keep` rejects, keeping the others in order.
     fn retain_tags(mut self, keep: impl FnMut(&Tag) -> bool) -> Self {
-        self.draft().tags.retain(keep);
+        self.event_builder_mut().tags.retain(keep);
         self
     }
 
     /// Appends `["p", <hex>]` unless the draft already has a `p` row for that key, however the
-    /// existing row was added. Rows added with [`Draft::tag`], [`Draft::add_tags`], from JSON or
+    /// existing row was added. Rows added with [`EventBuilderExt::tag`], [`EventBuilderExt::add_tags`], from JSON or
     /// from an event are never deduplicated themselves.
     fn tag_pubkey(mut self, pubkey: PublicKey) -> Self {
-        let draft = self.draft();
+        let draft = self.event_builder_mut();
         let tag = Tag::public_key(pubkey);
         if !draft.references(&tag) {
             draft.tags.push(tag);
@@ -623,7 +728,7 @@ pub trait Draft: Sized {
     /// `["e", "<id>", "", "<author>"]` and `["p", "<author>"]`. The empty third value is the
     /// relay hint slot: the builder knows no relay, and NIP-01 puts the author after it.
     fn tag_event(mut self, event: &Event) -> Self {
-        let draft = self.draft();
+        let draft = self.event_builder_mut();
         let mut rows = Vec::new();
         if let Some(coordinate) = event.coordinate() {
             rows.push(Tag::coordinate(&coordinate, None));
@@ -643,26 +748,26 @@ pub trait Draft: Sized {
 
     /// Sets the creation time; finalization uses the current time otherwise.
     fn created_at(mut self, created_at: Timestamp) -> Self {
-        self.draft().created_at = Some(created_at);
+        self.event_builder_mut().created_at = Some(created_at);
         self
     }
 
     /// Sets the id; finalization keeps it instead of computing the id of the fields, so an id that
     /// is not their hash makes an event that fails [`Event::verify`] with `Id`.
     fn id(mut self, id: EventId) -> Self {
-        self.draft().id = Some(id);
+        self.event_builder_mut().id = Some(id);
         self
     }
 
     /// Sets the author; finalization keeps it instead of the public key it is given.
     fn pubkey(mut self, pubkey: PublicKey) -> Self {
-        self.draft().pubkey = Some(pubkey);
+        self.event_builder_mut().pubkey = Some(pubkey);
         self
     }
 
     /// Sets the signature; finalization keeps it as it is and never checks it.
     fn sig(mut self, sig: Signature) -> Self {
-        self.draft().sig = Some(sig);
+        self.event_builder_mut().sig = Some(sig);
         self
     }
 
@@ -687,11 +792,11 @@ pub trait Draft: Sized {
     where
         Self: Send,
     {
-        let pending = self.draft().pending.take();
+        let pending = self.event_builder_mut().pending.take();
         async move {
             if let Some(Encrypted { peer, plaintext }) = pending {
                 let (author, ciphertext) = encryptor.encrypt(peer, &plaintext).await?;
-                let draft = self.draft();
+                let draft = self.event_builder_mut();
                 draft.content = ciphertext;
                 draft.pubkey = Some(author);
             }
@@ -700,12 +805,12 @@ pub trait Draft: Sized {
     }
 }
 
-impl Draft for EventBuilder {
-    fn draft(&mut self) -> &mut EventBuilder {
+impl EventBuilderExt for EventBuilder {
+    fn event_builder_mut(&mut self) -> &mut EventBuilder {
         self
     }
 
-    fn draft_ref(&self) -> &EventBuilder {
+    fn event_builder(&self) -> &EventBuilder {
         self
     }
 }
@@ -801,9 +906,9 @@ impl ThreadRoot {
 pub enum BuildError {
     /// The draft needs an event kind.
     MissingKind,
-    /// The content is an [`Encrypted`] value that [`Draft::encrypt`] has not encrypted.
+    /// The content is an [`Encrypted`] value that [`EventBuilder::encrypt`] has not encrypted.
     Unencrypted,
-    /// An edit was refused by [`Draft::refuse`], with its reason.
+    /// An edit was refused by [`EventBuilder::refuse`], with its reason.
     Refused(&'static str),
 }
 

@@ -1,6 +1,6 @@
 //! `fava_event_builder`: `EventBuilder`.
 
-use fava_event_builder::{Draft, EventBuilder};
+use fava_event_builder::EventBuilder;
 
 use super::{native, params, this};
 use crate::convert;
