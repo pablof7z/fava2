@@ -1372,7 +1372,103 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-11-30 16:10 UTC, Antigravity session `728f8477-45a2-4260-b006-aa7aebf65cb6`.
 
+### Split-screen showcases, typing animation, and slash-command highlighting
+
+> you know what would be cool? to be able to run a showcase in like a split screen, like imagine if you want to show two things interacting with each other in some way, like alice and bob chatting on a nip29 group and you could have two fava-repl running side by side where the showcase explains at the top what's going on and then there are two fava-repl with the inputs, and maybe a general place where the user can go "next", "next", "next" and things happen
+
+2026-12-02 12:14, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`.
+
+> and if I dont need per-pane scrollback?
+
+2026-12-02 12:19, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`. Answering an agent's cost breakdown of native split-screen versus external multiplexers where per-pane scrollback was a primary trade-off.
+
+> I like the $alice.run() and pane!() idea
+
+2026-12-02 12:41, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`. Answering an agent's proposed script surface for spawning and driving child panes.
+
+> that's a shame because the native one is honestly way cooler
+
+2026-12-02 20:49, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`. Answering an agent comparing a native fullscreen split-screen layout against an external multiplexer; the user chose native fullscreen split-screen.
+
+> let's also add like a typing thing when it runs something
+
+> for example when it runs /connect on alice, it would be cool if the /connect string was "animated" (like typed one character at a time)
+
+> for all commands, obviously, not just /connect
+
+> also, any chance we could color code commands, I like it how some TUIs do it when you type the command like this
+
+> and perhaps when a command will run on bob there could show that the bob panel gets focus a few milliseconds before
+
+2026-12-02 21:17, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`.
+
+> add a bit of a delay after finishing the typing before hitting enter; the animation is too quick. Kinda throughout the animation is too quick; maybe after each command it should also wait like 100ms before hitting enter, another 150ms before doing the next action (whether it is another command in the same pane, moving focus to the next pane). Moving focus should also have its own 100ms delay, otherwise its all too quick
+
+2026-12-02 22:35, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`.
+
+### Kind-0 profiles in bundled people commands and chat transcripts
+
+> also, can we have both alice and bob publish their kind:0 (I thought we already had a run!() kind of thing that created the alice and the bob profiles so they would get a kind:0? if not, we should; I want, in the chat UI for the author to not just be a pubkey, it should be the author's kind:0 (properly implemented, not hacked together)
+
+2026-12-02 22:37, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`.
+
+> alice.fava and bob.fava SHOULD publish their kind:0 -- there shouldnt be a profiles/alice.fava and profiles/bob.fava
+
+2026-12-02 22:48, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`. Answering an agent's suggestion to keep profile publication in separate `profiles/alice.fava` and `profiles/bob.fava` commands. Extends the 2026-11-09 request for `alice`, `bob`, and `carol` to log in through `$fava`.
+
 ## Assumptions
+
+- A147. **Bundled `alice`/`bob`/`carol` publish kind 0 directly, and `Transcript` resolves
+  authors reactively via `fava-profile` and `fava-live` (2026-12-02, agent design; extends A125).**
+  `examples/fava-repl/commands/alice.fava`, `bob.fava`, and `carol.fava` each bind `$<name>_signer`
+  and `$<name>`, call `$fava.log_in($<name>_signer)`, publish a kind-0 profile via
+  `$fava.publish(Profile::new().set_name("<Name>")).start()` bound to `$<name>_profile`, and
+  return `$<name>`. No separate `profiles/alice.fava` or `profiles/bob.fava` commands exist.
+  `Transcript::new($fava, $messages)` (in `examples/fava-repl/modules/fava/transcript.rs`) takes
+  `&Fava` alongside the message `Subscription` and derives a single `fava-live` view over
+  `(events, resolved_names)`: distinct authors seen in the subscription each subscribe once via
+  `fava.profile(author).start().live()`, caching the `Live` handle per author and pruning handles
+  when authors disappear from the subscription. Each message renders `Profile::name_to_show`
+  (sanitized to one line with control characters stripped and whitespace collapsed) when present,
+  falling back to the shortened hex public key until kind 0 arrives, and updates automatically
+  when a kind-0 profile arrives or changes. Stopping or detaching `Transcript` drops the derived
+  view together with the chat subscription, tearing down both the message `REQ` and every opened
+  kind-0 `REQ`.
+
+- A146. **Animated typing, pacing beats, and slash-command color highlighting in `fava-repl`
+  (2026-12-02, agent design).** In interactive split-screen mode, `$pane.run(line)` shifts focus to
+  the target pane before typing (`FOCUS_BEAT = 300 ms` when changing panes, `SAME_PANE_BEAT =
+  160 ms` between consecutive commands in the same pane), types `line` into the pane's live input
+  entry one character at a time (`60 ms` per char, clamped between `20 ms` and `60 ms` with a
+  `2400 ms` cap for long lines), pauses before submitting (`SUBMIT_BEAT = 380 ms`), executes the
+  command, and pauses again (`SETTLE_BEAT = 350 ms`) before returning to the coordinator. Visual
+  animation and focus/settle beats are excluded from the coordinator's 30 s statement deadline via
+  `Console::pausing_deadline`, while actual command execution remains bounded by the deadline.
+  In both live input and echoed command lines (normal inline mode and split-screen panes), a
+  leading `/command` token up to the first whitespace (excluding `//` comments) and its prompt
+  highlight in a distinct periwinkle/indigo accent (`Color::Indexed(147)`), keeping arguments in
+  ordinary text style.
+
+- A145. **Native fullscreen split-screen showcase mode (`pane!()`, `Pane` handles, and
+  `simple-groups-split`) (2026-12-02, agent design).** Calling `pane!(title [, startup_or_options])`
+  from a coordinator session spawns an independent `fava-repl` `Engine` task with its own
+  bindings, `$fava`, widgets, slash commands, `mode!`, prompt, and exit hooks (nested `pane!`
+  inside a child pane is rejected). Options accept a startup `.fava` path string or an object
+  `{ startup, init, color, vars }` (`init` defaults to the coordinator's init file or shipped
+  `init.fava`, or `null` for none). At a terminal, opening the first pane transitions `Screen` into
+  fullscreen alternate-screen mode with the coordinator at the top and child panes side by side
+  below, each retaining a bounded tail buffer (`MAX_RECENT_ENTRIES = 200`, tail-clipped with no
+  per-pane scrollback; an active `mode!` view such as `Transcript` keeps its own `PageUp`/`PageDown`
+  browsing). `Ctrl+O` or `Alt+Left`/`Alt+Right` switches keyboard focus among the coordinator and
+  panes; `Alt+Down` enters the focused pane's status bar; `Ctrl+D` closes a focused child pane or
+  exits cleanly from the coordinator (closing child panes and running their `on_exit` hooks).
+  Without a terminal, child panes run headlessly with `[Title]`-prefixed output forwarded to the
+  coordinator. `Pane` exposes `run(line)` (animated typed execution handling slash commands, modes,
+  and statements), `eval(code)` (quiet language evaluation bypassing any active mode),
+  `set(name, value)`, `get(name)`, `focus()`, `close()`, and the `title` field.
+  `examples/fava-repl/showcase/simple-groups-split/` demonstrates Alice and Bob running
+  `simple-groups-chat` side by side against one disposable relay (`run!("relays/ordinary")`),
+  verified by `//examples/fava-repl:simple_groups_split_terminal`.
 
 - A144. **`fava_napplets` REPL module, `LiveQuery` relay methods, live manifest widget, and
   showcases (2026-11-30, agent design).** `examples/fava-repl/src/query.rs` and `modules/fava/mod.rs`
@@ -3670,8 +3766,11 @@ it shows and how the behavior works inside; the bindings and tests are in
 
 The simple-group content, management and followed-group composition showcases exercise the
 native group operations (A27/A30). The followed-group terminal scene presents the selected
-handles through the dedicated card (A126) and content through the native feed. Interactive
-AUTH scenarios remain the separate authentication work in A33 and [Authentication](authentication.md).
+handles through the dedicated card (A126) and content through the native feed. The
+`simple-groups-chat` interactive client and `simple-groups-split` fullscreen split-screen
+walkthrough run live NIP-29 group chat with reactive kind-0 author resolution in `Transcript`
+(A145–A147). Interactive AUTH scenarios remain the separate authentication work in A33 and
+[Authentication](authentication.md).
 
 ### The shared REPL
 
@@ -3714,9 +3813,16 @@ bindings of fava's crates forward each call to fava (A72). Every module is mount
 Scripts are quiet by default. A trailing `// input=true output=true` selects a statement's
 source echo and output independently; omitted flags keep the script's quiet defaults. The
 same statement-local rule governs text, values and widgets (A130).
-The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::new` over the
+The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as
-`$fava` (A100).
+`$fava` (A100). A coordinator session can also spawn independent child sessions with `pane!()`,
+switching the terminal into fullscreen alternate-screen mode with the coordinator at the top and
+side-by-side panes below; `$pane.run()` animates typed commands with focus, pre-submit, and settle
+beats, `$pane.eval()` runs quiet statements directly, and leading `/command` tokens highlight in a
+distinct accent color in both live input and echoed lines (A145, A146). Bundled people commands
+(`alice`, `bob`, `carol`) log in through `$fava` and publish their kind-0 profiles directly, and
+`Transcript::new($fava, $messages)` resolves message authors reactively through `fava-profile` and
+`fava-live` (A147).
 
 ### Running the REPL
 

@@ -4583,6 +4583,46 @@ profile, the user asked for one to be built:
 
 > build it
 
+On 2026-12-02 (Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`), the user asked for a
+split-screen showcase mode in `fava-repl` where a top narrator drives side-by-side `fava-repl`
+sessions (such as Alice and Bob chatting on a NIP-29 group), with no per-pane scrollback needed,
+using native fullscreen split-screen rather than an external multiplexer, and confirmed an agent's
+`pane!()` / `$alice.run()` shape:
+
+> you know what would be cool? to be able to run a showcase in like a split screen, like imagine if you want to show two things interacting with each other in some way, like alice and bob chatting on a nip29 group and you could have two fava-repl running side by side where the showcase explains at the top what's going on and then there are two fava-repl with the inputs, and maybe a general place where the user can go "next", "next", "next" and things happen
+
+> and if I dont need per-pane scrollback?
+
+> I like the $alice.run() and pane!() idea
+
+> that's a shame because the native one is honestly way cooler
+
+Later the same day (same session), the user asked for animated character-by-character typing for
+all commands run in a pane, a visible focus move to the target pane before running a command,
+slash-command color coding, and slower pacing with delays for focus changes, before hitting Enter,
+and before the next action:
+
+> let's also add like a typing thing when it runs something
+
+> for example when it runs /connect on alice, it would be cool if the /connect string was "animated" (like typed one character at a time)
+
+> for all commands, obviously, not just /connect
+
+> also, any chance we could color code commands, I like it how some TUIs do it when you type the command like this
+
+> and perhaps when a command will run on bob there could show that the bob panel gets focus a few milliseconds before
+
+> add a bit of a delay after finishing the typing before hitting enter; the animation is too quick. Kinda throughout the animation is too quick; maybe after each command it should also wait like 100ms before hitting enter, another 150ms before doing the next action (whether it is another command in the same pane, moving focus to the next pane). Moving focus should also have its own 100ms delay, otherwise its all too quick
+
+Also on 2026-12-02 (same session), the user requested that the chat UI show each author's kind 0
+profile rather than just a pubkey, and that `alice.fava` and `bob.fava` publish their kind 0
+profiles directly rather than creating separate `profiles/alice.fava` and `profiles/bob.fava`
+commands (extending the 2026-11-09 `alice`, `bob`, `carol` entry above):
+
+> also, can we have both alice and bob publish their kind:0 (I thought we already had a run!() kind of thing that created the alice and the bob profiles so they would get a kind:0? if not, we should; I want, in the chat UI for the author to not just be a pubkey, it should be the author's kind:0 (properly implemented, not hacked together)
+
+> alice.fava and bob.fava SHOULD publish their kind:0 -- there shouldnt be a profiles/alice.fava and profiles/bob.fava
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like
