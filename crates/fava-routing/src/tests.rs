@@ -310,6 +310,153 @@ fn publication_recipients_read_hex_p_tags_only() {
 }
 
 #[test]
+fn publication_recipients_exclude_contact_lists_and_replaceable_list_kinds() {
+    let author = TestAccount::new("author").public_key();
+    let recipient = TestAccount::new("recipient").public_key();
+    let p_tag = Tag::parse(["p", recipient.to_hex().as_str()]).unwrap();
+
+    for excluded_kind in [KIND_CONTACT_LIST, 10_000, 10_002, 19_999] {
+        let event = EventBuilder::new()
+            .kind(excluded_kind)
+            .tag(p_tag.clone())
+            .finalize(author)
+            .unwrap();
+        assert!(
+            recipients(&event).is_empty(),
+            "kind {excluded_kind} must exclude recipient inbox routing"
+        );
+    }
+
+    for included_kind in [9_999, 20_000] {
+        let event = EventBuilder::new()
+            .kind(included_kind)
+            .tag(p_tag.clone())
+            .finalize(author)
+            .unwrap();
+        assert_eq!(
+            recipients(&event),
+            BTreeSet::from([recipient]),
+            "boundary kind {included_kind} must still extract recipients"
+        );
+    }
+}
+
+#[test]
+fn publication_recipients_allow_up_to_four_distinct_valid_pubkeys_and_skip_five_or_more() {
+    let author = TestAccount::new("author").public_key();
+    let keys: Vec<_> = (0..5)
+        .map(|i| TestAccount::new(&format!("recipient-{i}")).public_key())
+        .collect();
+
+    let four = EventBuilder::new()
+        .kind(KIND_TEXT_NOTE)
+        .add_tags(
+            keys[..4]
+                .iter()
+                .map(|key| Tag::parse(["p", key.to_hex().as_str()]).unwrap()),
+        )
+        .finalize(author)
+        .unwrap();
+    assert_eq!(recipients(&four), keys[..4].iter().copied().collect());
+
+    let five = EventBuilder::new()
+        .kind(KIND_TEXT_NOTE)
+        .add_tags(
+            keys.iter()
+                .map(|key| Tag::parse(["p", key.to_hex().as_str()]).unwrap()),
+        )
+        .finalize(author)
+        .unwrap();
+    assert!(recipients(&five).is_empty());
+
+    let duplicates_and_malformed = EventBuilder::new()
+        .kind(KIND_TEXT_NOTE)
+        .add_tags([
+            Tag::parse(["p", keys[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", keys[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", keys[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", keys[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", keys[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", "not-hex"]).unwrap(),
+            Tag::parse(["p"]).unwrap(),
+        ])
+        .finalize(author)
+        .unwrap();
+    assert_eq!(
+        recipients(&duplicates_and_malformed),
+        BTreeSet::from([keys[0]])
+    );
+}
+
+#[test]
+fn nip22_comments_include_uppercase_p_tags_counted_together_and_other_kinds_ignore_them() {
+    let author = TestAccount::new("author").public_key();
+    let root = TestAccount::new("root").public_key();
+    let parent = TestAccount::new("parent").public_key();
+    let extra: Vec<_> = (0..3)
+        .map(|i| TestAccount::new(&format!("comment-extra-{i}")).public_key())
+        .collect();
+
+    let nested = EventBuilder::new()
+        .kind(KIND_COMMENT)
+        .add_tags([
+            Tag::parse(["P", root.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", parent.to_hex().as_str()]).unwrap(),
+        ])
+        .finalize(author)
+        .unwrap();
+    assert_eq!(recipients(&nested), BTreeSet::from([root, parent]));
+
+    // Duplicate root across P and p plus 3 distinct lowercase p tags = 4 distinct (< 5).
+    let four_combined_with_dup = EventBuilder::new()
+        .kind(KIND_COMMENT)
+        .add_tags([
+            Tag::parse(["P", root.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", root.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", extra[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", extra[1].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", extra[2].to_hex().as_str()]).unwrap(),
+        ])
+        .finalize(author)
+        .unwrap();
+    assert_eq!(
+        recipients(&four_combined_with_dup),
+        BTreeSet::from([root, extra[0], extra[1], extra[2]])
+    );
+
+    // P + 4 distinct lowercase p tags = 5 distinct (>= 5) -> empty.
+    let five_combined = EventBuilder::new()
+        .kind(KIND_COMMENT)
+        .add_tags([
+            Tag::parse(["P", root.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", parent.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", extra[0].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", extra[1].to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", extra[2].to_hex().as_str()]).unwrap(),
+        ])
+        .finalize(author)
+        .unwrap();
+    assert!(recipients(&five_combined).is_empty());
+
+    // Non-comment kinds ignore uppercase P (e.g., kind:9735 zap receipt sender).
+    for non_comment_kind in [KIND_TEXT_NOTE, 9735] {
+        let event = EventBuilder::new()
+            .kind(non_comment_kind)
+            .add_tags([
+                Tag::parse(["P", root.to_hex().as_str()]).unwrap(),
+                Tag::parse(["p", parent.to_hex().as_str()]).unwrap(),
+            ])
+            .finalize(author)
+            .unwrap();
+        assert_eq!(
+            recipients(&event),
+            BTreeSet::from([parent]),
+            "kind {non_comment_kind} must ignore uppercase P"
+        );
+    }
+}
+
+#[test]
 #[should_panic(expected = "routers installed twice")]
 fn installing_twice_panics() {
     let engine = FavaRouting::new();

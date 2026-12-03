@@ -1089,21 +1089,21 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
     `AppRouter::build(relays)` and UniFFI `fallbackRouter(relays:)`). Passing an empty iterator
     `FallbackRouter::build([])` starts with no relays.
 - A36. **Excluded list kinds for publication recipient routing (`10_000..=19_999`) (2026-12-03;
-  pending implementation).** The user excluded `kind:3` and `kind:1xxxx` on 2026-07-11, and
+  built).** The user excluded `kind:3` and `kind:1xxxx` on 2026-07-11, and
   `kind:3` and "any kind of list (`10xxx`)" on 2026-12-03. `fava_routing::recipients` excludes
   `kind:3` (`KIND_CONTACT_LIST`) and the full replaceable range `10_000..=19_999` (rather than only
   `10_000..=10_999`), returning an empty set so neither `fava-router-outbox` nor
   `fava-router-fallback` routes to their `p`-tagged pubkeys. This keeps one replaceable/list range
   across `fava-routing` and `fava-router-outbox`'s indexer kinds (A13).
-- A37. **Distinct valid pubkey counting for the `>= 5` recipient limit (2026-12-03; pending
-  implementation).** For non-list kinds, `fava_routing::recipients` counts distinct valid recipient
+- A37. **Distinct valid pubkey counting for the `>= 5` recipient limit (2026-12-03; built).**
+  For non-list kinds, `fava_routing::recipients` counts distinct valid recipient
   public keys parsed via `PublicKey::from_hex`, rather than raw `"p"` tag entries. When the
   deduplicated set contains 5 or more pubkeys (`len() >= 5`, allowing at most 4), it returns an
   empty set so neither `fava-router-outbox` nor `fava-router-fallback` routes to any `p`-tagged
   recipient. Duplicate `p` tags for the same pubkey and malformed `p` tag values do not inflate the
   count.
-- A38. **Combined `"p"` and `"P"` recipient counting on `kind:1111` comments (2026-12-03; pending
-  implementation).** On `kind:1111` (`KIND_COMMENT`, NIP-22) only, `fava_routing::recipients`
+- A38. **Combined `"p"` and `"P"` recipient counting on `kind:1111` comments (2026-12-03;
+  built).** On `kind:1111` (`KIND_COMMENT`, NIP-22) only, `fava_routing::recipients`
   includes valid hex pubkeys from uppercase `"P"` tags (which carry the root author on nested
   comments) alongside lowercase `"p"` tags, and applies the `>= 5` threshold (A37) to their
   combined deduplicated set. All other kinds ignore uppercase `"P"` tags.
@@ -1255,10 +1255,6 @@ its destination set and can become terminal ([fava-publications](publications.md
 
 The user decided these; master does not do them.
 
-- Excluding `kind:3`, list kinds (`10_000..=19_999`), and events with `>= 5` `p` tags from
-  publication recipient routing (2026-07-11 07:27, changed 2026-12-03 09:08): master's
-  `fava_routing::recipients` currently extracts every lowercase `p` tag regardless of kind or count
-  (A36–A38).
 - A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
   shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
   reason (A10).

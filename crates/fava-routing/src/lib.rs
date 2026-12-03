@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, FilterSnapshot, PublicKey, RelayUrl};
+use fava_primitives::{
+    Event, FilterSnapshot, KIND_COMMENT, KIND_CONTACT_LIST, PublicKey, RelayUrl,
+};
 
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,19 +61,42 @@ impl ReadRouteRequest {
     }
 }
 
-/// The event's `p`-tagged public keys used for publication routing.
+/// Maximum number of distinct valid recipient public keys routed for a publication.
+/// Events carrying 5 or more (`> MAX_INBOX_RECIPIENTS`) skip recipient inbox routing.
+const MAX_INBOX_RECIPIENTS: usize = 4;
+
+/// The event's recipient public keys used for publication inbox routing.
+///
+/// Returns an empty set for `kind:3` contact lists and replaceable lists (`10_000..=19_999`),
+/// or when 5 or more distinct valid recipient pubkeys are present (at most 4 allowed).
+/// Reads lowercase `"p"` tags on all other kinds, plus uppercase `"P"` tags on `kind:1111`
+/// NIP-22 comments only (counted together toward the `< 5` limit).
 pub fn recipients(event: &Event) -> BTreeSet<PublicKey> {
-    event
-        .tags
-        .iter()
-        .filter_map(|tag| {
-            let values = tag.as_slice();
-            (values.first().is_some_and(|name| name == "p"))
-                .then(|| values.get(1))
-                .flatten()
-                .and_then(|value| PublicKey::from_hex(value).ok())
-        })
-        .collect()
+    if matches!(event.kind, KIND_CONTACT_LIST | 10_000..=19_999) {
+        return BTreeSet::new();
+    }
+    let include_root_author = event.kind == KIND_COMMENT;
+    let mut keys = BTreeSet::new();
+    for tag in event.tags.iter() {
+        let values = tag.as_slice();
+        let matches_tag = values
+            .first()
+            .is_some_and(|name| name == "p" || (include_root_author && name == "P"));
+        if !matches_tag {
+            continue;
+        }
+        let Some(key) = values
+            .get(1)
+            .and_then(|value| PublicKey::from_hex(value).ok())
+        else {
+            continue;
+        };
+        keys.insert(key);
+        if keys.len() > MAX_INBOX_RECIPIENTS {
+            return BTreeSet::new();
+        }
+    }
+    keys
 }
 
 /// One relay a router picked.

@@ -769,8 +769,7 @@ mod tests {
     use super::*;
     use fava::Fava;
     use fava_event_builder::{Draft, EventBuilder};
-    use fava_primitives::Event;
-    use fava_primitives::{KIND_TEXT_NOTE, Timestamp};
+    use fava_primitives::{Event, KIND_COMMENT, KIND_CONTACT_LIST, KIND_TEXT_NOTE, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay_pools::FavaRelayPools;
     use fava_routing::{FavaRouting, Routers};
@@ -1417,5 +1416,189 @@ mod tests {
         })
         .await
         .expect("EventCache releases after orphaned OutboxRouter handle drops");
+    }
+
+    async fn read_relay_list(author: &TestAccount, reads: &[&str]) -> Event {
+        let mut event = EventBuilder::new()
+            .kind(KIND_RELAY_LIST)
+            .created_at(Timestamp::from_secs(1));
+        for read in reads {
+            event = event.tag(Tag::parse(["r", relay(read).as_str(), "read"]).unwrap());
+        }
+        author
+            .sign(event.finalize(author.public_key()).unwrap())
+            .await
+    }
+
+    #[tokio::test]
+    async fn list_kinds_and_five_p_tag_publications_spawn_zero_recipient_lookups() {
+        let author = TestAccount::new("author");
+        let tagged: Vec<_> = (0..5)
+            .map(|i| TestAccount::new(&format!("tagged-{i}")))
+            .collect();
+
+        let cases = [
+            (
+                "kind:3 contact list",
+                EventBuilder::new()
+                    .kind(KIND_CONTACT_LIST)
+                    .add_tags(
+                        tagged[..2]
+                            .iter()
+                            .map(|a| Tag::parse(["p", a.public_key().to_hex().as_str()]).unwrap()),
+                    )
+                    .finalize(author.public_key())
+                    .unwrap(),
+                BTreeSet::from([relay("author-write"), relay("indexer")]),
+            ),
+            (
+                "kind:10000 mute list",
+                EventBuilder::new()
+                    .kind(10_000)
+                    .add_tags(
+                        tagged[..2]
+                            .iter()
+                            .map(|a| Tag::parse(["p", a.public_key().to_hex().as_str()]).unwrap()),
+                    )
+                    .finalize(author.public_key())
+                    .unwrap(),
+                BTreeSet::from([relay("author-write"), relay("indexer")]),
+            ),
+            (
+                "kind:1 with 5 distinct p tags",
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .add_tags(
+                        tagged
+                            .iter()
+                            .map(|a| Tag::parse(["p", a.public_key().to_hex().as_str()]).unwrap()),
+                    )
+                    .finalize(author.public_key())
+                    .unwrap(),
+                BTreeSet::from([relay("author-write")]),
+            ),
+        ];
+
+        for (label, publication, expected_relays) in cases {
+            let transport = MockTransport::new();
+            let mut stored = vec![relay_list(&author, &["author-write"]).await];
+            for (i, account) in tagged.iter().enumerate() {
+                stored.push(read_relay_list(account, &[&format!("recipient-{i}")]).await);
+            }
+            transport.relay(&relay("indexer")).store(stored);
+
+            let fava = Fava::builder(
+                MemoryPublications,
+                Arc::new(fava_event_store::EventStore::new(
+                    fava_event_store_memory::MemoryStoreBackend::new(
+                        std::num::NonZeroUsize::new(1000).unwrap(),
+                    ),
+                )),
+                FavaRelayPools::builder(Arc::new(transport.clone())),
+            )
+            .routers([OutboxRouter::builder([relay("indexer")]).build()])
+            .build()
+            .unwrap();
+            let outbox = fava.router::<OutboxRouter>().unwrap();
+            let routing = FavaRouting::new();
+            routing.install(Routers::new().with(outbox.clone()));
+
+            let route = routing.route(RouteRequest::publication(publication));
+            let mut state = route.live();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !state.snapshot().finished() {
+                    state.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{label}: route finishes"));
+
+            let destinations: BTreeSet<RelayUrl> = state
+                .snapshot()
+                .destinations()
+                .iter()
+                .map(|d| d.relay().clone())
+                .collect();
+            assert_eq!(destinations, expected_relays, "{label}: destinations");
+
+            for (_, _, filters) in transport.reqs() {
+                for filter in filters {
+                    assert_eq!(
+                        filter.authors,
+                        Some(BTreeSet::from([author.public_key()])),
+                        "{label}: indexer REQ must only ask for the author"
+                    );
+                }
+            }
+            assert_eq!(
+                outbox.shared.entries.lock().unwrap().len(),
+                1,
+                "{label}: zero recipient entries cached or held"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn nip22_comment_routes_to_uppercase_p_root_author_and_lowercase_p_parent_author() {
+        let transport = MockTransport::new();
+        let author = TestAccount::new("comment-author");
+        let root_author = TestAccount::new("root-author");
+        let parent_author = TestAccount::new("parent-author");
+        transport.relay(&relay("indexer")).store([
+            relay_list(&author, &["author-write"]).await,
+            read_relay_list(&root_author, &["root-read"]).await,
+            read_relay_list(&parent_author, &["parent-read"]).await,
+        ]);
+
+        let fava = Fava::builder(
+            MemoryPublications,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .routers([OutboxRouter::builder([relay("indexer")]).build()])
+        .build()
+        .unwrap();
+        let outbox = fava.router::<OutboxRouter>().unwrap();
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox));
+
+        let comment = EventBuilder::new()
+            .kind(KIND_COMMENT)
+            .set_content("nested reply")
+            .add_tags([
+                Tag::parse(["P", root_author.public_key().to_hex().as_str()]).unwrap(),
+                Tag::parse(["p", parent_author.public_key().to_hex().as_str()]).unwrap(),
+            ])
+            .finalize(author.public_key())
+            .unwrap();
+
+        let route = routing.route(RouteRequest::publication(comment));
+        let mut state = route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state.snapshot().finished() {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("nested NIP-22 comment route finishes");
+
+        let destinations: BTreeSet<RelayUrl> = state
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(
+            destinations,
+            BTreeSet::from([
+                relay("author-write"),
+                relay("root-read"),
+                relay("parent-read"),
+            ])
+        );
     }
 }

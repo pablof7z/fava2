@@ -3,7 +3,9 @@ use std::sync::Arc;
 use crate::FallbackRouter;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
-use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Tags};
+use fava_primitives::{
+    FilterSnapshot, KIND_COMMENT, KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Tags,
+};
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
 };
@@ -191,6 +193,137 @@ async fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered
     let full = fully_covered.route(RouteRequest::publication(event));
     assert!(
         full.snapshot()
+            .destinations()
+            .iter()
+            .all(|destination| destination.relay() != &relay("fallback"))
+    );
+}
+
+#[tokio::test]
+async fn excluded_list_kinds_and_five_p_tag_publications_stay_off_fallback_when_author_is_covered()
+{
+    let author = TestAccount::new("author").public_key();
+    let recipients: Vec<_> = (0..5)
+        .map(|i| TestAccount::new(&format!("recipient-{i}")).public_key())
+        .collect();
+
+    let excluded = [
+        EventBuilder::new()
+            .kind(KIND_CONTACT_LIST)
+            .add_tags(
+                recipients[..2]
+                    .iter()
+                    .map(|key| Tag::parse(["p", key.to_hex().as_str()]).unwrap()),
+            )
+            .finalize(author)
+            .unwrap(),
+        EventBuilder::new()
+            .kind(10_002)
+            .add_tags(
+                recipients[..2]
+                    .iter()
+                    .map(|key| Tag::parse(["p", key.to_hex().as_str()]).unwrap()),
+            )
+            .finalize(author)
+            .unwrap(),
+        EventBuilder::new()
+            .kind(KIND_TEXT_NOTE)
+            .add_tags(
+                recipients
+                    .iter()
+                    .map(|key| Tag::parse(["p", key.to_hex().as_str()]).unwrap()),
+            )
+            .finalize(author)
+            .unwrap(),
+    ];
+
+    for event in excluded {
+        let routing = FavaRouting::new();
+        routing.install(
+            Routers::new()
+                .with(FixedEarlier(vec![destination("author", [author])]))
+                .with(fallback("fallback")),
+        );
+        let route = routing.route(RouteRequest::publication(event));
+        assert!(
+            route
+                .snapshot()
+                .destinations()
+                .iter()
+                .all(|destination| destination.relay() != &relay("fallback")),
+            "fallback stays silent once author is covered"
+        );
+    }
+
+    // 4 distinct p tags (< 5) still trigger fallback when recipients are uncovered.
+    let four_p_tags = EventBuilder::new()
+        .kind(KIND_TEXT_NOTE)
+        .add_tags(
+            recipients[..4]
+                .iter()
+                .map(|key| Tag::parse(["p", key.to_hex().as_str()]).unwrap()),
+        )
+        .finalize(author)
+        .unwrap();
+    let routing = FavaRouting::new();
+    routing.install(
+        Routers::new()
+            .with(FixedEarlier(vec![destination("author", [author])]))
+            .with(fallback("fallback")),
+    );
+    let route = routing.route(RouteRequest::publication(four_p_tags));
+    assert!(
+        route
+            .snapshot()
+            .destinations()
+            .iter()
+            .any(|destination| destination.relay() == &relay("fallback"))
+    );
+}
+
+#[tokio::test]
+async fn nip22_comment_uppercase_p_recipient_triggers_fallback_until_covered() {
+    let author = TestAccount::new("author").public_key();
+    let root = TestAccount::new("root").public_key();
+    let parent = TestAccount::new("parent").public_key();
+    let comment = EventBuilder::new()
+        .kind(KIND_COMMENT)
+        .set_content("nested comment")
+        .add_tags([
+            Tag::parse(["P", root.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", parent.to_hex().as_str()]).unwrap(),
+        ])
+        .finalize(author)
+        .unwrap();
+
+    let missing_root = FavaRouting::new();
+    missing_root.install(
+        Routers::new()
+            .with(FixedEarlier(vec![destination("known", [author, parent])]))
+            .with(fallback("fallback")),
+    );
+    let route = missing_root.route(RouteRequest::publication(comment.clone()));
+    assert!(
+        route
+            .snapshot()
+            .destinations()
+            .iter()
+            .any(|destination| destination.relay() == &relay("fallback"))
+    );
+
+    let all_covered = FavaRouting::new();
+    all_covered.install(
+        Routers::new()
+            .with(FixedEarlier(vec![destination(
+                "known",
+                [author, parent, root],
+            )]))
+            .with(fallback("fallback")),
+    );
+    let route = all_covered.route(RouteRequest::publication(comment));
+    assert!(
+        route
+            .snapshot()
             .destinations()
             .iter()
             .all(|destination| destination.relay() != &relay("fallback"))

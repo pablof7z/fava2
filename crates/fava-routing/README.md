@@ -35,7 +35,8 @@ let publication = RouteRequest::publication(unsigned.clone());
 assert_eq!(publication.as_publication().unwrap().id, unsigned.id);
 assert!(publication.as_read().is_none());
 
-// `recipients` extracts the `p`-tagged public keys a publication router routes against.
+// `recipients` extracts a publication's recipient pubkeys (excluding kind:3 and 10000..=19999,
+// skipping inbox fan-out at >= 5 distinct valid recipients, and including uppercase `P` on kind:1111).
 assert_eq!(fava_routing::recipients(publication.as_publication().unwrap()), [recipient].into());
 ```
 
