@@ -847,8 +847,8 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
   ask for another pass, or `None` if the answer never changes. An answer gives destinations usable now; it is repeated as discoveries arrive,
   rather than withheld until the final destination set is known.
 - A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
-  relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
-  publications). A destination with empty `covers` is still included.
+  relay; `covers`, the pubkeys it serves (authors or `#p`-tagged pubkeys for reads, the author or
+  `p`-tagged recipients for publications). A destination with empty `covers` is still included.
 - A6. A read request, `RouteRequest::read(filters)`, carries every filter unsplit. Event
   references were removed on 2026-10-26: every caller passed none and no router read them
   ([fava-primitives](primitives.md) A15). A publication request carries the retained `Event` as a shared, fixed route-opening snapshot,
@@ -901,15 +901,18 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
   relays (counting only picked relays still present in that pubkey's current candidate list, so a
   live kind-10002 replacement on an open route adds newly declared relays while keeping earlier
   picks; ties go to the lowest URL), sends each relay the filter narrowed to the pubkeys it serves
-  (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps earlier picks. For a
+  (`authors`, or the `#p` set, including when the filter carries a `limit`, preserving `limit`),
+  populates `Destination.covers` with those served pubkeys for both `authors` and `#p` reads, and
+  keeps earlier picks. For a
   publication the recipients' read relays go through the same picker, two per recipient shared
   across recipients, with earlier picks kept. The author's write candidates are all used by
   default. `OutboxRouter::set_author_max_write_relays` takes that many deduplicated publication
   candidates in the selected relay-list order, without ranking. For kinds 0, 3 and 10000-19999
   every indexer is added, covering no one. The user asked for intersections, ideally two relays per
-  pubkey; the greedy order, the tie-break, keeping a limited filter whole, `#p` reads only when
-  there are no authors, and a `#p` read's destination covering no one (so `FallbackRouter` still
-  takes it unless an earlier destination carries the filter whole) are agent choices. No design
+  pubkey; the greedy order, the tie-break, narrowing limited filters while preserving `limit`, `#p`
+  reads only when there are no authors, and populating `Destination.covers` for `#p` reads (updated
+  2026-12-03 from earlier agent choices that left limited filters whole and `#p` `covers` empty) are
+  agent choices. No design
   review by the three-library procedure of 2026-09-24 has run for the `#p` route; it is the
   review's candidate.
 - A14. `OutboxRouter`'s map is an `lru` crate cache of 1,000 pubkeys; past that it evicts the
@@ -951,10 +954,13 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
 - A17. A router's own lookups are structurally unrouted: `RouterContext::subscribe` calls
   `FavaSubscriptions::subscribe_unrouted` with `routing: None` (A39, [fava-subscriptions](subscriptions.md)
   A51), so routers cannot invoke routing even if they omit `.only_on_relays(...)`.
-- A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers: read authors
-  (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients
+- A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers: read
+  authors (narrowing `authors` to remaining uncovered authors, preserving any `limit`), authorless
+  reads with valid hex `#p` pubkeys (narrowing `#p` to remaining uncovered pubkeys and emitting
+  `covers: remaining`, preserving any `limit`), and a publication's author and recipients
   (`recipients(&Event)`, A36–A38).
-  It also takes an authorless read filter no earlier destination carries.
+  It falls back to its exact-filter containment check (`!earlier.iter().any(|d| d.filters.contains(filter))`)
+  only for authorless read filters with no valid `#p` pubkeys (updated 2026-12-03).
 - A19. Router order is the app's policy and is not checked.
 - A21. Reads that name pubkeys only in `#p` get outbox relays (A13); reads that name events in `#e`
   or `#q` get the relays where those events were seen (A12). The user said the gap is real and
@@ -1234,8 +1240,8 @@ through `Publication::route()` when it is routed.
 | --- | --- | --- | --- | --- |
 | `AppRouter::build(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
 | `RelayHints::build()` | `e`/`a` tag hints (and `E`/`A` on `kind:1111`), relays where cached events named by `ids`, `#e`, `#q`, `#E`, or publication `e`/`E` tags were seen (A12) | none | one `FavaEvents::query` at route open via `RouterContext::events()` | never; retains the original lookup |
-| `OutboxRouter::builder(indexers)` with `.author_max_write_relays(Option<usize>).build()`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31, A35) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
-| `FallbackRouter::build(relays)`, relays by `add`, `remove`, `set` (A29, A31, A35) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
+| `OutboxRouter::builder(indexers)` with `.author_max_write_relays(Option<usize>).build()`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31, A35) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors or `#p` pubkeys each relay serves (none for kind 0/3/1xxxx indexer destinations) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
+| `FallbackRouter::build(relays)`, relays by `add`, `remove`, `set` (A29, A31, A35) | its relays for uncovered `authors`/`#p` read pubkeys, uncovered publication pubkeys, and uncarried non-`authors`/non-`#p` read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
 
 `FallbackRouter` is the last router, not a role (A19).
 

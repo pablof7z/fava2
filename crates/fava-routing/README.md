@@ -105,8 +105,8 @@ changeable at run time, and puts them in every read and publication route.)
 
 `Destination { relay, filters, covers }` names one pick: `filters` are the filters to send that
 relay for a read (publications leave it empty — a publication has one event, not per-relay
-filters); `covers` names the pubkeys this destination serves (authors for reads, the author or
-`p`-tagged recipients for publications). A later router in the same pass receives every earlier `Destination` and may use
+filters); `covers` names the pubkeys this destination serves (authors or `#p`-tagged pubkeys for
+reads, the author or `p`-tagged recipients for publications). A later router in the same pass receives every earlier `Destination` and may use
 `covers` to avoid re-picking pubkeys already served — see `fava-router-fallback`, which is the
 built-in example of a router that reads `earlier` this way.
 

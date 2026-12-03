@@ -8,11 +8,13 @@ covers whoever earlier routers in the same pass left uncovered. List it **last**
 
 - A **read filter naming `authors`**: `FallbackRouter` picks its relays only for the authors not already
   in `covered` (every pubkey any earlier destination's `covers` named), sending each of its relays
-  that narrowed filter — unless the filter has a `limit`, in which case it sends the filter
-  unnarrowed, same reasoning as `fava-router-outbox`'s own `limit` handling.
-- A **read filter with no `authors`** (an authorless filter, e.g. a tag-only or kind-only search):
-  `FallbackRouter` includes it, exactly as given, only if no earlier destination's own `filters` already
-  carries that *exact* filter. Its `covers` stays empty.
+  that narrowed filter (preserving any `limit`) and setting `covers` to those remaining authors.
+- An **authorless read filter with valid hex `#p` pubkeys**: `FallbackRouter` handles it symmetrically
+  to an `authors` filter, subtracting `covered` from the valid `#p` pubkeys, narrowing `#p` to the
+  remaining uncovered pubkeys (preserving any `limit`), and setting `covers` to those remaining pubkeys.
+- Any **other authorless read filter** (neither `authors` nor valid hex `#p` pubkeys, e.g. an `ids`,
+  `#e`/`#q`, or kind-only filter): `FallbackRouter` includes it, exactly as given, only if no earlier
+  destination's own `filters` already carries that *exact* filter. Its `covers` stays empty.
 - A **publication**: `FallbackRouter` picks its relays for the author and every `p`-tagged recipient not
   already in `covered`, with no filters.
 

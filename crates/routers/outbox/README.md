@@ -23,9 +23,9 @@ not shared with another filter in the same request, even when both name the same
   first. Counting only relays still present in a pubkey's current candidate list means a live
   kind-10002 replacement adds newly declared relays on open routes while keeping previously picked
   relays (routes only grow).
-  The filter sent to each picked relay is narrowed to the pubkeys it actually serves, unless the
-  filter has a `limit`, in which case it is sent unnarrowed (a `limit` prunes by recency across the
-  combined set, so splitting it by relay would double-count).
+  The filter sent to each picked relay is narrowed to the pubkeys it actually serves (both
+  `authors` and `#p` sets), including when the filter carries a `limit` (preserving `limit` on
+  each narrowed filter).
 
 For a **publication**, `OutboxRouter` adds:
 
@@ -37,9 +37,10 @@ For a **publication**, `OutboxRouter` adds:
   — the kinds the outbox model itself treats as discovery data worth indexing, not an app or
   protocol-crate concern `OutboxRouter` is guessing at.
 
-`Destination.covers` is populated for author-based reads and for a publication's author/recipient
-relays; it stays empty for `#p`-tagged reads (above) and for the indexer destinations a kind
-0/3/1xxxx publication adds (present, not targeted at particular pubkeys).
+`Destination.covers` is populated with the pubkeys each picked relay serves for both `authors`
+and `#p`-only reads and for a publication's author/recipient relays; it stays empty for the
+indexer destinations a kind 0/3/1xxxx publication adds (present, not targeted at particular
+pubkeys).
 
 ```rust
 # use fava::Fava;

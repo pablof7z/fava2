@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use fava::PreparedRouter;
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{FilterSnapshot, PublicKey, RelayUrl};
+use fava_primitives::{FilterSnapshot, PublicKey, RelayUrl, SingleLetterTag};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 
 /// Covers request pubkeys no earlier router covers. List it last.
@@ -117,13 +117,30 @@ impl RouterWork for FallbackWork {
                                 continue;
                             }
                             let mut narrowed = filter.clone();
-                            if filter.limit.is_none() {
-                                narrowed.authors = Some(remaining.clone());
-                            }
+                            narrowed.authors = Some(remaining.clone());
                             include(vec![narrowed], remaining);
                         }
                         None => {
-                            if !earlier
+                            let tagged: BTreeSet<PublicKey> = filter
+                                .generic_tags
+                                .get(&SingleLetterTag::LOWERCASE_P)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|value| PublicKey::from_hex(value).ok())
+                                .collect();
+                            if !tagged.is_empty() {
+                                let remaining: BTreeSet<_> =
+                                    tagged.difference(&covered).copied().collect();
+                                if remaining.is_empty() {
+                                    continue;
+                                }
+                                let mut narrowed = filter.clone();
+                                narrowed.generic_tags.insert(
+                                    SingleLetterTag::LOWERCASE_P,
+                                    remaining.iter().map(PublicKey::to_hex).collect(),
+                                );
+                                include(vec![narrowed], remaining);
+                            } else if !earlier
                                 .iter()
                                 .any(|destination| destination.filters.contains(filter))
                             {

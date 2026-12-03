@@ -744,9 +744,7 @@ impl RouterWork for OutboxWork {
                         destinations.push(Destination {
                             relay: relay.clone(),
                             filters: vec![narrow(filter, basis, served)],
-                            covers: matches!(basis, Basis::Authors)
-                                .then(|| served.clone())
-                                .unwrap_or_default(),
+                            covers: served.clone(),
                         });
                     }
                 }
@@ -847,15 +845,13 @@ fn basis(filter: &FilterSnapshot) -> (Basis, BTreeSet<PublicKey>) {
 
 fn narrow(filter: &FilterSnapshot, basis: Basis, served: &BTreeSet<PublicKey>) -> FilterSnapshot {
     let mut narrowed = filter.clone();
-    if filter.limit.is_none() {
-        match basis {
-            Basis::Authors => narrowed.authors = Some(served.clone()),
-            Basis::Tagged => {
-                narrowed.generic_tags.insert(
-                    SingleLetterTag::LOWERCASE_P,
-                    served.iter().map(PublicKey::to_hex).collect(),
-                );
-            }
+    match basis {
+        Basis::Authors => narrowed.authors = Some(served.clone()),
+        Basis::Tagged => {
+            narrowed.generic_tags.insert(
+                SingleLetterTag::LOWERCASE_P,
+                served.iter().map(PublicKey::to_hex).collect(),
+            );
         }
     }
     narrowed
@@ -2457,5 +2453,150 @@ mod tests {
             .map(|d| d.relay().clone())
             .collect();
         assert_eq!(relays, BTreeSet::from([relay("from-b")]));
+    }
+
+    #[tokio::test]
+    async fn tagged_p_reads_populate_covers_on_disjoint_relays() {
+        let (_fava, outbox, _transport) = offline_outbox(CAPACITY);
+        let alice = TestAccount::new("tagged-p-alice");
+        let bob = TestAccount::new("tagged-p-bob");
+        let request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .pubkeys([alice.public_key(), bob.public_key()])]);
+
+        let work = outbox.open(&request);
+        outbox.shared.apply(
+            alice.public_key(),
+            change(Some(read_relay_list(&alice, &["alice-read"]).await), None),
+        );
+        outbox.shared.apply(
+            bob.public_key(),
+            change(Some(read_relay_list(&bob, &["bob-read"]).await), None),
+        );
+
+        let observation = work.routes(&[]);
+        assert!(observation.finished);
+        assert_eq!(
+            observation.destinations,
+            vec![
+                Destination {
+                    relay: relay("alice-read"),
+                    filters: vec![
+                        FilterSnapshot::new()
+                            .kind(KIND_TEXT_NOTE)
+                            .pubkey(alice.public_key()),
+                    ],
+                    covers: BTreeSet::from([alice.public_key()]),
+                },
+                Destination {
+                    relay: relay("bob-read"),
+                    filters: vec![
+                        FilterSnapshot::new()
+                            .kind(KIND_TEXT_NOTE)
+                            .pubkey(bob.public_key()),
+                    ],
+                    covers: BTreeSet::from([bob.public_key()]),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn read_with_both_authors_and_tagged_p_routes_by_authors_and_covers_authors() {
+        let (_fava, outbox, _transport) = offline_outbox(CAPACITY);
+        let alice = TestAccount::new("both-alice");
+        let bob = TestAccount::new("both-bob");
+        let request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .authors([alice.public_key()])
+            .pubkey(bob.public_key())]);
+
+        let work = outbox.open(&request);
+        outbox.shared.apply(
+            alice.public_key(),
+            change(Some(relay_list(&alice, &["alice-write"]).await), None),
+        );
+        outbox.shared.apply(
+            bob.public_key(),
+            change(Some(read_relay_list(&bob, &["bob-read"]).await), None),
+        );
+
+        let observation = work.routes(&[]);
+        assert!(observation.finished);
+        assert_eq!(
+            observation.destinations,
+            vec![Destination {
+                relay: relay("alice-write"),
+                filters: vec![
+                    FilterSnapshot::new()
+                        .kind(KIND_TEXT_NOTE)
+                        .authors([alice.public_key()])
+                        .pubkey(bob.public_key()),
+                ],
+                covers: BTreeSet::from([alice.public_key()]),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn limited_reads_narrow_authors_and_tagged_p_per_relay_preserving_limit() {
+        let (_fava, outbox, _transport) = offline_outbox(CAPACITY);
+        let alice = TestAccount::new("limited-alice");
+        let bob = TestAccount::new("limited-bob");
+
+        let author_request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .authors([alice.public_key(), bob.public_key()])
+            .limit(20)]);
+        let author_work = outbox.open(&author_request);
+        let tagged_request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .pubkeys([alice.public_key(), bob.public_key()])
+            .limit(20)]);
+        let tagged_work = outbox.open(&tagged_request);
+
+        let alice_list = alice
+            .sign(
+                EventBuilder::new()
+                    .kind(KIND_RELAY_LIST)
+                    .created_at(Timestamp::from_secs(1))
+                    .add_tags([
+                        Tag::parse(["r", relay("alice-write").as_str(), "write"]).unwrap(),
+                        Tag::parse(["r", relay("alice-read").as_str(), "read"]).unwrap(),
+                    ])
+                    .finalize(alice.public_key())
+                    .unwrap(),
+            )
+            .await;
+        outbox
+            .shared
+            .apply(alice.public_key(), change(Some(alice_list), None));
+
+        assert_eq!(
+            author_work.routes(&[]).destinations,
+            vec![Destination {
+                relay: relay("alice-write"),
+                filters: vec![
+                    FilterSnapshot::new()
+                        .kind(KIND_TEXT_NOTE)
+                        .authors([alice.public_key()])
+                        .limit(20),
+                ],
+                covers: BTreeSet::from([alice.public_key()]),
+            }]
+        );
+        assert_eq!(
+            tagged_work.routes(&[]).destinations,
+            vec![Destination {
+                relay: relay("alice-read"),
+                filters: vec![
+                    FilterSnapshot::new()
+                        .kind(KIND_TEXT_NOTE)
+                        .pubkey(alice.public_key())
+                        .limit(20),
+                ],
+                covers: BTreeSet::from([alice.public_key()]),
+            }]
+        );
     }
 }

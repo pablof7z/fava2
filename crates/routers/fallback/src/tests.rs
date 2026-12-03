@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::FallbackRouter;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
 use fava_primitives::{
-    FilterSnapshot, KIND_COMMENT, KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag, Tags,
+    FilterSnapshot, KIND_COMMENT, KIND_CONTACT_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl,
+    SingleLetterTag, Tag, Tags,
 };
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
@@ -138,19 +140,34 @@ async fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carrie
 }
 
 #[tokio::test]
-async fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
+async fn limited_reads_narrow_to_uncovered_authors_preserving_limit() {
     let alice = TestAccount::new("alice").public_key();
     let bob = TestAccount::new("bob").public_key();
     let limited = filter([alice, bob]).limit(5);
+    let earlier = vec![destination("alice", [alice])];
+    let request = RouteRequest::read([limited]);
+    let observation = fallback("fallback").open(&request).routes(&earlier);
+    assert_eq!(
+        observation.destinations,
+        vec![Destination {
+            relay: relay("fallback"),
+            filters: vec![filter([bob]).limit(5)],
+            covers: BTreeSet::from([bob]),
+        }]
+    );
+
     let routing = FavaRouting::new();
     routing.install(
         Routers::new()
-            .with(FixedEarlier(vec![destination("alice", [alice])]))
+            .with(FixedEarlier(earlier))
             .with(fallback("fallback")),
     );
 
-    let route = routing.route(RouteRequest::read([limited.clone()]));
-    assert_eq!(filters_on(&route, &relay("fallback")), vec![limited]);
+    let route = routing.route(request);
+    assert_eq!(
+        filters_on(&route, &relay("fallback")),
+        vec![filter([bob]).limit(5)]
+    );
 }
 
 #[tokio::test]
@@ -467,4 +484,199 @@ async fn fallback_router_build_relays_apply_before_restored_publication_delivery
     .expect("restored publication delivered to initial fallback relay");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn tagged_p_filter(pubkeys: impl IntoIterator<Item = PublicKey>) -> FilterSnapshot {
+    FilterSnapshot::new().kind(KIND_TEXT_NOTE).pubkeys(pubkeys)
+}
+
+#[tokio::test]
+async fn tagged_p_reads_stay_off_fallback_when_earlier_routers_cover_all_pubkeys_on_disjoint_relays()
+{
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+    let earlier = vec![
+        Destination {
+            relay: relay("alice-read"),
+            filters: vec![tagged_p_filter([alice])],
+            covers: BTreeSet::from([alice]),
+        },
+        Destination {
+            relay: relay("bob-read"),
+            filters: vec![tagged_p_filter([bob])],
+            covers: BTreeSet::from([bob]),
+        },
+    ];
+    let request = RouteRequest::read([tagged_p_filter([alice, bob])]);
+    let work = fallback("fallback").open(&request);
+    assert!(work.routes(&earlier).destinations.is_empty());
+
+    let routing = FavaRouting::new();
+    routing.install(
+        Routers::new()
+            .with(FixedEarlier(earlier))
+            .with(fallback("fallback")),
+    );
+    let route = routing.route(request);
+    assert!(
+        route
+            .snapshot()
+            .destinations()
+            .iter()
+            .all(|destination| destination.relay() != &relay("fallback"))
+    );
+}
+
+#[tokio::test]
+async fn tagged_p_reads_narrow_to_uncovered_pubkeys_even_when_app_router_carries_whole_filter() {
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+    let whole = tagged_p_filter([alice, bob]);
+    let earlier = vec![
+        Destination {
+            relay: relay("app"),
+            filters: vec![whole.clone()],
+            covers: BTreeSet::new(),
+        },
+        Destination {
+            relay: relay("alice-read"),
+            filters: vec![tagged_p_filter([alice])],
+            covers: BTreeSet::from([alice]),
+        },
+    ];
+    let request = RouteRequest::read([whole]);
+    let observation = fallback("fallback").open(&request).routes(&earlier);
+    assert_eq!(
+        observation.destinations,
+        vec![Destination {
+            relay: relay("fallback"),
+            filters: vec![tagged_p_filter([bob])],
+            covers: BTreeSet::from([bob]),
+        }]
+    );
+
+    let routing = FavaRouting::new();
+    routing.install(
+        Routers::new()
+            .with(FixedEarlier(earlier))
+            .with(fallback("fallback")),
+    );
+    let route = routing.route(request);
+    assert_eq!(
+        filters_on(&route, &relay("fallback")),
+        vec![tagged_p_filter([bob])]
+    );
+}
+
+#[tokio::test]
+async fn tagged_p_reads_with_mixed_valid_and_invalid_values_narrow_to_uncovered_valid_pubkeys() {
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+    let mixed = FilterSnapshot::new().kind(KIND_TEXT_NOTE).custom_tags(
+        SingleLetterTag::LOWERCASE_P,
+        [alice.to_hex(), bob.to_hex(), "not-a-pubkey".to_owned()],
+    );
+    let earlier = vec![Destination {
+        relay: relay("alice-read"),
+        filters: vec![tagged_p_filter([alice])],
+        covers: BTreeSet::from([alice]),
+    }];
+    let request = RouteRequest::read([mixed]);
+    let observation = fallback("fallback").open(&request).routes(&earlier);
+    assert_eq!(
+        observation.destinations,
+        vec![Destination {
+            relay: relay("fallback"),
+            filters: vec![tagged_p_filter([bob])],
+            covers: BTreeSet::from([bob]),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn reads_with_both_authors_and_tagged_p_prioritize_authors_over_tagged_p() {
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+    let carol = TestAccount::new("carol").public_key();
+    let both = filter([alice, bob]).pubkey(carol);
+    let request = RouteRequest::read([both]);
+
+    let partial_earlier = vec![destination("alice", [alice])];
+    let partial = fallback("fallback").open(&request).routes(&partial_earlier);
+    assert_eq!(
+        partial.destinations,
+        vec![Destination {
+            relay: relay("fallback"),
+            filters: vec![filter([bob]).pubkey(carol)],
+            covers: BTreeSet::from([bob]),
+        }]
+    );
+
+    let full_earlier = vec![destination("known", [alice, bob])];
+    let full = fallback("fallback").open(&request).routes(&full_earlier);
+    assert!(full.destinations.is_empty());
+}
+
+#[tokio::test]
+async fn authorless_reads_with_malformed_or_empty_tagged_p_preserve_exact_filter_containment() {
+    let malformed = FilterSnapshot::new()
+        .kind(KIND_TEXT_NOTE)
+        .custom_tag(SingleLetterTag::LOWERCASE_P, "not-a-pubkey");
+    let empty_p = FilterSnapshot::new()
+        .kind(KIND_TEXT_NOTE)
+        .custom_tags(SingleLetterTag::LOWERCASE_P, Vec::<String>::new());
+
+    for raw in [malformed, empty_p] {
+        let request = RouteRequest::read([raw.clone()]);
+        let uncovered = fallback("fallback").open(&request).routes(&[]);
+        assert_eq!(
+            uncovered.destinations,
+            vec![Destination {
+                relay: relay("fallback"),
+                filters: vec![raw.clone()],
+                covers: BTreeSet::new(),
+            }]
+        );
+
+        let carried = fallback("fallback").open(&request).routes(&[Destination {
+            relay: relay("app"),
+            filters: vec![raw],
+            covers: BTreeSet::new(),
+        }]);
+        assert!(carried.destinations.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn limited_tagged_p_reads_narrow_to_uncovered_pubkeys_preserving_limit() {
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
+    let limited = tagged_p_filter([alice, bob]).limit(20);
+    let earlier = vec![Destination {
+        relay: relay("alice-read"),
+        filters: vec![tagged_p_filter([alice]).limit(20)],
+        covers: BTreeSet::from([alice]),
+    }];
+    let request = RouteRequest::read([limited]);
+    let observation = fallback("fallback").open(&request).routes(&earlier);
+    assert_eq!(
+        observation.destinations,
+        vec![Destination {
+            relay: relay("fallback"),
+            filters: vec![tagged_p_filter([bob]).limit(20)],
+            covers: BTreeSet::from([bob]),
+        }]
+    );
+
+    let routing = FavaRouting::new();
+    routing.install(
+        Routers::new()
+            .with(FixedEarlier(earlier))
+            .with(fallback("fallback")),
+    );
+    let route = routing.route(request);
+    assert_eq!(
+        filters_on(&route, &relay("fallback")),
+        vec![tagged_p_filter([bob]).limit(20)]
+    );
 }

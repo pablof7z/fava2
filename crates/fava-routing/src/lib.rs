@@ -106,9 +106,9 @@ pub struct Destination {
     pub relay: RelayUrl,
     /// Reads: the filters to send on this relay.
     pub filters: Vec<FilterSnapshot>,
-    /// The pubkeys this relay covers for the request: authors on reads, the
-    /// author or `p`-tagged recipients on publications. Empty covers no one
-    /// specific; the relay is still included.
+    /// The pubkeys this relay covers for the request: authors or `#p`-tagged
+    /// pubkeys on reads, and the author or `p`-tagged recipients on
+    /// publications. Empty covers no one specific; the relay is still included.
     pub covers: BTreeSet<PublicKey>,
 }
 
