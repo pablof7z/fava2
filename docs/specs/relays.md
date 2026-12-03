@@ -1157,7 +1157,7 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
 
 ## Assumptions
 
-- A66. **Build-time auth policies on `FavaRelayPoolsBuilder` (2026-12-03; pending implementation;
+- A66. **Build-time auth policies on `FavaRelayPoolsBuilder` (2026-12-03; built;
   amends A65).** `FavaRelayPoolsBuilder::auth_policies(policies: impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>) -> Self`
   sets the pool's immutable NIP-42 policy chain before `build(input)` (matching
   `RelayBuilder::auth_policies`, A65; default empty chain). `FavaRelayPools::install_auth_policies`
@@ -1338,7 +1338,7 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
   idle checks to the owning `Relay`. There is no public connection number on a `Relay`.
 - A20. NIP-42 is built in `fava-relay` and `fava-relay-pools`. Each `fava-relay::Relay` owns
   strictly one socket, configured with `RelayBuilder::auth_policies(...)` (empty by default, which
-  declines; supplied by `FavaRelayPools::install_auth_policies(...)` for pooled relays). It starts
+  declines; supplied by `FavaRelayPoolsBuilder::auth_policies(...)` for pooled relays). It starts
   `Unauthenticated` and stays unattributed until it authenticates. Operations attach optional acting
   identity via `Relay::send(event, auth)` and `ReqOptions::with_auth(auth)`. When a socket receives
   `RelayMessage::Auth { challenge }` (proactively or alongside `auth-required:` on `CLOSED` / `OK

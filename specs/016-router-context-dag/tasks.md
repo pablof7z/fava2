@@ -24,7 +24,7 @@ description: "Task list for Strict Bottom-Up Runtime DAG (016-router-context-dag
 
 **Purpose**: Verify baseline tests pass on branch `016-router-context-dag` before code edits (zero new crates or Cargo/Bazel dependencies required).
 
-- [ ] T001 Verify clean worktree baseline by running `cargo test -p fava-subscriptions -p fava-relay-pools -p fava -p fava-router-outbox` in `Cargo.toml`
+- [X] T001 Verify clean worktree baseline by running `cargo test -p fava-subscriptions -p fava-relay-pools -p fava -p fava-router-outbox` in `Cargo.toml`
 
 ---
 
@@ -34,10 +34,10 @@ description: "Task list for Strict Bottom-Up Runtime DAG (016-router-context-dag
 
 **Independent Test**: `cargo test -p fava-subscriptions` and `tools/bazelw test //crates/fava-subscriptions:tests //crates/fava-subscriptions:doc //crates/fava-subscriptions:bdd` pass, including tests proving `subscribe_unrouted` never consults routing and fixed-relay `subscribe` drops external `FavaRouting` immediately while its refilter task is alive.
 
-- [ ] T002 [US1] Remove stored `FavaRouting` from `FavaSubscriptions` and `FavaSubscriptionsBuilder` (per `data-model.md` `FavaSubscriptions`, `FavaSubscriptionsBuilder.recent_check_capacity`), change `FavaSubscriptions::builder(relay_for, settled)` to two arguments, add `subscribe(input, routing: &FavaRouting)` and `subscribe_unrouted(input)` delegating to shared `subscribe_with(input, routing: Option<FavaRouting>)`, and capture `Option<FavaRouting>` (per `data-model.md` `subscribe_with` refilter task `routing`) in the spawned refilter task in `crates/fava-subscriptions/src/lib.rs`
-- [ ] T003 [US1] Update doctests and existing unit tests for the new `builder`/`subscribe` signatures and add unit tests verifying `subscribe_unrouted` never consults routing and fixed-relay `subscribe` (`!scope.uses_routers()`) retains zero `FavaRouting` references in its refilter task in `crates/fava-subscriptions/src/lib.rs`
-- [ ] T004 [P] [US1] Update BDD harness `FavaSubscriptions::builder` and `subscribe(input, &routing)` call sites in `crates/fava-subscriptions/tests/bdd.rs`
-- [ ] T005 [P] [US1] Update API signatures, examples, and `subscribe_unrouted` documentation in `crates/fava-subscriptions/README.md`
+- [X] T002 [US1] Remove stored `FavaRouting` from `FavaSubscriptions` and `FavaSubscriptionsBuilder` (per `data-model.md` `FavaSubscriptions`, `FavaSubscriptionsBuilder.recent_check_capacity`), change `FavaSubscriptions::builder(relay_for, settled)` to two arguments, add `subscribe(input, routing: &FavaRouting)` and `subscribe_unrouted(input)` delegating to shared `subscribe_with(input, routing: Option<FavaRouting>)`, and capture `Option<FavaRouting>` (per `data-model.md` `subscribe_with` refilter task `routing`) in the spawned refilter task in `crates/fava-subscriptions/src/lib.rs`
+- [X] T003 [US1] Update doctests and existing unit tests for the new `builder`/`subscribe` signatures and add unit tests verifying `subscribe_unrouted` never consults routing and fixed-relay `subscribe` (`!scope.uses_routers()`) retains zero `FavaRouting` references in its refilter task in `crates/fava-subscriptions/src/lib.rs`
+- [X] T004 [P] [US1] Update BDD harness `FavaSubscriptions::builder` and `subscribe(input, &routing)` call sites in `crates/fava-subscriptions/tests/bdd.rs`
+- [X] T005 [P] [US1] Update API signatures, examples, and `subscribe_unrouted` documentation in `crates/fava-subscriptions/README.md`
 
 **Checkpoint**: `fava-subscriptions` compiles and passes all unit, doctest, and BDD suites independently with `FavaSubscriptions` decoupled from `FavaRouting`.
 
@@ -49,11 +49,11 @@ description: "Task list for Strict Bottom-Up Runtime DAG (016-router-context-dag
 
 **Independent Test**: `cargo test -p fava-relay-pools` and `tools/bazelw test //crates/fava-relay-pools:tests //crates/fava-relay-pools:doc` pass independently right after `T007`; `crates/fava/src/auth.rs` unit tests and `crates/fava/tests/features/authentication.feature` BDD pass once `T011` completes `FavaBuilder::build` wiring.
 
-- [ ] T006 [P] [US2] Add `FavaRelayPoolsBuilder::auth_policies(...)` (per `data-model.md` `FavaRelayPoolsBuilder.auth_policies`), replace `Mutex<Arc<[Arc<dyn AuthenticationPolicy>]>>` on `Inner.auth_policies` with immutable `Arc<[Arc<dyn AuthenticationPolicy>]>` (per `data-model.md` `Inner.auth_policies`), and delete `FavaRelayPools::install_auth_policies` in `crates/fava-relay-pools/src/lib.rs`
-- [ ] T007 [US2] Update `installed_auth_policy_authenticates_over_nip42_and_splits_pool_for_other_accounts` and pool tests in `crates/fava-relay-pools/src/lib.rs` to configure policies via `FavaRelayPools::builder(...).auth_policies(...)`, and document build-time `auth_policies(...)` in `crates/fava-relay-pools/README.md` (depends on T006)
-- [ ] T008 [P] [US2] Define `AuthContext` with read-only `session()` (per `data-model.md` `AuthContext.session`), change `BuildPolicy` and `PreparedAuthPolicy::new` to take `&AuthContext`, and store `observations` and `session` directly on `AcceptUserRelays` (per `data-model.md` `AcceptUserRelays.observations`, `AcceptUserRelays.session`) removing `Weak<Inner>` in `crates/fava/src/auth.rs`
-- [ ] T009 [US2] Update unit tests in `crates/fava/src/auth.rs` to construct `AuthContext` directly, verify `AcceptUserRelays` resolves live session signers without `Weak<Inner>`, and verify `Fava::inner` drops immediately when `Fava` drops with `AcceptUserRelays::prepare()` installed (depends on T008)
-- [ ] T010 [P] [US2] Update `assemble_logged_out_signin_policy` in `crates/fava/tests/bdd.rs` so the logged-out sign-in scenario signals an app-side task/channel to call `fava.log_in(signer)` instead of capturing `&Fava` inside `PreparedAuthPolicy::new`
+- [X] T006 [P] [US2] Add `FavaRelayPoolsBuilder::auth_policies(...)` (per `data-model.md` `FavaRelayPoolsBuilder.auth_policies`), replace `Mutex<Arc<[Arc<dyn AuthenticationPolicy>]>>` on `Inner.auth_policies` with immutable `Arc<[Arc<dyn AuthenticationPolicy>]>` (per `data-model.md` `Inner.auth_policies`), and delete `FavaRelayPools::install_auth_policies` in `crates/fava-relay-pools/src/lib.rs`
+- [X] T007 [US2] Update `installed_auth_policy_authenticates_over_nip42_and_splits_pool_for_other_accounts` and pool tests in `crates/fava-relay-pools/src/lib.rs` to configure policies via `FavaRelayPools::builder(...).auth_policies(...)`, and document build-time `auth_policies(...)` in `crates/fava-relay-pools/README.md` (depends on T006)
+- [X] T008 [P] [US2] Define `AuthContext` with read-only `session()` (per `data-model.md` `AuthContext.session`), change `BuildPolicy` and `PreparedAuthPolicy::new` to take `&AuthContext`, and store `observations` and `session` directly on `AcceptUserRelays` (per `data-model.md` `AcceptUserRelays.observations`, `AcceptUserRelays.session`) removing `Weak<Inner>` in `crates/fava/src/auth.rs`
+- [X] T009 [US2] Update unit tests in `crates/fava/src/auth.rs` to construct `AuthContext` directly, verify `AcceptUserRelays` resolves live session signers without `Weak<Inner>`, and verify `Fava::inner` drops immediately when `Fava` drops with `AcceptUserRelays::prepare()` installed (depends on T008)
+- [X] T010 [P] [US2] Update `assemble_logged_out_signin_policy` in `crates/fava/tests/bdd.rs` so the logged-out sign-in scenario signals an app-side task/channel to call `fava.log_in(signer)` instead of capturing `&Fava` inside `PreparedAuthPolicy::new`
 
 **Checkpoint**: `fava-relay-pools` passes all tests with immutable build-time auth policies, and `fava`'s `AuthContext` + cycle-free `AcceptUserRelays` implementation and tests are ready for `FavaBuilder::build` assembly.
 
@@ -65,13 +65,13 @@ description: "Task list for Strict Bottom-Up Runtime DAG (016-router-context-dag
 
 **Independent Test**: `cargo test -p fava -p fava-router-outbox` and `tools/bazelw test //crates/fava:... //crates/routers/outbox:...` pass, including regression tests proving synchronous drop of `fava::Inner` and `OutboxRouter::Shared` on `drop(fava)`, clean `EventCache` release after aborted held tasks finish, unrouted `ctx.subscribe(...)` sharing `recent_check_capacity`, and non-panicking orphaned `OutboxRouter` handles.
 
-- [ ] T011 [US3] Re-export `AuthContext`, define `RouterContext` with read-only `session()` (per `data-model.md` `RouterContext.session`) and unrouted `subscribe(...)`, change `PreparedRouter::new` to `Fn(&RouterContext) -> R`, split `Ops` into `SubscribeOps` (per `data-model.md` `SubscribeOps.routing`, `SubscribeOps.session`) and `PublishOps` (per `data-model.md` `PublishOps.session`), wire `SubscribeBuilder::start_inner` to `FavaSubscriptions::subscribe` vs `subscribe_unrouted`, and reorder `FavaBuilder::build` strictly bottom-up (Layers 0–8, keeping `Fava` as `Arc<Inner>` with zero `WeakFava` per `data-model.md` `Fava`) in `crates/fava/src/lib.rs` (depends on T002, T006, T008)
-- [ ] T012 [US3] Reconcile `router_is_none_inside_a_prepared_construction`, `routers_run_in_the_order_listed_and_a_subscription_made_while_building_is_routed`, and `builder_shares_encryption_store_and_recent_check_capacity_with_router_clones` for `&RouterContext` and add unit tests verifying unrouted `ctx.subscribe(...)` without explicit relays, shared `recent_check_capacity`, and immediate `fava::Inner` drop when a router retains `RouterContext` in `crates/fava/src/lib.rs` (depends on T011)
-- [ ] T013 [P] [US3] Update `ordered_prepared_routers` and remove the obsolete in-build router lookup assertion for `&RouterContext` in `crates/fava/tests/bdd.rs` and `crates/fava/tests/features/assembly_and_session.feature` (depends on T011)
-- [ ] T014 [US3] Replace `Shared.fava: Fava` with `Shared.ctx: RouterContext` (per `data-model.md` `Shared.ctx`) and update `OutboxRouterBuilder::build`, `OutboxRouter::with_capacity(ctx: &RouterContext, ...)`, and all `self.shared.ctx.subscribe(...)` call sites in `crates/routers/outbox/src/lib.rs` (depends on T011)
-- [ ] T015 [US3] Update `a_route_naming_more_keys_than_the_capacity_keeps_every_key_for_the_next_route` to build via `PreparedRouter::new(|ctx| OutboxRouter::with_capacity(ctx, 2, None))` and add teardown regression tests (synchronous `OutboxRouter::Shared` drop + `EventCache` release after aborted held tasks finish; orphaned `OutboxRouter` handle not pinning `Fava::inner` and not panicking on `open`/`add`) in `crates/routers/outbox/src/lib.rs` (depends on T014)
-- [ ] T016 [P] [US3] Update `PreparedRouter::new(&RouterContext)`, `PreparedAuthPolicy::new(&AuthContext)`, and bottom-up `FavaBuilder::build` documentation in `crates/fava/README.md`
-- [ ] T017 [P] [US3] Update `OutboxRouter` retained-handle and teardown documentation from `Fava` to `RouterContext` in `crates/routers/outbox/README.md`
+- [X] T011 [US3] Re-export `AuthContext`, define `RouterContext` with read-only `session()` (per `data-model.md` `RouterContext.session`) and unrouted `subscribe(...)`, change `PreparedRouter::new` to `Fn(&RouterContext) -> R`, split `Ops` into `SubscribeOps` (per `data-model.md` `SubscribeOps.routing`, `SubscribeOps.session`) and `PublishOps` (per `data-model.md` `PublishOps.session`), wire `SubscribeBuilder::start_inner` to `FavaSubscriptions::subscribe` vs `subscribe_unrouted`, and reorder `FavaBuilder::build` strictly bottom-up (Layers 0–8, keeping `Fava` as `Arc<Inner>` with zero `WeakFava` per `data-model.md` `Fava`) in `crates/fava/src/lib.rs` (depends on T002, T006, T008)
+- [X] T012 [US3] Reconcile `router_is_none_inside_a_prepared_construction`, `routers_run_in_the_order_listed_and_a_subscription_made_while_building_is_routed`, and `builder_shares_encryption_store_and_recent_check_capacity_with_router_clones` for `&RouterContext` and add unit tests verifying unrouted `ctx.subscribe(...)` without explicit relays, shared `recent_check_capacity`, and immediate `fava::Inner` drop when a router retains `RouterContext` in `crates/fava/src/lib.rs` (depends on T011)
+- [X] T013 [P] [US3] Update `ordered_prepared_routers` and remove the obsolete in-build router lookup assertion for `&RouterContext` in `crates/fava/tests/bdd.rs` and `crates/fava/tests/features/assembly_and_session.feature` (depends on T011)
+- [X] T014 [US3] Replace `Shared.fava: Fava` with `Shared.ctx: RouterContext` (per `data-model.md` `Shared.ctx`) and update `OutboxRouterBuilder::build`, `OutboxRouter::with_capacity(ctx: &RouterContext, ...)`, and all `self.shared.ctx.subscribe(...)` call sites in `crates/routers/outbox/src/lib.rs` (depends on T011)
+- [X] T015 [US3] Update `a_route_naming_more_keys_than_the_capacity_keeps_every_key_for_the_next_route` to build via `PreparedRouter::new(|ctx| OutboxRouter::with_capacity(ctx, 2, None))` and add teardown regression tests (synchronous `OutboxRouter::Shared` drop + `EventCache` release after aborted held tasks finish; orphaned `OutboxRouter` handle not pinning `Fava::inner` and not panicking on `open`/`add`) in `crates/routers/outbox/src/lib.rs` (depends on T014)
+- [X] T016 [P] [US3] Update `PreparedRouter::new(&RouterContext)`, `PreparedAuthPolicy::new(&AuthContext)`, and bottom-up `FavaBuilder::build` documentation in `crates/fava/README.md`
+- [X] T017 [P] [US3] Update `OutboxRouter` retained-handle and teardown documentation from `Fava` to `RouterContext` in `crates/routers/outbox/README.md`
 
 **Checkpoint**: Full bottom-up DAG compiles and passes all `fava` and `fava-router-outbox` unit, doctest, scoped-sdk, and BDD tests with verified cycle-free teardown.
 
@@ -81,12 +81,12 @@ description: "Task list for Strict Bottom-Up Runtime DAG (016-router-context-dag
 
 **Purpose**: Mark Option B assumptions built across the product specs and run full `quickstart.md` Cargo + Bazel validation across the workspace.
 
-- [ ] T018 [P] Mark A58 built in `docs/specs/fava.md`
-- [ ] T019 [P] Mark A39 built in `docs/specs/routing.md`
-- [ ] T020 [P] Mark A51 built in `docs/specs/subscriptions.md`
-- [ ] T021 [P] Mark A66 built and remove the stale `FavaRelayPools::install_auth_policies` mention in `docs/specs/relays.md`
-- [ ] T022 [P] Confirm A1 and A19 build-time `AuthContext` status in `docs/specs/authentication.md`
-- [ ] T023 Run all `quickstart.md` validation commands (`tools/bazelw test` on `fava-subscriptions`, `fava-relay-pools`, `fava`, `fava-router-outbox`; `tools/bazelw build //...`; and `cargo test -p fava-subscriptions -p fava-relay-pools -p fava -p fava-router-outbox`) and verify zero warnings or failures
+- [X] T018 [P] Mark A58 built in `docs/specs/fava.md`
+- [X] T019 [P] Mark A39 built in `docs/specs/routing.md`
+- [X] T020 [P] Mark A51 built in `docs/specs/subscriptions.md`
+- [X] T021 [P] Mark A66 built and remove the stale `FavaRelayPools::install_auth_policies` mention in `docs/specs/relays.md`
+- [X] T022 [P] Confirm A1 and A19 build-time `AuthContext` status in `docs/specs/authentication.md`
+- [X] T023 Run all `quickstart.md` validation commands (`tools/bazelw test` on `fava-subscriptions`, `fava-relay-pools`, `fava`, `fava-router-outbox`; `tools/bazelw build //...`; and `cargo test -p fava-subscriptions -p fava-relay-pools -p fava -p fava-router-outbox`) and verify zero warnings or failures
 
 ---
 

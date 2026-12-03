@@ -26,10 +26,12 @@ let on_record: EventRecorder = Arc::new(|record, _then| {
 // `settled` runs a task after every event given to `record` so far has been delivered or
 // rejected, and a relay applies its `EOSE` through it.
 let input = EventInput { record: on_record, settled: Arc::new(|task| task()) };
-// `FavaBuilder::build` takes the builder and completes it with its own input. `req_debounce` is how
-// long each relay holds new subscriptions for others to join before it writes them (default 5 ms).
+// `FavaBuilder::build` takes the builder and completes it with its own input and NIP-42
+// `auth_policies(...)`. `req_debounce` is how long each relay holds new subscriptions for others
+// to join before it writes them (default 5 ms).
 let pools = FavaRelayPools::builder(transport)
     .req_debounce(std::time::Duration::from_millis(5))
+    .auth_policies(vec![])
     .build(input);
 # }
 ```

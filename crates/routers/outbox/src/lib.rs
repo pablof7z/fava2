@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, Filter, ObservationChange, PreparedRouter, Subscription};
+use fava::{Filter, ObservationChange, PreparedRouter, RouterContext, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, KIND_RELAY_LIST, PublicKey, RelayUrl, SingleLetterTag, Tag,
@@ -47,8 +47,8 @@ impl OutboxRouterBuilder {
     pub fn build(self) -> PreparedRouter {
         let indexers = self.indexers;
         let author_max_write_relays = self.author_max_write_relays;
-        PreparedRouter::new(move |fava| {
-            let router = OutboxRouter::with_capacity(fava, CAPACITY, author_max_write_relays);
+        PreparedRouter::new(move |ctx| {
+            let router = OutboxRouter::with_capacity(ctx, CAPACITY, author_max_write_relays);
             for indexer in &indexers {
                 router.add(indexer.clone());
             }
@@ -74,16 +74,15 @@ impl OutboxRouter {
         }
     }
 
-    #[cfg(test)]
-    fn new(fava: &Fava) -> Self {
-        Self::with_capacity(fava, CAPACITY, None)
-    }
-
     /// A router that evicts relay lists no open route names once it holds more than `capacity`.
-    fn with_capacity(fava: &Fava, capacity: usize, author_max_write_relays: Option<usize>) -> Self {
+    fn with_capacity(
+        ctx: &RouterContext,
+        capacity: usize,
+        author_max_write_relays: Option<usize>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
-                fava: fava.clone(),
+                ctx: ctx.clone(),
                 indexers: Value::new(BTreeSet::new()),
                 author_max_write_relays: Mutex::new(author_max_write_relays),
                 capacity,
@@ -216,7 +215,7 @@ impl OutboxRouter {
             let (send, mut changes) = mpsc::unbounded_channel();
             let held = self
                 .shared
-                .fava
+                .ctx
                 .subscribe(Filter::new().kinds(KIND_RELAY_LIST).authors(*key))
                 .use_relays(false)
                 .on_change(move |change| {
@@ -273,7 +272,7 @@ impl Router for OutboxRouter {
 }
 
 struct Shared {
-    fava: Fava,
+    ctx: RouterContext,
     indexers: Value<BTreeSet<RelayUrl>>,
     author_max_write_relays: Mutex<Option<usize>>,
     capacity: usize,
@@ -380,7 +379,7 @@ impl Lookup {
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
         let subscription = self
             .shared
-            .fava
+            .ctx
             .subscribe(Filter::new().kinds(KIND_RELAY_LIST).authors(keys))
             .only_on_relays([relay.clone()])
             .on_eose(move |_, relay| answered(&on_eose, relay))
@@ -481,12 +480,10 @@ enum State {
     NoList,
 }
 
-/// Holds only a `Weak<Shared>`: `Shared.fava`/`on_indexers` reach back through
-/// `fava`/`fava-routing` to the engine that installed this `OutboxRouter`, so a
-/// strong `Arc<Shared>` held here for this task's whole (unbounded) lifetime
-/// would keep that engine alive forever. `Shared`'s own `Drop` aborts this
-/// task via its tracked `AbortHandle`; the `Weak` upgrade below only guards
-/// against the brief window where that abort race loses.
+/// Holds only a `Weak<Shared>` so this long-lived task never pins `Shared` once the owning
+/// `OutboxRouter` (and every open route/lookup) drops. `Shared`'s own `Drop` aborts this task via
+/// its tracked `AbortHandle`; the `Weak` upgrade below guards against the brief window where that
+/// abort race loses.
 async fn run_held(
     shared: Weak<Shared>,
     key: PublicKey,
@@ -770,6 +767,7 @@ mod uniffi;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava::Fava;
     use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::Event;
     use fava_primitives::{KIND_TEXT_NOTE, Timestamp};
@@ -878,11 +876,11 @@ mod tests {
             )),
             FavaRelayPools::builder(Arc::new(transport.clone())),
         )
+        .routers([OutboxRouter::builder([relay("indexer")]).build()])
         .build()
         .unwrap();
         let routing = FavaRouting::new();
-        let outbox = OutboxRouter::new(&fava);
-        outbox.add(relay("indexer"));
+        let outbox = fava.router::<OutboxRouter>().unwrap();
         if let Some(limit) = set_limit {
             outbox.set_author_max_write_relays(limit);
             assert_eq!(outbox.author_max_write_relays(), limit);
@@ -935,8 +933,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_added_indexer_is_asked_for_authors_still_unresolved() {
-        let (fava, transport) = offline_fava();
-        let outbox = OutboxRouter::new(&fava);
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
         let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
@@ -968,10 +965,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_indexer_closing_the_request_finishes_the_lookup_without_a_list() {
-        let (fava, transport) = offline_fava();
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
         // Every relay answers a REQ with CLOSED.
         transport.refuse(true);
-        let outbox = OutboxRouter::new(&fava);
         outbox.add(relay("indexer"));
         let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox));
@@ -1063,9 +1059,9 @@ mod tests {
         );
     }
 
-    fn offline_fava() -> (Fava, MockTransport) {
+    fn offline_outbox(capacity: usize) -> (fava::Fava, OutboxRouter, MockTransport) {
         let transport = MockTransport::new();
-        let fava = Fava::builder(
+        let fava = fava::Fava::builder(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -1074,9 +1070,13 @@ mod tests {
             )),
             FavaRelayPools::builder(Arc::new(transport.clone())),
         )
+        .routers([PreparedRouter::new(move |ctx| {
+            OutboxRouter::with_capacity(ctx, capacity, None)
+        })])
         .build()
         .unwrap();
-        (fava, transport)
+        let outbox = fava.router::<OutboxRouter>().unwrap();
+        (fava, outbox, transport)
     }
 
     /// The authors a read work's destinations cover.
@@ -1090,8 +1090,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_route_naming_more_keys_than_the_capacity_keeps_every_key_for_the_next_route() {
-        let (fava, _pending) = offline_fava();
-        let outbox = OutboxRouter::with_capacity(&fava, 2, None);
+        let (_fava, outbox, _pending) = offline_outbox(2);
         let authors: Vec<_> = (0..3)
             .map(|i| TestAccount::new(&format!("capacity-{i}")))
             .collect();
@@ -1130,8 +1129,7 @@ mod tests {
 
     #[tokio::test]
     async fn remove_and_set_change_the_indexers() {
-        let (fava, _pending) = offline_fava();
-        let outbox = OutboxRouter::new(&fava);
+        let (_fava, outbox, _pending) = offline_outbox(CAPACITY);
         outbox.set([relay("a"), relay("b")]);
         assert_eq!(
             outbox.relays().snapshot().as_ref(),
@@ -1155,7 +1153,7 @@ mod tests {
         // "a" answers by closing its request; "b" never answers.
         transport.relay(&relay("a")).refuse(true);
         transport.relay(&relay("b")).silent(true);
-        let fava = Fava::builder(
+        let fava = fava::Fava::builder(
             MemoryPublications,
             Arc::new(fava_event_store::EventStore::new(
                 fava_event_store_memory::MemoryStoreBackend::new(
@@ -1164,10 +1162,10 @@ mod tests {
             )),
             FavaRelayPools::builder(Arc::new(transport.clone())),
         )
+        .routers([OutboxRouter::builder([relay("a"), relay("b")]).build()])
         .build()
         .unwrap();
-        let outbox = OutboxRouter::new(&fava);
-        outbox.set([relay("a"), relay("b")]);
+        let outbox = fava.router::<OutboxRouter>().unwrap();
         let routing = FavaRouting::new();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
@@ -1296,5 +1294,128 @@ mod tests {
                 .targets
                 .eq(&BTreeSet::from([relay("one")]))
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_fava_drops_outbox_shared_synchronously_and_releases_event_cache() {
+        let transport = MockTransport::new();
+        let author = TestAccount::new("teardown-author");
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&author, &["one", "two"]).await]);
+
+        let cache = Arc::new(fava_event_store::EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ),
+        ));
+        let weak_cache = Arc::downgrade(&cache);
+
+        let fava = fava::Fava::builder(
+            MemoryPublications,
+            cache as Arc<dyn fava_event_store::EventCache>,
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .auth_policies([fava::AcceptUserRelays::prepare()])
+        .routers([OutboxRouter::builder([relay("indexer")]).build()])
+        .build()
+        .unwrap();
+
+        let weak_shared = {
+            let outbox = fava.router::<OutboxRouter>().unwrap();
+            Arc::downgrade(&outbox.shared)
+        };
+
+        let sub = fava
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(author.public_key()))
+            .start();
+        wait_for_reqs(&transport, 1).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if sub
+                    .requests()
+                    .snapshot()
+                    .iter()
+                    .any(|r| r.relay.url() == &relay("one"))
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("outbox routed to author's relay");
+
+        sub.stop();
+        drop(sub);
+        // Let the stopped subscription's aborted refilter task drop its Route and FavaRouting
+        // handles before dropping Fava so Fava is the sole remaining owner of OutboxRouter.
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while Arc::strong_count(&weak_shared.upgrade().expect("fava still owns outbox")) > 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stopped subscription's refilter task released its route");
+        drop(fava);
+
+        assert!(
+            weak_shared.upgrade().is_none(),
+            "OutboxRouter::Shared must drop synchronously on drop(fava)"
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while weak_cache.upgrade().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("EventCache and FavaEvents worker thread release after aborted held tasks exit");
+    }
+
+    #[tokio::test]
+    async fn orphaned_outbox_handle_does_not_panic_and_releases_cleanly_on_drop() {
+        let transport = MockTransport::new();
+        let cache = Arc::new(fava_event_store::EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ),
+        ));
+        let weak_cache = Arc::downgrade(&cache);
+
+        let fava = fava::Fava::builder(
+            MemoryPublications,
+            cache as Arc<dyn fava_event_store::EventCache>,
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .routers([OutboxRouter::builder([relay("indexer")]).build()])
+        .build()
+        .unwrap();
+
+        let orphaned = fava.router::<OutboxRouter>().unwrap();
+        let weak_shared = Arc::downgrade(&orphaned.shared);
+        drop(fava);
+
+        // Calling `add` and `open` on an OutboxRouter handle after Fava drops does not panic.
+        orphaned.add(relay("extra"));
+        let author = TestAccount::new("orphan-author");
+        let work = orphaned.open(&RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(author.public_key())]));
+        let _ = work.routes(&[]);
+        drop(work);
+        drop(orphaned);
+
+        assert!(
+            weak_shared.upgrade().is_none(),
+            "OutboxRouter::Shared must drop once the last OutboxRouter handle drops"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while weak_cache.upgrade().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("EventCache releases after orphaned OutboxRouter handle drops");
     }
 }

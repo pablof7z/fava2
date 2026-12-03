@@ -1107,7 +1107,7 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
   includes valid hex pubkeys from uppercase `"P"` tags (which carry the root author on nested
   comments) alongside lowercase `"p"` tags, and applies the `>= 5` threshold (A37) to their
   combined deduplicated set. All other kinds ignore uppercase `"P"` tags.
-- A39. **`RouterContext` in `fava` and strict bottom-up DAG (2026-12-03; pending implementation;
+- A39. **`RouterContext` in `fava` and strict bottom-up DAG (2026-12-03; built;
   amends A12, A16, A17, A34).** Following the user's 2026-12-03 09:50 UTC clarification and 10:06
   UTC selection of Option B ([fava](fava.md) A58):
   - `RouterContext` (`#[derive(Clone)]`) and `PreparedRouter` stay in `fava` (zero new crates).

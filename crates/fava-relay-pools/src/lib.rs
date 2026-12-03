@@ -23,7 +23,7 @@ struct Inner {
     transport: Arc<dyn Transport>,
     input: EventInput,
     req_debounce: Duration,
-    auth_policies: Mutex<Arc<[Arc<dyn AuthenticationPolicy>]>>,
+    auth_policies: Arc<[Arc<dyn AuthenticationPolicy>]>,
     /// Authoritative per-URL list of pooled relays (each entry retains at least one relay once
     /// created). Also serializes selection, creation, pruning, and snapshot publication.
     by_url: Mutex<BTreeMap<RelayUrl, Vec<Relay>>>,
@@ -42,6 +42,7 @@ struct Inner {
 pub struct FavaRelayPoolsBuilder {
     transport: Arc<dyn Transport>,
     req_debounce: Duration,
+    auth_policies: Arc<[Arc<dyn AuthenticationPolicy>]>,
 }
 
 impl FavaRelayPoolsBuilder {
@@ -55,6 +56,17 @@ impl FavaRelayPoolsBuilder {
         self
     }
 
+    /// Sets the ordered NIP-42 authentication policy chain used by every [`Relay`] created by
+    /// this pool (default empty chain, which declines every challenge).
+    #[must_use]
+    pub fn auth_policies(
+        mut self,
+        policies: impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>,
+    ) -> Self {
+        self.auth_policies = policies.into();
+        self
+    }
+
     /// Completes the pool with the event input of the `Fava` being assembled. Each relay applies
     /// its `EOSE` through `input.settled`, after the events it sent before it.
     pub fn build(self, input: EventInput) -> FavaRelayPools {
@@ -63,7 +75,7 @@ impl FavaRelayPoolsBuilder {
                 transport: self.transport,
                 input,
                 req_debounce: self.req_debounce,
-                auth_policies: Mutex::new(Arc::from([])),
+                auth_policies: self.auth_policies,
                 by_url: Mutex::new(BTreeMap::new()),
                 relays: Value::new(Arc::from([])),
             }),
@@ -100,17 +112,8 @@ impl FavaRelayPools {
         FavaRelayPoolsBuilder {
             transport,
             req_debounce: fava_relay::DEFAULT_REQ_DEBOUNCE,
+            auth_policies: Arc::from([]),
         }
-    }
-
-    /// Installs the ordered NIP-42 authentication policy chain used by every [`Relay`] created
-    /// after this call.
-    pub fn install_auth_policies(&self, policies: Arc<[Arc<dyn AuthenticationPolicy>]>) {
-        *self
-            .inner
-            .auth_policies
-            .lock()
-            .expect("auth policies lock poisoned") = policies;
     }
 
     /// Flat live list of all pooled `Relay` handles ordered by `(url, creation_order)`.
@@ -181,20 +184,13 @@ impl FavaRelayPools {
                 }
                 None => {
                     prune_redundant_idle(list);
-                    let policies = Arc::clone(
-                        &self
-                            .inner
-                            .auth_policies
-                            .lock()
-                            .expect("auth policies lock poisoned"),
-                    );
                     let relay = Relay::builder(
                         url,
                         Arc::clone(&self.inner.transport),
                         self.inner.input.clone(),
                     )
                     .req_debounce(self.inner.req_debounce)
-                    .auth_policies(policies)
+                    .auth_policies(Arc::clone(&self.inner.auth_policies))
                     .build();
                     list.push(relay.clone());
                     changed = true;
@@ -605,7 +601,7 @@ mod tests {
         use fava_signer::Signer;
         use fava_test_support::TestAccount;
 
-        let (pools, transport) = registry_with_transport();
+        let transport = MockTransport::new();
         let url = RelayUrl::parse("wss://auth.example").unwrap();
         let alice = TestAccount::new("alice");
         let bob = TestAccount::new("bob");
@@ -614,7 +610,12 @@ mod tests {
         let alice_signer: Arc<dyn Signer> = alice.signer();
 
         let policy: Arc<dyn AuthenticationPolicy> = Arc::new(ApproveCallerSigner);
-        pools.install_auth_policies(Arc::from([policy]));
+        let pools = FavaRelayPools::builder(Arc::new(transport.clone()))
+            .auth_policies(Arc::from([policy]))
+            .build(EventInput {
+                record: Arc::new(|_, _| {}),
+                settled: Arc::new(|task| task()),
+            });
 
         let relay1 = pools.relay(url.clone(), Some(alice_pk));
         let alice_req = relay1.request(

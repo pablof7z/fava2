@@ -231,7 +231,7 @@ struct W {
     transport: Option<MockTransport>,
     prepared_routers: Vec<PreparedRouter>,
     router_build_order: Arc<Mutex<Vec<String>>>,
-    router_lookup_inside_build: Arc<Mutex<Option<bool>>>,
+    router_saw_restored_in_ctx: Arc<Mutex<Option<bool>>>,
     current_pubkey_watch: Option<Live<Option<PublicKey>>>,
     current_pubkey_changed_after_repeat: bool,
     query_result: Vec<Arc<Event>>,
@@ -411,11 +411,18 @@ fn pub_store_unsigned(w: &mut W, content: String, author_name: String, relay: St
 #[given(expr = "ordered prepared routers {string} and {string} routing to relay {string}")]
 fn ordered_prepared_routers(w: &mut W, first: String, second: String, relay: String) {
     let order_first = Arc::clone(&w.router_build_order);
-    let lookup_inside = Arc::clone(&w.router_lookup_inside_build);
+    let saw_restored = Arc::clone(&w.router_saw_restored_in_ctx);
     let target = relay_url(&relay);
-    let r1 = PreparedRouter::new(move |fava| {
+    let r1 = PreparedRouter::new(move |ctx| {
         order_first.lock().unwrap().push(first.clone());
-        *lookup_inside.lock().unwrap() = Some(fava.router::<FirstRouter>().is_some());
+        let restored_present = !ctx
+            .events()
+            .query(
+                &[fava_primitives::FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+                None,
+            )
+            .is_empty();
+        *saw_restored.lock().unwrap() = Some(restored_present);
         FirstRouter(target.clone())
     });
     let order_second = Arc::clone(&w.router_build_order);
@@ -457,9 +464,9 @@ fn check_router_order(w: &mut W, expected: String) {
     assert_eq!(*w.router_build_order.lock().unwrap(), split_csv(&expected));
 }
 
-#[then("looking up the first router inside its build closure returned none")]
-fn check_router_none_inside_build(w: &mut W) {
-    assert_eq!(*w.router_lookup_inside_build.lock().unwrap(), Some(false));
+#[then("the first router build closure received RouterContext with the restored note")]
+fn check_router_saw_restored_in_ctx(w: &mut W) {
+    assert_eq!(*w.router_saw_restored_in_ctx.lock().unwrap(), Some(true));
 }
 
 #[then("looking up the first router on the assembled Fava succeeds")]
@@ -2108,27 +2115,39 @@ async fn check_repub_auth_and_session(
 fn assemble_logged_out_signin_policy(w: &mut W, user_name: String, relay: String) {
     let signer = account(&user_name).signer();
     let observed = Arc::clone(&w.auth.logged_out_observed);
-    let policy = PreparedAuthPolicy::new(move |fava| {
-        let fava_slot = Arc::new(Mutex::new(Some(fava.clone())));
-        let signer = Arc::clone(&signer);
+    let (sign_in_req_tx, sign_in_req_rx) = oneshot::channel::<()>();
+    let (sign_in_done_tx, sign_in_done_rx) = oneshot::channel::<()>();
+    let sign_in_req_tx = Arc::new(Mutex::new(Some(sign_in_req_tx)));
+    let sign_in_done_rx = Arc::new(Mutex::new(Some(sign_in_done_rx)));
+    let policy_signer = Arc::clone(&signer);
+    let policy = PreparedAuthPolicy::from(FnAuthPolicy(move |challenge: AuthenticationChallenge| {
+        let sign_in_req_tx = Arc::clone(&sign_in_req_tx);
+        let sign_in_done_rx = Arc::clone(&sign_in_done_rx);
+        let signer = Arc::clone(&policy_signer);
         let observed = Arc::clone(&observed);
-        FnAuthPolicy(move |challenge: AuthenticationChallenge| {
-            let fava_slot = Arc::clone(&fava_slot);
-            let signer = Arc::clone(&signer);
-            let observed = Arc::clone(&observed);
-            async move {
-                *observed.lock().unwrap() = Some(ObservedChallenge {
-                    account: challenge.account,
-                    has_signer: challenge.signer.is_some(),
-                });
-                if let Some(fava) = fava_slot.lock().unwrap().take() {
-                    fava.log_in(Arc::clone(&signer));
-                }
-                Some(AuthenticationDecision::Authenticate { signer })
+        async move {
+            *observed.lock().unwrap() = Some(ObservedChallenge {
+                account: challenge.account,
+                has_signer: challenge.signer.is_some(),
+            });
+            if let Some(tx) = sign_in_req_tx.lock().unwrap().take() {
+                let _ = tx.send(());
             }
-        })
-    });
+            let rx = sign_in_done_rx.lock().unwrap().take();
+            if let Some(rx) = rx {
+                let _ = rx.await;
+            }
+            Some(AuthenticationDecision::Authenticate { signer })
+        }
+    }));
     init_with_auth_policies(w, vec![policy], &[relay]);
+    let fava = w.fava().clone();
+    tokio::spawn(async move {
+        if sign_in_req_rx.await.is_ok() {
+            fava.log_in(signer);
+            let _ = sign_in_done_tx.send(());
+        }
+    });
 }
 
 #[when(expr = "an anonymous subscription starts on challenging relay {string}")]

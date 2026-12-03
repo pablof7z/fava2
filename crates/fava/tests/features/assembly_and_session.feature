@@ -8,7 +8,7 @@ Feature: Assembly via Fava::builder and live session management
     And ordered prepared routers "first" and "second" routing to relay "r1"
     When Fava is assembled with those routers
     Then the routers were built in order "first,second"
-    And looking up the first router inside its build closure returned none
+    And the first router build closure received RouterContext with the restored note
     And looking up the first router on the assembled Fava succeeds
     And relay "r1" receives and accepts the note "restored"
 

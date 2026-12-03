@@ -685,8 +685,8 @@ the `Fava`–router ownership cycle, the user selected Option B: keep `RouterCon
 
 ## Assumptions
 
-- A58. **Strict bottom-up runtime DAG with `RouterContext` and `AuthContext` (2026-12-03; pending
-  implementation; amends A4, A49, A56).** Following the user's 2026-12-03 09:50 UTC clarification
+- A58. **Strict bottom-up runtime DAG with `RouterContext` and `AuthContext` (2026-12-03; built;
+  amends A4, A49, A56).** Following the user's 2026-12-03 09:50 UTC clarification
   and 10:06 UTC selection of Option B ([fava-routing](routing.md) A39):
   - `RouterContext` (`#[derive(Clone)]`) and `PreparedRouter` stay in `fava` (zero new crates).
     `PreparedRouter::new<R: Router>(build: impl Fn(&RouterContext) -> R + Send + Sync + 'static)`

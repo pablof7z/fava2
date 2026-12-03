@@ -1,7 +1,10 @@
 //! NIP-42 authentication policy recipes and shipped policies for [`Fava`](crate::Fava).
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
+use fava_events::FavaEvents;
+use fava_live::Live;
+use fava_observations::FavaObservations;
 use fava_primitives::{Event, FilterSnapshot, KIND_RELAY_LIST, RelayUrl, Tag};
 use fava_relay::{
     AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
@@ -9,12 +12,55 @@ use fava_relay::{
 };
 use fava_scope::Session;
 
-use crate::{Fava, Inner};
+/// Lower-layer context passed to [`PreparedAuthPolicy::new`] during
+/// [`FavaBuilder::build`](crate::FavaBuilder::build), before [`FavaRelayPools`](fava_relay_pools::FavaRelayPools)
+/// is constructed.
+///
+/// Exposes only owners strictly below `FavaRelayPools` (`FavaEvents`, `FavaObservations`, and
+/// read-only `session()`), so auth policies can read cached events and the current session without
+/// forming an ownership cycle back into [`Fava`](crate::Fava).
+#[derive(Clone)]
+pub struct AuthContext {
+    events: FavaEvents,
+    observations: FavaObservations,
+    session: Live<Option<Session>>,
+}
 
-/// What a prepared auth policy does for each `Fava`: build one policy bound to that `Fava`.
-type BuildPolicy = Arc<dyn Fn(&Fava) -> Arc<dyn AuthenticationPolicy> + Send + Sync>;
+impl AuthContext {
+    pub(crate) fn new(
+        events: FavaEvents,
+        observations: FavaObservations,
+        session: Live<Option<Session>>,
+    ) -> Self {
+        Self {
+            events,
+            observations,
+            session,
+        }
+    }
 
-/// An authentication policy whose construction waits for the [`Fava`] it is installed on.
+    /// Event input and cache query handle.
+    pub fn events(&self) -> FavaEvents {
+        self.events.clone()
+    }
+
+    /// Live and one-shot cache observation handle.
+    pub fn observations(&self) -> FavaObservations {
+        self.observations.clone()
+    }
+
+    /// The currently logged-in session, read-only.
+    pub fn session(&self) -> Live<Option<Session>> {
+        self.session.clone()
+    }
+}
+
+/// What a prepared auth policy does for each `Fava`: build one policy bound to its [`AuthContext`].
+type BuildPolicy = Arc<dyn Fn(&AuthContext) -> Arc<dyn AuthenticationPolicy> + Send + Sync>;
+
+/// An authentication policy whose construction runs during
+/// [`FavaBuilder::build`](crate::FavaBuilder::build) with an [`AuthContext`], before the relay
+/// pool is constructed.
 ///
 /// ```text
 /// let fava = Fava::builder(store, cache, pool)
@@ -30,15 +76,11 @@ pub struct PreparedAuthPolicy(pub(crate) BuildPolicy);
 
 impl PreparedAuthPolicy {
     /// Builds the policy when [`FavaBuilder::build`](crate::FavaBuilder::build) assembles, with
-    /// the [`Fava`] it will run on, once for each `Fava` this value is listed for.
-    ///
-    /// Policies that read from `Fava` should avoid keeping a strong `Fava` clone alive inside the
-    /// installed policy (which is owned by `Fava`'s relay pool), or they will keep `Fava` alive
-    /// past its last external handle.
+    /// the [`AuthContext`] of lower-layer owners, once for each `Fava` this value is listed for.
     pub fn new<P: AuthenticationPolicy>(
-        build: impl Fn(&Fava) -> P + Send + Sync + 'static,
+        build: impl Fn(&AuthContext) -> P + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(move |fava| Arc::new(build(fava))))
+        Self(Arc::new(move |ctx| Arc::new(build(ctx))))
     }
     /// Wraps an already-constructed shared policy so it is reused by every `Fava` this value is
     /// listed for.
@@ -57,40 +99,43 @@ impl<P: AuthenticationPolicy> From<P> for PreparedAuthPolicy {
 /// Shipped NIP-42 policy that automatically authenticates to relays declared in the acting
 /// account's current NIP-65 relay list (kind `10002`).
 ///
-/// Holds only a weak reference to `Fava`'s internals so installing it creates no reference cycle.
-/// Matches any `r` tag that is unmarked, `read`, or `write` (canonicalized via [`RelayUrl::parse`])
-/// and falls through (`None`) for unlisted relays, missing relay lists, anonymous challenges, or
-/// accounts with no available signer.
+/// Retains only `FavaObservations` and a read-only `Live<Option<Session>>` from [`AuthContext`],
+/// sitting strictly below `FavaRelayPools` with zero reference cycles. Matches any `r` tag that is
+/// unmarked, `read`, or `write` (canonicalized via [`RelayUrl::parse`]) and falls through (`None`)
+/// for unlisted relays, missing relay lists, anonymous challenges, or accounts with no available
+/// signer.
 pub struct AcceptUserRelays {
-    inner: Weak<Inner>,
+    observations: FavaObservations,
+    session: Live<Option<Session>>,
 }
 
 impl AcceptUserRelays {
     /// Prepares an [`AcceptUserRelays`] policy recipe for
     /// [`FavaBuilder::auth_policies`](crate::FavaBuilder::auth_policies).
     pub fn prepare() -> PreparedAuthPolicy {
-        PreparedAuthPolicy::new(|fava| Self {
-            inner: Arc::downgrade(&fava.inner),
+        PreparedAuthPolicy::new(|ctx| Self {
+            observations: ctx.observations(),
+            session: ctx.session(),
         })
     }
 }
 
 impl AuthenticationPolicy for AcceptUserRelays {
     fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
-        let inner = self.inner.clone();
+        let observations = self.observations.clone();
+        let session = self.session.clone();
         Box::pin(async move {
-            let inner = inner.upgrade()?;
             let account = challenge.account?;
             let signer = challenge.signer.or_else(|| {
-                let session = inner.session.snapshot();
-                match session.as_ref() {
+                let current = session.snapshot();
+                match current.as_ref() {
                     Some(Session::Signer(signer)) if signer.public_key() == account => {
                         Some(Arc::clone(signer))
                     }
                     _ => None,
                 }
             })?;
-            let events = inner.observations.query(
+            let events = observations.query(
                 &[FilterSnapshot::new()
                     .kind(KIND_RELAY_LIST)
                     .author(account)],
@@ -137,6 +182,7 @@ mod tests {
     use fava_event_model::{EventChange, EventWithRelays};
     use fava_event_store::{EventCache, EventStore};
     use fava_event_store_memory::MemoryStoreBackend;
+    use fava_live::Value;
     use fava_primitives::Timestamp;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::Decline;
@@ -145,6 +191,7 @@ mod tests {
     use fava_transport_mock::MockTransport;
 
     use super::*;
+    use crate::Fava;
 
     struct EmptyStore;
     impl PublicationStore for EmptyStore {
@@ -207,21 +254,27 @@ mod tests {
         );
     }
 
+    fn auth_context(cache: Arc<dyn EventCache>) -> (AuthContext, Value<Option<Session>>) {
+        let events = FavaEvents::new(cache);
+        let observations = FavaObservations::new(events.clone());
+        let session = Value::new(None);
+        (AuthContext::new(events, observations, session.live()), session)
+    }
+
     #[tokio::test]
-    async fn accept_user_relays_creates_no_reference_cycle_and_returns_none_after_drop() {
+    async fn accept_user_relays_creates_no_reference_cycle_on_fava_drop() {
         let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
             NonZeroUsize::new(100).unwrap(),
         )));
         let fava = Fava::builder(
             EmptyStore,
-            cache,
+            Arc::clone(&cache) as Arc<dyn EventCache>,
             FavaRelayPools::builder(Arc::new(MockTransport::new())),
         )
         .auth_policies([AcceptUserRelays::prepare()])
         .build()
         .unwrap();
 
-        let policy = (AcceptUserRelays::prepare().0)(&fava);
         let weak_inner = Arc::downgrade(&fava.inner);
         drop(fava);
 
@@ -229,17 +282,6 @@ mod tests {
             weak_inner.upgrade().is_none(),
             "AcceptUserRelays must not keep Fava::inner alive"
         );
-
-        let alice = TestAccount::new("alice");
-        let decision = policy
-            .decide(AuthenticationChallenge {
-                relay: RelayUrl::parse("wss://relay.example").unwrap(),
-                challenge: "ch".into(),
-                account: Some(alice.public_key()),
-                signer: Some(alice.signer()),
-            })
-            .await;
-        assert!(decision.is_none());
     }
 
     #[tokio::test]
@@ -263,14 +305,19 @@ mod tests {
             .await;
         seed_event(&cache, relay_list);
 
-        let fava = Fava::builder(
-            EmptyStore,
-            Arc::clone(&cache) as Arc<dyn EventCache>,
-            FavaRelayPools::builder(Arc::new(MockTransport::new())),
-        )
-        .build()
-        .unwrap();
-        let policy = (AcceptUserRelays::prepare().0)(&fava);
+        let (ctx, session) = auth_context(Arc::clone(&cache) as Arc<dyn EventCache>);
+        assert_eq!(
+            ctx.events()
+                .query(
+                    &[FilterSnapshot::new()
+                        .kind(KIND_RELAY_LIST)
+                        .author(alice.public_key())],
+                    None,
+                )
+                .len(),
+            1
+        );
+        let policy = (AcceptUserRelays::prepare().0)(&ctx);
 
         let challenge = || AuthenticationChallenge {
             relay: relay.clone(),
@@ -283,15 +330,15 @@ mod tests {
         assert!(policy.decide(challenge()).await.is_none());
 
         // Read-only session for Alice: no signer -> falls through.
-        fava.log_in(alice.public_key());
+        session.set(Some(Session::from(alice.public_key()))).unwrap();
         assert!(policy.decide(challenge()).await.is_none());
 
         // Logged in as Bob (different account): does not substitute Bob's signer.
-        fava.log_in(bob.signer());
+        session.set(Some(Session::from(bob.signer()))).unwrap();
         assert!(policy.decide(challenge()).await.is_none());
 
         // Logged in as Alice with signer: resolves Alice's signer and authenticates.
-        fava.log_in(alice.signer());
+        session.set(Some(Session::from(alice.signer()))).unwrap();
         match policy.decide(challenge()).await {
             Some(AuthenticationDecision::Authenticate { signer }) => {
                 assert_eq!(signer.public_key(), alice.public_key());
@@ -305,13 +352,7 @@ mod tests {
         let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
             NonZeroUsize::new(100).unwrap(),
         )));
-        let fava = Fava::builder(
-            EmptyStore,
-            cache,
-            FavaRelayPools::builder(Arc::new(MockTransport::new())),
-        )
-        .build()
-        .unwrap();
+        let (ctx, _session) = auth_context(cache);
 
         let from_concrete = PreparedAuthPolicy::from(Decline);
         let shared: Arc<dyn AuthenticationPolicy> = Arc::new(Decline);
@@ -324,11 +365,11 @@ mod tests {
             signer: None,
         };
         assert!(matches!(
-            (from_concrete.0)(&fava).decide(challenge.clone()).await,
+            (from_concrete.0)(&ctx).decide(challenge.clone()).await,
             Some(AuthenticationDecision::Decline)
         ));
         assert!(matches!(
-            (from_arc.0)(&fava).decide(challenge).await,
+            (from_arc.0)(&ctx).decide(challenge).await,
             Some(AuthenticationDecision::Decline)
         ));
     }

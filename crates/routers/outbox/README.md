@@ -81,13 +81,12 @@ and clones share one state; `fava.router::<OutboxRouter>()` returns the installe
   at run time. The limit is read on every pass, so a larger one reaches open publication routes and
   a smaller one affects only routes opened later. A new `OutboxRouter` has no limit.
 
-`OutboxRouter` retains, all reachable through one shared handle: the `Fava` handle it was built from (its subscriptions chain their own relay settings, see
-below), its LRU cache, and the tasks backing each
+`OutboxRouter` retains, all reachable through one shared handle: the `RouterContext` it was built from (lower-layer owners strictly below `FavaRouting`, so dropping `Fava` breaks no cycle and releases `OutboxRouter` synchronously), its LRU cache, and the tasks backing each
 pubkey's held subscription. That shared handle has more than one holder: the installed `Router`
 itself keeps it alive for as long as `OutboxRouter` stays installed, independent of any particular route;
 each currently open route's own work for it holds it too; and so does any outstanding lookup those
-routes still reference (below). Only once every one of those holders has released it does an
-ordinary `Drop` abort whatever held per-pubkey tasks are still running.
+routes still reference (below). Once `Fava` (and any open route/handle) drops, an ordinary `Drop`
+aborts every held per-pubkey task and releases all lower layers cleanly.
 
 ## How it learns relay lists
 
@@ -107,8 +106,8 @@ The held subscription consumes added/updated events and removed IDs. Removing it
 marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance
 can update it.
 
-A pubkey `OutboxRouter` has not seen before is looked up two ways at once, both through ordinary
-subscriptions (`fava.subscribe(..)`):
+A pubkey `OutboxRouter` has not seen before is looked up two ways at once, both through unrouted
+subscriptions (`ctx.subscribe(..)` via `RouterContext`):
 
 - A **cache-only, relay-free** subscription (`.use_relays(false)`), held for as long as the pubkey's entry stays in the
   cache, keeps it current from whatever the cache already knows.

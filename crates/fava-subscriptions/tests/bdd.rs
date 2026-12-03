@@ -175,7 +175,6 @@ impl W {
         let factory_calls = Arc::clone(&self.factory_calls);
         let pool = Arc::clone(&self.pool);
         let mut builder = FavaSubscriptions::builder(
-            self.routing.clone(),
             Arc::new(move |url, _| {
                 factory_calls.fetch_add(1, Ordering::AcqRel);
                 pool.lock()
@@ -297,11 +296,15 @@ impl W {
         panic!("condition was never reached");
     }
 
-    async fn check_through_eose(&mut self, relays: Vec<RelayUrl>, filter: FilterSnapshot) {
+    fn subscribe(&mut self, input: SubscribeInput) -> RelayRequests {
         let owner = self.owner();
+        owner.subscribe(input, &self.routing)
+    }
+
+    async fn check_through_eose(&mut self, relays: Vec<RelayUrl>, filter: FilterSnapshot) {
         let filters = Value::new(vec![filter]);
         let scope = Scope::default().with_exclusive_relays(relays);
-        let sub = owner.subscribe(SubscribeInput {
+        let sub = self.subscribe(SubscribeInput {
             groupable: false,
             ..SubscribeInput::new(filters.live(), scope)
         });
@@ -457,10 +460,9 @@ fn relay_refuses_all(w: &mut W, relay: String) {
 
 #[given(expr = "a subscription on exclusive relays {string} for kind {int}")]
 fn given_sub_exclusive_kind(w: &mut W, relays: String, kind: u16) {
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    w.sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    w.sub = Some(w.subscribe(SubscribeInput::new(filters.live(), scope)));
     w.filters = Some(filters);
 }
 
@@ -474,43 +476,39 @@ fn given_sub_with_retained(w: &mut W, relays: String, kind: u16) {
 
 #[given(expr = "a live subscription on exclusive relays {string} for kind {int}")]
 fn given_live_sub(w: &mut W, relays: String, kind: u16) {
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    w.live_sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    w.live_sub = Some(w.subscribe(SubscribeInput::new(filters.live(), scope)));
 }
 
 #[when(expr = "a subscription opens for kind {int} authors {string} with default scope")]
 fn open_sub_default(w: &mut W, kind: u16, authors: String) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
-    w.sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), Scope::default())));
+    w.sub = Some(w.subscribe(SubscribeInput::new(filters.live(), Scope::default())));
     w.filters = Some(filters);
 }
 
 #[when(expr = "a subscription opens for kind {int} with use_relays disabled")]
 fn open_sub_use_relays_false(w: &mut W, kind: u16) {
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_use_relays(false);
-    w.sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    w.sub = Some(w.subscribe(SubscribeInput::new(filters.live(), scope)));
     w.filters = Some(filters);
 }
 
 #[when(expr = "a subscription opens for kind {int} authors {string} with on_relays {string}")]
 fn open_sub_on_relays(w: &mut W, kind: u16, authors: String, relays: String) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
     let scope = Scope::default().with_on_relays(parse_relays(&relays));
-    w.sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    w.sub = Some(w.subscribe(SubscribeInput::new(filters.live(), scope)));
     w.filters = Some(filters);
 }
 
@@ -524,7 +522,6 @@ fn open_sub_on_then_exclusive(
     on: String,
     exclusive: String,
 ) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
@@ -533,7 +530,7 @@ fn open_sub_on_then_exclusive(
     let scope = Scope::default()
         .with_on_relays(parse_relays(&on))
         .with_exclusive_relays(parse_relays(&exclusive));
-    w.sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    w.sub = Some(w.subscribe(SubscribeInput::new(filters.live(), scope)));
     w.filters = Some(filters);
 }
 
@@ -541,25 +538,23 @@ fn open_sub_on_then_exclusive(
     expr = "a second subscription opens for kind {int} authors {string} with empty exclusive relays"
 )]
 fn open_second_empty_exclusive(w: &mut W, kind: u16, authors: String) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
     let scope = Scope::default().with_exclusive_relays(BTreeSet::new());
-    w.second_sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    w.second_sub = Some(w.subscribe(SubscribeInput::new(filters.live(), scope)));
 }
 
 #[when(expr = "a second subscription opens for kind {int} authors {string} with default scope")]
 fn open_second_default(w: &mut W, kind: u16, authors: String) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
-    w.second_sub = Some(owner.subscribe(SubscribeInput::new(filters.live(), Scope::default())));
+    w.second_sub = Some(w.subscribe(SubscribeInput::new(filters.live(), Scope::default())));
 }
 
 #[when(expr = "the live filters change to kind {int}")]
@@ -583,11 +578,10 @@ fn change_live_filters_empty(w: &mut W) {
 #[when(expr = "a listening subscription opens on exclusive relays {string} for kind {int}")]
 fn open_listening_exclusive(w: &mut W, relays: String, kind: u16) {
     w.heard.lock().unwrap().clear();
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
     let hooks = w.hooks();
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         hooks,
         ..SubscribeInput::new(filters.live(), scope)
     }));
@@ -599,11 +593,10 @@ fn open_listening_exclusive(w: &mut W, relays: String, kind: u16) {
 )]
 fn open_listening_close_on_eose(w: &mut W, relays: String, kind: u16) {
     w.heard.lock().unwrap().clear();
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
     let hooks = w.hooks();
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         close_on_eose: true,
         hooks,
         ..SubscribeInput::new(filters.live(), scope)
@@ -613,23 +606,22 @@ fn open_listening_close_on_eose(w: &mut W, relays: String, kind: u16) {
 
 #[when(expr = "a second groupable subscription opens on exclusive relays {string} for kind {int}")]
 async fn open_second_groupable(w: &mut W, relays: String, kind: u16) {
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    w.extra_subs
-        .push(owner.subscribe(SubscribeInput::new(filters.live(), scope)));
+    let sub = w.subscribe(SubscribeInput::new(filters.live(), scope));
+    w.extra_subs.push(sub);
     tokio::time::sleep(Duration::from_millis(20)).await;
 }
 
 #[when(expr = "a non-groupable subscription opens on exclusive relays {string} for kind {int}")]
 fn open_non_groupable(w: &mut W, relays: String, kind: u16) {
-    let owner = w.owner();
     let filters = Value::new(vec![FilterSnapshot::new().kind(kind)]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    w.extra_subs.push(owner.subscribe(SubscribeInput {
+    let sub = w.subscribe(SubscribeInput {
         groupable: false,
         ..SubscribeInput::new(filters.live(), scope)
-    }));
+    });
+    w.extra_subs.push(sub);
 }
 
 #[when("close() is called on the subscription")]
@@ -688,13 +680,12 @@ async fn advance_time(w: &mut W, seconds: u64) {
     expr = "a subscription opens for kind {int} authors {string} with accepted_staleness {int} seconds"
 )]
 fn open_sub_routed_staleness(w: &mut W, kind: u16, authors: String, secs: u64) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         accepted_staleness: Some(Duration::from_secs(secs)),
         ..SubscribeInput::new(filters.live(), Scope::default())
     }));
@@ -705,14 +696,13 @@ fn open_sub_routed_staleness(w: &mut W, kind: u16, authors: String, secs: u64) {
     expr = "a subscription on exclusive relays {string} for kind {int} authors {string} closes before EOSE"
 )]
 async fn close_before_eose(w: &mut W, relays: String, kind: u16, authors: String) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    let sub = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+    let sub = w.subscribe(SubscribeInput::new(filters.live(), scope));
     sub.close();
     tokio::task::yield_now().await;
 }
@@ -737,7 +727,6 @@ fn open_listening_exclusive_staleness(
     secs: u64,
 ) {
     w.heard.lock().unwrap().clear();
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
@@ -745,7 +734,7 @@ fn open_listening_exclusive_staleness(
     ]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
     let hooks = w.hooks();
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         accepted_staleness: Some(Duration::from_secs(secs)),
         hooks,
         ..SubscribeInput::new(filters.live(), scope)
@@ -757,14 +746,13 @@ fn open_listening_exclusive_staleness(
     expr = "a subscription opens on exclusive relays {string} for kind {int} authors {string} with accepted_staleness {int} seconds"
 )]
 fn open_exclusive_staleness(w: &mut W, relays: String, kind: u16, authors: String, secs: u64) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
             .authors(parse_authors(&authors)),
     ]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         accepted_staleness: Some(Duration::from_secs(secs)),
         ..SubscribeInput::new(filters.live(), scope)
     }));
@@ -781,14 +769,13 @@ fn open_exclusive_kinds_staleness(
     authors: String,
     secs: u64,
 ) {
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kinds(parse_kinds(&kinds))
             .authors(parse_authors(&authors)),
     ]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         accepted_staleness: Some(Duration::from_secs(secs)),
         ..SubscribeInput::new(filters.live(), scope)
     }));
@@ -807,7 +794,6 @@ fn open_listening_addressable_staleness(
     secs: u64,
 ) {
     w.heard.lock().unwrap().clear();
-    let owner = w.owner();
     let filters = Value::new(vec![
         FilterSnapshot::new()
             .kind(kind)
@@ -816,7 +802,7 @@ fn open_listening_addressable_staleness(
     ]);
     let scope = Scope::default().with_exclusive_relays(parse_relays(&relays));
     let hooks = w.hooks();
-    w.sub = Some(owner.subscribe(SubscribeInput {
+    w.sub = Some(w.subscribe(SubscribeInput {
         accepted_staleness: Some(Duration::from_secs(secs)),
         hooks,
         ..SubscribeInput::new(filters.live(), scope)

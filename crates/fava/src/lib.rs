@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-pub use auth::{AcceptUserRelays, PreparedAuthPolicy};
+pub use auth::{AcceptUserRelays, AuthContext, PreparedAuthPolicy};
 use fava_encryption_store::EncryptionStore;
 pub use fava_event_builder::{Draft, Encrypted, Publishable};
 use fava_event_builder::{Encryptor, EventBuilder};
@@ -70,14 +70,23 @@ struct Inner {
     session_lock: Mutex<()>,
 }
 
-/// What every operation builder needs to start: the owners it calls and the logged-in session it
-/// resolves when it starts.
+/// What [`SubscribeBuilder`] needs to start: `FavaSubscriptions`, `FavaObservations`, optional
+/// `FavaRouting` (`Some` from [`Fava::subscribe`], `None` from [`RouterContext::subscribe`]), and
+/// the read-only logged-in session it resolves when starting.
 #[derive(Clone)]
-struct Ops {
+struct SubscribeOps {
     subscriptions: FavaSubscriptions,
     observations: FavaObservations,
+    routing: Option<FavaRouting>,
+    session: Live<Option<Session>>,
+}
+
+/// What [`PublishBuilder`] needs to start: `FavaPublications` and the read-only logged-in session
+/// it resolves when starting.
+#[derive(Clone)]
+struct PublishOps {
     publications: FavaPublications,
-    session: Value<Option<Session>>,
+    session: Live<Option<Session>>,
 }
 
 /// The settings chained on a `subscribe` or `publish`, resolved into a [`Scope`] when it starts.
@@ -92,15 +101,15 @@ struct Settings {
 impl Settings {
     /// The scope an operation starting now runs under. A session chained on the builder wins over
     /// the logged-in one; `only_on_relays` wins over `on_relays`, whatever the order of the calls.
-    fn resolve(&self, ops: &Ops) -> Scope {
-        self.scope_as(self.session_now(ops))
+    fn resolve(&self, session: &Live<Option<Session>>) -> Scope {
+        self.scope_as(self.session_now(session))
     }
 
     /// The session an operation starting now runs as: the chained one, or the one logged in now.
-    fn session_now(&self, ops: &Ops) -> Option<Session> {
+    fn session_now(&self, session: &Live<Option<Session>>) -> Option<Session> {
         self.session
             .clone()
-            .or_else(|| (*ops.session.snapshot()).clone())
+            .or_else(|| (*session.snapshot()).clone())
     }
 
     /// [`resolve`](Self::resolve) with the session already read, so one operation reads it once.
@@ -119,9 +128,73 @@ impl Settings {
     }
 }
 
-/// A router whose construction waits for the `Fava` it is installed on. A router crate's
-/// `build` or `builder(...).build()` returns one, so routers of different types make one list for
-/// [`FavaBuilder::routers`].
+/// Lower-layer context passed to [`PreparedRouter::new`] during [`FavaBuilder::build`], before
+/// `FavaRouting` and [`Fava`] are constructed.
+///
+/// Exposes only owners strictly below `FavaRouting` (`FavaEvents`, `FavaObservations`,
+/// `FavaRelayPools`, `FavaSubscriptions` via unrouted [`subscribe`](Self::subscribe), and
+/// read-only `session()`), so routers reuse the SDK's cache, live subscriptions, and relay pool
+/// without invoking routing or forming an ownership cycle back into [`Fava`].
+#[derive(Clone)]
+pub struct RouterContext {
+    events: FavaEvents,
+    observations: FavaObservations,
+    pool: FavaRelayPools,
+    subscriptions: FavaSubscriptions,
+    session: Live<Option<Session>>,
+}
+
+impl RouterContext {
+    /// Event input and cache query handle.
+    pub fn events(&self) -> FavaEvents {
+        self.events.clone()
+    }
+
+    /// Live and one-shot cache observation handle.
+    pub fn observations(&self) -> FavaObservations {
+        self.observations.clone()
+    }
+
+    /// The shared relay pool, with lookup by URL.
+    pub fn pool(&self) -> FavaRelayPools {
+        self.pool.clone()
+    }
+
+    /// The currently logged-in session, read-only.
+    pub fn session(&self) -> Live<Option<Session>> {
+        self.session.clone()
+    }
+
+    /// Begins a live observation of `filters` reusing [`SubscribeBuilder`] and the shared
+    /// `FavaSubscriptions` recent-check memory without ever invoking or retaining `FavaRouting`.
+    pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder {
+        SubscribeBuilder {
+            ops: SubscribeOps {
+                subscriptions: self.subscriptions.clone(),
+                observations: self.observations.clone(),
+                routing: None,
+                session: self.session.clone(),
+            },
+            settings: Settings::default(),
+            filters: filters.into(),
+            on_change: None,
+            on_event_seen: None,
+            on_eose: None,
+            on_closed: None,
+            on_skipped: None,
+            accepted_staleness: None,
+            groupable: true,
+            close_on_eose: false,
+            skip_cache: false,
+            capture: None,
+            local_only: false,
+        }
+    }
+}
+
+/// A router whose construction runs during [`FavaBuilder::build`] with a [`RouterContext`]. A
+/// router crate's `build` or `builder(...).build()` returns one, so routers of different types
+/// make one list for [`FavaBuilder::routers`].
 ///
 /// ```text
 /// let fava = Fava::builder(store, cache, pool)
@@ -130,7 +203,8 @@ impl Settings {
 /// ```
 ///
 /// An app's own router is `PreparedRouter::new(|_| MyRouter::default())`; a router that reads
-/// through `Fava`, as the outbox router does, uses the `&Fava` it is given.
+/// cached events or opens unrouted relay subscriptions, as `fava-router-outbox` does, uses the
+/// `&RouterContext` it is given.
 ///
 /// A prepared router is a recipe: each `Fava` it is listed for builds its own router from it, so
 /// one value can be listed for several (a Swift app holds it as an object and cannot give it up).
@@ -138,17 +212,15 @@ impl Settings {
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct PreparedRouter(Build);
 
-/// What a prepared router does for each `Fava`: add its router to the list, given the `Fava` it
-/// runs on.
-type Build = Arc<dyn Fn(&Fava, Routers) -> Routers + Send + Sync>;
+/// What a prepared router does for each `Fava`: add its router to the list, given the
+/// [`RouterContext`] of lower-layer owners.
+type Build = Arc<dyn Fn(&RouterContext, Routers) -> Routers + Send + Sync>;
 
 impl PreparedRouter {
-    /// Builds the router when [`FavaBuilder::build`] assembles, with the `Fava` it will run on,
-    /// once for each `Fava` this value is listed for. The routers are installed after every one is
-    /// built, so `fava.router::<R>()` inside `build` panics; a subscription started there gets its
-    /// route when the routers are installed.
-    pub fn new<R: Router>(build: impl Fn(&Fava) -> R + Send + Sync + 'static) -> Self {
-        Self(Arc::new(move |fava, routers| routers.with(build(fava))))
+    /// Builds the router when [`FavaBuilder::build`] assembles, with the [`RouterContext`] of
+    /// lower-layer owners, once for each `Fava` this value is listed for.
+    pub fn new<R: Router>(build: impl Fn(&RouterContext) -> R + Send + Sync + 'static) -> Self {
+        Self(Arc::new(move |ctx, routers| routers.with(build(ctx))))
     }
 }
 
@@ -216,6 +288,8 @@ impl FavaBuilder {
         let publications = FavaPublications::open(self.publication_store)?;
         let events = FavaEvents::new(self.event_cache);
         let observations = FavaObservations::new(events.clone());
+        let session = Value::new(None);
+        let current_pubkey = Value::new(None);
         let input = events.input();
         let settled = Arc::clone(&input.settled);
         publications.on_event(events.event_callback());
@@ -229,48 +303,61 @@ impl FavaBuilder {
                 .expect("startup waits for restored events")
         }));
         ready.recv().expect("restored events reach the cache");
-        let relays = self.pool.build(input);
-        let routing = FavaRouting::new();
+
+        let auth_ctx = AuthContext::new(events.clone(), observations.clone(), session.live());
+        let policies: Arc<[Arc<dyn AuthenticationPolicy>]> = self
+            .auth_policies
+            .into_iter()
+            .map(|policy| (policy.0)(&auth_ctx))
+            .collect::<Vec<_>>()
+            .into();
+        let relays = self.pool.auth_policies(policies).build(input);
+
         let relay_for = {
             let relays = relays.clone();
             Arc::new(move |url: &RelayUrl, account: Option<PublicKey>| {
                 relays.relay(url.clone(), account)
             })
         };
-        let mut subscriptions = FavaSubscriptions::builder(routing.clone(), relay_for, settled);
+        let mut subscriptions = FavaSubscriptions::builder(relay_for, settled);
         if let Some(capacity) = self.recent_check_capacity {
             subscriptions = subscriptions.recent_check_capacity(capacity);
         }
         let subscriptions = subscriptions.build();
-        let inner = Arc::new(Inner {
-            observations,
-            routing,
-            relays: relays.clone(),
-            subscriptions,
-            publications,
-            encryption_store: self.encryption_store,
-            session: Value::new(None),
-            current_pubkey: Value::new(None),
-            session_lock: Mutex::new(()),
-        });
-        let fava = Fava { inner };
-        let policies: Arc<[Arc<dyn AuthenticationPolicy>]> = self
-            .auth_policies
-            .into_iter()
-            .map(|policy| (policy.0)(&fava))
-            .collect::<Vec<_>>()
-            .into();
-        fava.inner.relays.install_auth_policies(policies);
+
+        let router_ctx = RouterContext {
+            events,
+            observations: observations.clone(),
+            pool: relays.clone(),
+            subscriptions: subscriptions.clone(),
+            session: session.live(),
+        };
         let routers = self
             .routers
             .into_iter()
-            .fold(Routers::new(), |routers, router| (router.0)(&fava, routers));
-        fava.inner.routing.install(routers);
-        let relay_for = move |url, account| relays.relay(url, account);
-        fava.inner
-            .publications
-            .start_delivery(fava.inner.routing.clone(), relay_for);
-        Ok(fava)
+            .fold(Routers::new(), |routers, router| {
+                (router.0)(&router_ctx, routers)
+            });
+        let routing = FavaRouting::new();
+        routing.install(routers);
+
+        let pub_relays = relays.clone();
+        publications.start_delivery(routing.clone(), move |url, account| {
+            pub_relays.relay(url, account)
+        });
+
+        let inner = Arc::new(Inner {
+            observations,
+            routing,
+            relays,
+            subscriptions,
+            publications,
+            encryption_store: self.encryption_store,
+            session,
+            current_pubkey,
+            session_lock: Mutex::new(()),
+        });
+        Ok(Fava { inner })
     }
 }
 
@@ -321,8 +408,7 @@ impl Fava {
 
     /// The router of type `R` (the first one, in routing order) as a clone of its handle, so the
     /// app keeps none of its own: `fava.router::<AppRouter>()`, then `.add(url)`. `None` when no
-    /// router of type `R` is installed, and inside a [`PreparedRouter::new`] closure, where
-    /// nothing is installed yet.
+    /// router of type `R` is installed.
     pub fn router<R: Router + Clone>(&self) -> Option<R> {
         self.inner.routing.router::<R>()
     }
@@ -387,12 +473,19 @@ impl Fava {
         }
     }
 
-    fn ops(&self) -> Ops {
-        Ops {
+    fn subscribe_ops(&self) -> SubscribeOps {
+        SubscribeOps {
             subscriptions: self.inner.subscriptions.clone(),
             observations: self.inner.observations.clone(),
+            routing: Some(self.inner.routing.clone()),
+            session: self.inner.session.live(),
+        }
+    }
+
+    fn publish_ops(&self) -> PublishOps {
+        PublishOps {
             publications: self.inner.publications.clone(),
-            session: self.inner.session.clone(),
+            session: self.inner.session.live(),
         }
     }
 
@@ -419,7 +512,7 @@ impl Fava {
     /// [`SubscribeBuilder::start`].
     pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder {
         SubscribeBuilder {
-            ops: self.ops(),
+            ops: self.subscribe_ops(),
             settings: Settings::default(),
             filters: filters.into(),
             on_change: None,
@@ -532,7 +625,7 @@ impl Fava {
     /// Nothing is sent until [`PublishBuilder::start`].
     pub fn publish(&self, event: impl Into<Publishable>) -> PublishBuilder {
         PublishBuilder {
-            ops: self.ops(),
+            ops: self.publish_ops(),
             settings: Settings::default(),
             event: event.into(),
         }
@@ -619,7 +712,7 @@ impl QueryBuilder {
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 #[must_use = "a publication does nothing until `.start()`"]
 pub struct PublishBuilder {
-    ops: Ops,
+    ops: PublishOps,
     settings: Settings,
     event: Publishable,
 }
@@ -659,7 +752,7 @@ impl PublishBuilder {
     /// `PublishError::NoSigner` or `PublishError::SignerMismatch`. A signed event is published as
     /// the session whoever authored it. The session is the chained one, or the one logged in now.
     pub fn start(self) -> Result<PublicationId, PublishError> {
-        let scope = self.settings.resolve(&self.ops);
+        let scope = self.settings.resolve(&self.ops.session);
         self.ops.publications.publish(self.event, scope)
     }
 }
@@ -702,7 +795,7 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 #[must_use = "a subscription does nothing until `.start()`"]
 pub struct SubscribeBuilder {
-    ops: Ops,
+    ops: SubscribeOps,
     settings: Settings,
     filters: Vec<Filter>,
     on_change: Option<ObservationChangeCallback>,
@@ -903,7 +996,7 @@ impl SubscribeBuilder {
 
     fn start_inner(self, closed: bool) -> Subscription {
         // Read once: the outer and its nested queries run as the same account.
-        let session = self.settings.session_now(&self.ops);
+        let session = self.settings.session_now(&self.ops.session);
         let local_only = self.local_only || closed;
         let scope = if local_only {
             self.settings
@@ -1052,14 +1145,18 @@ impl SubscribeBuilder {
                 ) as _
             }),
         };
-        let demand = ops.subscriptions.subscribe(SubscribeInput {
+        let input = SubscribeInput {
             filters: observation.filters(),
             scope,
             accepted_staleness,
             groupable,
             close_on_eose,
             hooks,
-        });
+        };
+        let demand = match &ops.routing {
+            Some(routing) => ops.subscriptions.subscribe(input, routing),
+            None => ops.subscriptions.subscribe_unrouted(input),
+        };
         let subscription = Subscription::of(observation, demand, nested, current);
         if closed {
             subscription.close();
@@ -1395,32 +1492,32 @@ mod tests {
         let subscribe = || fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE));
 
         let nobody = fava.publish(event.clone());
-        assert_eq!(key(&nobody.settings.resolve(&nobody.ops)), None);
+        assert_eq!(key(&nobody.settings.resolve(&nobody.ops.session)), None);
         // Resolution reads the session at the end, not when the builder was made.
         let early = fava.publish(event.clone());
         fava.log_in(alice.signer());
         assert_eq!(
-            key(&early.settings.resolve(&early.ops)),
+            key(&early.settings.resolve(&early.ops.session)),
             Some(alice.public_key())
         );
         let late = subscribe();
         assert_eq!(
-            key(&late.settings.resolve(&late.ops)),
+            key(&late.settings.resolve(&late.ops.session)),
             Some(alice.public_key())
         );
 
         let overridden = subscribe().with_session(bob.signer());
-        let scope = overridden.settings.resolve(&overridden.ops);
+        let scope = overridden.settings.resolve(&overridden.ops.session);
         assert_eq!(key(&scope), Some(bob.public_key()));
         assert!(scope.signer().is_some());
         let read_only = fava.publish(event).with_session(bob.public_key());
-        let scope = read_only.settings.resolve(&read_only.ops);
+        let scope = read_only.settings.resolve(&read_only.ops.session);
         assert_eq!(key(&scope), Some(bob.public_key()));
         assert!(scope.signer().is_none());
 
         fava.log_out();
         let after = subscribe();
-        assert_eq!(key(&after.settings.resolve(&after.ops)), None);
+        assert_eq!(key(&after.settings.resolve(&after.ops.session)), None);
     }
 
     #[test]
@@ -1438,20 +1535,20 @@ mod tests {
                 .only_on_relays([b.clone()])
                 .on_relays([a.clone()]),
         ] {
-            let scope = builder.settings.resolve(&builder.ops);
+            let scope = builder.settings.resolve(&builder.ops.session);
             assert_eq!(scope.work_relays(), &BTreeSet::from([b.clone()]));
             assert_eq!(scope.exclusive_relays(), Some(&BTreeSet::from([b.clone()])));
             assert!(!scope.uses_routers());
         }
 
         let additive = fava.subscribe(filter()).on_relays([a.clone()]);
-        let scope = additive.settings.resolve(&additive.ops);
+        let scope = additive.settings.resolve(&additive.ops.session);
         assert_eq!(scope.work_relays(), &BTreeSet::from([a]));
         assert!(scope.uses_routers());
         assert_eq!(scope.exclusive_relays(), None);
 
         let off = fava.subscribe(filter()).use_relays(false);
-        assert!(!off.settings.resolve(&off.ops).uses_relays());
+        assert!(!off.settings.resolve(&off.ops.session).uses_relays());
     }
 
     #[tokio::test]
@@ -1754,18 +1851,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_is_none_inside_a_prepared_construction() {
-        let seen = Arc::new(Mutex::new(None));
-        let record = Arc::clone(&seen);
-        let _fava = fava_with([PreparedRouter::new(move |fava| {
-            *record.lock().unwrap() = Some(fava.router::<Marked>().is_none());
-            Marked::default()
+    async fn router_context_subscribes_unrouted_and_creates_no_cycle() {
+        #[derive(Clone)]
+        struct HoldingRouter {
+            ctx: RouterContext,
+            opened: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Router for HoldingRouter {
+            fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+                self.opened
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                struct Work;
+                impl fava_routing::RouterWork for Work {
+                    fn routes(
+                        &self,
+                        _: &[fava_routing::Destination],
+                    ) -> fava_routing::RouterObservation {
+                        fava_routing::RouterObservation {
+                            destinations: vec![fava_routing::Destination {
+                                relay: RelayUrl::parse("wss://routed.example").unwrap(),
+                                filters: Vec::new(),
+                                covers: Default::default(),
+                            }],
+                            finished: true,
+                        }
+                    }
+                }
+                Box::new(Work)
+            }
+        }
+
+        let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let held_sub = Arc::new(Mutex::new(None));
+        let hold = Arc::clone(&held_sub);
+        let opened_for_router = Arc::clone(&opened);
+        let fava = fava_with([PreparedRouter::new(move |ctx| {
+            // Even without `.use_relays(false)` or `.only_on_relays(...)`, RouterContext::subscribe
+            // is structurally unrouted and never invokes FavaRouting.
+            *hold.lock().unwrap() = Some(
+                ctx.subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+                    .groupable(false)
+                    .start(),
+            );
+            assert!(ctx.pool().relays().snapshot().is_empty());
+            assert!(ctx.session().snapshot().is_none());
+            assert!(ctx.events().query(&[], None).is_empty());
+            assert!(ctx.observations().query(&[], None).is_empty());
+            HoldingRouter {
+                ctx: ctx.clone(),
+                opened: Arc::clone(&opened_for_router),
+            }
         })]);
-        assert_eq!(*seen.lock().unwrap(), Some(true));
+
+        let router_sub = held_sub.lock().unwrap().take().unwrap();
+        tokio::task::yield_now().await;
+        assert!(router_sub.requests().snapshot().is_empty());
+        assert_eq!(
+            opened.load(std::sync::atomic::Ordering::Acquire),
+            0,
+            "RouterContext::subscribe must never invoke routing"
+        );
+
+        let router = fava.router::<HoldingRouter>().expect("installed");
+        let _ = router.ctx.pool();
+        drop(router_sub);
+        drop(router);
+
+        // Retaining RouterContext inside an installed router creates zero strong cycle on Fava.
+        let weak_inner = Arc::downgrade(&fava.inner);
+        drop(fava);
+        assert!(
+            weak_inner.upgrade().is_none(),
+            "Fava::inner must drop immediately when a router holds RouterContext"
+        );
     }
 
     #[tokio::test]
-    async fn routers_run_in_the_order_listed_and_a_subscription_made_while_building_is_routed() {
+    async fn routers_run_in_the_order_listed_for_fava_subscriptions() {
         #[derive(Clone)]
         struct Named(&'static str);
         impl Router for Named {
@@ -1795,22 +1957,25 @@ mod tests {
                 Box::new(Work(self.0))
             }
         }
-        let held = Arc::new(Mutex::new(None));
-        let hold = Arc::clone(&held);
+        let build_order = Arc::new(Mutex::new(Vec::new()));
+        let first_order = Arc::clone(&build_order);
+        let second_order = Arc::clone(&build_order);
         let fava = fava_with([
-            PreparedRouter::new(move |fava| {
-                // A subscription made while building starts its route at install.
-                *hold.lock().unwrap() = Some(
-                    fava.subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
-                        .groupable(false)
-                        .start(),
-                );
+            PreparedRouter::new(move |_| {
+                first_order.lock().unwrap().push("first");
                 Named("first")
             }),
-            PreparedRouter::new(|_| Named("second")),
+            PreparedRouter::new(move |_| {
+                second_order.lock().unwrap().push("second");
+                Named("second")
+            }),
         ]);
-        let subscription = held.lock().unwrap().take().unwrap();
-        // The route's relays reach the subscription's requests on the runtime, after install.
+        assert_eq!(*build_order.lock().unwrap(), vec!["first", "second"]);
+
+        let subscription = fava
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+            .groupable(false)
+            .start();
         let mut requests = subscription.requests();
         let relays = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
@@ -1826,7 +1991,7 @@ mod tests {
             }
         })
         .await
-        .expect("the subscription made while building gets its routed relays");
+        .expect("subscription gets its routed relays in order");
         assert!(
             relays.iter().any(|url| url.contains("first.example")),
             "{relays:?}"
@@ -1854,7 +2019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn builder_shares_encryption_store_and_recent_check_capacity_with_router_clones() {
+    async fn builder_shares_recent_check_capacity_with_router_context_and_uses_encryption_store() {
         let kept = MemoryEncryptionStore::default();
         let transport = MockTransport::new();
         let captured = Arc::new(Mutex::new(None));
@@ -1867,45 +2032,51 @@ mod tests {
         )
         .encryption_store(kept.clone())
         .recent_check_capacity(NonZeroUsize::new(1).unwrap())
-        .routers([PreparedRouter::new(move |fava| {
-            *capture.lock().unwrap() = Some(fava.clone());
+        .routers([PreparedRouter::new(move |ctx| {
+            *capture.lock().unwrap() = Some(ctx.clone());
             Marked::default()
         })])
         .build()
         .unwrap();
 
-        let router_fava = captured
+        let router_ctx = captured
             .lock()
             .unwrap()
             .take()
-            .expect("router captured a Fava clone");
+            .expect("router captured a RouterContext clone");
 
-        // Both the outer Fava and the router's clone share the immutable encryption store.
+        // Fava uses the immutable encryption store configured on FavaBuilder.
         let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
         let sent = message(&fava, &alice, bob.public_key(), "shared secret").await;
         let by_bob = (bob.public_key(), alice.public_key(), sent.content.clone());
         kept.0
             .lock()
             .unwrap()
-            .insert(by_bob, "cached for router".to_owned());
+            .insert(by_bob, "cached for bob".to_owned());
         fava.log_in(bob.public_key());
         assert_eq!(
             fava.decrypt(&sent).await.unwrap().plaintext,
-            "cached for router"
+            "cached for bob"
         );
         assert_eq!(
-            router_fava.decrypt(&sent).await.unwrap().plaintext,
-            "cached for router"
+            router_ctx
+                .session()
+                .snapshot()
+                .as_ref()
+                .as_ref()
+                .map(Session::public_key),
+            Some(bob.public_key())
         );
 
-        // Both share the same recent-check memory sized to 1 entry: checking `bob` on `router_fava`
-        // evicts `alice`, so `fava` asks the relay again for `alice` while skipping `bob`.
+        // Both Fava and RouterContext share the same recent-check memory sized to 1 entry:
+        // checking `bob` via `router_ctx` evicts `alice`, so `fava` asks the relay again for
+        // `alice` while skipping `bob`.
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let check = |handle: &Fava, author: PublicKey| {
-            let handle = handle.clone();
+        let check = |ctx: &RouterContext, author: PublicKey| {
+            let ctx = ctx.clone();
             let relay = relay.clone();
             async move {
-                let sub = handle
+                let sub = ctx
                     .subscribe(Filter::new().kinds(0).authors(author))
                     .only_on_relays([relay])
                     .start();
@@ -1920,8 +2091,8 @@ mod tests {
                 sub.stop();
             }
         };
-        check(&router_fava, alice.public_key()).await;
-        check(&router_fava, bob.public_key()).await;
+        check(&router_ctx, alice.public_key()).await;
+        check(&router_ctx, bob.public_key()).await;
 
         let skipped_bob = fava
             .subscribe(Filter::new().kinds(0).authors(bob.public_key()))
@@ -1930,7 +2101,7 @@ mod tests {
             .start();
         assert!(
             skipped_bob.requests().snapshot().is_empty(),
-            "bob's check from router_fava is still in the shared 1-entry cache"
+            "bob's check from router_ctx is still in the shared 1-entry cache"
         );
 
         let evicted_alice = fava

@@ -42,17 +42,20 @@ A relay waits 5 ms after the first new subscription for others to join it before
 REQ. The supplied pool builder carries the caller's setup-time wait.
 
 A router crate's `build` (or `builder(...).build()`) returns a `PreparedRouter`. An app's own router is
-`PreparedRouter::new(|fava: &Fava| MyRouter::new(fava))`; the closure runs once for each `Fava` the
-value is listed for (the value is `Clone`: a recipe, not a router), in list order, before the
-routers are installed, so `fava.router::<R>()` returns `None` inside it. Because all builder options
-are applied before routers are built, every `Fava` clone (including one captured by a router) shares
-the same `encryption_store` and `recent_check_capacity`.
+`PreparedRouter::new(|ctx: &RouterContext| MyRouter::new(ctx))`; the closure runs once for each `Fava`
+the value is listed for (the value is `Clone`: a recipe, not a router), in list order, receiving a
+`RouterContext` of lower-layer owners (`events()`, `observations()`, `pool()`, read-only `session()`,
+and unrouted `subscribe(...)` sharing `recent_check_capacity`) before `FavaRouting` is created.
+Similarly, `PreparedAuthPolicy::new(|ctx: &AuthContext| ...)` receives an `AuthContext` (`events()`,
+`observations()`, read-only `session()`) before `FavaRelayPools` is built with its immutable auth
+policy chain.
 
-Construction loads retained publications silently, connects their event and stop callbacks,
-completes the pool, builds and installs the routers, then starts delivery of the restored and new
-publications. Stored events come from the supplied cache. Nobody is logged in yet: a restored
-unsigned publication waits, saved and unsigned, with `SignError::SignerUnavailable(pubkey)`, until
-`log_in` provides its author's signer.
+Construction assembles strictly bottom-up with no reference cycles: it opens retained publications
+and restores their events, builds auth policies via `AuthContext`, completes `FavaRelayPools` with
+those policies, builds `FavaSubscriptions`, builds routers via `RouterContext` and installs them on
+`FavaRouting`, then starts delivery of the restored and new publications. Stored events come from
+the supplied cache. Nobody is logged in yet: a restored unsigned publication waits, saved and
+unsigned, with `SignError::SignerUnavailable(pubkey)`, until `log_in` provides its author's signer.
 
 ## Log in and out
 

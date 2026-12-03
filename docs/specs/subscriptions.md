@@ -1079,7 +1079,7 @@ invoking routing. Answered by A51.
 ## Assumptions
 
 - A51. **`FavaSubscriptions` sits below `FavaRouting` with routed and unrouted entry points
-  (2026-12-03; pending implementation; amends A41).** `FavaSubscriptions` no longer stores a
+  (2026-12-03; built; amends A41).** `FavaSubscriptions` no longer stores a
   `FavaRouting` handle: `FavaSubscriptions::builder(relay_for, settled)` drops the `routing`
   parameter. One shared internal implementation serves two entry points:
   - `FavaSubscriptions::subscribe(&self, input: SubscribeInput, routing: &FavaRouting) -> RelayRequests`:

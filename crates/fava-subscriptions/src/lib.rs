@@ -482,18 +482,18 @@ fn release(checks: &Checks, relay: &RelayUrl, held: &HeldRequest, at: Instant) {
 
 /// The owner of relay demand for every subscription an app opens.
 ///
-/// A cheap, `Clone` handle onto a shared `fava_routing::FavaRouting` and a relay factory callback
-/// supplied at construction, called to get or create a relay for one relay URL and acting account
-/// whenever demand needs it — whether that factory pools relays or builds a fresh one each time
-/// is entirely its own choice, not this crate's.
+/// A cheap, `Clone` handle onto a relay factory callback supplied at construction, called to get
+/// or create a relay for one relay URL and acting account whenever demand needs it — whether that
+/// factory pools relays or builds a fresh one each time is entirely its own choice, not this
+/// crate's.
 ///
-/// `FavaSubscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
-/// its own demand. It does remember, in memory and for every subscription it opens, when each
+/// `FavaSubscriptions` holds no subscription state itself: each call to
+/// [`subscribe`](Self::subscribe) or [`subscribe_unrouted`](Self::subscribe_unrouted) creates and
+/// owns its own demand. It does remember, in memory and for every subscription it opens, when each
 /// relay last finished showing a replaceable event's address (see
 /// [`SubscribeInput::accepted_staleness`]).
 #[derive(Clone)]
 pub struct FavaSubscriptions {
-    routing: FavaRouting,
     relay_for: Arc<RelayFor>,
     settled: EventSettledCallback,
     checks: Arc<Checks>,
@@ -502,7 +502,6 @@ pub struct FavaSubscriptions {
 /// Configuration for [`FavaSubscriptions`], completed by [`build`](Self::build).
 #[must_use = "a subscription owner is not created until `.build()`"]
 pub struct FavaSubscriptionsBuilder {
-    routing: FavaRouting,
     relay_for: Arc<RelayFor>,
     settled: EventSettledCallback,
     recent_check_capacity: NonZeroUsize,
@@ -519,7 +518,6 @@ impl FavaSubscriptionsBuilder {
     /// Completes the subscription owner.
     pub fn build(self) -> FavaSubscriptions {
         FavaSubscriptions {
-            routing: self.routing,
             relay_for: self.relay_for,
             settled: self.settled,
             checks: Arc::new(Checks::new(self.recent_check_capacity)),
@@ -528,29 +526,30 @@ impl FavaSubscriptionsBuilder {
 }
 
 impl FavaSubscriptions {
-    /// Begins configuring a subscription owner over `routing` (shared across every subscription
-    /// it opens), `relay_for`, called to get or create the `fava_relay::Relay` for one relay URL
-    /// and acting account whenever a subscription actually needs to ask that relay for something,
-    /// and `settled`, which orders a skipped relay's hook after the event worker's work, like the
-    /// relays' own `EventInput::settled`.
+    /// Begins configuring a subscription owner over `relay_for`, called to get or create the
+    /// `fava_relay::Relay` for one relay URL and acting account whenever a subscription actually
+    /// needs to ask that relay for something, and `settled`, which orders a skipped relay's hook
+    /// after the event worker's work, like the relays' own `EventInput::settled`.
     ///
     /// See [`FavaSubscriptions::subscribe`]'s example, which constructs a `FavaSubscriptions` this way
     /// before using it.
     pub fn builder(
-        routing: FavaRouting,
         relay_for: Arc<RelayFor>,
         settled: EventSettledCallback,
     ) -> FavaSubscriptionsBuilder {
         FavaSubscriptionsBuilder {
-            routing,
             relay_for,
             settled,
             recent_check_capacity: DEFAULT_RECENT_CHECK_CAPACITY,
         }
     }
 
-    /// Opens relay demand for `filters` under `scope`, returning the `RelayRequests` handle that
-    /// keeps it alive.
+    /// Opens relay demand for `filters` under `scope`, consulting `routing` whenever
+    /// `scope.uses_routers()` is true, and returning the `RelayRequests` handle that keeps it
+    /// alive.
+    ///
+    /// When `!scope.uses_routers()`, `routing` is neither consulted nor retained by the
+    /// subscription's refilter task.
     ///
     /// `filters` is the same live filter set an observation exposes; `scope` is a fixed snapshot,
     /// not itself live — a scope change means calling `subscribe` again. This never fails: a
@@ -573,8 +572,8 @@ impl FavaSubscriptions {
     /// # use fava_transport_mock::MockTransport;
     /// #
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    /// let routing = FavaRouting::new();
     /// let subscriptions = FavaSubscriptions::builder(
-    ///     FavaRouting::new(),
     ///     Arc::new(|url, _| Relay::builder(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) }).build()),
     ///     Arc::new(|task| task()),
     /// )
@@ -582,7 +581,7 @@ impl FavaSubscriptions {
     /// let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
     /// let scope = Scope::default().with_exclusive_relays([relay.clone()]);
     ///
-    /// let subscription = subscriptions.subscribe(SubscribeInput::new(filters.live(), scope));
+    /// let subscription = subscriptions.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
     /// let requests = subscription.requests();
     /// assert_eq!(requests.snapshot()[0].relay.url(), &relay);
     /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
@@ -609,7 +608,25 @@ impl FavaSubscriptions {
     ///
     /// The handle exists before any request opens, so `input.hooks` receive it from the first
     /// call on.
-    pub fn subscribe(&self, input: SubscribeInput) -> RelayRequests {
+    pub fn subscribe(&self, input: SubscribeInput, routing: &FavaRouting) -> RelayRequests {
+        let routing = input.scope.uses_routers().then(|| routing.clone());
+        self.subscribe_with(input, routing)
+    }
+
+    /// Opens relay demand for `filters` under `scope` without ever consulting or retaining
+    /// `FavaRouting`, even when `scope.uses_routers()` is true.
+    ///
+    /// Shares the same recent-check memory, hooks, `close_on_eose`, and refiltering machinery as
+    /// [`subscribe`](Self::subscribe); only `scope.work_relays()` are asked.
+    pub fn subscribe_unrouted(&self, input: SubscribeInput) -> RelayRequests {
+        self.subscribe_with(input, None)
+    }
+
+    fn subscribe_with(
+        &self,
+        input: SubscribeInput,
+        routing: Option<FavaRouting>,
+    ) -> RelayRequests {
         let SubscribeInput {
             filters,
             scope,
@@ -620,8 +637,10 @@ impl FavaSubscriptions {
         } = input;
         let mut filter_changes = filters.changes();
         let current = sendable(&filters.snapshot());
-        let mut route = (scope.uses_routers() && !current.is_empty())
-            .then(|| self.routing.route(RouteRequest::read(current.clone())));
+        let mut route = routing
+            .as_ref()
+            .filter(|_| !current.is_empty())
+            .map(|routing| routing.route(RouteRequest::read(current.clone())));
         let owner = Arc::new_cyclic(|owner| Owner {
             demands: Arc::new(Requests {
                 held: Mutex::new(Some(Held::default())),
@@ -651,7 +670,6 @@ impl FavaSubscriptions {
             &demands,
             staleness,
         );
-        let routing = self.routing.clone();
         let relay_for = Arc::clone(&self.relay_for);
         let retained = Arc::clone(&demands);
         let task = scope.uses_relays().then(|| tokio::spawn(async move {
@@ -661,7 +679,9 @@ impl FavaSubscriptions {
                     result = async { match &mut route_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { false },
                 };
                 let current = sendable(&filters.snapshot());
-                if inputs_changed && scope.uses_routers() {
+                if inputs_changed
+                    && let Some(routing) = &routing
+                {
                     route = (!current.is_empty()).then(|| routing.route(RouteRequest::read(current.clone())));
                     route_changes = route.as_ref().map(|route| route.live().changes());
                 }
@@ -1035,8 +1055,8 @@ mod tests {
 
     #[test]
     fn local_only_filters_need_neither_relay_nor_tokio_runtime() {
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(|_, _| panic!("local read created relay")),
             Arc::new(|task| task()),
         )
@@ -1045,7 +1065,7 @@ mod tests {
         let scope = Scope::default().with_use_relays(false);
         assert!(
             owner
-                .subscribe(SubscribeInput::new(filters.live(), scope))
+                .subscribe(SubscribeInput::new(filters.live(), scope), &routing)
                 .requests()
                 .snapshot()
                 .is_empty()
@@ -1065,15 +1085,15 @@ mod tests {
         )
         .build();
         let handed_out = made.clone();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(move |_, _| handed_out.clone()),
             Arc::new(|task| task()),
         )
         .build();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
-        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
         let requests = subscription.requests();
         let request = requests.snapshot()[0].clone();
         assert_eq!(request.relay.url(), &relay);
@@ -1088,8 +1108,8 @@ mod tests {
     #[tokio::test]
     async fn refilter_moves_held_req_and_empty_filters_release_demand() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(|url, _| {
                 Relay::builder(
                     url.clone(),
@@ -1106,7 +1126,7 @@ mod tests {
         .build();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
-        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay.url(), &relay);
         let before = Arc::as_ptr(
@@ -1151,8 +1171,8 @@ mod tests {
     #[tokio::test]
     async fn a_filter_that_matches_nothing_is_not_sent() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(|url, _| {
                 Relay::builder(
                     url.clone(),
@@ -1171,7 +1191,7 @@ mod tests {
         nobody.authors = Some(Default::default());
         let filters = Value::new(vec![nobody.clone()]);
         let scope = Scope::default().with_exclusive_relays([relay]);
-        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
         let requests = subscription.requests();
         assert!(requests.snapshot().is_empty());
         let mut changes = requests.changes();
@@ -1245,8 +1265,8 @@ mod tests {
             .note("hi", 1)
             .await;
         answering.relay(&first).store([note.clone()]);
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new({
                 let (first, answering, refusing) = (first.clone(), answering, refusing);
                 move |url, _| {
@@ -1273,10 +1293,13 @@ mod tests {
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([first.clone(), second.clone()]);
         let (heard, hooks) = listening();
-        let _subscription = owner.subscribe(SubscribeInput {
-            hooks,
-            ..SubscribeInput::new(filters.live(), scope)
-        });
+        let _subscription = owner.subscribe(
+            SubscribeInput {
+                hooks,
+                ..SubscribeInput::new(filters.live(), scope)
+            },
+            &routing,
+        );
 
         heard_len(&heard, 3).await;
         let got = heard.lock().unwrap().clone();
@@ -1301,8 +1324,8 @@ mod tests {
     #[tokio::test]
     async fn a_hook_can_close_the_subscription_and_the_check_is_still_recorded() {
         let transport = MockTransport::new();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             relays_over(&transport),
             Arc::new(|task| task()),
         )
@@ -1314,27 +1337,33 @@ mod tests {
         ]);
         let closed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&closed);
-        let _subscription = owner.subscribe(SubscribeInput {
-            hooks: Hooks {
-                on_eose: Some(Arc::new(move |handle, _| {
-                    handle.close();
-                    flag.store(true, Ordering::Release);
-                })),
-                ..Hooks::default()
+        let _subscription = owner.subscribe(
+            SubscribeInput {
+                hooks: Hooks {
+                    on_eose: Some(Arc::new(move |handle, _| {
+                        handle.close();
+                        flag.store(true, Ordering::Release);
+                    })),
+                    ..Hooks::default()
+                },
+                ..SubscribeInput::new(profile.live(), scope.clone())
             },
-            ..SubscribeInput::new(profile.live(), scope.clone())
-        });
+            &routing,
+        );
         // The relay holds nothing, so it answers with EOSE.
         while !closed.load(Ordering::Acquire) {
             tokio::task::yield_now().await;
         }
         // The close ran inside on_eose; the REQ had EOSE, so it counts as a check.
         let (heard, hooks) = listening();
-        let probe = owner.subscribe(SubscribeInput {
-            accepted_staleness: Some(Duration::from_secs(3600)),
-            hooks,
-            ..SubscribeInput::new(profile.live(), scope)
-        });
+        let probe = owner.subscribe(
+            SubscribeInput {
+                accepted_staleness: Some(Duration::from_secs(3600)),
+                hooks,
+                ..SubscribeInput::new(profile.live(), scope)
+            },
+            &routing,
+        );
         assert!(probe.requests().snapshot().is_empty());
         heard_len(&heard, 1).await;
         assert_eq!(*heard.lock().unwrap(), [format!("skipped {relay}")]);
@@ -1351,15 +1380,15 @@ mod tests {
             },
         )
         .build();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(move |_, _| relay.clone()),
             Arc::new(|task| task()),
         )
         .build();
         let scope = Scope::default().with_exclusive_relays([url("r1")]);
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
-        let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
+        let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()), &routing);
         while !first.requests().snapshot()[0].progress.snapshot().eose {
             tokio::task::yield_now().await;
         }
@@ -1369,13 +1398,16 @@ mod tests {
         let runtime = tokio::runtime::Handle::current();
         std::thread::spawn(move || {
             let _runtime = runtime.enter();
-            let _ = opened.send(owner.subscribe(SubscribeInput {
-                hooks: Hooks {
-                    on_eose: Some(Arc::new(|handle, _| handle.close())),
-                    ..Hooks::default()
+            let _ = opened.send(owner.subscribe(
+                SubscribeInput {
+                    hooks: Hooks {
+                        on_eose: Some(Arc::new(|handle, _| handle.close())),
+                        ..Hooks::default()
+                    },
+                    ..SubscribeInput::new(filters.live(), scope)
                 },
-                ..SubscribeInput::new(filters.live(), scope)
-            }));
+                &routing,
+            ));
         });
         let second = tokio::time::timeout(Duration::from_secs(5), joiner)
             .await
@@ -1387,8 +1419,8 @@ mod tests {
     #[tokio::test]
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
         let transport = MockTransport::new();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             relays_over(&transport),
             Arc::new(|task| task()),
         )
@@ -1396,7 +1428,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
-        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
         let requests = subscription.requests();
         let held = requests.snapshot()[0].clone();
 
@@ -1493,8 +1525,7 @@ mod tests {
         let transport = MockTransport::new();
         transport.silent(true);
         let owner =
-            FavaSubscriptions::builder(routing, relays_over(&transport), Arc::new(|task| task()))
-                .build();
+            FavaSubscriptions::builder(relays_over(&transport), Arc::new(|task| task())).build();
         let profile = |author| FilterSnapshot::new().kind(KIND_METADATA).author(author);
         let check = |relay: &RelayUrl, author| {
             owner
@@ -1514,16 +1545,19 @@ mod tests {
                 .authors([alice, bob, carol]),
         ]);
         let scope = Scope::default();
-        let stale = owner.subscribe(SubscribeInput {
-            accepted_staleness: Some(Duration::from_secs(3600)),
-            ..SubscribeInput::new(filters.live(), scope.clone())
-        });
+        let stale = owner.subscribe(
+            SubscribeInput {
+                accepted_staleness: Some(Duration::from_secs(3600)),
+                ..SubscribeInput::new(filters.live(), scope.clone())
+            },
+            &routing,
+        );
         assert_eq!(sent(&stale, &r1), Some(BTreeSet::from([bob, carol])));
         assert_eq!(sent(&stale, &r2), Some(BTreeSet::from([bob])));
         assert_eq!(sent(&stale, &r3), Some(BTreeSet::from([carol])));
 
         // Without the option every relay is asked for everyone it serves.
-        let always = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+        let always = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
         assert_eq!(
             sent(&always, &r1),
             Some(BTreeSet::from([alice, bob, carol]))
@@ -1533,8 +1567,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_released_req_with_eose_is_a_check_and_a_covered_relay_is_skipped() {
         let transport = MockTransport::new();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             relays_over(&transport),
             Arc::new(|task| task()),
         )
@@ -1553,10 +1587,10 @@ mod tests {
 
         // No EOSE yet: closing records nothing.
         transport.silent(true);
-        let first = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()));
+        let first = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()), &routing);
         first.close();
         let (heard, hooks) = listening();
-        let asked = owner.subscribe(accepting(hooks));
+        let asked = owner.subscribe(accepting(hooks), &routing);
         assert!(heard.lock().unwrap().is_empty(), "nothing was skipped");
         assert!(
             sent(&asked, &relay).is_some(),
@@ -1567,7 +1601,7 @@ mod tests {
 
         // EOSE, then close: a check.
         transport.silent(false);
-        let second = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()));
+        let second = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()), &routing);
         let mut progress = second.requests().snapshot()[0].progress.clone();
         while !progress.snapshot().eose {
             progress.changed().await.unwrap();
@@ -1575,27 +1609,30 @@ mod tests {
         second.close();
 
         let (heard, hooks) = listening();
-        let covered = owner.subscribe(accepting(hooks));
+        let covered = owner.subscribe(accepting(hooks), &routing);
         assert!(
             covered.requests().snapshot().is_empty(),
             "no relay left to ask"
         );
         assert_eq!(*heard.lock().unwrap(), [format!("skipped {relay}")]);
-        let finite = owner.subscribe(SubscribeInput {
-            close_on_eose: true,
-            ..accepting(Hooks::default())
-        });
+        let finite = owner.subscribe(
+            SubscribeInput {
+                close_on_eose: true,
+                ..accepting(Hooks::default())
+            },
+            &routing,
+        );
         assert_eq!(*finite.backfill().snapshot(), Backfill::Complete);
         // Aged past the accepted staleness, the relay is asked again.
         tokio::time::advance(Duration::from_secs(3601)).await;
         let (heard, hooks) = listening();
-        let aged = owner.subscribe(accepting(hooks));
+        let aged = owner.subscribe(accepting(hooks), &routing);
         assert!(sent(&aged, &relay).is_some());
         assert!(heard.lock().unwrap().is_empty());
         // A subscription that accepts nothing asks regardless.
         assert!(
             sent(
-                &owner.subscribe(SubscribeInput::new(profile.live(), scope.clone())),
+                &owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()), &routing),
                 &relay
             )
             .is_some()
@@ -1680,6 +1717,7 @@ mod tests {
     /// relays and the owner hand to the event worker waits for `run_queued`.
     struct Mocked {
         transport: fava_transport_mock::MockTransport,
+        routing: FavaRouting,
         owner: FavaSubscriptions,
         queued: Queued,
     }
@@ -1701,7 +1739,6 @@ mod tests {
             let pool = Mutex::new(BTreeMap::<RelayUrl, Relay>::new());
             let (shared, relays) = (transport.clone(), Arc::clone(&settled));
             let owner = FavaSubscriptions::builder(
-                routing,
                 Arc::new(move |url, _| {
                     pool.lock()
                         .unwrap()
@@ -1724,9 +1761,14 @@ mod tests {
             .build();
             Self {
                 transport,
+                routing,
                 owner,
                 queued,
             }
+        }
+
+        fn subscribe(&self, input: SubscribeInput) -> RelayRequests {
+            self.owner.subscribe(input, &self.routing)
         }
 
         fn run_queued(&self) {
@@ -1787,7 +1829,7 @@ mod tests {
         mocked.transport.silent(true);
         let (heard, hooks) = listening();
         let scope = Scope::default().with_exclusive_relays([r1.clone(), r2.clone(), r3.clone()]);
-        let subscription = mocked.owner.subscribe(closing(&notes(), scope, hooks));
+        let subscription = mocked.subscribe(closing(&notes(), scope, hooks));
         until(|| mocked.transport.reqs().len() == 3).await;
         // The same filters get the same subscription id on every relay, so closes are told apart
         // by relay.
@@ -1821,7 +1863,7 @@ mod tests {
         let r1 = url("r1");
         let (heard, hooks) = listening();
         let scope = Scope::default().with_exclusive_relays([r1.clone()]);
-        let subscription = mocked.owner.subscribe(SubscribeInput {
+        let subscription = mocked.subscribe(SubscribeInput {
             hooks,
             ..SubscribeInput::new(notes().live(), scope)
         });
@@ -1844,12 +1886,8 @@ mod tests {
         mocked.transport.silent(true);
         let scope = Scope::default().with_exclusive_relays([r1.clone()]);
         let filters = notes();
-        let live = mocked
-            .owner
-            .subscribe(SubscribeInput::new(filters.live(), scope.clone()));
-        let finishing = mocked
-            .owner
-            .subscribe(closing(&filters, scope, Hooks::default()));
+        let live = mocked.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
+        let finishing = mocked.subscribe(closing(&filters, scope, Hooks::default()));
         until(|| mocked.transport.relay(&r1).held() > 0).await;
         assert_eq!(mocked.transport.reqs().len(), 1, "one shared wire REQ");
         let id = mocked.transport.reqs()[0].1.clone();
@@ -1868,9 +1906,7 @@ mod tests {
         let r1 = url("r1");
         let scope = Scope::default().with_exclusive_relays([r1.clone()]);
         let filters = notes();
-        let live = mocked
-            .owner
-            .subscribe(SubscribeInput::new(filters.live(), scope.clone()));
+        let live = mocked.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
         until(|| {
             mocked.run_queued();
             live.requests()
@@ -1883,7 +1919,7 @@ mod tests {
         // Joins a wire REQ that already had its EOSE: the hook runs inline in `subscribe`, or
         // later on the worker, and the user hears it once either way.
         let (heard, hooks) = listening();
-        let joined = mocked.owner.subscribe(closing(&filters, scope, hooks));
+        let joined = mocked.subscribe(closing(&filters, scope, hooks));
         until(|| {
             mocked.run_queued();
             heard.lock().unwrap().len() == 1 && asked(&joined).is_empty()
@@ -1914,7 +1950,7 @@ mod tests {
         let (heard, hooks) = listening();
         let scope = Scope::default().with_exclusive_relays([r1.clone()]);
         let filters = notes();
-        let subscription = mocked.owner.subscribe(closing(&filters, scope, hooks));
+        let subscription = mocked.subscribe(closing(&filters, scope, hooks));
         until(|| mocked.transport.reqs().len() == 1 && asked(&subscription).is_empty()).await;
 
         // A -> B -> A: each change is new work, including the second A.
@@ -1938,7 +1974,7 @@ mod tests {
         let (heard, hooks) = listening();
         let scope = Scope::default().with_exclusive_relays([r1.clone()]);
         let filters = notes();
-        let subscription = mocked.owner.subscribe(closing(&filters, scope, hooks));
+        let subscription = mocked.subscribe(closing(&filters, scope, hooks));
         until(|| mocked.transport.reqs().len() == 1).await;
         filters
             .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
@@ -1994,9 +2030,7 @@ mod tests {
         let metadata = Value::new(vec![FilterSnapshot::new().kind(KIND_METADATA)]);
 
         // A wire REQ for kind 0 that already has its EOSE, held by a plain subscription.
-        let live = mocked
-            .owner
-            .subscribe(SubscribeInput::new(metadata.live(), scope.clone()));
+        let live = mocked.subscribe(SubscribeInput::new(metadata.live(), scope.clone()));
         until(|| {
             mocked.run_queued();
             live.requests()
@@ -2010,7 +2044,7 @@ mod tests {
         // not run the hooks yet (`run_queued` is the worker).
         let (heard, hooks) = listening();
         let filters = notes();
-        let closing_subscription = mocked.owner.subscribe(closing(&filters, scope, hooks));
+        let closing_subscription = mocked.subscribe(closing(&filters, scope, hooks));
         let stale = {
             let held = closing_subscription.owner.demands.held.lock().unwrap();
             let held = held.as_ref().unwrap();
@@ -2117,9 +2151,7 @@ mod tests {
                 .authors([alice, bob, carol]),
         ]);
         let subscription =
-            mocked
-                .owner
-                .subscribe(closing(&filters, Scope::default(), Hooks::default()));
+            mocked.subscribe(closing(&filters, Scope::default(), Hooks::default()));
         let counts = || {
             (
                 mocked.reqs_to(&r1),
@@ -2165,9 +2197,7 @@ mod tests {
             Scope::default().with_exclusive_relays(relays.iter().map(|relay| (*relay).clone()))
         };
         let subscription =
-            mocked
-                .owner
-                .subscribe(closing(&filters, wanted(&[&r1, &r2]), Hooks::default()));
+            mocked.subscribe(closing(&filters, wanted(&[&r1, &r2]), Hooks::default()));
         until(|| mocked.transport.reqs().len() == 2 && asked(&subscription).is_empty()).await;
 
         // Only the scope the refresh is given changes, as a route would: the same filters.
@@ -2220,7 +2250,7 @@ mod tests {
                 .authors([alice, bob, carol]),
         ]);
         let (heard, hooks) = listening();
-        let subscription = mocked.owner.subscribe(SubscribeInput {
+        let subscription = mocked.subscribe(SubscribeInput {
             accepted_staleness: Some(Duration::from_secs(3600)),
             ..closing(&filters, Scope::default(), hooks)
         });
@@ -2272,8 +2302,8 @@ mod tests {
             },
         )
         .build();
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(move |_, _| shared.clone()),
             Arc::new(|task| task()),
         )
@@ -2282,14 +2312,20 @@ mod tests {
         let notes = notes();
         let metadata = Value::new(vec![FilterSnapshot::new().kind(KIND_METADATA)]);
         // Each has a wire REQ of its own: groupable requests would share one.
-        let finishing = owner.subscribe(SubscribeInput {
-            groupable: false,
-            ..closing(&notes, scope.clone(), Hooks::default())
-        });
-        let staying = owner.subscribe(SubscribeInput {
-            groupable: false,
-            ..SubscribeInput::new(metadata.live(), scope)
-        });
+        let finishing = owner.subscribe(
+            SubscribeInput {
+                groupable: false,
+                ..closing(&notes, scope.clone(), Hooks::default())
+            },
+            &routing,
+        );
+        let staying = owner.subscribe(
+            SubscribeInput {
+                groupable: false,
+                ..SubscribeInput::new(metadata.live(), scope)
+            },
+            &routing,
+        );
 
         // The first session ends before any EOSE: both are unfinished and both are retried.
         until(|| transport.reqs().len() == 2).await;
@@ -2330,7 +2366,6 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::<(RelayUrl, Option<PublicKey>)>::new()));
         let (routing, placement) = routed(vec![(alice_key, vec![r1.clone()])]);
         let owner = FavaSubscriptions::builder(
-            routing,
             {
                 let seen = Arc::clone(&seen);
                 let transport = transport.clone();
@@ -2358,7 +2393,7 @@ mod tests {
         // Signer session passes Some(alice), including on subsequent routed refreshes.
         let signer_scope = Scope::default().with_session(alice.signer());
         assert!(matches!(signer_scope.session(), Some(Session::Signer(_))));
-        let signer_sub = owner.subscribe(SubscribeInput::new(filters.live(), signer_scope));
+        let signer_sub = owner.subscribe(SubscribeInput::new(filters.live(), signer_scope), &routing);
         assert_eq!(*seen.lock().unwrap(), vec![(r1.clone(), Some(alice_key))]);
         placement.set(vec![(alice_key, vec![r1.clone(), r2.clone()])]);
         until(|| seen.lock().unwrap().len() == 2).await;
@@ -2373,14 +2408,15 @@ mod tests {
         let readonly_scope = Scope::default()
             .with_exclusive_relays([r1.clone()])
             .with_session(Session::ReadOnly(alice_key));
-        let readonly_sub = owner.subscribe(SubscribeInput::new(filters.live(), readonly_scope));
+        let readonly_sub =
+            owner.subscribe(SubscribeInput::new(filters.live(), readonly_scope), &routing);
         assert_eq!(*seen.lock().unwrap(), vec![(r1.clone(), Some(alice_key))]);
         readonly_sub.close();
 
         // Unscoped passes None.
         seen.lock().unwrap().clear();
         let unscoped = Scope::default().with_exclusive_relays([r1.clone()]);
-        let unscoped_sub = owner.subscribe(SubscribeInput::new(filters.live(), unscoped));
+        let unscoped_sub = owner.subscribe(SubscribeInput::new(filters.live(), unscoped), &routing);
         assert_eq!(*seen.lock().unwrap(), vec![(r1, None)]);
         unscoped_sub.close();
     }
@@ -2441,8 +2477,8 @@ mod tests {
         .auth_policies(vec![policy])
         .build();
 
+        let routing = FavaRouting::new();
         let owner = FavaSubscriptions::builder(
-            FavaRouting::new(),
             Arc::new(move |_, _| relay.clone()),
             Arc::new(|task| task()),
         )
@@ -2459,27 +2495,30 @@ mod tests {
         let scope = Scope::default()
             .with_session(alice.signer())
             .with_exclusive_relays([relay_url.clone()]);
-        let sub = owner.subscribe(SubscribeInput {
-            hooks: Hooks {
-                on_event_seen: Some(Arc::new(move |_, event, relay| {
-                    events_capture
-                        .lock()
-                        .unwrap()
-                        .push((relay.clone(), event.id));
-                })),
-                on_eose: Some(Arc::new(move |_, relay| {
-                    eose_capture.lock().unwrap().push(relay.clone());
-                })),
-                on_closed: Some(Arc::new(move |_, relay, message| {
-                    closed_capture
-                        .lock()
-                        .unwrap()
-                        .push((relay.clone(), message.to_owned()));
-                })),
-                on_skipped: None,
+        let sub = owner.subscribe(
+            SubscribeInput {
+                hooks: Hooks {
+                    on_event_seen: Some(Arc::new(move |_, event, relay| {
+                        events_capture
+                            .lock()
+                            .unwrap()
+                            .push((relay.clone(), event.id));
+                    })),
+                    on_eose: Some(Arc::new(move |_, relay| {
+                        eose_capture.lock().unwrap().push(relay.clone());
+                    })),
+                    on_closed: Some(Arc::new(move |_, relay, message| {
+                        closed_capture
+                            .lock()
+                            .unwrap()
+                            .push((relay.clone(), message.to_owned()));
+                    })),
+                    on_skipped: None,
+                },
+                ..SubscribeInput::new(filters.live(), scope)
             },
-            ..SubscribeInput::new(filters.live(), scope)
-        });
+            &routing,
+        );
 
         mock.next_connect().await.accept();
         let ClientMessage::Req {
@@ -2596,15 +2635,15 @@ mod tests {
             .auth_policies(vec![policy])
             .build();
 
+            let routing = FavaRouting::new();
             let owner = FavaSubscriptions::builder(
-                FavaRouting::new(),
                 Arc::new(move |_, _| relay.clone()),
                 Arc::new(|task| task()),
             )
             .build();
 
             let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
-            let sub = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+            let sub = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
 
             mock.next_connect().await.accept();
             let ClientMessage::Req { .. } = mock.next_write().await.finish() else {
@@ -2624,5 +2663,88 @@ mod tests {
             sub.close();
             mock.disconnect();
         }
+    }
+
+    #[tokio::test]
+    async fn subscribe_unrouted_ignores_routing_and_uses_explicit_relays_and_refilter() {
+        let transport = MockTransport::new();
+        let owner =
+            FavaSubscriptions::builder(relays_over(&transport), Arc::new(|task| task())).build();
+        let r1 = url("r1");
+
+        // Default scope (`uses_routers() == true`) with no explicit relays opens zero requests
+        // and stays empty across refilters.
+        let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        let default_sub =
+            owner.subscribe_unrouted(SubscribeInput::new(filters.live(), Scope::default()));
+        assert!(default_sub.requests().snapshot().is_empty());
+        filters
+            .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(default_sub.requests().snapshot().is_empty());
+
+        // `on_relays([r1])` asks `r1` and refilters through the shared implementation.
+        let explicit_filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        let explicit_scope = Scope::default().with_on_relays([r1.clone()]);
+        let explicit_sub = owner.subscribe_unrouted(SubscribeInput::new(
+            explicit_filters.live(),
+            explicit_scope,
+        ));
+        let requests = explicit_sub.requests();
+        assert_eq!(asked(&explicit_sub), BTreeSet::from([r1.clone()]));
+        let mut changes = requests.changes();
+        explicit_filters
+            .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
+            .unwrap();
+        changes.changed().await.unwrap();
+        assert_eq!(
+            requests.snapshot()[0].filters.as_ref(),
+            &[FilterSnapshot::new().kind(KIND_METADATA)]
+        );
+    }
+
+    #[tokio::test]
+    async fn fixed_relay_subscribe_does_not_retain_routing_in_refilter_task() {
+        struct DropTracker(Arc<()>);
+        impl fava_routing::Router for DropTracker {
+            fn open(
+                &self,
+                _: &fava_routing::RouteRequest,
+            ) -> Box<dyn fava_routing::RouterWork> {
+                let _ = &self.0;
+                panic!("fixed-relay subscription must never consult routers");
+            }
+        }
+
+        let marker = Arc::new(());
+        let weak_marker = Arc::downgrade(&marker);
+        let routing = FavaRouting::new();
+        routing.install(fava_routing::Routers::new().with(DropTracker(marker)));
+
+        let transport = MockTransport::new();
+        let owner =
+            FavaSubscriptions::builder(relays_over(&transport), Arc::new(|task| task())).build();
+        let relay = url("r1");
+        let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        let scope = Scope::default().with_exclusive_relays([relay]);
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
+
+        // Drop the caller's FavaRouting handle while the subscription and its refilter task stay alive.
+        drop(routing);
+        assert!(
+            weak_marker.upgrade().is_none(),
+            "fixed-relay refilter task must not retain FavaRouting"
+        );
+        // The subscription keeps refiltering cleanly without FavaRouting.
+        let mut changes = subscription.requests().changes();
+        filters
+            .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
+            .unwrap();
+        changes.changed().await.unwrap();
+        assert_eq!(
+            subscription.requests().snapshot()[0].filters.as_ref(),
+            &[FilterSnapshot::new().kind(KIND_METADATA)]
+        );
     }
 }

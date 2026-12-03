@@ -6,11 +6,11 @@ handle drops, deciding which relay gets asked for a filter and with what.
 
 ## State and ownership
 
-- `FavaSubscriptions::builder(routing, relay_for, settled)` takes a relay factory that supplies the
+- `FavaSubscriptions::builder(relay_for, settled)` takes a relay factory that supplies the
   `fava_relay::Relay` for one relay URL and acting account, and the `settled` input of the event worker
   (`fava_event_model::EventInput::settled`), which orders a subscription's `on_skipped` after the
-  worker's own work. Every hook of a subscription is called through the same worker, so they arrive
-  in one order and never under a lock of this crate.
+  worker's own work. `FavaSubscriptions` does not retain `FavaRouting`; every hook of a subscription
+  is called through the same worker, so they arrive in one order and never under a lock of this crate.
 
 ## `RelayRequest`
 
@@ -61,16 +61,16 @@ rewritten and either can run again. `on_skipped` can repeat on every refresh, an
 can overturn it by asking the relay. A hook still queued when the subscription closes is not called;
 the hooks hold the handle weakly, so they keep nothing alive.
 
-## `subscribe(input)`
+## `subscribe(input, routing)` and `subscribe_unrouted(input)`
 
 ```text
 impl FavaSubscriptions { // Clone
     fn builder(
-        routing: FavaRouting,
         relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
         settled: EventSettledCallback,
     ) -> FavaSubscriptionsBuilder
-    fn subscribe(&self, input: SubscribeInput) -> RelayRequests
+    fn subscribe(&self, input: SubscribeInput, routing: &FavaRouting) -> RelayRequests
+    fn subscribe_unrouted(&self, input: SubscribeInput) -> RelayRequests
 }
 impl FavaSubscriptionsBuilder {
     fn recent_check_capacity(self, capacity: NonZeroUsize) -> Self // default 100,000 keys
@@ -85,6 +85,11 @@ pub struct SubscribeInput {
     hooks: Hooks,
 }
 ```
+
+`subscribe(input, routing)` consults and retains `routing` only when `input.scope.uses_routers()`
+is true; fixed-relay scopes never retain `FavaRouting` in their refilter task.
+`subscribe_unrouted(input)` shares the exact same recent-check memory, hooks, `close_on_eose`, and
+refiltering implementation with `routing: None` (used by routers via `RouterContext::subscribe`).
 
 `groupable: false` gives each of the subscription's requests a relay `REQ` of its own, which no
 other request joins.
@@ -192,15 +197,15 @@ use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 
 // A local-only scope never calls the relay factory.
+let routing = FavaRouting::new();
 let subscriptions = FavaSubscriptions::builder(
-    FavaRouting::new(),
     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
     Arc::new(|task| task()),
 )
 .build();
 let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
 let local = Scope::default().with_use_relays(false);
-let demand = subscriptions.subscribe(SubscribeInput::new(filters.live(), local));
+let demand = subscriptions.subscribe(SubscribeInput::new(filters.live(), local), &routing);
 assert!(demand.requests().snapshot().is_empty());
 ```
 
@@ -217,8 +222,8 @@ use fava_primitives::{FilterSnapshot, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl};
 use fava_transport_mock::MockTransport;
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
+let routing = FavaRouting::new();
 let owner = FavaSubscriptions::builder(
-    FavaRouting::new(),
     Arc::new(|url, _| Relay::builder(url.clone(), Arc::new(MockTransport::new()), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) }).build()),
     Arc::new(|task| task()),
 )
@@ -226,7 +231,7 @@ let owner = FavaSubscriptions::builder(
 let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
 let scope = Scope::default().with_exclusive_relays([relay.clone()]);
 
-let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
 let demands = subscription.requests();
 assert_eq!(demands.snapshot()[0].relay.url(), &relay);
 let mut changes = demands.changes();
