@@ -1,54 +1,180 @@
 # Data Model: Outbox Router Correctness and Routing Hygiene
 
-This plan introduces minimal internal state changes and one lightweight public weak handle (`WeakFava`) while keeping `fava-routing`'s wire and trait contracts (`Router`, `RouterWork`, `RouteRequest`, `Destination`, `RouterObservation`, `RouteState`) unchanged.
+This plan establishes a strict bottom-up runtime DAG (Option B: `RouterContext` and `AuthContext` in `fava`, unrouted `FavaSubscriptions`, build-time `FavaRelayPoolsBuilder::auth_policies`, zero new crates, zero `WeakFava`) while keeping `fava-routing`'s wire and trait contracts (`Router`, `RouterWork`, `RouteRequest`, `Destination`, `RouterObservation`, `RouteState`) unchanged.
 
-## `fava`
+## Strict Bottom-Up Runtime DAG
 
-### `Fava` and `WeakFava` (`crates/fava/src/lib.rs`)
+```text
+Layer 0: EventCache, PublicationStore, EncryptionStore, Transport, session/current_pubkey Values
+Layer 1: FavaEvents (-> EventCache), FavaObservations (-> FavaEvents)
+Layer 2: AuthContext -> AuthenticationPolicy (AcceptUserRelays -> FavaObservations, Live<Option<Session>>)
+Layer 3: FavaRelayPools (-> Transport, EventInput -> FavaEvents, immutable Arc<[Arc<dyn AuthenticationPolicy>]>)
+Layer 4: FavaSubscriptions (-> relay_for -> FavaRelayPools, settled -> FavaEvents; NO FavaRouting)
+Layer 5: RouterContext (-> FavaEvents, FavaObservations, FavaRelayPools, FavaSubscriptions, Live<Option<Session>>)
+         -> Routers (OutboxRouter -> RouterContext; RelayHints -> FavaEvents)
+Layer 6: FavaRouting (-> Routers)
+Layer 7: FavaPublications (-> PublicationStore, callbacks -> FavaEvents, relay_for -> FavaRelayPools, FavaRouting)
+Layer 8: Fava (-> Arc<Inner> holding Layers 1–7)
+```
 
-Consolidate all `Fava` state into `Inner` so `Fava` holds a single `Arc<Inner>`:
+Every strong `Arc` edge points strictly downward.
+
+## `fava-subscriptions`
+
+### `FavaSubscriptions` and `FavaSubscriptionsBuilder` (`crates/fava-subscriptions/src/lib.rs`)
+
+```rust
+#[derive(Clone)]
+pub struct FavaSubscriptions {
+    relay_for: Arc<RelayFor>,
+    settled: EventSettledCallback,
+    checks: Arc<Checks>,
+}
+
+#[must_use = "a subscription owner is not created until `.build()`"]
+pub struct FavaSubscriptionsBuilder {
+    relay_for: Arc<RelayFor>,
+    settled: EventSettledCallback,
+    recent_check_capacity: NonZeroUsize,
+}
+
+impl FavaSubscriptions {
+    pub fn builder(
+        relay_for: Arc<RelayFor>,
+        settled: EventSettledCallback,
+    ) -> FavaSubscriptionsBuilder;
+
+    /// App subscriptions: uses `routing` only when `input.scope.uses_routers()`.
+    pub fn subscribe(&self, input: SubscribeInput, routing: &FavaRouting) -> RelayRequests {
+        let routing = input.scope.uses_routers().then(|| routing.clone());
+        self.subscribe_with(input, routing)
+    }
+
+    /// Router and unrouted subscriptions: never invokes or retains `FavaRouting`.
+    pub fn subscribe_unrouted(&self, input: SubscribeInput) -> RelayRequests {
+        self.subscribe_with(input, None)
+    }
+
+    fn subscribe_with(
+        &self,
+        input: SubscribeInput,
+        routing: Option<FavaRouting>,
+    ) -> RelayRequests;
+}
+```
+
+## `fava-relay-pools`
+
+### `FavaRelayPoolsBuilder` and `FavaRelayPools` (`crates/fava-relay-pools/src/lib.rs`)
 
 ```rust
 struct Inner {
-    observations: FavaObservations,
-    routing: FavaRouting,
-    relays: FavaRelayPools,
-    subscriptions: Mutex<FavaSubscriptions>,
-    publications: FavaPublications,
-    encryption_store: Mutex<Option<Arc<dyn EncryptionStore>>>,
-    session: Value<Option<Session>>,
-    current_pubkey: Value<Option<PublicKey>>,
-    session_lock: Mutex<()>,
+    transport: Arc<dyn Transport>,
+    input: EventInput,
+    req_debounce: Duration,
+    auth_policies: Arc<[Arc<dyn AuthenticationPolicy>]>, // immutable; Mutex removed
+    by_url: Mutex<BTreeMap<RelayUrl, Vec<Relay>>>,
+    relays: Value<Arc<[Relay]>>,
 }
 
 #[derive(Clone)]
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
-pub struct Fava {
-    inner: Arc<Inner>,
+pub struct FavaRelayPoolsBuilder {
+    transport: Arc<dyn Transport>,
+    req_debounce: Duration,
+    auth_policies: Arc<[Arc<dyn AuthenticationPolicy>]>,
 }
 
-/// A non-owning reference to a `Fava` instance, returned by [`Fava::downgrade`].
-#[derive(Clone)]
-pub struct WeakFava(Weak<Inner>);
+impl FavaRelayPoolsBuilder {
+    #[must_use]
+    pub fn auth_policies(
+        mut self,
+        policies: impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>,
+    ) -> Self;
 
-impl Fava {
-    /// Returns a non-owning handle that upgrades while any `Fava` clone is alive.
-    pub fn downgrade(&self) -> WeakFava {
-        WeakFava(Arc::downgrade(&self.inner))
-    }
-}
-
-impl WeakFava {
-    /// Upgrades to a live `Fava` handle, or `None` once all `Fava` handles have dropped.
-    pub fn upgrade(&self) -> Option<Fava> {
-        self.0.upgrade().map(|inner| Fava { inner })
-    }
+    pub fn build(self, input: EventInput) -> FavaRelayPools;
 }
 ```
 
-- `with_recent_check_capacity(self, capacity: NonZeroUsize) -> Self` updates `*self.inner.subscriptions.lock()...` in place.
-- `with_encryption_store(self, store: impl EncryptionStore) -> Self` updates `*self.inner.encryption_store.lock()...` in place.
-- `Fava::ops(&self)` clones `FavaSubscriptions` out of the mutex (a cheap handle clone), `observations`, `publications`, and `session`.
+`FavaRelayPools::install_auth_policies` is deleted.
+
+## `fava`
+
+### `AuthContext`, `PreparedAuthPolicy`, and `AcceptUserRelays` (`crates/fava/src/auth.rs`)
+
+```rust
+#[derive(Clone)]
+pub struct AuthContext {
+    events: FavaEvents,
+    observations: FavaObservations,
+    session: Live<Option<Session>>,
+}
+
+impl AuthContext {
+    pub fn events(&self) -> FavaEvents;
+    pub fn observations(&self) -> FavaObservations;
+    pub fn session(&self) -> Live<Option<Session>>;
+}
+
+type BuildPolicy = Arc<dyn Fn(&AuthContext) -> Arc<dyn AuthenticationPolicy> + Send + Sync>;
+
+impl PreparedAuthPolicy {
+    pub fn new<P: AuthenticationPolicy>(
+        build: impl Fn(&AuthContext) -> P + Send + Sync + 'static,
+    ) -> Self;
+}
+
+pub struct AcceptUserRelays {
+    observations: FavaObservations,
+    session: Live<Option<Session>>,
+}
+```
+
+`AcceptUserRelays` holds `observations` and read-only `session` directly with zero `Weak<Inner>`.
+
+### `RouterContext`, `PreparedRouter`, and `SubscribeOps` / `PublishOps` (`crates/fava/src/lib.rs`)
+
+```rust
+#[derive(Clone)]
+pub struct RouterContext {
+    events: FavaEvents,
+    observations: FavaObservations,
+    pool: FavaRelayPools,
+    subscriptions: FavaSubscriptions,
+    session: Live<Option<Session>>,
+}
+
+impl RouterContext {
+    pub fn events(&self) -> FavaEvents;
+    pub fn observations(&self) -> FavaObservations;
+    pub fn pool(&self) -> FavaRelayPools;
+    pub fn session(&self) -> Live<Option<Session>>;
+    /// Reuses `fava::SubscribeBuilder` with `routing: None`.
+    pub fn subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder;
+}
+
+type Build = Arc<dyn Fn(&RouterContext, Routers) -> Routers + Send + Sync>;
+
+impl PreparedRouter {
+    pub fn new<R: Router>(build: impl Fn(&RouterContext) -> R + Send + Sync + 'static) -> Self;
+}
+
+#[derive(Clone)]
+struct SubscribeOps {
+    subscriptions: FavaSubscriptions,
+    observations: FavaObservations,
+    routing: Option<FavaRouting>, // Some(...) from Fava::subscribe; None from RouterContext::subscribe
+    session: Live<Option<Session>>,
+}
+
+#[derive(Clone)]
+struct PublishOps {
+    publications: FavaPublications,
+    session: Live<Option<Session>>,
+}
+```
+
+`Fava` remains `pub struct Fava { inner: Arc<Inner> }` (already consolidated in `7d420545`) with no `WeakFava`.
 
 ## `fava-routing`
 
@@ -70,7 +196,7 @@ Constant: `const MAX_INBOX_RECIPIENTS: usize = 4;` (events with `len() > MAX_INB
 
 ```rust
 struct Shared {
-    fava: WeakFava,
+    ctx: RouterContext,
     indexers: Value<BTreeSet<RelayUrl>>,
     author_max_write_relays: Mutex<Option<usize>>,
     capacity: usize,

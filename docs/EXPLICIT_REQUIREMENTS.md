@@ -2703,12 +2703,22 @@ fava-scope).
 
 2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
 
-- Routers are ordinary fava users with access to anything an app uses: "why can't any router just do
-  fava.subscribe()" (2026-09-10); they call `fava.subscribe` like any other caller and never talk to
-  fava-events directly, and if needed "just change how its fucking built" (2026-09-14). No special
-  vocabulary, trait, artifact code or lookup API for routers, or for any fava crate calling fava
-  ("RouterQueries", "Lookups") (2026-08-23, 2026-09-10). Giving routers something special is worse
-  than the public subscription interface (2026-09-04).
+- Routers reusing underlying machinery without routing, clarification and change of direction:
+  first, the user rejected a parallel lookup trait or router-only query API ("RouterQueries",
+  "Lookups") (2026-08-23, 2026-09-04, 2026-09-10) and asked "why can't any router just do
+  fava.subscribe()" (2026-09-10) rather than talking to `fava-events` directly, and if needed
+  "just change how its fucking built" (2026-09-14). On 2026-12-03 (09:50 UTC, Antigravity
+  session `bd09f2b9-fa71-49fb-9960-3656d021cba5`), the user clarified that routers should never
+  route through other routers and that the goal was reusing the existing underlying machinery:
+
+  > yeah, I think routers shouldnt need to ever use other routes; what I wanted was for routers to not need to reimplement access to cache, live subscriptions, talking to relays; all the underlying machinery that comes from fava-events,observations,subscriptions,cache etc etc
+
+  On 2026-12-03 (10:06 UTC, same session), when an agent presented options to break the
+  `Fava`–router ownership cycle, the user selected Option B: keep `RouterContext` and
+  `PreparedRouter` in `fava` (zero new crates) with a strict bottom-up runtime DAG instead of
+  `WeakFava`. What holds now: routers never invoke routing and receive `RouterContext` (exposing
+  `fava-events`, `fava-observations`, `fava-relay-pools`, the live session, and `fava`'s
+  `SubscribeBuilder` with routing disabled) rather than `&Fava` (routing A39, fava A58).
 - fava-routing fragments a request: a filter for alice and bob may go to relay1 for alice and relay2 for
   bob (2026-09-09, 2026-09-10); routers choose a few relays, not all of each author's (2026-09-09).
 - fava-router-fallback, change of direction: the user floated marking a fallback router, composing routers, or a
@@ -3212,6 +3222,13 @@ fava-scope).
   > 2. yes, land this build stuff first completly unrelated to nip-42 or anything else
 
   Recorded as `fava` A56, `fava-relay` A65, and `swift-bindings` A33.
+- Strict bottom-up runtime DAG with `RouterContext` and `AuthContext` in `fava` (2026-12-03,
+  Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`; see `fava-routing` above for the
+  09:50 UTC verbatim clarification). At 10:06 UTC, answering an agent's options to break the
+  `Fava`–router ownership cycle, the user selected Option B: keep `RouterContext` and
+  `PreparedRouter` in `fava` (zero new crates), build owners strictly bottom-up with no `WeakFava`,
+  and pass auth policies to `fava-relay-pools` at build time rather than via a post-build mutator
+  (fava A58, routing A39, subscriptions A51, relays A66, authentication A1/A19).
 - `Fava`'s own methods are the handle's with the default values, one path for both (see fava-scope).
   Since 2026-11-02 `fava.subscribe()` and `fava.publish()` exist and equal `fava.default().subscribe()`
   and `fava.default().publish()`; `fava.default()` is still the factory for everything else.

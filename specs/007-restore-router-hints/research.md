@@ -5,20 +5,20 @@
 - **Historical implementation**: `git show fd9e4d1c:crates/fava-router-hints/src/lib.rs` (2026-10-09, *"Make relay hints a fixed event-cache lookup"*) implemented `RelayHints` in ~95 lines of production Rust before `c11cde96` (2026-10-13) deleted all four router crates. `fava-router-app`, `fava-router-outbox`, and `fava-router-fallback` were subsequently restored under `crates/routers/`; `fava-router-hints` was left behind even though `docs/specs/routing.md`, `docs/specs/boundaries.md`, `docs/specs/product.md`, and `docs/specs/fava.md` still specify it.
 - **What improved in `fava2` since `fd9e4d1c`**:
   1. `fava-primitives` replaced the external `nostr` crate (`EventId`, `FilterSnapshot`, `RelayUrl`, `SingleLetterTag`, `KIND_COMMENT`).
-  2. `fava_event_store::EventCache::query(&self, filters: &[FilterSnapshot], admitted_relays: Option<&BTreeSet<RelayUrl>>) -> Vec<EventWithRelays>` (`crates/fava-event-store/src/lib.rs:60-64`) is now **infallible** (no `.expect(...)` panic on storage error needed).
+  2. `fava_events::FavaEvents::query(&self, filters: &[FilterSnapshot], admitted_relays: Option<&BTreeSet<RelayUrl>>) -> Vec<EventWithRelays>` (`crates/fava-events/src/lib.rs:164-178`) delegates directly to infallible `EventCache::query`, schedules NIP-40 expirations for returned records, and interns the returned `Arc<Event>` copies.
   3. `EventWithRelays::relays` (`crates/fava-event-model/src/lib.rs:10-16`) already holds strictly confirmed relays (*"the relays that accepted it (answered `OK` true) or showed it (returned it on a REQ). A relay an event is merely intended for is not in `relays`."*), so no `Source::Local` filtering is needed.
   4. `EventCache::query` explicitly guarantees (`crates/fava-event-store/src/lib.rs:51-54`) that an `ids` filter uses the ID count as limit (not capped at `DEFAULT_QUERY_LIMIT`), returns the exact stored version even if superseded by a newer replaceable event, and excludes removed/expired events.
-  5. `Fava::new` (`crates/fava/src/lib.rs:178-183`) now takes `event_cache: Arc<dyn EventCache>` and `routers: impl IntoIterator<Item = PreparedRouter>` (per `docs/specs/routing.md` A34).
+  5. `Fava::builder(store, cache, pool).routers([...]).build()?` (`docs/specs/fava.md` A56, A58) passes `&RouterContext` (exposing `ctx.events() -> FavaEvents`) to `PreparedRouter::new` in the strict bottom-up runtime DAG (`docs/specs/routing.md` A39).
 
 ## 2. Constructor Signature & Zero-Cycle Ownership
 
-- **Decision**: Expose `RelayHints::build(event_cache: Arc<dyn EventCache>) -> PreparedRouter` (and keep `RelayHints::new(event_cache: Arc<dyn EventCache>) -> Self` private, matching `AppRouter`, `OutboxRouter`, and `FallbackRouter` per `docs/specs/routing.md:1003-1007` A34). Derive `Clone` on `RelayHints` so `fava.router::<RelayHints>()` works consistently with the other routers.
+- **Decision**: Expose zero-argument `RelayHints::build() -> PreparedRouter` (and keep `RelayHints::new(events: FavaEvents) -> Self` private, matching `AppRouter`, `OutboxRouter`, and `FallbackRouter` per `docs/specs/routing.md` A34, A39). Derive `Clone` on `RelayHints` so `fava.router::<RelayHints>()` works consistently with the other routers.
 - **Rationale**:
-  - Callers already construct `cache: Arc<dyn EventCache>` before calling `Fava::new(store, Arc::clone(&cache), pool, [...])`. Passing `Arc::clone(&cache)` into `RelayHints::build(Arc::clone(&cache))` fits directly into the homogeneous `PreparedRouter` array without closures, boxing, or adding a cache getter to `Fava`.
-  - `PreparedRouter::new(move |_| Self::new(Arc::clone(&event_cache)))` ignores `&_fava`, creating **zero ownership cycle** between `Fava`/`FavaRouting` and `RelayHints`.
-  - Taking `Arc<dyn EventCache>` directly (instead of a generic `impl EventCache`) avoids double-`Arc` boxing (`Arc<Arc<EventStore<B>>>`) and matches `Fava::new`'s exact `Arc<dyn EventCache>` parameter type.
+  - `PreparedRouter::new(|ctx| Self::new(ctx.events()))` reads `FavaEvents` directly from `RouterContext::events()` (`docs/specs/routing.md` A39, `docs/specs/fava.md` A58) with **zero ownership cycle** (`FavaRouting -> RelayHints -> FavaEvents -> EventCache` points strictly downward in the DAG).
+  - Eliminates passing `Arc::clone(&cache)` a second time at `Fava::builder(...)` call sites and eliminates `AnyEventCache` plumbing in Swift/UniFFI.
+  - Using `FavaEvents::query` instead of raw `EventCache::query` also reuses `FavaEvents`'s event interning and expiration scheduling without adding any cache getter to `Fava`.
 - **Alternatives considered**:
-  - Reading `event_cache` from `&Fava` inside `PreparedRouter::new`: would require adding a new `Fava::event_cache()` public accessor solely for one router, violating `docs/specs/boundaries.md:1478-1479` (*"It adds no new owner or special facade lookup interface"*).
+  - Taking `event_cache: Arc<dyn EventCache>` as an argument to `RelayHints::build(event_cache)`: previously needed when `PreparedRouter::new` received `&Fava` (which intentionally exposes no cache/events getter); superseded by Option B's `RouterContext::events()` (`2026-12-03`, `docs/specs/routing.md` A39).
   - Making `RelayHints::new` public in addition to `build`: rejected per `docs/specs/routing.md` A34 (*"Each crate's `new` is private"*) and Constitution Principle III (one door for one job).
 
 ## 3. Tag Extraction Rules & NIP-22 Alignment
@@ -49,5 +49,5 @@
 
 ## 5. UniFFI Feature Parity
 
-- **Decision**: Include a minimal 15-line `src/uniffi.rs` gated behind `#[cfg(feature = "uniffi")]` exporting `relayHints(eventCache: Arc<dyn AnyEventCache>) -> Arc<PreparedRouter>`, matching `crates/routers/{app,outbox,fallback}/src/uniffi.rs` and `crates/fava/src/uniffi.rs:91-96`.
-- **Rationale**: `fava-event-store` already exports `AnyEventCache` under its `uniffi` feature (`crates/fava-event-store/src/uniffi.rs:11`), and `tools/uniffi.bzl` already supports the exact same `BUILD.bazel` pattern across all router crates. Keeping it behind the optional `uniffi` feature adds zero cost to Rust-only builds.
+- **Decision**: Include a minimal `src/uniffi.rs` gated behind `#[cfg(feature = "uniffi")]` exporting zero-argument `relayHints() -> Arc<PreparedRouter>`, matching `crates/routers/{app,outbox,fallback}/src/uniffi.rs`.
+- **Rationale**: Because `RelayHints::build()` reads `FavaEvents` from `RouterContext::events()`, Swift callers need no `AnyEventCache` parameter at all, and `tools/uniffi.bzl` already supports the exact same `BUILD.bazel` pattern across all router crates. Keeping it behind the optional `uniffi` feature adds zero cost to Rust-only builds.

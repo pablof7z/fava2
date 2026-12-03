@@ -1066,7 +1066,30 @@ An agent proposed that this crate own the release and the memory that a relay fi
 already owns the per-relay requests and their reconciliation, with `fava` passing the policy down
 (A49). The user answered "ok, fine". Answered by A49. *Adjacent*: [fava](fava.md) A54.
 
+### Router access to live subscriptions without routing
+
+> yeah, I think routers shouldnt need to ever use other routes; what I wanted was for routers to not need to reimplement access to cache, live subscriptions, talking to relays; all the underlying machinery that comes from fava-events,observations,subscriptions,cache etc etc
+
+2026-12-03 09:50, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`. *Adjacent*
+([fava-routing](routing.md) A39, [fava](fava.md) A58): at 10:06 UTC in the same session, the user
+selected Option B (strict bottom-up runtime DAG with no `WeakFava`), placing `fava-subscriptions`
+below `fava-routing` so routers can reuse live subscriptions without retaining `FavaRouting` or
+invoking routing. Answered by A51.
+
 ## Assumptions
+
+- A51. **`FavaSubscriptions` sits below `FavaRouting` with routed and unrouted entry points
+  (2026-12-03; pending implementation; amends A41).** `FavaSubscriptions` no longer stores a
+  `FavaRouting` handle: `FavaSubscriptions::builder(relay_for, settled)` drops the `routing`
+  parameter. One shared internal implementation serves two entry points:
+  - `FavaSubscriptions::subscribe(&self, input: SubscribeInput, routing: &FavaRouting) -> RelayRequests`:
+    passes `input.scope.uses_routers().then(|| routing.clone())` into the shared path, so routed
+    subscriptions use `routing` while fixed-relay / unrouted subscriptions (`!scope.uses_routers()`)
+    never retain `FavaRouting` in their refilter task.
+  - `FavaSubscriptions::subscribe_unrouted(&self, input: SubscribeInput) -> RelayRequests`:
+    passes `routing: None`, serving router-initiated subscriptions (`RouterContext::subscribe`,
+    [fava](fava.md) A58) with the same recent-check memory, hooks, `close_on_eose`, and refiltering
+    and zero dependency on `FavaRouting`.
 
 - A50. **Backfill completion (2026-11-25, agent design).** A subscription with
   `close_on_eose` exposes pending, no selected relays, or completed initial reads.
@@ -1494,8 +1517,12 @@ already owns the per-relay requests and their reconciliation, with `fava` passin
 ### Network demand
 
 fava-observations owns the app's filtered records. When the operation enables relay work, it asks
-fava-subscriptions to retain the filters under the resolved `Scope`. fava-subscriptions uses fava-scope's
-explicit relay work set and, without exclusivity, fava-routing's incremental destinations.
+fava-subscriptions to retain the filters under the resolved `Scope` via either
+`FavaSubscriptions::subscribe(input, &routing)` (app operations) or
+`FavaSubscriptions::subscribe_unrouted(input)` (router operations; A51). `FavaSubscriptions` stores
+no `FavaRouting`: it uses `fava-scope`'s explicit relay work set and, when a `FavaRouting` is
+supplied and the scope uses routers, `fava-routing`'s incremental destinations. Unrouted and
+fixed-relay refilter tasks retain no `FavaRouting`.
 
 Stored matches do not suppress requested network work; a recent relay check can, when the
 subscription accepts one (below). The scoped account chooses the connection (A24);

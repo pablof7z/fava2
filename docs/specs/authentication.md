@@ -598,16 +598,26 @@ connection is made"), and the pool's key. NIP-42 wire and policy handling is bui
 A28): AUTH is answered with the account the operation resolved when it started, the one its
 handle names or else the account logged in then. A held subscription keeps it after a switch.
 
+### Build-time auth policies via `AuthContext`
+
+- On 2026-12-03 10:06 UTC, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`, answering an
+  agent's options to break the `Fava`–router ownership cycle, the user selected Option B: strict
+  bottom-up runtime DAG with `AuthContext` below `fava-relay-pools`, removing
+  `FavaRelayPools::install_auth_policies` and `AcceptUserRelays`'s `Weak<Inner>` (*Adjacent*:
+  [fava](fava.md) A58, [fava-relay and fava-relay-pools](relays.md) A66). Answered by A1 and A19.
+
 ## Assumptions
 
 - A1. An ordered chain of `AuthenticationPolicy` values per `Fava`, supplied via
-  `FavaBuilder::auth_policies(...)` (each element a `PreparedAuthPolicy`) and installed into
-  `fava-relay-pools` (`FavaRelayPools::install_auth_policies`) inside `FavaBuilder::build()` before
-  routers are built and before `publications.start_delivery()` starts ([fava](fava.md) A4, A49,
-  A56). Every `Relay` created by `fava-relay-pools` receives that chain via
-  `Relay::builder(url, transport, input).auth_policies(...)`, for reads and writes alike. Policies
-  evaluate sequentially: the first `Some(decision)` wins, `None` continues to the next policy, and
-  reaching the end declines. No query, subscription or publication carries a policy of its own.
+  `FavaBuilder::auth_policies(...)` (each element a `PreparedAuthPolicy` evaluated with
+  `&AuthContext`) and passed to `FavaRelayPoolsBuilder::auth_policies(...)` at pool build time
+  inside `FavaBuilder::build()` — before `fava-subscriptions`, routers, `fava-routing`, and
+  `publications.start_delivery()` are constructed ([fava](fava.md) A4, A56, A58;
+  [fava-relay and fava-relay-pools](relays.md) A66). Every `Relay` created by `fava-relay-pools`
+  receives that immutable chain via `Relay::builder(url, transport, input).auth_policies(...)`, for
+  reads and writes alike. Policies evaluate sequentially: the first `Some(decision)` wins, `None`
+  continues to the next policy, and reaching the end declines. No query, subscription or
+  publication carries a policy of its own.
 - A2. Construction defaults to an empty policy list (`[]`), which declines every challenge until
   `FavaBuilder::auth_policies(...)` (or `RelayBuilder::auth_policies(...)`) supplies policies: an
   app that gives no policy never authenticates. `fava-relay` also ships `Decline` (which returns
@@ -736,21 +746,25 @@ handle names or else the account logged in then. A held subscription keeps it af
   adapter seam in `fava`. `fava-relay` owns wire `AUTH`, `RelayAuthState`, `AuthIdentity`,
   `AuthenticationChallenge`, `AuthenticationDecision`, `AuthenticationPolicy`, `Decline`, ordered
   policy chain evaluation, and kind `22242` event construction and signing. `fava` ships
-  `PreparedAuthPolicy` and `AcceptUserRelays` (auto-authenticates to relays in the acting account's
-  NIP-65 kind `10002` list queried through `FavaObservations`), alongside `Decline` re-exported from
-  `fava-relay`. `fava-subscriptions` and `fava-publications` forward acting identity
-  (`Option<AuthIdentity>`) only and never handle `AUTH`.
+  `AuthContext` (`events()`, `observations()`, read-only `session()`), `PreparedAuthPolicy`
+  (`PreparedAuthPolicy::new(Fn(&AuthContext) -> P)`), and `AcceptUserRelays` (auto-authenticates to
+  relays in the acting account's NIP-65 kind `10002` list queried through `FavaObservations`,
+  holding `observations` and `session` directly with no `Weak<Inner>`, [fava](fava.md) A58),
+  alongside `Decline` re-exported from `fava-relay`. `fava-subscriptions` and `fava-publications`
+  forward acting identity (`Option<AuthIdentity>`) only and never handle `AUTH`.
 - A20. Which account read an event on an authenticated connection is not recorded.
 
 ## Design
 
 ### The policy
 
-An app decides `AUTH` through an ordered chain of `AuthenticationPolicy` values installed on `Fava`
-via `FavaBuilder::auth_policies(...)` (each element a `PreparedAuthPolicy`) before routers and
-publication delivery start (A1). With no policies configured, `Fava` defaults to an empty chain that
-declines every challenge (A2); `fava` ships `AcceptUserRelays` (NIP-65 kind `10002`) and re-exports
-`Decline` from `fava-relay` (A19). The policy is a trait, not a required closure:
+An app decides `AUTH` through an ordered chain of `AuthenticationPolicy` values supplied via
+`FavaBuilder::auth_policies(...)` (each element a `PreparedAuthPolicy` built from `&AuthContext`)
+and passed into `FavaRelayPoolsBuilder::auth_policies(...)` at pool build time before
+`fava-subscriptions`, routers, and publication delivery start (A1, [fava](fava.md) A58). With no
+policies configured, `Fava` defaults to an empty chain that declines every challenge (A2); `fava`
+ships `AuthContext`, `PreparedAuthPolicy`, and `AcceptUserRelays` (NIP-65 kind `10002`) and
+re-exports `Decline` from `fava-relay` (A19). The policy is a trait, not a required closure:
 `decide(AuthenticationChallenge)` returns a future of `Option<AuthenticationDecision>`
 (`Some(Authenticate { signer })`, `Some(Decline)`, or `None` to fall through to the next policy; A3,
 A4). The challenge carries `relay`, `challenge`, `account`, and `signer` (no `attempt` or

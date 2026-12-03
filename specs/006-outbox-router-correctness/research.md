@@ -1,18 +1,40 @@
 # Research & Design Decisions: Outbox Router Correctness and Routing Hygiene
 
-## 1. Breaking the `OutboxRouter::Shared.fava` Strong `Arc` Cycle Independently of Plan `009`
+## 1. Eliminating the `OutboxRouter` Ownership Cycle via Option B (Strict Bottom-Up Runtime DAG)
 
-- **Observed cycle**:
-  `Fava` (`crates/fava/src/lib.rs:152-157`) -> `Arc<fava::Inner>` (`:50-60`) -> `FavaRouting` (`crates/fava-routing/src/lib.rs:461-463`) -> `Arc<Owner>` -> `Routers` (`:124-127, 488`) -> `Arc<OutboxRouter>` (`crates/routers/outbox/src/lib.rs:25-27`) -> `Arc<outbox::Shared>` (`:247-254`) -> `Fava` (`:58`).
-- **Why passing `FavaEvents` + `FavaSubscriptions` directly to `OutboxRouter` does NOT work**:
-  1. `FavaSubscriptions` itself holds a strong `FavaRouting` (`crates/fava-subscriptions/src/lib.rs:495`), so holding `FavaSubscriptions` inside `OutboxRouter::Shared` would reproduce the exact same strong cycle (`FavaRouting -> OutboxRouter -> Shared -> FavaSubscriptions -> FavaRouting -> ... -> FavaRelayPools -> FavaEvents -> EventStore`).
-  2. `fava` intentionally exposes no `observations()` or `subscriptions()` getter; `docs/specs/routing.md:1064` and Constitution Principle III mandate that routers use the exact same public `fava.subscribe(...)` operation as apps rather than a router-only lookup interface.
-- **Decision**: Move `subscriptions: Mutex<FavaSubscriptions>`, `publications: FavaPublications`, and `encryption_store: Mutex<Option<Arc<dyn EncryptionStore>>>` inside `fava::Inner` so `Fava` is a single `Arc<Inner>`, add `Fava::downgrade(&self) -> WeakFava` and `WeakFava::upgrade(&self) -> Option<Fava>` (matching `fava_routing::Route::downgrade` / `WeakRoute`), and store `fava: WeakFava` in `OutboxRouter::Shared`. Also guard `FavaSubscriptions::subscribe` (`crates/fava-subscriptions/src/lib.rs:633`) with `scope.uses_routers().then(|| self.routing.clone())` so unrouted `.only_on_relays(...)` subscriptions never retain `FavaRouting` in their refilter task.
-- **Rationale**:
-  - Total diff in `crates/fava/src/lib.rs` is ~25 lines across 11 existing field-access sites, with zero breaking public API changes (`with_recent_check_capacity` and `with_encryption_store` keep their exact signatures).
-  - Completely self-contained: Plan `006` lands independently of Plan `009` (and satisfies Audit Plan `009` item 4 as a clean byproduct without expanding `006` into `009`'s other items).
-  - Preserves Constitution Principle III: `OutboxRouter` keeps calling `fava.subscribe(...)`.
-- **Drop trace**: When all external `Fava` handles and active routes/subscriptions drop, `Arc<fava::Inner>` reaches strong count 0 -> `Inner.routing` drops -> `FavaRouting` drops -> `OutboxRouter::Shared::drop` aborts all held `run_held` tasks -> held cache-only `Subscription`s drop (their `FavaSubscriptions` task is `None` because `use_relays(false)`) -> `FavaEvents` worker thread and `EventStore` writer thread exit.
+- **Observed cycle (and related workaround)**:
+  1. `Fava` (`crates/fava/src/lib.rs:288-290`) -> `Arc<fava::Inner>` (`:58-71`) -> `FavaRouting` (`crates/fava-routing/src/lib.rs:461-463`) -> `Arc<Owner>` -> `Routers` -> `Arc<OutboxRouter>` (`crates/routers/outbox/src/lib.rs:25-27`) -> `Arc<outbox::Shared>` (`:275-282`) -> `Fava` (`:276`).
+  2. `FavaSubscriptions` (`crates/fava-subscriptions/src/lib.rs:495-500`) stores `routing: FavaRouting`, so passing `FavaSubscriptions` into a router would recreate the cycle through `FavaRouting`.
+  3. `FavaRelayPools` (`crates/fava-relay-pools/src/lib.rs:26, 108-114`) mutates `auth_policies` post-build via `install_auth_policies`, and `AcceptUserRelays` (`crates/fava/src/auth.rs:64-75`) relies on `Weak<Inner>` to avoid forming a second cycle back into `Fava`.
+- **Note on commit `7d420545` (2026-12-02)**: `Fava` was already consolidated into a single `Arc<Inner>` with `Fava::builder(...).build()?` (`subscriptions`, `publications`, and immutable `encryption_store` are already inside `fava::Inner`; `with_recent_check_capacity` and `with_encryption_store` were already deleted).
+- **User clarification & Option B selection (2026-12-03, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`)**:
+  - At 09:50 UTC, the user clarified: *"yeah, I think routers shouldnt need to ever use other routes; what I wanted was for routers to not need to reimplement access to cache, live subscriptions, talking to relays; all the underlying machinery that comes from fava-events,observations,subscriptions,cache etc etc"*.
+  - At 10:06 UTC, the user selected **Option B**: keep `RouterContext` and `PreparedRouter` in `fava` (zero new crates) and assemble owners in a strict bottom-up runtime DAG instead of adding `WeakFava`.
+- **Decision (Option B)**:
+  1. **`fava-subscriptions`**: Remove `routing: FavaRouting` from `FavaSubscriptions` and `FavaSubscriptionsBuilder` (`FavaSubscriptions::builder(relay_for, settled)`). Share one internal `subscribe_with(input, routing: Option<FavaRouting>)` between `subscribe(input, routing: &FavaRouting)` (passing `input.scope.uses_routers().then(|| routing.clone())`) and `subscribe_unrouted(input)` (passing `None`). Fixed-relay and unrouted refilter tasks never retain `FavaRouting`.
+  2. **`fava-relay-pools`**: Add `FavaRelayPoolsBuilder::auth_policies(impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>) -> Self` (matching `RelayBuilder::auth_policies`), make `Inner::auth_policies` immutable (`Arc<[Arc<dyn AuthenticationPolicy>]>`), and delete `FavaRelayPools::install_auth_policies` and its `Mutex`.
+  3. **`fava` (`AuthContext` + `PreparedAuthPolicy` + `AcceptUserRelays`)**: Introduce `AuthContext` (`#[derive(Clone)]`, exposing `events() -> FavaEvents`, `observations() -> FavaObservations`, and read-only `session() -> Live<Option<Session>>`), change `PreparedAuthPolicy::new` to `Fn(&AuthContext) -> P`, and store `observations` + `session` directly in `AcceptUserRelays` (deleting `Weak<Inner>`).
+  4. **`fava` (`RouterContext` + `PreparedRouter` + `SubscribeOps`)**: Introduce `RouterContext` (`#[derive(Clone)]`, exposing `events() -> FavaEvents`, `observations() -> FavaObservations`, `pool() -> FavaRelayPools`, read-only `session() -> Live<Option<Session>>`, and `subscribe(...) -> SubscribeBuilder`), change `PreparedRouter::new` to `Fn(&RouterContext) -> R`, and split `Ops` into `SubscribeOps { subscriptions, observations, routing: Option<FavaRouting>, session: Live<Option<Session>> }` and `PublishOps { publications, session: Live<Option<Session>> }`. `Fava::subscribe` passes `routing: Some(...)`; `RouterContext::subscribe` passes `routing: None`.
+  5. **Strict bottom-up build order in `FavaBuilder::build`**:
+     - Layer 0–1: open `publications = FavaPublications::open(publication_store)?`; build `events = FavaEvents::new(event_cache)`, `observations = FavaObservations::new(events.clone())`, `session = Value::new(None)`, `current_pubkey = Value::new(None)`; wire publication callbacks, call `publications.restore_events()`, wait on `input.settled`.
+     - Layer 2: build `AuthContext`, evaluate `auth_policies`.
+     - Layer 3: build `relays = self.pool.auth_policies(policies).build(input)`.
+     - Layer 4: build `subscriptions = FavaSubscriptions::builder(relay_for, settled)[.recent_check_capacity(...)].build()`.
+     - Layer 5: build `RouterContext`, fold `routers` into `Routers`.
+     - Layer 6: create `routing = FavaRouting::new(); routing.install(routers);`.
+     - Layer 7: call `publications.start_delivery(routing.clone(), relay_for)`.
+     - Layer 8: construct `Fava { inner: Arc::new(Inner { ... }) }`.
+  6. **`fava-router-outbox`**: Store `ctx: RouterContext` in `OutboxRouter::Shared` instead of `Fava`, calling `self.shared.ctx.subscribe(...)`.
+- **Why Option B beats `WeakFava`**:
+  - Eliminates the cycle structurally in the type graph instead of hiding a cycle behind runtime `Weak::upgrade()` checks; also eliminates `FavaRelayPools::install_auth_policies` and `AcceptUserRelays`'s `Weak<Inner>`.
+  - Enforces the user's 2026-12-03 ruling at compile time: routers reuse `SubscribeBuilder`, `FavaEvents`, `FavaObservations`, and `FavaRelayPools`, and can never invoke routing (even accidentally) or look up other routers during construction.
+  - Gives `fava-router-hints` (Plan `007`) `ctx.events()` for free, allowing zero-arg `RelayHints::build()`.
+  - Zero new crates and zero new dependencies.
+- **Drop trace**:
+  1. When all external `Fava` handles (and any active `Route` / `OutboxRouter` handle) drop, `Arc<fava::Inner>` reaches strong count 0 **synchronously**.
+  2. `Inner::publications` drops (dropping its `FavaRouting` clone and stopping delivery), then `Inner::routing` drops -> `Routers` drops -> `OutboxRouter::Shared` reaches strong count 0 **synchronously** (`run_held` tasks hold only `Weak<Shared>`).
+  3. `OutboxRouter::Shared::drop` aborts every `Entry::held` `AbortHandle`.
+  4. As the Tokio runtime polls the aborted `run_held` tasks, their held `Subscription`s (`Observation` + unrouted `RelayRequests`) drop; `Inner::subscriptions`, `Inner::relays` (`FavaRelayPools` + `Relay`s + `AcceptUserRelays`), and `Inner::observations` drop; every `mpsc::Sender` to `FavaEvents`'s worker closes, so the `FavaEvents` OS worker thread exits, drops `Arc<dyn EventCache>`, and `EventStore`'s writer thread exits.
 
 ## 2. Gating `kind:3` / `10000..=19999` / `>= 5` `p`-Tag Fan-Out and NIP-22 Uppercase `"P"`
 
@@ -39,7 +61,7 @@
   - Fixing cache-before-indexer without pinning would make every cold-start cache hit carry `lookup: Weak::new()` (`strong_count() == 0`), exposing cache hits to immediate eviction.
 - **Decision**:
   1. Add `active_routes: usize` to `Entry` and hold a `RoutePins { shared: Arc<Shared>, keys: BTreeSet<PublicKey> }` guard in `OutboxWork`. `evict_unused` only considers entries with `entry.active_routes == 0 && entry.lookup.strong_count() == 0`. `RoutePins::drop` uses `entries.peek_mut(key)` so dropping a route does not perturb LRU recency.
-  2. In `open_for`: release the `entries` mutex before calling `fava.subscribe(...).use_relays(false)...start()` for unknown keys; re-acquire `entries` to insert/merge entries (handling any concurrent `open_for` race cleanly) and drain synchronous `changes.try_recv()` backfill; build a `Lookup` **only** for `still_unknown` keys remaining `State::Pending`; snapshot `indexers` under the `entries` lock; release the `entries` lock; abort evicted tasks; then call `lookup.search(...)` for each snapshotted indexer outside the `entries` lock (with relay deduplication in `Lookup::search` so a concurrent `OutboxRouter::add` cannot double-subscribe the same relay).
+  2. In `open_for`: release the `entries` mutex before calling `ctx.subscribe(...).use_relays(false)...start()` for unknown keys; re-acquire `entries` to insert/merge entries (handling any concurrent `open_for` race cleanly) and drain synchronous `changes.try_recv()` backfill; build a `Lookup` **only** for `still_unknown` keys remaining `State::Pending`; snapshot `indexers` under the `entries` lock; release the `entries` lock; abort evicted tasks; then call `lookup.search(...)` for each snapshotted indexer outside the `entries` lock (with relay deduplication in `Lookup::search` so a concurrent `OutboxRouter::add` cannot double-subscribe the same relay).
 - **Alternatives considered**: Keeping `Lookup` alive for cache hits just to pin them (rejected: couples cache pinning to indexer lookup lifetimes and still fails once an earlier route drops).
 
 ## 4. Live Kind-10002 Replacement in `pick_relays` & `RelayList::parse` Deduplication
@@ -77,4 +99,4 @@
 ## 7. Ruling-Respected Exclusions
 
 - **`fava-profile` docs only (no indexer read routing for kind 0/3/1xxxx)**: `docs/specs/routing.md` (`## Design`, Built-in routers) and the user's 2026-11-06 ruling (`docs/EXPLICIT_REQUIREMENTS.md`: *"no, it's ok to read the 1xxxx for now from the normal relays"*) govern current behavior. Only `crates/fava-profile/src/lib.rs:23-24` and `crates/fava-profile/README.md:92` are corrected.
-- **Empty indexers (`OutboxRouter::build([])`)**: Intentionally specified in `docs/specs/routing.md` A27/A29/A31 and tested at `crates/routers/outbox/src/lib.rs:909-929`. Left untouched pending an explicit owner ruling.
+- **Empty indexers (`OutboxRouter::builder([]).build()`)**: Intentionally specified in `docs/specs/routing.md` A27/A29/A31 and tested at `crates/routers/outbox/src/lib.rs`. Left untouched pending an explicit owner ruling.

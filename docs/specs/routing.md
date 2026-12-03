@@ -517,7 +517,9 @@ direction; relay scoring is an idea, deferred at 11:26.
 > can't the routers just call fava.subscribe.... as normal? like I don't get why they can't access everything an app would be able to access
 
 2026-09-10 11:22, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. An agent had proposed that fava
-supply routers' dependencies at construction through a routing-specific arrangement.
+supply routers' dependencies at construction through a routing-specific arrangement. Clarified on
+2026-12-03 09:50 and 10:06 (below): routers never route through other routers and reuse the
+underlying machinery through `RouterContext` in `fava` (A39).
 
 > route only grows, yes, that's fine.
 >
@@ -545,6 +547,9 @@ holds 1,000 entries (A14). The warm-start timing was left to the agent.
 
 2026-09-10 11:57, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. After pasting an agent's cost
 table whose first row added a `Lookups` trait so routers could query without fava-subscriptions.
+Clarified on 2026-12-03 09:50 and 10:06 (below): routers reuse `fava-events`, `fava-observations`,
+`fava-relay-pools`, and unrouted `fava-subscriptions` / `SubscribeBuilder` through `RouterContext`
+with no parallel lookup trait (A39).
 
 > "Cost of the watch. When a new relay list arrives, Outbox re-parses only lists newer than the entry it holds. No extra indexing; revisit only if profiling says so."
 >
@@ -600,7 +605,11 @@ routers calling `fava.events()`.
 
 > why can't the routers get fava? just change how its fucking built if its necessary....
 
-2026-09-14 18:50, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
+2026-09-14 18:50, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. Together with the
+16:26 and 18:37 messages above, clarified on 2026-12-03 09:50 and 10:06 (below): routers should
+never invoke other routes and instead reuse the existing underlying machinery (`fava-events`,
+`fava-observations`, `fava-relay-pools`, unrouted `fava-subscriptions` / `SubscribeBuilder`) via
+`RouterContext` in a strict bottom-up runtime DAG (A39).
 
 > … if fava-subscriptions were architected properly with the fucking resource demand thing it would say something like "I need to execute this filter -- what relays do I need?"
 >
@@ -799,6 +808,20 @@ is unchanged.
 lowers the non-list threshold from more than 10 to 5 or more (`>= 5`, allowing at most 4).
 Answered by A36–A38.
 
+### Router access to underlying machinery without routing
+
+> yeah, I think routers shouldnt need to ever use other routes; what I wanted was for routers to not need to reimplement access to cache, live subscriptions, talking to relays; all the underlying machinery that comes from fava-events,observations,subscriptions,cache etc etc
+
+2026-12-03 09:50, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`. Clarifies the
+2026-09-10 (11:22, 11:57) and 2026-09-14 (16:26, 18:37, 18:50) statements above: routers never need
+to invoke other routes, and instead reuse the existing `fava-events`, `fava-observations`,
+`fava-subscriptions`, `fava-relay-pools`, and cache machinery without reimplementing it.
+
+- At 10:06 UTC in the same session, an agent presented options to break the `Fava`–router ownership
+  cycle; the user selected Option B: keep `RouterContext` and `PreparedRouter` in `fava` (zero new
+  crates) with a strict bottom-up runtime DAG instead of `WeakFava`. Answered by A39 and
+  [fava](fava.md) A58.
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -810,10 +833,12 @@ Answered by A36–A38.
   and installs them. A router that needs fava is still built from the ordinary `Fava` handle.
   `FavaRouting::install` is the owner's call, made once by `Fava::new`; it panics when routers
   are already installed.
-- A3. A `Fava` built with an empty router list routes nothing. A route opened before the routers
-  are installed, such as one a router's build closure starts by subscribing, stays empty until
-  they are, then fills like any other. Restored publications start delivery after install, so
-  theirs is never opened early.
+- A3. A `Fava` built with an empty router list routes nothing. Under A39 and [fava](fava.md) A58,
+  `FavaBuilder::build` constructs routers via `&RouterContext` (whose `subscribe` is unrouted)
+  before creating and installing `FavaRouting`, so no `Fava`-assembled router can open a route
+  before install. Direct callers of `FavaRouting::new` still keep its uninstalled state: a route
+  opened before `install` stays empty until `install`, then fills like any other. Restored
+  publications start delivery after install, so theirs is never opened early.
 - A4. The router contract is two traits. `Router::open(&RouteRequest) -> Box<dyn RouterWork>` starts
   one request's work and may start lookups. `RouterWork::routes(earlier)` returns
   `RouterObservation { destinations, finished }`, derived from one state read and from memory
@@ -857,17 +882,17 @@ Answered by A36–A38.
   request (Requested, "Runtime app relays") amends that: the set is the starting list, and
   `add`, `remove` and `set` change it (A31). A route only grows (A7, the user's "route only grows,
   yes, that's fine", 2026-09-10), so a router cannot take a relay back from open routes.
-- A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
-  publication's `e` and `a` tags, and the relays where the event cache saw the events named by
-  a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:
-  always-included relays are `AppRouter`. It queries the supplied existing `EventStore` once in
-  `open`, without a source restriction. Its work
-  retains that snapshot: later arrivals or source changes do not change its destinations.
-  It asks no relay and covers no one. This replaces the agent's shared live watch, id set and
-  reference counts under the user's 2026-10-09 clarification. Literal cache lookup also replaces
-  the agent's merged event-level assumption: pending publications and read scope do not affect it.
-  The infallible router contract retains a panic on cache lookup failure; no new error state or
-  silent fallback is introduced.
+- A12. `RelayHints` offers the relay hints in a publication's `e` and `a` tags (and `E` and `A`
+  tags on `kind:1111`), and the confirmed relays where the event cache saw the events named by a
+  read's `ids`, `#e`, `#q`, or `#E` values or a publication's `e` (and `kind:1111` `E`) tags. It
+  takes no relays of its own: always-included relays are `AppRouter`. Under A39, `RelayHints::build()`
+  takes no arguments and reads `FavaEvents` from `RouterContext::events()`, running one infallible
+  `FavaEvents::query(&[FilterSnapshot::new().ids(ids)], None)` in `open` without a relay admission
+  restriction (superseding the earlier separate `EventStore` argument). Its work retains that
+  snapshot: later arrivals or scope changes do not change its destinations. It asks no relay and
+  covers no one. This keeps the user's 2026-10-09 clarification (literal one-shot lookup, pending
+  publications and read scope do not affect it) without adding a cache getter to `Fava`. Read
+  `nevent` references were removed per A6.
 - A13. `OutboxRouter` sends a read to its authors' write relays. A read filter with no `authors` and
   `#p` values goes instead to those pubkeys' read relays, with no other tag or `#e`/`#q` routing.
   Across all of a filter's pubkeys it repeatedly takes the relay serving the most pubkeys still
@@ -903,10 +928,12 @@ Answered by A36–A38.
   This replaces the prior agent choice to drop the entry and observation on removal. A failed lookup leaves the
   pubkeys unresolved for a later route to retry.
 - A16. `OutboxRouter`'s cache-only and fixed-indexer consumers chain `.use_relays(false)` and
-  `.only_on_relays([indexer])` on `fava.subscribe(..)` ([fava-scope](scope.md) A28, built); there
-  are no app defaults to hide stored or queued relay lists. They run as the logged-in session.
-- A17. A router's own lookups are never routed: they name their relays (fava-router-outbox's indexers) or ask no
-  relay. The built-in routers follow this rule; the engine does not enforce it.
+  `.only_on_relays([indexer])` on `ctx.subscribe(..)` via `RouterContext::subscribe` (A39, reusing
+  `fava`'s `SubscribeBuilder` with routing disabled); there are no app defaults to hide stored or
+  queued relay lists. They run as the logged-in session.
+- A17. A router's own lookups are structurally unrouted: `RouterContext::subscribe` calls
+  `FavaSubscriptions::subscribe_unrouted` with `routing: None` (A39, [fava-subscriptions](subscriptions.md)
+  A51), so routers cannot invoke routing even if they omit `.only_on_relays(...)`.
 - A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers: read authors
   (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients
   (`recipients(&Event)`, A36–A38).
@@ -920,8 +947,8 @@ Answered by A36–A38.
 - A24. Ranking relays by live relay state is not built. The user would ideally prefer already
   connected author write candidates, but only when fava-router-outbox can consume an existing passive view;
   there is no such view here. No API, callback, or consumer wiring is added solely for that
-  refinement. Routers can already read any public fava state, so adding it later needs no new
-  router contract.
+  refinement. `RouterContext::pool()` already exposes `FavaRelayPools` passively (A39), so adding
+  it later needs no new router contract.
 - A25. Relays are not filtered by address: local and private relay URLs route like any other.
 - A26. Only `RelayHints` sends a reply to relays where its parent was seen; `OutboxRouter` reads only `p`
   tags.
@@ -1022,11 +1049,12 @@ Answered by A36–A38.
     one concrete type, so `[app_relays, outbox]` is one list with no closure, boxing or `.into` by
     the caller. Each crate's `new` is private. This supersedes A29's "`new` takes none" for the app
     and outbox routers; `add`, `remove` and `set` stay the runtime door.
-  - `PreparedRouter` lives in `fava`, because building a router needs `&Fava` and `fava` must name
-    no router crate; `fava-router-app` and `fava-router-fallback` therefore depend on `fava`.
-    `PreparedRouter::new(Fn(&Fava) -> R + Send + Sync)` is the one constructor, also the door for
-    an app's own router. **Changed 2026-11-06 ([Swift bindings](swift-bindings.md) A13):** it is
-    `Clone`, a recipe that builds one router for each `Fava` it is listed for; it took a
+  - `PreparedRouter` lives in `fava`, because building a router needs `&RouterContext` (was `&Fava`
+    before A39, 2026-12-03) and `fava` must name no router crate; `fava-router-app` and
+    `fava-router-fallback` therefore depend on `fava`.
+    `PreparedRouter::new(Fn(&RouterContext) -> R + Send + Sync)` is the one constructor, also the
+    door for an app's own router. **Changed 2026-11-06 ([Swift bindings](swift-bindings.md) A13):**
+    it is `Clone`, a recipe that builds one router for each `Fava` it is listed for; it took a
     `FnOnce` and was not `Clone` before.
   - The handle comes from `fava.router::<R>()`, which returns `Option<R>` (A31 had it panic): `None`
     when no router of type `R` is installed, and inside a build closure. `FavaRouting::router`
@@ -1079,6 +1107,27 @@ Answered by A36–A38.
   includes valid hex pubkeys from uppercase `"P"` tags (which carry the root author on nested
   comments) alongside lowercase `"p"` tags, and applies the `>= 5` threshold (A37) to their
   combined deduplicated set. All other kinds ignore uppercase `"P"` tags.
+- A39. **`RouterContext` in `fava` and strict bottom-up DAG (2026-12-03; pending implementation;
+  amends A12, A16, A17, A34).** Following the user's 2026-12-03 09:50 UTC clarification and 10:06
+  UTC selection of Option B ([fava](fava.md) A58):
+  - `RouterContext` (`#[derive(Clone)]`) and `PreparedRouter` stay in `fava` (zero new crates).
+    `PreparedRouter::new<R: Router>(build: impl Fn(&RouterContext) -> R + Send + Sync + 'static)`
+    passes `&RouterContext` instead of `&Fava`.
+  - `RouterContext` exposes only the lower-layer owners below `FavaRouting`: `events() -> FavaEvents`,
+    `observations() -> FavaObservations`, `pool() -> FavaRelayPools`,
+    `session() -> Live<Option<Session>>` (read-only), and
+    `subscribe(&self, filters: impl Into<Vec<Filter>>) -> SubscribeBuilder`.
+  - `RouterContext::subscribe` reuses `fava`'s exact `SubscribeBuilder` with `routing: None`,
+    calling `FavaSubscriptions::subscribe_unrouted` ([fava-subscriptions](subscriptions.md) A51).
+    Routers keep `.use_relays(false)`, `.only_on_relays([relay])`, `.on_change(...)`, `.on_eose(...)`,
+    `.on_closed(...)`, and nested `LiveQuery` ergonomics without being able to invoke routing or
+    form an ownership cycle.
+  - `fava-router-outbox` stores `RouterContext` (not `Fava` and not `WeakFava`), so dropping all
+    `Fava` handles immediately drops `fava::Inner`, `FavaPublications`, `FavaRouting`, and
+    `OutboxRouter::Shared` (aborting all held tasks) with zero strong reference cycles.
+  - `fava-router-hints` (`RelayHints::build() -> PreparedRouter`, zero arguments) stores
+    `ctx.events()` (`FavaEvents`) and runs `FavaEvents::query(&[FilterSnapshot::new().ids(ids)], None)`
+    once at route open (A12).
 
 ## Design
 
@@ -1106,11 +1155,15 @@ let fava = Fava::builder(store, cache, FavaRelayPools::builder(transport))
 fava.router::<FallbackRouter>().unwrap().add(extra_fallback_relay); // open routes gain it (A29)
 ```
 
-A router uses existing public owners, with no router-only lookup interface. fava-router-outbox uses `&Fava`
-like an app does (`fava.scoped(..)`, `watch`, `subscribe`); fava-router-hints receives the existing `EventStore`
-provider for literal cache provenance (A12). `fava-router-outbox` depends on `fava`; fava-router-hints depends
-on fava-event-store and fava-event-model. `fava` and `fava-routing` depend on
-no router crate outside their tests. A `Fava` with an empty router list routes nothing (A3).
+A router uses existing lower-layer owners through `fava::RouterContext` (`events()`,
+`observations()`, `pool()`, `session()`, and unrouted `subscribe(...)` reusing `fava`'s
+`SubscribeBuilder`), with no router-only lookup trait and no ability to invoke routing (A17, A39).
+`fava-router-outbox` uses `ctx.subscribe(...)` with `.use_relays(false)` and
+`.only_on_relays([indexer])` (A16); `fava-router-hints` uses `ctx.events()` (`FavaEvents`) for
+literal one-shot cache provenance (A12). `fava-router-outbox` depends on `fava`; `fava-router-hints`
+depends on `fava`, `fava-events`, `fava-event-model`, `fava-primitives`, and `fava-routing`. `fava`
+and `fava-routing` depend on no router crate outside their tests. A `Fava` with an empty router
+list routes nothing (A3).
 
 A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
 whole read or publication as made (A6): `RouteRequest::Read` gives every filter and the read's
@@ -1163,7 +1216,7 @@ through `Publication::route()` when it is routed.
 | Router | Picks | `covers` | Lookups | Wakes |
 | --- | --- | --- | --- | --- |
 | `AppRouter::build(relays)`, relays by `add`, `remove`, `set` (A31) | its relays, with every read filter (A11) | none | none | when its list changes |
-| `RelayHints::new(event_cache)` | `nevent` hints, `e`/`a` tag hints, relays where cached events named by `ids`, `#e`, `#q` or `e` tags were seen (A12) | none | one cache query at route open | never; retains the original lookup |
+| `RelayHints::build()` | `e`/`a` tag hints (and `E`/`A` on `kind:1111`), relays where cached events named by `ids`, `#e`, `#q`, `#E`, or publication `e`/`E` tags were seen (A12) | none | one `FavaEvents::query` at route open via `RouterContext::events()` | never; retains the original lookup |
 | `OutboxRouter::builder(indexers)` with `.author_max_write_relays(Option<usize>).build()`, indexers by `add`, `remove`, `set` and the limit by `set_author_max_write_relays` (A29, A31, A35) | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `FallbackRouter::build(relays)`, relays by `add`, `remove`, `set` (A29, A31, A35) | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | when a relay is added (reruns with the others) |
 

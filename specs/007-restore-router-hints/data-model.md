@@ -1,6 +1,6 @@
 # Data Model: `fava-router-hints`
 
-All types live in `crates/routers/hints/src/lib.rs` (plus optional `src/uniffi.rs` under `feature = "uniffi"`). No changes are made to `fava-routing`, `fava`, `fava-event-store`, `fava-event-model`, or `fava-primitives`.
+All types live in `crates/routers/hints/src/lib.rs` (plus optional `src/uniffi.rs` under `feature = "uniffi"`). No changes are made to `fava-routing`, `fava`, `fava-events`, `fava-event-model`, or `fava-primitives` (assumes Plan `006`'s `RouterContext::events()` is in place).
 
 ## Public Type
 
@@ -9,24 +9,25 @@ All types live in `crates/routers/hints/src/lib.rs` (plus optional `src/uniffi.r
 ```rust
 #[derive(Clone)]
 pub struct RelayHints {
-    cache: Arc<dyn EventCache>,
+    events: FavaEvents,
 }
 
 impl RelayHints {
-    /// A router for [`Fava::new`](fava::Fava::new)'s router list that reads referenced-event
-    /// provenance from `event_cache` once per route.
-    pub fn build(event_cache: Arc<dyn EventCache>) -> PreparedRouter {
-        PreparedRouter::new(move |_| Self::new(Arc::clone(&event_cache)))
+    /// A router for [`FavaBuilder::routers`](fava::FavaBuilder::routers) that reads
+    /// referenced-event provenance from [`RouterContext::events`](fava::RouterContext::events)
+    /// once per route.
+    pub fn build() -> PreparedRouter {
+        PreparedRouter::new(|ctx| Self::new(ctx.events()))
     }
 
-    fn new(event_cache: Arc<dyn EventCache>) -> Self {
-        Self { cache: event_cache }
+    fn new(events: FavaEvents) -> Self {
+        Self { events }
     }
 }
 ```
 
 Implements `fava_routing::Router`:
-- `open(&self, request: &RouteRequest) -> Box<dyn RouterWork>`: computes the complete destination list synchronously from `request` and at most one `self.cache.query(&[FilterSnapshot::new().ids(ids)], None)` call, returning `Box::new(HintsWork { destinations })`.
+- `open(&self, request: &RouteRequest) -> Box<dyn RouterWork>`: computes the complete destination list synchronously from `request` and at most one `self.events.query(&[FilterSnapshot::new().ids(ids)], None)` call, returning `Box::new(HintsWork { destinations })`.
 
 ## Private Type
 
@@ -64,8 +65,7 @@ impl RouterWork for HintsWork {
 
 ```rust
 #[fava_uniffi::export(name = "relayHints")]
-fn uniffi_relay_hints(event_cache: Arc<dyn AnyEventCache>) -> Arc<PreparedRouter> {
-    let event_cache: Arc<dyn EventCache> = event_cache;
-    Arc::new(RelayHints::build(event_cache))
+fn uniffi_relay_hints() -> Arc<PreparedRouter> {
+    Arc::new(RelayHints::build())
 }
 ```

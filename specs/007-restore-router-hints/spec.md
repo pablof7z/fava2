@@ -15,7 +15,7 @@
 
 Without `fava-router-hints`, replies, comments, and reactions are never routed to the relays where the parent event was seen or hinted in `e`/`a` tags, and reads naming `ids`, `#e`, `#q`, or `#E` ignore confirmed provenance already held in `fava-event-store`.
 
-This feature restores `crates/routers/hints` (`fava-router-hints`, type `RelayHints`) taking `Arc<dyn EventCache>` via `RelayHints::build(event_cache)` — introducing zero `Fava` ownership cycles and zero changes to `fava-routing`.
+This feature restores `crates/routers/hints` (`fava-router-hints`, type `RelayHints`) reading `FavaEvents` from `RouterContext::events()` via zero-argument `RelayHints::build() -> PreparedRouter` (`docs/specs/routing.md` A12, A39) — introducing zero `Fava` ownership cycles, zero redundant `Arc::clone(&cache)` plumbing, and zero changes to `fava-routing`.
 
 ### Out of Scope
 
@@ -45,7 +45,7 @@ An application publishes a reply, NIP-22 comment, or reaction whose tags referen
 
 ### User Story 2 — Route Event-Referencing Reads to Cached Event Provenance Relays (Priority: P1)
 
-An application subscribes to a specific event by `ids`, replies by `#e` (or NIP-22 `#E`), or quotes by `#q`. `RelayHints` queries the local `EventCache` once at route open and routes the read's filters to every relay where any referenced event was previously seen.
+An application subscribes to a specific event by `ids`, replies by `#e` (or NIP-22 `#E`), or quotes by `#q`. `RelayHints` queries `FavaEvents` (`ctx.events().query(...)`) once at route open and routes the read's filters to every relay where any referenced event was previously seen.
 
 **Why this priority**: Directly fulfills `18915/transcript^857` and `docs/specs/routing.md` A12/A21 for thread, quote, and event-ID reads.
 
@@ -56,22 +56,22 @@ An application subscribes to a specific event by `ids`, replies by `#e` (or NIP-
 1. **Given** cached events `E1` (seen on `wss://r1.example`) and `E2` (seen on `wss://r2.example`), **When** a read filter names `ids: [E1.id]`, `#e: [E1.id]`, `#q: [E2.id]`, or `#E: [E1.id]`, **Then** `RelayHints` emits `wss://r1.example` / `wss://r2.example` carrying the read's filters, with `covers: {}` and `finished: true`.
 2. **Given** a read filter naming an event ID not present in the local cache, **When** routed through `RelayHints`, **Then** `RelayHints` returns `destinations: []` and `finished: true` without querying any relay.
 3. **Given** an already-open read route whose referenced event later arrives from a new relay `wss://later.example`, **When** `routes()` is called again on the open work, **Then** the open route retains its original open-time snapshot (`changes()` is `None`), while a new route opened afterward includes `wss://later.example`.
-4. **Given** a replaceable event `V1` seen on `wss://old.example` that has since been superseded locally by a newer version `V2` on the same coordinate, **When** a read or reply references `V1.id` specifically, **Then** `EventCache::query` by `ids` still returns `V1` and `RelayHints` still emits `wss://old.example`.
+4. **Given** a replaceable event `V1` seen on `wss://old.example` that has since been superseded locally by a newer version `V2` on the same coordinate, **When** a read or reply references `V1.id` specifically, **Then** `FavaEvents::query` by `ids` still returns `V1` and `RelayHints` still emits `wss://old.example`.
 
 ---
 
-### User Story 3 — Seamless Installation in `Fava::new` with Zero Cycles (Priority: P2)
+### User Story 3 — Seamless Installation in `Fava::builder` via `RouterContext` with Zero Cycles (Priority: P2)
 
-An application installs `RelayHints::build(Arc::clone(&cache))` in `Fava::new`'s router list alongside `AppRouter`, `OutboxRouter`, and `FallbackRouter` (and Swift callers can construct it via `relayHints(eventCache:)` when compiled with the `uniffi` feature), with no `Fava` ownership cycle and no changes to `fava-routing`.
+An application installs `RelayHints::build()` (zero arguments) in `Fava::builder(...).routers([...]).build()?` alongside `AppRouter`, `OutboxRouter`, and `FallbackRouter` (and Swift callers can construct it via zero-argument `relayHints()` when compiled with the `uniffi` feature), reading `FavaEvents` from `RouterContext::events()` with no `Fava` ownership cycle and no changes to `fava-routing`.
 
-**Why this priority**: Matches the `PreparedRouter` assembly contract of all built-in routers (`docs/specs/routing.md` A34) while guaranteeing clean teardown.
+**Why this priority**: Matches the `PreparedRouter` assembly contract of all built-in routers (`docs/specs/routing.md` A34, A39) while avoiding redundant `Arc::clone(&cache)` / `AnyEventCache` plumbing and guaranteeing clean teardown in the strict bottom-up runtime DAG.
 
-**Independent Test**: Assemble `Fava::new(store, Arc::clone(&cache), pool, [RelayHints::build(Arc::clone(&cache)), FallbackRouter::build()])`, run a routed read and publication end-to-end over `MockTransport`, and verify `fava.router::<RelayHints>()` returns `Some(...)` and dropping `Fava` releases all resources cleanly.
+**Independent Test**: Assemble `Fava::builder(store, cache, pool).routers([RelayHints::build(), FallbackRouter::build([])]).build()?`, run a routed read and publication end-to-end over `MockTransport`, and verify `fava.router::<RelayHints>()` returns `Some(...)` and dropping `Fava` releases all resources cleanly.
 
 **Acceptance Scenarios**:
 
-1. **Given** `cache: Arc<dyn EventCache>` shared with `Fava::new` and `RelayHints::build(Arc::clone(&cache))`, **When** a subscription or publication runs through `Fava`, **Then** `RelayHints` participates in the router chain without retaining `Fava` or `FavaRouting`.
-2. **Given** a `Fava` instance with an exclusive-relay or non-default session scope on other subscriptions, **When** `RelayHints` opens a route, **Then** its literal cache lookup uses `admitted_relays = None` and is completely unaffected by any `Fava` scope.
+1. **Given** `RelayHints::build()` listed in `Fava::builder(...).routers([...]).build()?`, **When** a subscription or publication runs through `Fava`, **Then** `RelayHints` reads `FavaEvents` from `RouterContext::events()` and participates in the router chain without retaining `Fava` or `FavaRouting`.
+2. **Given** a `Fava` instance with an exclusive-relay or non-default session scope on other subscriptions, **When** `RelayHints` opens a route, **Then** its literal `FavaEvents::query(..., None)` lookup uses `admitted_relays = None` and is completely unaffected by any `Fava` scope.
 
 ---
 
@@ -81,25 +81,25 @@ An application installs `RelayHints::build(Arc::clone(&cache))` in `Fava::new`'s
 - **Duplicate relay hints across tags and cache provenance**: Normalized and deduplicated in deterministic sorted order (`BTreeSet<RelayUrl>`).
 - **Non-`KIND_COMMENT` events with uppercase `"E"` / `"A"` tags**: Ignored; uppercase `"E"` / `"A"` tag extraction applies strictly to `KIND_COMMENT` (`1111`).
 - **Multiple filters in one `RouteRequest::Read`**: Event IDs are collected across all filters in `read.filters()`; each emitted `Destination` carries `read.filters().to_vec()`, matching `fd9e4d1c` and `AppRouter`.
-- **Empty `ids` set**: When a request names no valid event IDs (e.g., author-only read or tag-only publication with no `e` tags), `RelayHints` skips calling `event_cache.query(...)` altogether.
-- **Expired or deleted cached events**: `EventCache::query` already filters out removed and expired events, so `RelayHints` automatically avoids routing from deleted/expired cache rows without duplicating expiry logic.
+- **Empty `ids` set**: When a request names no valid event IDs (e.g., author-only read or tag-only publication with no `e` tags), `RelayHints` skips calling `events.query(...)` altogether.
+- **Expired or deleted cached events**: `FavaEvents::query` delegates to `EventCache::query` (which already filters out removed and expired events) and schedules expirations, so `RelayHints` automatically avoids routing from deleted/expired cache rows without duplicating expiry logic.
 
 ## Requirements
 
 ### Functional Requirements
 
 - **FR-001**: Add crate `crates/routers/hints` (package `fava-router-hints`, library `fava_router_hints`) exporting `#[derive(Clone)] pub struct RelayHints` implementing `fava_routing::Router`.
-- **FR-002**: Expose `RelayHints::build(event_cache: Arc<dyn EventCache>) -> PreparedRouter` as the public constructor (matching `AppRouter::build`, `OutboxRouter::build`, and `FallbackRouter::build` per `docs/specs/routing.md` A34), retaining only `Arc<dyn EventCache>` with zero reference to `Fava` or `FavaRouting`.
-- **FR-003**: For `RouteRequest::Read(read)`, collect valid `EventId`s from every filter's `ids`, `#e`, `#q`, and `#E` values; when non-empty, run one `event_cache.query(&[FilterSnapshot::new().ids(ids)], None)` call and emit one `Destination { relay, filters: read.filters().to_vec(), covers: BTreeSet::new() }` per unique confirmed relay in `EventWithRelays::relays`.
-- **FR-004**: For `RouteRequest::Publication(event)`, extract valid `RelayUrl` hints from index `2` of every `e` and `a` tag (and `E` and `A` tags when `event.kind == KIND_COMMENT`), extract valid `EventId`s from index `1` of every `e` tag (and `E` tags when `event.kind == KIND_COMMENT`), run one `event_cache.query(&[FilterSnapshot::new().ids(ids)], None)` call when `ids` is non-empty, union confirmed `EventWithRelays::relays` with explicit tag hints, and emit one `Destination { relay, filters: Vec::new(), covers: BTreeSet::new() }` per unique relay.
+- **FR-002**: Expose `RelayHints::build() -> PreparedRouter` (zero arguments, calling `PreparedRouter::new(|ctx| Self::new(ctx.events()))`, matching `docs/specs/routing.md` A12, A34, A39), retaining only `FavaEvents` with zero reference to `Fava` or `FavaRouting`.
+- **FR-003**: For `RouteRequest::Read(read)`, collect valid `EventId`s from every filter's `ids`, `#e`, `#q`, and `#E` values; when non-empty, run one `events.query(&[FilterSnapshot::new().ids(ids)], None)` call and emit one `Destination { relay, filters: read.filters().to_vec(), covers: BTreeSet::new() }` per unique confirmed relay in `EventWithRelays::relays`.
+- **FR-004**: For `RouteRequest::Publication(event)`, extract valid `RelayUrl` hints from index `2` of every `e` and `a` tag (and `E` and `A` tags when `event.kind == KIND_COMMENT`), extract valid `EventId`s from index `1` of every `e` tag (and `E` tags when `event.kind == KIND_COMMENT`), run one `events.query(&[FilterSnapshot::new().ids(ids)], None)` call when `ids` is non-empty, union confirmed `EventWithRelays::relays` with explicit tag hints, and emit one `Destination { relay, filters: Vec::new(), covers: BTreeSet::new() }` per unique relay.
 - **FR-005**: Retain the open-time destination list in `HintsWork`, returning `RouterObservation { destinations, finished: true }` from `routes()` and `None` from `changes()`.
 - **FR-006**: Make zero breaking or additive changes to `fava-routing`.
-- **FR-007**: Provide an optional `uniffi` feature (`relayHints(eventCache: Arc<dyn AnyEventCache>) -> Arc<PreparedRouter>`) matching the Swift projection pattern of `fava-router-app`, `fava-router-outbox`, and `fava-router-fallback`.
+- **FR-007**: Provide an optional `uniffi` feature (`relayHints() -> Arc<PreparedRouter>`) matching the Swift projection pattern of `fava-router-app`, `fava-router-outbox`, and `fava-router-fallback`.
 - **FR-008**: Wire `crates/routers/hints` into workspace `Cargo.toml`, `Cargo.lock`, and Bazel `BUILD.bazel`, and reconcile `docs/specs/routing.md` and `docs/specs/boundaries.md`.
 
 ### Key Entities
 
-- **`RelayHints`** (`fava-router-hints`): `Clone` `Router` holding `cache: Arc<dyn EventCache>`.
+- **`RelayHints`** (`fava-router-hints`): `Clone` `Router` holding `events: FavaEvents`.
 - **`HintsWork`** (`fava-router-hints`, private): `RouterWork` holding an immutable open-time `Vec<Destination>`.
 
 ## Success Criteria
@@ -108,4 +108,4 @@ An application installs `RelayHints::build(Arc::clone(&cache))` in `Fava::new`'s
 - **SC-002**: Replies and NIP-22 comments route to both explicit `e`/`a`/`E`/`A` relay hints and confirmed cache provenance relays of their referenced parent events, while ignoring pending local `intended_relays` and never suppressing `fava-router-fallback`.
 - **SC-003**: Reads on `ids`, `#e`, `#q`, and `#E` route to confirmed cache provenance relays, return empty destinations with `finished: true` on cache miss, preserve open-time snapshot behavior across later arrivals, and retrieve superseded replaceable IDs accurately.
 - **SC-004**: `fava-router-hints` holds zero references to `Fava` or `FavaRouting` (zero cycle), makes zero changes to `fava-routing`, and `tools/bazelw build //...` passes cleanly.
-- **SC-005**: `docs/specs/routing.md` (A12, A32, A34, Design table) and `docs/specs/boundaries.md` (Owner Map) accurately reflect `crates/routers/hints` and `RelayHints::build(event_cache)`.
+- **SC-005**: `docs/specs/routing.md` (A12, A32, A34, A39, Design table) and `docs/specs/boundaries.md` (Owner Map) accurately reflect `crates/routers/hints` and `RelayHints::build()`.

@@ -1148,7 +1148,21 @@ explicit `limit`, relays enforce default result limits on `{kinds:[1]}`, which c
 `{kinds:[1], authors:[a]}` of author `a`'s events. Narrows the 2026-08-17 `"= or a superset"` rule
 (A7, A8, A31).
 
+### Build-time auth policies in the strict bottom-up DAG
+
+- On 2026-12-03 10:06 UTC, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`, answering an
+  agent's options to break the `Fava`–router ownership cycle, the user selected Option B (strict
+  bottom-up runtime DAG with `AuthContext` below `fava-relay-pools`; *Adjacent*: [fava](fava.md)
+  A58, [Authentication](authentication.md) A1). Answered by A66.
+
 ## Assumptions
+
+- A66. **Build-time auth policies on `FavaRelayPoolsBuilder` (2026-12-03; pending implementation;
+  amends A65).** `FavaRelayPoolsBuilder::auth_policies(policies: impl Into<Arc<[Arc<dyn AuthenticationPolicy>]>>) -> Self`
+  sets the pool's immutable NIP-42 policy chain before `build(input)` (matching
+  `RelayBuilder::auth_policies`, A65; default empty chain). `FavaRelayPools::install_auth_policies`
+  and its internal `Mutex` are removed, so every `Relay` created by the pool inherits the same
+  immutable policy chain from construction ([fava](fava.md) A58).
 
 - A63. **Raw traffic is a connection callback (2026-11-04, approved agent design).**
   `Relay::transport()` exposes the active `Arc<dyn TransportConnection>`, or `None` when
@@ -1907,7 +1921,8 @@ on each new connection (A17). `relay.notices()` streams `NOTICE` texts (A18).
 
 NIP-42 authentication is built directly into each single-socket `Relay` (A19, A20, A21).
 `RelayBuilder::auth_policies(...)` installs the ordered policy chain on the socket (and
-`FavaRelayPools::install_auth_policies(...)` provides it to every pooled `Relay`). Callers pass
+`FavaRelayPoolsBuilder::auth_policies(...)` provides it immutably to every pooled `Relay` at pool
+build time, A66). Callers pass
 optional acting identity via `Relay::send(event, auth)` and `ReqOptions::with_auth(auth)`. On
 `RelayMessage::Auth { challenge }` and `auth-required:` refusals (`CLOSED` / `OK false`), the socket
 evaluates its policy chain, signs kind `22242` `ClientMessage::Auth(event)` via `fava-signer`,
