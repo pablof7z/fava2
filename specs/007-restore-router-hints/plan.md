@@ -16,7 +16,7 @@ Restore the fourth built-in router crate `fava-router-hints` at `crates/routers/
 | Crate path & name | `crates/routers/hints` (`fava-router-hints` / `fava_router_hints`) |
 | Normal dependencies | `fava`, `fava-events`, `fava-event-model`, `fava-primitives`, `fava-routing` (optional `fava-uniffi`, `uniffi` behind `feature = "uniffi"`) — all existing workspace dependencies |
 | Dev dependencies | `fava-event-builder`, `fava-event-store`, `fava-event-store-memory`, `fava-event-store-sqlite`, `fava-publications-store-json`, `fava-relay`, `fava-relay-pools`, `fava-router-fallback`, `fava-test-support`, `fava-transport-mock`, `tokio` |
-| Dependency on other plans | Builds on Plan `006-outbox-router-correctness`'s `RouterContext` (`ctx.events()`) |
+| Dependency on other plans | Builds on Plan `016-router-context-dag`'s `RouterContext` (`ctx.events()`) |
 | Validation | Unit tests, `Fava` + `MockTransport` + `FallbackRouter` integration tests, SQLite/Memory cache provenance tests, rustdoc tests (`tools/bazelw test //crates/routers/hints:...`), full workspace build (`tools/bazelw build //...`), and `cargo test -p fava-router-hints` |
 
 ## Constitution Check

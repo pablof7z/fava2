@@ -1,6 +1,6 @@
 # Data Model: `fava-router-hints`
 
-All types live in `crates/routers/hints/src/lib.rs` (plus optional `src/uniffi.rs` under `feature = "uniffi"`). No changes are made to `fava-routing`, `fava`, `fava-events`, `fava-event-model`, or `fava-primitives` (assumes Plan `006`'s `RouterContext::events()` is in place).
+All types live in `crates/routers/hints/src/lib.rs` (plus optional `src/uniffi.rs` under `feature = "uniffi"`). No changes are made to `fava-routing`, `fava`, `fava-events`, `fava-event-model`, or `fava-primitives` (assumes Plan `016-router-context-dag`'s `RouterContext::events()` is in place).
 
 ## Public Type
 
