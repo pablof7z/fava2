@@ -36,7 +36,7 @@
     - Tag name `"e"`, plus `"E"` when `event.kind == KIND_COMMENT` (`1111`): if `values.get(1)` parses via `EventId::from_hex`, insert into `ids` for cache provenance lookup.
 - **Rationale**:
   - Matches NIP-01 / NIP-10 / NIP-22 tag layout (`["e", <id>, <relay-hint>, ...]`, `["a", <coord>, <relay-hint>, ...]`, `["E", <id>, <relay-hint>, ...]`, `["A", <coord>, <relay-hint>, ...]`) verified in `crates/fava-event-builder/src/lib.rs:459-476` and `fd9e4d1c:crates/fava-router-hints/src/lib.rs:38-48`.
-  - Scoping uppercase `"E"` / `"A"` on publications strictly to `KIND_COMMENT` (`1111`) mirrors Plan `006`'s scoping of uppercase `"P"` in `fava-routing::recipients` so unrelated kinds are unaffected.
+  - Scoping uppercase `"E"` / `"A"` on publications strictly to `KIND_COMMENT` (`1111`) mirrors [`018-recipient-inbox-routing`](../018-recipient-inbox-routing/spec.md)'s scoping of uppercase `"P"` in `fava-routing::recipients` so unrelated kinds are unaffected.
 
 ## 4. Interaction with `fava-routing` and Other Built-in Routers
 

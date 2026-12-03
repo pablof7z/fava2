@@ -1,20 +1,6 @@
-# Data Model: Outbox Router Correctness and Routing Hygiene
+# Data Model: Outbox Router Cache & Relay-List State Machine Correctness
 
-This plan builds on [`016-router-context-dag`](../016-router-context-dag/data-model.md)'s `RouterContext` (`OutboxRouter::Shared.ctx`) and keeps `fava-routing`'s wire and trait contracts (`Router`, `RouterWork`, `RouteRequest`, `Destination`, `RouterObservation`, `RouteState`) unchanged.
-
-## `fava-routing`
-
-### `recipients` (`crates/fava-routing/src/lib.rs`)
-
-No new types. Behavioral contract of `pub fn recipients(event: &Event) -> BTreeSet<PublicKey>` (`docs/specs/routing.md` A36–A38):
-
-| Condition | Result |
-|---|---|
-| `event.kind == KIND_CONTACT_LIST` (`3`) or `10_000..=19_999` | Empty `BTreeSet` |
-| `event.kind == KIND_COMMENT` (`1111`) | Distinct valid hex pubkeys from lowercase `"p"` and uppercase `"P"` tags combined (empty if count `>= 5`, i.e., `> 4`) |
-| Any other kind | Distinct valid hex pubkeys from lowercase `"p"` tags only (empty if count `>= 5`, i.e., `> 4`) |
-
-Constant: `const MAX_INBOX_RECIPIENTS: usize = 4;` (events with `len() > MAX_INBOX_RECIPIENTS`, i.e., `>= 5` distinct valid recipients, return an empty `BTreeSet`).
+This plan builds on [`016-router-context-dag`](../016-router-context-dag/data-model.md)'s `RouterContext` (`OutboxRouter::Shared.ctx`) and keeps `fava-routing`'s public contracts unchanged.
 
 ## `fava-router-outbox`
 
@@ -66,11 +52,3 @@ struct Searches {
 ### `RelayList::parse`
 
 Order-preserving deduplication of `read: Vec<RelayUrl>` and `write: Vec<RelayUrl>` using `RelayUrl`'s normalized `PartialEq` before `writes(list, maximum)` slices `.take(maximum)`.
-
-## `fava-router-fallback`
-
-No new data structures. Read-filter classification in `FallbackWork::routes` (`crates/routers/fallback/src/lib.rs:107-131`):
-
-1. `filter.authors` is `Some(authors)` -> subtract `covered`, narrow `authors = Some(remaining)` (even when `filter.limit.is_some()`), emit `covers: remaining`.
-2. `filter.authors` is `None` and `#p` (`SingleLetterTag::LOWERCASE_P`) parses to a non-empty `BTreeSet<PublicKey>` -> subtract `covered`, narrow `#p` to `remaining` hex keys (even when `filter.limit.is_some()`), emit `covers: remaining`.
-3. Otherwise -> emit whole `filter` with `covers: BTreeSet::new()` only if no `earlier` destination already carries `filter`.
