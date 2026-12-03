@@ -186,33 +186,55 @@ impl OutboxRouter {
         self.shared.indexers.live()
     }
 
-    fn open_for(&self, wanted: &BTreeSet<PublicKey>) -> Vec<Arc<Lookup>> {
-        let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
+    fn open_for(&self, wanted: &BTreeSet<PublicKey>) -> (Vec<Arc<Lookup>>, RoutePins) {
+        let mut pins = RoutePins {
+            shared: Arc::clone(&self.shared),
+            keys: BTreeSet::new(),
+        };
         let mut retained = Vec::new();
-        let mut unknown = BTreeSet::new();
-        for key in wanted {
-            if let Some(entry) = entries.get(key) {
-                if let Some(lookup) = entry.lookup.upgrade() {
-                    retained.push(lookup);
-                }
-            } else {
-                unknown.insert(*key);
-            }
-        }
-        if unknown.is_empty() {
-            return retained;
+        if wanted.is_empty() {
+            return (retained, pins);
         }
 
-        let lookup = Arc::new(Lookup {
-            keys: unknown.clone(),
-            shared: Arc::clone(&self.shared),
-            searches: Mutex::new(Searches::default()),
-        });
-        for indexer in self.shared.indexers.snapshot().iter() {
-            lookup.search(indexer.clone(), unknown.clone());
+        let mut unknown = BTreeSet::new();
+        let mut needs_lookup = BTreeSet::new();
+        let early_evicted = {
+            let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
+            for key in wanted {
+                if let Some(entry) = entries.get_mut(key) {
+                    entry.active_routes += 1;
+                    pins.keys.insert(*key);
+                    if matches!(entry.state, State::Pending) {
+                        if let Some(lookup) = entry.lookup.upgrade()
+                            && !lookup.is_concluded()
+                        {
+                            push_unique(&mut retained, lookup);
+                        } else {
+                            needs_lookup.insert(*key);
+                        }
+                    }
+                } else {
+                    unknown.insert(*key);
+                }
+            }
+            if unknown.is_empty() && needs_lookup.is_empty() {
+                Some(evict_unused(&mut entries, self.shared.capacity))
+            } else {
+                None
+            }
+        };
+        if let Some(evicted) = early_evicted {
+            for held in evicted {
+                held.abort();
+            }
+            return (retained, pins);
         }
+
+        // Start cache-only subscriptions outside the `entries` mutex so `.start()` never runs
+        // under `entries`.
+        let mut started = Vec::with_capacity(unknown.len());
         for key in &unknown {
-            let (send, mut changes) = mpsc::unbounded_channel();
+            let (send, changes) = mpsc::unbounded_channel();
             let held = self
                 .shared
                 .ctx
@@ -222,52 +244,150 @@ impl OutboxRouter {
                     let _ = send.send(change);
                 })
                 .start();
-            entries.push(
-                *key,
-                Entry {
+            started.push((*key, held, changes));
+        }
+
+        let mut unused_subs = Vec::new();
+        let (new_lookup, search_relays, search_keys, evicted) = {
+            let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
+            for (key, held, mut changes) in started {
+                if let Some(entry) = entries.get_mut(&key) {
+                    // A concurrent `open_for` already inserted this key while the lock was free.
+                    unused_subs.push(held);
+                    entry.active_routes += 1;
+                    pins.keys.insert(key);
+                    if matches!(entry.state, State::Pending) {
+                        if let Some(lookup) = entry.lookup.upgrade()
+                            && !lookup.is_concluded()
+                        {
+                            push_unique(&mut retained, lookup);
+                        } else {
+                            needs_lookup.insert(key);
+                        }
+                    }
+                    continue;
+                }
+                let mut entry = Entry {
                     state: State::Pending,
                     held: None,
-                    lookup: Arc::downgrade(&lookup),
-                },
-            );
-            // Apply the synchronous backfill before the first routing pass.
-            while let Ok(change) = changes.try_recv() {
-                if let Some(entry) = entries.get_mut(key) {
+                    lookup: Weak::new(),
+                    active_routes: 1,
+                };
+                // Apply synchronous local cache backfill before deciding whether indexers are needed.
+                while let Ok(change) = changes.try_recv() {
                     entry.apply(change);
                 }
-            }
-            let task = tokio::spawn(run_held(Arc::downgrade(&self.shared), *key, held, changes))
-                .abort_handle();
-            if let Some(entry) = entries.get_mut(key) {
+                let task = tokio::spawn(run_held(Arc::downgrade(&self.shared), key, held, changes))
+                    .abort_handle();
                 entry.held = Some(task);
+                if matches!(entry.state, State::Pending) {
+                    needs_lookup.insert(key);
+                }
+                entries.push(key, entry);
+                pins.keys.insert(key);
             }
-        }
-        // Evicts only after every new key is in: a route naming more keys than the capacity
-        // keeps them all.
-        let evicted = evict_unused(&mut entries, self.shared.capacity);
-        drop(entries);
+
+            // Re-check `needs_lookup` under `entries` in case another route resolved or attached a
+            // live lookup while `entries` was unlocked above.
+            let mut still_unknown = BTreeSet::new();
+            for key in needs_lookup {
+                if let Some(entry) = entries.peek(&key)
+                    && matches!(entry.state, State::Pending)
+                {
+                    if let Some(lookup) = entry.lookup.upgrade()
+                        && !lookup.is_concluded()
+                    {
+                        push_unique(&mut retained, lookup);
+                    } else {
+                        still_unknown.insert(key);
+                    }
+                }
+            }
+
+            let (new_lookup, search_relays, search_keys) = if still_unknown.is_empty() {
+                (None, Vec::new(), BTreeSet::new())
+            } else {
+                let lookup = Arc::new(Lookup {
+                    keys: still_unknown.clone(),
+                    shared: Arc::clone(&self.shared),
+                    searches: Mutex::new(Searches::default()),
+                });
+                for key in &still_unknown {
+                    if let Some(entry) = entries.peek_mut(key) {
+                        entry.lookup = Arc::downgrade(&lookup);
+                    }
+                }
+                // Snapshot indexers under `entries` after installing `entry.lookup` so concurrent
+                // `OutboxRouter::change` sees either the old or new lookup cleanly.
+                let indexers: Vec<RelayUrl> =
+                    self.shared.indexers.snapshot().iter().cloned().collect();
+                (Some(lookup), indexers, still_unknown)
+            };
+
+            // Evicts only after every new key is pinned: a route naming more keys than the
+            // capacity keeps them all.
+            let evicted = evict_unused(&mut entries, self.shared.capacity);
+            (new_lookup, search_relays, search_keys, evicted)
+        };
+
+        drop(unused_subs);
         for held in evicted {
             held.abort();
         }
-
-        retained.push(lookup);
+        if let Some(lookup) = new_lookup {
+            for indexer in search_relays {
+                lookup.search(indexer, search_keys.clone());
+            }
+            retained.push(lookup);
+        }
         self.shared.changed();
-        retained
+        (retained, pins)
+    }
+}
+
+fn push_unique(lookups: &mut Vec<Arc<Lookup>>, lookup: Arc<Lookup>) {
+    if !lookups
+        .iter()
+        .any(|existing| Arc::ptr_eq(existing, &lookup))
+    {
+        lookups.push(lookup);
     }
 }
 
 impl Router for OutboxRouter {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         let wanted = pubkeys(request);
+        let (lookups, _pins) = self.open_for(&wanted);
         Box::new(OutboxWork {
             shared: Arc::clone(&self.shared),
             request: request.clone(),
-            _lookups: self.open_for(&wanted),
+            _pins,
+            lookups,
             picked: Mutex::new(vec![
                 BTreeMap::new();
                 request.as_read().map_or(1, |read| read.filters().len())
             ]),
         })
+    }
+}
+
+/// Decrements `Entry::active_routes` for every key a route opened when the route drops.
+struct RoutePins {
+    shared: Arc<Shared>,
+    keys: BTreeSet<PublicKey>,
+}
+
+impl Drop for RoutePins {
+    fn drop(&mut self) {
+        if self.keys.is_empty() {
+            return;
+        }
+        let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
+        for key in &self.keys {
+            if let Some(entry) = entries.peek_mut(key) {
+                entry.active_routes = entry.active_routes.saturating_sub(1);
+            }
+        }
     }
 }
 
@@ -281,14 +401,17 @@ struct Shared {
 }
 
 /// Pops the least recently read entries beyond `capacity` that no open route names, and returns
-/// their held tasks. An entry whose lookup is alive is named by an open route: evicting it would
-/// make the next route for the same keys lack their relays, so those stay over capacity.
+/// their held tasks. An entry with active routes or a live lookup is named by an open route:
+/// evicting it would strand that route or drop a key it needs, so those stay over capacity.
 fn evict_unused(entries: &mut LruCache<PublicKey, Entry>, capacity: usize) -> Vec<AbortHandle> {
     let excess = entries.len().saturating_sub(capacity);
+    if excess == 0 {
+        return Vec::new();
+    }
     let evictable: Vec<PublicKey> = entries
         .iter()
         .rev()
-        .filter(|(_, entry)| entry.lookup.strong_count() == 0)
+        .filter(|(_, entry)| entry.active_routes == 0 && entry.lookup.strong_count() == 0)
         .take(excess)
         .map(|(key, _)| *key)
         .collect();
@@ -338,13 +461,15 @@ impl Shared {
         }
     }
 
-    fn no_list(&self, key: PublicKey) {
+    fn no_list(&self, key: PublicKey, lookup: *const Lookup) {
         let changed = {
             let mut entries = self.entries.lock().expect("outbox entries poisoned");
             let Some(entry) = entries.get_mut(&key) else {
                 return;
             };
-            if !matches!(entry.state, State::Pending) {
+            if !matches!(entry.state, State::Pending)
+                || !std::ptr::eq(entry.lookup.as_ptr(), lookup)
+            {
                 false
             } else {
                 entry.state = State::NoList;
@@ -363,37 +488,74 @@ struct Lookup {
     searches: Mutex<Searches>,
 }
 
-/// One lookup's questions to the indexers: a fixed-relay subscription per indexer, and the
-/// indexers that have finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IndexerAnswer {
+    Eose,
+    Closed,
+}
+
+/// One lookup's questions to the indexers: a fixed-relay subscription per indexer, each
+/// indexer's settlement outcome, and whether every current indexer has answered.
 #[derive(Default)]
 struct Searches {
     subscriptions: Vec<(RelayUrl, Subscription)>,
-    done: BTreeSet<RelayUrl>,
+    answers: BTreeMap<RelayUrl, IndexerAnswer>,
+    concluded: bool,
 }
 
 impl Lookup {
+    fn is_concluded(&self) -> bool {
+        self.searches
+            .lock()
+            .expect("outbox searches poisoned")
+            .concluded
+    }
+
     /// Asks `relay` alone, through an unrouted subscription, for the relay lists of `keys`.
     fn search(self: &Arc<Self>, relay: RelayUrl, keys: BTreeSet<PublicKey>) {
-        // An indexer answers by sending EOSE or by closing the request; a closed request has no
-        // answer either.
+        {
+            let mut searches = self.searches.lock().expect("outbox searches poisoned");
+            if !self.shared.indexers.snapshot().contains(&relay)
+                || searches
+                    .subscriptions
+                    .iter()
+                    .any(|(searched, _)| searched == &relay)
+            {
+                return;
+            }
+            searches.concluded = false;
+        }
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
         let subscription = self
             .shared
             .ctx
             .subscribe(Filter::new().kinds(KIND_RELAY_LIST).authors(keys))
             .only_on_relays([relay.clone()])
-            .on_eose(move |_, relay| answered(&on_eose, relay))
-            .on_closed(move |_, relay, _| answered(&on_closed, relay))
+            .on_eose(move |_, relay| answered(&on_eose, relay, IndexerAnswer::Eose))
+            .on_closed(move |_, relay, _| answered(&on_closed, relay, IndexerAnswer::Closed))
             .start();
-        let mut searches = self.searches.lock().expect("outbox searches poisoned");
-        searches.subscriptions.push((relay, subscription));
+        let duplicate_or_removed = {
+            let mut searches = self.searches.lock().expect("outbox searches poisoned");
+            if !self.shared.indexers.snapshot().contains(&relay)
+                || searches
+                    .subscriptions
+                    .iter()
+                    .any(|(searched, _)| searched == &relay)
+            {
+                Some(subscription)
+            } else {
+                searches.subscriptions.push((relay, subscription));
+                None
+            }
+        };
+        drop(duplicate_or_removed);
     }
 
     /// Ends the search of `relay`, an indexer no longer asked.
     fn forget(&self, relay: &RelayUrl) {
         let ended = {
             let mut searches = self.searches.lock().expect("outbox searches poisoned");
-            searches.done.remove(relay);
+            searches.answers.remove(relay);
             let (ended, kept) = std::mem::take(&mut searches.subscriptions)
                 .into_iter()
                 .partition(|(searched, _)| searched == relay);
@@ -403,22 +565,33 @@ impl Lookup {
         drop(ended);
     }
 
-    /// Marks the lookup's authors still pending as having no list once every current indexer
-    /// has answered; never with no indexers.
+    /// Concludes the lookup once every current indexer has answered; never with no indexers.
+    /// Records `State::NoList` only when every current indexer answered with `EOSE`; a `CLOSED`
+    /// settlement still finishes routes holding this lookup while leaving pending keys retryable.
     fn conclude_if_answered(&self) {
-        {
-            let searches = self.searches.lock().expect("outbox searches poisoned");
+        let all_eose = {
+            let mut searches = self.searches.lock().expect("outbox searches poisoned");
             let indexers = self.shared.indexers.snapshot();
             if indexers.is_empty()
                 || !indexers
                     .iter()
-                    .all(|indexer| searches.done.contains(indexer))
+                    .all(|indexer| searches.answers.contains_key(indexer))
             {
+                searches.concluded = false;
                 return;
             }
-        }
-        for key in &self.keys {
-            self.shared.no_list(*key);
+            searches.concluded = true;
+            indexers
+                .iter()
+                .all(|indexer| searches.answers.get(indexer) == Some(&IndexerAnswer::Eose))
+        };
+        if all_eose {
+            let lookup_ptr = self as *const Lookup;
+            for key in &self.keys {
+                self.shared.no_list(*key, lookup_ptr);
+            }
+        } else {
+            self.shared.changed();
         }
     }
 }
@@ -429,9 +602,11 @@ impl Drop for Lookup {
         {
             let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
             for key in &self.keys {
-                let pending = entries
-                    .peek(key)
-                    .is_some_and(|entry| matches!(entry.state, State::Pending));
+                let pending = entries.peek(key).is_some_and(|entry| {
+                    matches!(entry.state, State::Pending)
+                        && entry.active_routes == 0
+                        && entry.lookup.strong_count() == 0
+                });
                 if pending
                     && let Some(entry) = entries.pop(key)
                     && let Some(held) = entry.held
@@ -453,6 +628,8 @@ struct Entry {
     state: State,
     held: Option<AbortHandle>,
     lookup: Weak<Lookup>,
+    /// Number of currently open `OutboxWork` instances referencing this key.
+    active_routes: usize,
 }
 
 impl Entry {
@@ -498,25 +675,35 @@ async fn run_held(
     }
 }
 
-/// Records that `relay` answered the lookup. Once every indexer has answered, the lookup's authors
-/// still pending have no relay list.
-fn answered(lookup: &Weak<Lookup>, relay: &RelayUrl) {
+/// Records how `relay` settled the lookup (`Eose` overrides an earlier `Closed`; `Closed` never
+/// downgrades `Eose`).
+fn answered(lookup: &Weak<Lookup>, relay: &RelayUrl, answer: IndexerAnswer) {
     let Some(lookup) = lookup.upgrade() else {
         return;
     };
-    lookup
-        .searches
-        .lock()
-        .expect("outbox searches poisoned")
-        .done
-        .insert(relay.clone());
+    {
+        let mut searches = lookup.searches.lock().expect("outbox searches poisoned");
+        match answer {
+            IndexerAnswer::Eose => {
+                searches.answers.insert(relay.clone(), IndexerAnswer::Eose);
+            }
+            IndexerAnswer::Closed => {
+                searches
+                    .answers
+                    .entry(relay.clone())
+                    .or_insert(IndexerAnswer::Closed);
+            }
+        }
+    }
     lookup.conclude_if_answered();
 }
 
 struct OutboxWork {
     shared: Arc<Shared>,
     request: RouteRequest,
-    _lookups: Vec<Arc<Lookup>>,
+    // Dropped before `lookups` so `Entry::active_routes` decrements before `Lookup::drop` checks it.
+    _pins: RoutePins,
+    lookups: Vec<Arc<Lookup>>,
     picked: Mutex<Vec<BTreeMap<RelayUrl, BTreeSet<PublicKey>>>>,
 }
 
@@ -524,9 +711,13 @@ impl RouterWork for OutboxWork {
     fn routes(&self, _: &[Destination]) -> RouterObservation {
         let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
         let finished = pubkeys(&self.request).iter().all(|key| {
-            entries
-                .peek(key)
-                .is_some_and(|entry| !matches!(entry.state, State::Pending))
+            entries.peek(key).is_some_and(|entry| {
+                !matches!(entry.state, State::Pending)
+                    || self
+                        .lookups
+                        .iter()
+                        .any(|lookup| lookup.keys.contains(key) && lookup.is_concluded())
+            })
         });
         let mut destinations = Vec::new();
         match &self.request {
@@ -678,8 +869,8 @@ fn pick_relays(
         let mut serves = BTreeMap::<&RelayUrl, BTreeSet<PublicKey>>::new();
         for (author, relays) in candidates {
             if picked
-                .values()
-                .filter(|authors| authors.contains(author))
+                .iter()
+                .filter(|(relay, authors)| authors.contains(author) && relays.contains(relay))
                 .count()
                 >= RELAYS_PER_AUTHOR
             {
@@ -721,10 +912,10 @@ impl RelayList {
             write: Vec::new(),
         };
         for (relay, marker) in record.tags.iter().filter_map(nip65_relay) {
-            if marker != Marker::Write {
+            if marker != Marker::Write && !list.read.contains(&relay) {
                 list.read.push(relay.clone());
             }
-            if marker != Marker::Read {
+            if marker != Marker::Read && !list.write.contains(&relay) {
                 list.write.push(relay);
             }
         }
@@ -1004,6 +1195,7 @@ mod tests {
             state: State::Pending,
             held: Some(held.abort_handle()),
             lookup: Weak::new(),
+            active_routes: 0,
         };
 
         assert!(entry.apply(change(Some(previous.clone()), None)));
@@ -1030,6 +1222,7 @@ mod tests {
             state: State::Pending,
             held: None,
             lookup: Weak::new(),
+            active_routes: 0,
         };
         assert!(entry.apply(change(Some(previous.clone()), None)));
         assert!(entry.apply(change(Some(replacement.clone()), Some(previous.id))));
@@ -1326,7 +1519,11 @@ mod tests {
         };
 
         let sub = fava
-            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE).authors(author.public_key()))
+            .subscribe(
+                Filter::new()
+                    .kinds(KIND_TEXT_NOTE)
+                    .authors(author.public_key()),
+            )
             .start();
         wait_for_reqs(&transport, 1).await;
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -1600,5 +1797,665 @@ mod tests {
                 relay("parent-read"),
             ])
         );
+    }
+
+    async fn seed_cache(
+        cache: Arc<fava_event_store::EventStore<fava_event_store_memory::MemoryStoreBackend>>,
+        events: Vec<Event>,
+    ) {
+        let seed_transport = MockTransport::new();
+        let seed_relay = relay("seed");
+        seed_transport.relay(&seed_relay).store(events);
+        let seed_fava = Fava::builder(
+            MemoryPublications,
+            cache as Arc<dyn fava_event_store::EventCache>,
+            FavaRelayPools::builder(Arc::new(seed_transport)),
+        )
+        .build()
+        .unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let done_tx = Mutex::new(Some(done_tx));
+        let sub = seed_fava
+            .subscribe(Filter::new().kinds(KIND_RELAY_LIST))
+            .only_on_relays([seed_relay])
+            .on_eose(move |_, _| {
+                if let Some(tx) = done_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            })
+            .start();
+        tokio::time::timeout(std::time::Duration::from_secs(2), done_rx)
+            .await
+            .expect("seed cache backfill EOSE")
+            .expect("seed channel open");
+        drop(sub);
+        drop(seed_fava);
+    }
+
+    #[tokio::test]
+    async fn cold_start_cache_hit_fires_zero_indexer_reqs_and_pins_entry() {
+        let cached_author = TestAccount::new("cold-cached");
+        let unknown_author = TestAccount::new("cold-unknown");
+        let cache = Arc::new(fava_event_store::EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ),
+        ));
+        seed_cache(
+            Arc::clone(&cache),
+            vec![relay_list(&cached_author, &["cached-one", "cached-two"]).await],
+        )
+        .await;
+
+        let transport = MockTransport::new();
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&unknown_author, &["remote-one"]).await]);
+        let fava = Fava::builder(
+            MemoryPublications,
+            cache as Arc<dyn fava_event_store::EventCache>,
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .routers([OutboxRouter::builder([relay("indexer")]).build()])
+        .build()
+        .unwrap();
+        let outbox = fava.router::<OutboxRouter>().unwrap();
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        // Opening a route for the already-cached author resolves synchronously with zero REQs.
+        let cached_route = routing.route(RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(cached_author.public_key())]));
+        assert!(cached_route.snapshot().finished());
+        let cached_relays: BTreeSet<RelayUrl> = cached_route
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(
+            cached_relays,
+            BTreeSet::from([relay("cached-one"), relay("cached-two")])
+        );
+        assert_eq!(
+            outbox
+                .shared
+                .entries
+                .lock()
+                .unwrap()
+                .peek(&cached_author.public_key())
+                .expect("cached entry present")
+                .active_routes,
+            1
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            transport.reqs().is_empty(),
+            "cached cold-start hit must fire zero indexer REQs, saw {:?}",
+            transport.reqs()
+        );
+
+        // A mixed route naming both cached and unknown authors queries indexers only for unknown.
+        let mixed_route = routing.route(RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .authors([cached_author.public_key(), unknown_author.public_key()])]));
+        wait_for_reqs(&transport, 1).await;
+        assert_eq!(
+            transport.reqs()[0].2,
+            vec![
+                FilterSnapshot::new()
+                    .kind(KIND_RELAY_LIST)
+                    .author(unknown_author.public_key())
+            ]
+        );
+        let mut mixed_state = mixed_route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !mixed_state.snapshot().finished() {
+                mixed_state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("mixed route finishes");
+        let active_while_open = outbox
+            .shared
+            .entries
+            .lock()
+            .unwrap()
+            .peek(&cached_author.public_key())
+            .unwrap()
+            .active_routes;
+        assert_eq!(active_while_open, 2);
+
+        drop(mixed_state);
+        drop(mixed_route);
+        drop(cached_route);
+        let active_after_drop = outbox
+            .shared
+            .entries
+            .lock()
+            .unwrap()
+            .peek(&cached_author.public_key())
+            .unwrap()
+            .active_routes;
+        assert_eq!(active_after_drop, 0);
+    }
+
+    #[tokio::test]
+    async fn same_route_and_concurrent_route_lru_pinning_prevents_eviction_until_routes_drop() {
+        let (_fava, outbox, _transport) = offline_outbox(2);
+        let accounts: Vec<_> = (0..6)
+            .map(|i| TestAccount::new(&format!("pin-{i}")))
+            .collect();
+        let keys: Vec<_> = accounts.iter().map(TestAccount::public_key).collect();
+        let read = |ks: &[PublicKey]| {
+            RouteRequest::read([FilterSnapshot::new()
+                .kind(KIND_TEXT_NOTE)
+                .authors(ks.iter().copied())])
+        };
+
+        // Populate key_a (keys[0]) and drop the route so its Lookup strong count is 0.
+        let warm = outbox.open(&read(&[keys[0]]));
+        outbox.shared.apply(
+            keys[0],
+            change(Some(relay_list(&accounts[0], &["a"]).await), None),
+        );
+        assert!(warm.routes(&[]).finished);
+        drop(warm);
+        assert_eq!(
+            outbox
+                .shared
+                .entries
+                .lock()
+                .unwrap()
+                .peek(&keys[0])
+                .unwrap()
+                .lookup
+                .strong_count(),
+            0
+        );
+
+        // Same-route overflow: {key_a} plus capacity (2) unknown keys must keep key_a pinned.
+        let same_route = outbox.open(&read(&[keys[0], keys[1], keys[2]]));
+        assert!(
+            outbox
+                .shared
+                .entries
+                .lock()
+                .unwrap()
+                .peek(&keys[0])
+                .is_some(),
+            "key_a must not be evicted by same-route overflow"
+        );
+        assert!(covered(same_route.as_ref()).contains(&keys[0]));
+        for i in 1..=2 {
+            outbox.shared.apply(
+                keys[i],
+                change(
+                    Some(relay_list(&accounts[i], &[&format!("r{i}")]).await),
+                    None,
+                ),
+            );
+        }
+        assert!(same_route.routes(&[]).finished);
+        assert_eq!(
+            covered(same_route.as_ref()),
+            BTreeSet::from([keys[0], keys[1], keys[2]])
+        );
+
+        // Concurrent-route overflow: open a live route holding key_a (after same_route drops its
+        // Lookup) while a concurrent route opens capacity (2) other keys.
+        drop(same_route);
+        let live_a = outbox.open(&read(&[keys[0]]));
+        assert!(live_a.routes(&[]).finished);
+        let concurrent = outbox.open(&read(&[keys[3], keys[4]]));
+        assert!(
+            outbox
+                .shared
+                .entries
+                .lock()
+                .unwrap()
+                .peek(&keys[0])
+                .is_some(),
+            "key_a must not be evicted while live_a pins it"
+        );
+        assert!(live_a.routes(&[]).finished);
+        assert_eq!(covered(live_a.as_ref()), BTreeSet::from([keys[0]]));
+        for i in 3..=4 {
+            outbox.shared.apply(
+                keys[i],
+                change(
+                    Some(relay_list(&accounts[i], &[&format!("r{i}")]).await),
+                    None,
+                ),
+            );
+        }
+        assert!(concurrent.routes(&[]).finished);
+
+        // Once every route referencing the pinned entries drops, opening a new route evicts
+        // excess unpinned entries down to capacity and aborts their held tasks.
+        drop(concurrent);
+        drop(live_a);
+        let after_drop = outbox.open(&read(&[keys[5]]));
+        let len = outbox.shared.entries.lock().unwrap().len();
+        assert_eq!(len, 2);
+        drop(after_drop);
+    }
+
+    async fn relay_list_at(author: &TestAccount, writes: &[&str], secs: u64) -> Event {
+        let mut event = EventBuilder::new()
+            .kind(KIND_RELAY_LIST)
+            .created_at(Timestamp::from_secs(secs));
+        for write in writes {
+            event = event.tag(Tag::parse(["r", relay(write).as_str(), "write"]).unwrap());
+        }
+        author
+            .sign(event.finalize(author.public_key()).unwrap())
+            .await
+    }
+
+    #[tokio::test]
+    async fn live_kind_10002_full_and_partial_replacement_adds_new_relays_on_open_route() {
+        let (_fava, outbox, _transport) = offline_outbox(CAPACITY);
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        // Full replacement: [r1, r2] -> [r3, r4].
+        let alice = TestAccount::new("replace-full");
+        let full_route = routing.route(RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(alice.public_key())]));
+        let list_v1 = relay_list_at(&alice, &["r1", "r2"], 1).await;
+        outbox
+            .shared
+            .apply(alice.public_key(), change(Some(list_v1.clone()), None));
+        let mut full_state = full_route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while full_state.snapshot().destinations().len() < 2 {
+                full_state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("initial relays picked");
+        let relays_v1: BTreeSet<RelayUrl> = full_state
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(relays_v1, BTreeSet::from([relay("r1"), relay("r2")]));
+
+        let list_v2 = relay_list_at(&alice, &["r3", "r4"], 2).await;
+        outbox
+            .shared
+            .apply(alice.public_key(), change(Some(list_v2), Some(list_v1.id)));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while full_state.snapshot().destinations().len() < 4 {
+                full_state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("full replacement adds r3 and r4 while keeping r1 and r2");
+        let relays_v2: BTreeSet<RelayUrl> = full_state
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(
+            relays_v2,
+            BTreeSet::from([relay("r1"), relay("r2"), relay("r3"), relay("r4")])
+        );
+
+        // Partial replacement: [r1, r2] -> [r1, r3].
+        let bob = TestAccount::new("replace-partial");
+        let partial_route = routing.route(RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(bob.public_key())]));
+        let bob_v1 = relay_list_at(&bob, &["r1", "r2"], 1).await;
+        outbox
+            .shared
+            .apply(bob.public_key(), change(Some(bob_v1.clone()), None));
+        let mut partial_state = partial_route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while partial_state.snapshot().destinations().len() < 2 {
+                partial_state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("initial bob relays picked");
+
+        let bob_v2 = relay_list_at(&bob, &["r1", "r3"], 2).await;
+        outbox
+            .shared
+            .apply(bob.public_key(), change(Some(bob_v2), Some(bob_v1.id)));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while partial_state.snapshot().destinations().len() < 3 {
+                partial_state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("partial replacement adds r3 while keeping r1 and r2");
+        let bob_relays: BTreeSet<RelayUrl> = partial_state
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(
+            bob_relays,
+            BTreeSet::from([relay("r1"), relay("r2"), relay("r3")])
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_list_parse_deduplicates_normalized_r_tags_before_author_max_write_relays() {
+        let author = TestAccount::new("dedup-author");
+        let duplicate_list = author
+            .sign(
+                EventBuilder::new()
+                    .kind(KIND_RELAY_LIST)
+                    .created_at(Timestamp::from_secs(1))
+                    .add_tags([
+                        r_tag(&["r", "wss://a.example"]),
+                        r_tag(&["r", "wss://a.example/", "write"]),
+                        r_tag(&["r", "wss://a.example/", "read"]),
+                        r_tag(&["r", "wss://b.example", "write"]),
+                        r_tag(&["r", "wss://c.example", "read"]),
+                    ])
+                    .finalize(author.public_key())
+                    .unwrap(),
+            )
+            .await;
+
+        let parsed = RelayList::parse(&duplicate_list);
+        assert_eq!(parsed.write, vec![relay("a"), relay("b")]);
+        assert_eq!(parsed.read, vec![relay("a"), relay("c")]);
+
+        let transport = MockTransport::new();
+        transport.relay(&relay("indexer")).store([duplicate_list]);
+        let fava = Fava::builder(
+            MemoryPublications,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            FavaRelayPools::builder(Arc::new(transport)),
+        )
+        .routers([OutboxRouter::builder([relay("indexer")])
+            .author_max_write_relays(Some(2))
+            .build()])
+        .build()
+        .unwrap();
+        let outbox = fava.router::<OutboxRouter>().unwrap();
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox));
+
+        let publication = EventBuilder::new()
+            .kind(KIND_TEXT_NOTE)
+            .set_content("dedup check")
+            .created_at(Timestamp::from_secs(2))
+            .finalize(author.public_key())
+            .unwrap();
+        let route = routing.route(RouteRequest::publication(publication));
+        let mut state = route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state.snapshot().finished() {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("publication route finishes");
+        let relays: BTreeSet<RelayUrl> = state
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(relays, BTreeSet::from([relay("a"), relay("b")]));
+    }
+
+    #[tokio::test]
+    async fn indexer_closed_finishes_route_without_poisoning_no_list_and_retries_after_drop() {
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
+        transport.refuse(true);
+        outbox.add(relay("indexer"));
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        let author = TestAccount::new("closed-retry");
+        let request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(author.public_key())]);
+
+        let route1 = routing.route(request.clone());
+        let mut state1 = route1.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state1.snapshot().finished() {
+                state1.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("closed indexer finishes active route");
+        assert!(state1.snapshot().destinations().is_empty());
+        drop(state1);
+        drop(route1);
+
+        // Once refusal ends, a later route retries the indexer and resolves the relay list.
+        transport.refuse(false);
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&author, &["recovered"]).await]);
+        let route2 = routing.route(request);
+        let mut state2 = route2.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state2.snapshot().finished() || state2.snapshot().destinations().is_empty() {
+                state2.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("retry after CLOSED resolves author's relay list");
+        let relays: BTreeSet<RelayUrl> = state2
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(relays, BTreeSet::from([relay("recovered")]));
+    }
+
+    #[tokio::test]
+    async fn indexer_closed_retries_for_new_route_while_earlier_closed_route_stays_open() {
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
+        transport.refuse(true);
+        outbox.add(relay("indexer"));
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        let author = TestAccount::new("closed-concurrent-retry");
+        let request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(author.public_key())]);
+
+        // Route 1 concludes via CLOSED and remains open.
+        let route1 = routing.route(request.clone());
+        let mut state1 = route1.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state1.snapshot().finished() {
+                state1.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("route 1 concludes on CLOSED");
+        assert!(state1.snapshot().destinations().is_empty());
+
+        // Refusal ends and route 2 opens while route 1 is still alive.
+        transport.refuse(false);
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&author, &["recovered-concurrent"]).await]);
+
+        let route2 = routing.route(request);
+        let mut state2 = route2.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state2.snapshot().finished() || state2.snapshot().destinations().is_empty() {
+                state2.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("route 2 starts a fresh lookup and resolves relays");
+        let relays: BTreeSet<RelayUrl> = state2
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(relays, BTreeSet::from([relay("recovered-concurrent")]));
+
+        drop(state1);
+        drop(route1);
+        drop(state2);
+        drop(route2);
+    }
+
+    #[tokio::test]
+    async fn indexer_eose_without_list_still_caches_no_list() {
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
+        outbox.add(relay("indexer"));
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        let author = TestAccount::new("eose-nolist");
+        let request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(author.public_key())]);
+
+        let route1 = routing.route(request.clone());
+        let mut state1 = route1.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state1.snapshot().finished() {
+                state1.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("EOSE concludes NoList");
+        assert!(state1.snapshot().destinations().is_empty());
+        assert_eq!(transport.reqs().len(), 1);
+        drop(state1);
+        drop(route1);
+
+        // Even if the indexer later receives an event, State::NoList suppresses a repeat REQ.
+        transport
+            .relay(&relay("indexer"))
+            .store([relay_list(&author, &["too-late"]).await]);
+        let route2 = routing.route(request);
+        assert!(route2.snapshot().finished());
+        assert!(route2.snapshot().destinations().is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(transport.reqs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn partial_closed_and_eose_concludes_no_list_only_after_removing_closed_indexer() {
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
+        // Indexer A returns EOSE (empty); Indexer B refuses with CLOSED.
+        transport.relay(&relay("a")).refuse(false);
+        transport.relay(&relay("b")).refuse(true);
+        outbox.set([relay("a"), relay("b")]);
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        let author = TestAccount::new("partial-closed-eose");
+        let request = RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(author.public_key())]);
+
+        let route1 = routing.route(request.clone());
+        let mut state1 = route1.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state1.snapshot().finished() {
+                state1.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("route finishes once both A (EOSE) and B (CLOSED) answer");
+        assert!(state1.snapshot().destinations().is_empty());
+        let is_pending = outbox
+            .shared
+            .entries
+            .lock()
+            .unwrap()
+            .peek(&author.public_key())
+            .is_some_and(|entry| matches!(entry.state, State::Pending));
+        assert!(
+            is_pending,
+            "mixed EOSE + CLOSED must not persist State::NoList"
+        );
+
+        // Removing the CLOSED indexer leaves only A (which answered EOSE), concluding NoList.
+        let reqs_before_remove = transport.reqs().len();
+        outbox.remove(&relay("b"));
+        let is_no_list = outbox
+            .shared
+            .entries
+            .lock()
+            .unwrap()
+            .peek(&author.public_key())
+            .is_some_and(|entry| matches!(entry.state, State::NoList));
+        assert!(
+            is_no_list,
+            "removing CLOSED indexer B leaves EOSE indexer A, concluding State::NoList"
+        );
+
+        drop(state1);
+        drop(route1);
+        let route2 = routing.route(request);
+        assert!(route2.snapshot().finished());
+        assert!(route2.snapshot().destinations().is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(transport.reqs().len(), reqs_before_remove);
+    }
+
+    #[tokio::test]
+    async fn adding_an_indexer_after_closed_retries_and_resolves_open_route() {
+        let (_fava, outbox, transport) = offline_outbox(CAPACITY);
+        transport.relay(&relay("a")).refuse(true);
+        let author = TestAccount::new("closed-add-indexer");
+        transport
+            .relay(&relay("b"))
+            .store([relay_list(&author, &["from-b"]).await]);
+        outbox.add(relay("a"));
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(outbox.clone()));
+
+        let route = routing.route(RouteRequest::read([FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .author(author.public_key())]));
+        let mut state = route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state.snapshot().finished() {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("initial route finishes after indexer a sends CLOSED");
+        assert!(state.snapshot().destinations().is_empty());
+
+        outbox.add(relay("b"));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while state.snapshot().destinations().is_empty() {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("adding indexer b retries pending author and resolves list");
+        let relays: BTreeSet<RelayUrl> = state
+            .snapshot()
+            .destinations()
+            .iter()
+            .map(|d| d.relay().clone())
+            .collect();
+        assert_eq!(relays, BTreeSet::from([relay("from-b")]));
     }
 }

@@ -895,38 +895,55 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
   `nevent` references were removed per A6.
 - A13. `OutboxRouter` sends a read to its authors' write relays. A read filter with no `authors` and
   `#p` values goes instead to those pubkeys' read relays, with no other tag or `#e`/`#q` routing.
-  Across all of a filter's pubkeys it repeatedly takes the relay serving the most pubkeys still
-  short of two relays (ties to the lowest URL), sends each relay the filter narrowed to the
-  pubkeys it serves (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps
-  earlier picks. For a publication the recipients' read relays go through the same picker, two
-  per recipient shared across recipients, with earlier picks kept. The author's write candidates
-  are all used by default. `OutboxRouter::set_author_max_write_relays` takes that many publication
-  candidates in the selected relay-list order, without ranking. For kinds
-  0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
-  ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
-  `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
-  `FallbackRouter` still takes it unless an earlier destination carries the filter whole) are agent
-  choices. No design review by the three-library procedure of 2026-09-24 has run for the `#p`
-  route; it is the review's candidate.
-- A14. `OutboxRouter`'s map is an `lru` crate cache of 1,000 pubkeys; past that it evicts the entries
-  least recently read by `routes` that no open route names (their lookup is gone), and an evicted
-  pubkey is looked up again by the next route that names it. (Changed 2026-11-04: it evicted the
-  least recently read entry whatever named it. `fava-subscriptions` opens the new route for a changed
-  filter before it drops the old one, so a filter of 1,001 pubkeys evicted a pubkey the new route
-  needed, the new route lacked that pubkey's relays, and `fava-relay` closed its REQ; fava A45.)
-  Eviction is the router's own state, so this fix is here, not in `fava-routing`.
-- A15. `OutboxRouter` fills the map this way. For pubkeys with no entry it first reads what the event level
-  already has, then opens one shared `subscribe` for kind 10002 by exactly the still-unknown
-  pubkeys, with the indexers as the exclusive work set and no inherited on-relay admission. Later routes naming those pubkeys join that lookup;
-  the last route to drop it releases its REQs. An indexer's EOSE records `NoList` for pubkeys still
-  unfound. The lookup tracks found pubkeys and completion; it does not write selected lists.
-  A relay-free scoped subscription for each tracked pubkey's kind 10002 keeps the map current
-  from the event level's selected lists, replacing `NoList` or the prior list without ranking
-  events again. Incremental removal of the current selected ID marks that entry `NoList` while
-  retaining its held subscription, so a later addition can supply a replacement or reappearance
-  without depending on multi-item atomic delivery. Capacity eviction ends the retained interest.
-  This replaces the prior agent choice to drop the entry and observation on removal. A failed lookup leaves the
-  pubkeys unresolved for a later route to retry.
+  `RelayList::parse` deduplicates `read` and `write` relay lists in first-seen order using
+  normalized `RelayUrl` equality before any limit applies. Across all of a filter's pubkeys it
+  repeatedly takes the relay serving the most pubkeys still short of two currently valid picked
+  relays (counting only picked relays still present in that pubkey's current candidate list, so a
+  live kind-10002 replacement on an open route adds newly declared relays while keeping earlier
+  picks; ties go to the lowest URL), sends each relay the filter narrowed to the pubkeys it serves
+  (`authors`, or the `#p` set; a filter with a `limit` stays whole), and keeps earlier picks. For a
+  publication the recipients' read relays go through the same picker, two per recipient shared
+  across recipients, with earlier picks kept. The author's write candidates are all used by
+  default. `OutboxRouter::set_author_max_write_relays` takes that many deduplicated publication
+  candidates in the selected relay-list order, without ranking. For kinds 0, 3 and 10000-19999
+  every indexer is added, covering no one. The user asked for intersections, ideally two relays per
+  pubkey; the greedy order, the tie-break, keeping a limited filter whole, `#p` reads only when
+  there are no authors, and a `#p` read's destination covering no one (so `FallbackRouter` still
+  takes it unless an earlier destination carries the filter whole) are agent choices. No design
+  review by the three-library procedure of 2026-09-24 has run for the `#p` route; it is the
+  review's candidate.
+- A14. `OutboxRouter`'s map is an `lru` crate cache of 1,000 pubkeys; past that it evicts the
+  entries least recently read by `routes` that have zero open routes pinning them and no live
+  indexer lookup, and an evicted pubkey is looked up again by the next route that names it. Every
+  open `OutboxWork` holds a drop guard (`RoutePins`) that increments each named pubkey's active
+  route count on open and decrements it via `peek_mut` on drop without perturbing LRU recency, so
+  cached entries whose earlier lookup dropped can never be evicted out from under a same-route or
+  concurrent-route overflow. (Changed 2026-11-04 for same-route lookup pinning; hardened 2026-12-03
+  with `RoutePins` active-route pinning so cached entries stay pinned even after their original
+  lookup drops; `fava-subscriptions` opens the new route for a changed filter before it drops the
+  old one, fava A45.) Eviction is the router's own state, so this fix is here, not in
+  `fava-routing`.
+- A15. `OutboxRouter` fills the map this way. For pubkeys with no entry it first starts per-pubkey
+  relay-free scoped kind-10002 subscriptions (`.use_relays(false)`) outside the cache lock and
+  drains their synchronous local cache backfill, then opens one shared fixed-relay `subscribe`
+  (`.only_on_relays([indexer])`, also outside the cache lock) for kind 10002 by only the pubkeys
+  that remain `State::Pending` after cache backfill, with no inherited on-relay admission. Already
+  cached relay lists resolve synchronously with zero indexer `REQ`s. Later routes naming pending
+  pubkeys join an active lookup (or start a fresh lookup if the prior lookup already concluded via
+  `CLOSED`); the last route to drop a `Pending` entry with no remaining active routes or newer
+  lookup pops the entry and aborts its held subscription. Every current indexer answering `EOSE`
+  (with at least one indexer) records `State::NoList` for pubkeys still unfound; an indexer
+  answering `CLOSED` concludes the active route once every current indexer has answered without
+  persisting `State::NoList`, leaving the pubkeys `State::Pending` for a later route or newly added
+  indexer to retry (removing a `CLOSED` indexer when every remaining indexer answered `EOSE`
+  concludes `State::NoList`). The lookup tracks per-indexer `EOSE` vs `CLOSED` settlement and
+  completion; it does not write selected lists. The relay-free scoped subscription for each tracked
+  pubkey's kind 10002 keeps the map current from the event level's selected lists, replacing
+  `NoList` or the prior list without ranking events again. Incremental removal of the current
+  selected ID marks that entry `NoList` while retaining its held subscription, so a later addition
+  can supply a replacement or reappearance without depending on multi-item atomic delivery.
+  Capacity eviction ends the retained interest. This replaces the prior agent choice to drop the
+  entry and observation on removal.
 - A16. `OutboxRouter`'s cache-only and fixed-indexer consumers chain `.use_relays(false)` and
   `.only_on_relays([indexer])` on `ctx.subscribe(..)` via `RouterContext::subscribe` (A39, reusing
   `fava`'s `SubscribeBuilder` with routing disabled); there are no app defaults to hide stored or
@@ -959,12 +976,12 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
   router list is finished at once. This flag describes completion of discovery, not whether the
   current destinations can be used. A pass whose `finished` differs from the current state
   republishes the state with a new revision even when no destination changed. `AppRouter`,
-  `FallbackRouter` and `RelayHints` return `finished: true`. `OutboxRouter` is finished when each pubkey of the
-  request has a list or a recorded `NoList`, or no lookup is still asking for it (a failed
-  subscribe; with no indexers the pubkey stays pending, A29); it decides this inside `routes`, under the lock that guards the map, so the
-  destinations and completion come from that one read, with no stored completion flag. An
-  indexer that never sends EOSE keeps the route
-  unfinished.
+  `FallbackRouter` and `RelayHints` return `finished: true`. `OutboxRouter` is finished when each
+  pubkey of the request has a list, a recorded `NoList`, or a lookup held by that route that has
+  concluded (every current indexer answered by `EOSE` or `CLOSED`; with no indexers the pubkey stays
+  pending, A29); it decides this inside `routes`, under the lock that guards the map, so the
+  destinations and completion come from that one read. An indexer that never sends EOSE or CLOSED
+  keeps the route unfinished.
 - A28. **fava-router-fallback restoration decision (2026-10-14).** `fava-router-fallback` owns the specified
   last-plugin behavior in A18. It is an ordinary `Router` and `RouterWork`: it receives earlier
   destinations only through `routes(earlier)`, owns no engine state, and adds no fallback branch,

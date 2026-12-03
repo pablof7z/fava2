@@ -17,10 +17,12 @@ not shared with another filter in the same request, even when both name the same
   destinations for it.
 - Either way, picking within a filter is greedy and cumulative across passes: on each pass,
   `OutboxRouter` repeatedly adds whichever remaining candidate relay would newly serve the most
-  still-under-two-relays pubkeys, until every pubkey named has two relays or no candidate relay is
-  left to add; ties (relays that would newly serve an equal number) break by relay URL,
-  lexicographically smallest first. Only pubkeys still short of two relays drive further picks as
-  new data arrives.
+  pubkeys that still have fewer than two currently valid picked relays, until every pubkey named
+  has two relays from its current candidate list or no candidate relay is left to add; ties
+  (relays that would newly serve an equal number) break by relay URL, lexicographically smallest
+  first. Counting only relays still present in a pubkey's current candidate list means a live
+  kind-10002 replacement adds newly declared relays on open routes while keeping previously picked
+  relays (routes only grow).
   The filter sent to each picked relay is narrowed to the pubkeys it actually serves, unless the
   filter has a `limit`, in which case it is sent unnarrowed (a `limit` prunes by recency across the
   combined set, so splitting it by relay would double-count).
@@ -28,7 +30,8 @@ not shared with another filter in the same request, even when both name the same
 For a **publication**, `OutboxRouter` adds:
 
 - The author's own write relays — every one by default, or the first `author_max_write_relays`
-  of them, in the selected list's order, when `set_author_max_write_relays` set a limit.
+  of them, in the selected list's first-seen order after deduplicating normalized `r`-tag relay
+  URLs, when `set_author_max_write_relays` set a limit.
 - The `p`-tagged recipients' read relays, under the same two-relays-per-pubkey rule as reads.
 - The configured indexer relays, but only when the event's kind is `0`, `3`, or in `10000..=19999`
   — the kinds the outbox model itself treats as discovery data worth indexing, not an app or
@@ -68,13 +71,15 @@ adds one and `outbox.relays()` lists them (`Live<BTreeSet<RelayUrl>>`). `OutboxR
 and clones share one state; `fava.router::<OutboxRouter>()` returns the installed handle.
 
 - `add` wakes every open route: kind-0/3/1xxxx publications gain the new indexer, and every author
-  whose lookup is still unresolved is also asked of the new indexer.
-- Authors already concluded as "looked up, none found" stay so.
+  still `State::Pending` (including lookups that previously concluded via `CLOSED`) is asked of the
+  new indexer too.
+- Authors already concluded as "looked up, none found" (`State::NoList` via `EOSE`) stay so.
 - With no indexers, an unknown author stays unresolved (`finished` false) rather than concluding
   "none found"; the conclusion needs every current indexer to have answered.
 - `remove(&relay)` stops asking that indexer: its searches for unresolved authors end, and an
-  author every remaining indexer has answered concludes "none found" (with no indexer left the
-  author stays unresolved). Open routes keep the relays they already gained; later
+  author every remaining indexer has answered with `EOSE` concludes `State::NoList` (with no
+  indexer left the author stays unresolved; if any remaining indexer answered `CLOSED`, the route
+  finishes without caching `State::NoList`). Open routes keep the relays they already gained; later
   kind-0/3/1xxxx publications do not go to it. `set(relays)` is `add` for each new indexer and
   `remove` for each dropped one. `fava.router::<OutboxRouter>()` returns the installed handle.
 - `set_author_max_write_relays(max)` (and `author_max_write_relays()`) changes the publication limit
@@ -97,36 +102,43 @@ cache belongs to the `OutboxRouter` instance, not to any one route. Recency is d
 resolving its list, bumps it); the `finished` check below only peeks at an entry and does not bump
 it.
 
-Past 1,000 entries, capacity eviction removes the least-recently-read entries that no open route
-names and releases their held subscriptions; entries an open route names stay, so the cache can
-exceed 1,000 while a route names more pubkeys than that, and shrinks on the next lookup after the
-route closes. A later route naming an evicted pubkey starts a fresh lookup.
+Past 1,000 entries, capacity eviction removes the least-recently-read entries that have neither an
+open route pinning them nor a live indexer lookup, and aborts their held subscriptions. Every open
+route pins every pubkey it names via an active-route count (released on route drop without
+perturbing LRU recency), so entries an open route names stay even after an earlier lookup drops —
+the cache can exceed 1,000 while open routes name more pubkeys than that, and shrinks on the next
+route open once those routes close. A later route naming an evicted pubkey starts a fresh lookup.
 
 The held subscription consumes added/updated events and removed IDs. Removing its current event
 marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance
 can update it.
 
-A pubkey `OutboxRouter` has not seen before is looked up two ways at once, both through unrouted
-subscriptions (`ctx.subscribe(..)` via `RouterContext`):
+A pubkey `OutboxRouter` has not seen before is resolved cache-first through unrouted subscriptions
+(`ctx.subscribe(..)` via `RouterContext`), without holding the cache mutex across `.start()`:
 
-- A **cache-only, relay-free** subscription (`.use_relays(false)`), held for as long as the pubkey's entry stays in the
-  cache, keeps it current from whatever the cache already knows.
-- A **fixed-relay, exclusive** subscription per indexer (`.only_on_relays([indexer])`), shared across every pubkey unresolved at
-  the moment the lookup started, asks the indexers for the missing kind-10002 events. An indexer
-  added later gets the same question for the lookup's pubkeys still pending. The lookup is
-  retained only by the routes that triggered it: once every route holding it is dropped, its
-  EOSE-waiting tasks are aborted and its indexer subscriptions are released; any of its pubkeys
-  still `State::Pending` at that moment are dropped from the cache outright (not marked `NoList`),
-  along with their held cache-only subscription. Short of that, once every current indexer's
-  demands have reached EOSE, any pubkey still unresolved is marked `State::NoList` — not retried —
-  so routing stops waiting on it.
+- First, a **cache-only, relay-free** subscription (`.use_relays(false)`), held for as long as the
+  pubkey's entry stays in the cache, drains synchronous local cache backfill and keeps the entry
+  current from whatever the cache learns. Pubkeys already in the local cache resolve immediately
+  with zero indexer `REQ`s.
+- Only for pubkeys still `State::Pending` after local cache backfill, a **fixed-relay, exclusive**
+  subscription per indexer (`.only_on_relays([indexer])`), shared across every pubkey still
+  unresolved at that moment, asks the indexers for the missing kind-10002 events. An indexer added
+  later gets the same question for the lookup's pubkeys still pending. The lookup is retained only
+  by the routes that triggered it: once every route holding it drops, its indexer subscriptions are
+  released and any of its pubkeys still `State::Pending` with no remaining open routes or newer
+  lookup are popped from the cache along with their held cache-only subscription.
+- Once every current indexer has answered with `EOSE`, any pubkey still unresolved is marked
+  `State::NoList` — not retried — so routing stops waiting on it. If an indexer instead answers
+  with `CLOSED`, the active route still transitions to `finished == true` once every current
+  indexer has answered, but `State::NoList` is not cached: the pubkey remains `State::Pending` so
+  a later route (even while the earlier route remains open) or a newly added indexer retries it.
 
 Once an entry is `State::List` or `State::NoList`, further routing for that pubkey reads the cache
 directly: no new indexer request, no event-store read. A `RouterObservation::finished` for a
-request is true only while every pubkey the request names is currently resolved, whether to a list
-or to "none found". `RouterWork::changes()`
-wakes whenever the cache's resolved/pending state changes for any pubkey it has heard about — a
-route reading `OutboxRouter`'s destinations re-runs its pass then, not on a timer.
+request is true while every pubkey the request names is `State::List`, `State::NoList`, or covered
+by a lookup for that route whose indexers have all answered (including `CLOSED`).
+`RouterWork::changes()` wakes whenever the cache's resolved/pending state or lookup conclusion
+changes — a route reading `OutboxRouter`'s destinations re-runs its pass then, not on a timer.
 
 ```rust
 # use fava::Fava;
