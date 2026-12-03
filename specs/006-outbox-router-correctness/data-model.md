@@ -54,15 +54,15 @@ impl WeakFava {
 
 ### `recipients` (`crates/fava-routing/src/lib.rs`)
 
-No new types. Behavioral contract of `pub fn recipients(event: &Event) -> BTreeSet<PublicKey>`:
+No new types. Behavioral contract of `pub fn recipients(event: &Event) -> BTreeSet<PublicKey>` (`docs/specs/routing.md` A36–A38):
 
 | Condition | Result |
 |---|---|
 | `event.kind == KIND_CONTACT_LIST` (`3`) or `10_000..=19_999` | Empty `BTreeSet` |
-| `event.kind == KIND_COMMENT` (`1111`) | Distinct valid hex pubkeys from lowercase `"p"` and uppercase `"P"` tags (unless count `> 10`, in which case empty) |
-| Any other kind | Distinct valid hex pubkeys from lowercase `"p"` tags only (unless count `> 10`, in which case empty) |
+| `event.kind == KIND_COMMENT` (`1111`) | Distinct valid hex pubkeys from lowercase `"p"` and uppercase `"P"` tags combined (empty if count `>= 5`, i.e., `> 4`) |
+| Any other kind | Distinct valid hex pubkeys from lowercase `"p"` tags only (empty if count `>= 5`, i.e., `> 4`) |
 
-Constant: `const MAX_INBOX_RECIPIENTS: usize = 10;`.
+Constant: `const MAX_INBOX_RECIPIENTS: usize = 4;` (events with `len() > MAX_INBOX_RECIPIENTS`, i.e., `>= 5` distinct valid recipients, return an empty `BTreeSet`).
 
 ## `fava-router-outbox`
 

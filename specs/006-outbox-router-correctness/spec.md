@@ -26,7 +26,7 @@ This feature fixes all eleven items in one pragmatically small, independently la
 
 ### Out of Scope
 
-- **Reading kinds `0`, `3`, or `10000..=19999` from indexers**: Explicitly deferred by the user's 2026-11-06 ruling (`docs/EXPLICIT_REQUIREMENTS.md:5264`) and `docs/specs/routing.md:1127-1128`. Only `fava-profile`'s inaccurate docs are fixed here.
+- **Reading kinds `0`, `3`, or `10000..=19999` from indexers**: Explicitly deferred by the user's 2026-11-06 ruling (`docs/EXPLICIT_REQUIREMENTS.md`) and `docs/specs/routing.md` (`## Design`, Built-in routers). Only `fava-profile`'s inaccurate docs are fixed here.
 - **Empty-indexer `routing_finished` behavior (`OutboxRouter::build([])`)**: Intentionally specified in `docs/specs/routing.md` A27/A29/A31 so `outbox.add(indexer)` works after startup; changing it requires an owner product decision.
 - **Collapsing per-pubkey held kind-10002 cache watches into a single shared watch**: Deferred performance optimization tracked separately in Audit Part 2C.
 - **Restoring `fava-router-hints`**: Tracked separately in Plan `007-restore-router-hints`.
@@ -51,17 +51,17 @@ An application constructs `Fava` with `OutboxRouter::build([indexer])`, opens an
 
 ### User Story 2 — Accurate Publication Recipient Routing Without List Fan-Out Storms (Priority: P1)
 
-When an application publishes events through `fava-router-outbox` and `fava-router-fallback`, contact lists (`kind:3`), replaceable lists (`10000..=19999`), and events carrying more than 10 distinct `p`-tagged pubkeys do not fan out to recipients' inbox relays or trigger `fava-router-fallback` for those `p` tags; meanwhile, nested NIP-22 comments (`kind:1111`) include the root author's uppercase `"P"` tag so the root author receives the reply on their inbox relays.
+When an application publishes events through `fava-router-outbox` and `fava-router-fallback`, contact lists (`kind:3`), replaceable lists (`10000..=19999`), and events carrying 5 or more (`>= 5`; at most 4 allowed) distinct recipient pubkeys do not fan out to recipients' inbox relays or trigger `fava-router-fallback` for those `p` tags; meanwhile, nested NIP-22 comments (`kind:1111`) include the root author's uppercase `"P"` tag (counted together with lowercase `"p"` toward the same `< 5` limit) so the root author receives the reply on their inbox relays.
 
 **Why this priority**: Publishing a 500-follow kind-3 contact list currently triggers a 500-pubkey indexer and task storm and floods `fava-router-fallback`, while nested NIP-22 comments silently fail to reach the root author's read relays.
 
-**Independent Test**: Unit-test `fava_routing::recipients`, `fava-router-outbox`, and `fava-router-fallback` with kind `3`, kind `10000`–`19999`, kind `1` with 10 vs 11 distinct `p` tags, kind `1111` with uppercase `"P"` + lowercase `"p"`, and kind `1` / kind `9735` with uppercase `"P"`.
+**Independent Test**: Unit-test `fava_routing::recipients`, `fava-router-outbox`, and `fava-router-fallback` with kind `3`, kind `10000`–`19999`, kind `1` with 4 vs 5 distinct `p` tags, kind `1111` with uppercase `"P"` + lowercase `"p"` (including combined distinct count 4 vs 5), and kind `1` / kind `9735` with uppercase `"P"`.
 
 **Acceptance Scenarios**:
 
 1. **Given** a `kind:3` contact list or any `kind:10000..=19999` event carrying `p` tags, **When** routed for publication through `fava-router-outbox` and `fava-router-fallback`, **Then** `fava_routing::recipients` returns an empty set; `fava-router-outbox` routes only to the author's write relays and configured indexers, spawns zero recipient lookups, and `fava-router-fallback` stays silent once the author's write relays are covered.
-2. **Given** a `kind:1` event with 10 distinct valid `p` tags, **When** `recipients(&event)` is called, **Then** all 10 pubkeys are returned; **Given** 11 distinct valid `p` tags, **Then** `recipients(&event)` returns an empty set (skipping inbox fan-out across both `fava-router-outbox` and `fava-router-fallback`).
-3. **Given** a `kind:1111` (`KIND_COMMENT`) event carrying `["P", root_author]` and `["p", parent_author]`, **When** `recipients(&event)` is called, **Then** both `root_author` and `parent_author` are returned.
+2. **Given** a `kind:1` event with 4 distinct valid `p` tags, **When** `recipients(&event)` is called, **Then** all 4 pubkeys are returned; **Given** 5 distinct valid `p` tags, **Then** `recipients(&event)` returns an empty set (skipping inbox fan-out across both `fava-router-outbox` and `fava-router-fallback`).
+3. **Given** a `kind:1111` (`KIND_COMMENT`) event carrying `["P", root_author]` and `["p", parent_author]` (fewer than 5 combined distinct valid pubkeys), **When** `recipients(&event)` is called, **Then** both `root_author` and `parent_author` are returned; **Given** `["P", root_author]` plus 4 additional distinct lowercase `p` tags (5 combined), **Then** `recipients(&event)` returns an empty set.
 4. **Given** a `kind:1` text note or `kind:9735` zap receipt carrying `["P", sender]`, **When** `recipients(&event)` is called, **Then** uppercase `"P"` is ignored.
 
 ---
@@ -103,7 +103,7 @@ When an application publishes events through `fava-router-outbox` and `fava-rout
 
 ### Edge Cases
 
-- **Duplicate `p` tags on the same event**: 11 identical `["p", alice]` tags represent 1 distinct recipient (`<= 10`), so Alice is still returned; 11 distinct valid `p` pubkeys exceed the threshold and return an empty set.
+- **Duplicate `p` tags on the same event**: 5 identical `["p", alice]` tags represent 1 distinct recipient (`< 5`), so Alice is still returned; 5 distinct valid `p` pubkeys hit the `>= 5` threshold and return an empty set. Malformed `p` tag values that fail `PublicKey::from_hex` do not count toward the threshold (`docs/specs/routing.md` A37).
 - **Invalid or malformed `#p` filter values**: An authorless filter whose `#p` tag contains no valid hex `PublicKey` values falls through to `FallbackRouter`'s existing authorless branch (`!earlier.iter().any(|d| d.filters.contains(filter))`).
 - **Concurrent `open_for` on the same unknown pubkey**: Because the `entries` lock is released while starting cache-only subscriptions, a second concurrent `open_for` re-checks `entries` after re-acquiring the lock so it does not overwrite an entry inserted in the meantime or leak a duplicate held task.
 - **Concurrent `OutboxRouter::add(indexer)` during `open_for`**: Snapshotting `indexers` under the `entries` lock after installing `entry.lookup` and deduplicating relay URLs inside `Lookup::search` ensures an indexer added concurrently is asked at most once and never missed.
@@ -117,8 +117,8 @@ When an application publishes events through `fava-router-outbox` and `fava-rout
 
 - **FR-001**: `fava` MUST provide `Fava::downgrade(&self) -> WeakFava` and `WeakFava::upgrade(&self) -> Option<Fava>` backed by a single `Arc<Inner>` (moving `subscriptions`, `publications`, and `encryption_store` inside `fava::Inner`), and `fava-router-outbox` MUST store `WeakFava` instead of a strong `Fava` so dropping all `Fava` handles breaks the ownership cycle and terminates all internal tasks and worker threads.
 - **FR-002**: `fava-subscriptions` MUST avoid capturing a strong `FavaRouting` handle in its refilter task when `!scope.uses_routers()`.
-- **FR-003**: `fava-routing::recipients(event)` MUST return an empty `BTreeSet<PublicKey>` for `event.kind == KIND_CONTACT_LIST` (`3`) and `10_000..=19_999`, and MUST return an empty `BTreeSet<PublicKey>` when an event carries more than 10 distinct valid recipient pubkeys.
-- **FR-004**: `fava-routing::recipients(event)` MUST include valid hex pubkeys from uppercase `"P"` tags when and only when `event.kind == KIND_COMMENT` (`1111`), while continuing to ignore `"P"` for all other kinds.
+- **FR-003**: `fava-routing::recipients(event)` MUST return an empty `BTreeSet<PublicKey>` for `event.kind == KIND_CONTACT_LIST` (`3`) and `10_000..=19_999` (`docs/specs/routing.md` A36), and MUST return an empty `BTreeSet<PublicKey>` when an event carries 5 or more (`>= 5`; at most 4 allowed) distinct valid recipient pubkeys (`docs/specs/routing.md` A37).
+- **FR-004**: `fava-routing::recipients(event)` MUST include valid hex pubkeys from uppercase `"P"` tags when and only when `event.kind == KIND_COMMENT` (`1111`) — counted together with lowercase `"p"` toward the FR-003 `< 5` distinct recipient limit (`docs/specs/routing.md` A38) — while continuing to ignore `"P"` for all other kinds.
 - **FR-005**: `fava-router-outbox` MUST drain synchronous local cache backfill for unknown pubkeys before opening network indexer subscriptions, querying indexers only for keys that remain `State::Pending` after cache backfill, and MUST NOT hold the `entries` mutex across `fava.subscribe(...).start()` calls.
 - **FR-006**: `fava-router-outbox` MUST pin every pubkey referenced by any open `OutboxWork` (via an active-route pin count released on `OutboxWork` drop) so `evict_unused` never evicts an entry named by an open route, whether resolved from cache, resolved earlier, or pending.
 - **FR-007**: `fava-router-outbox`'s `pick_relays` MUST count only still-valid relays (`authors.contains(author) && relays.contains(relay)`) against `RELAYS_PER_AUTHOR`, adding newly declared relays on full or partial kind-10002 replacement while retaining previously picked relays (grow-only).
@@ -137,7 +137,7 @@ When an application publishes events through `fava-router-outbox` and `fava-rout
 ## Success Criteria
 
 - **SC-001**: Dropping `Fava` after opening and dropping routed reads/publications with `OutboxRouter` installed immediately drops `fava::Inner` (`weak.upgrade().is_none()`) and aborts all held outbox tasks.
-- **SC-002**: Publishing a `kind:3` or `kind:10000..=19999` event with `p` tags (or a `kind:1` with `>10` distinct `p` tags) produces zero recipient lookups in `fava-router-outbox` and zero recipient fallback destinations in `fava-router-fallback`, while a nested `kind:1111` reply routes to both `"P"` and `"p"` recipients.
+- **SC-002**: Publishing a `kind:3` or `kind:10000..=19999` event with `p` tags (or a `kind:1` with `>= 5` distinct `p` tags) produces zero recipient lookups in `fava-router-outbox` and zero recipient fallback destinations in `fava-router-fallback`, while a `kind:1` with 4 distinct `p` tags routes to all 4 and a nested `kind:1111` reply (with `< 5` combined distinct `"P"` + `"p"` recipients) routes to both `"P"` and `"p"` recipients.
 - **SC-003**: Cold-start routes for already-cached relay lists fire 0 indexer `REQ`s; LRU eviction never strands an open route under same-route or concurrent-route overflow; live kind-10002 replacement adds newly declared relays on open routes; duplicate `r` tags never consume `author_max_write_relays` slots; and indexer `CLOSED` finishes the active route without poisoning later retries.
 - **SC-004**: `#p`-only reads hand off coverage cleanly between `fava-router-outbox`, `fava-router-app`, and `fava-router-fallback`, and limited filters narrow `authors`/`#p` in both `fava-router-outbox` and `fava-router-fallback`.
 - **SC-005**: All affected crate test and doctest suites (`fava`, `fava-routing`, `fava-router-outbox`, `fava-router-fallback`, `fava-subscriptions`, `fava-profile`) pass cleanly under both `tools/bazelw test` and `cargo test`, and `docs/specs/routing.md` and `docs/specs/fava.md` are reconciled.

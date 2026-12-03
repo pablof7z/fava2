@@ -14,6 +14,12 @@ routers and the route they build. How a subscription turns its route into relay 
 These are the user's directions from the earlier `~/Work/nmp` and `~/Work/fava` sessions, quoted
 where they still bear on fava2's routing; directions about NMP-only code are not quoted.
 
+> … I also mentioned only `authors` but the same concept is for `p` tags -- i.e. if the user publishes an event p-tagging a user we need to publish AS WELL in the relay they expect in their 10002 (to a limit, if an event has more than 10 p-tags or if the event is a kind:3 or kind:1xxxx we don't publish in their inbox relays)
+
+2026-07-11 07:27, Claude Code session `fc712473-8d8b-4d5f-86cd-61b78dbc8b41`. Changed on 2026-12-03
+09:08 (below): keeps excluding `kind:3` and list events regardless of `p`-tag count, and lowers the
+non-list limit from more than 10 to 5 or more (`>= 5`).
+
 > … yes #9 needs addressing, localhost, 192.168, tor-relays, relays like nostr.wine/$npub (yes, people do that) …
 
 2026-07-12 14:55, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. In NMP, answering
@@ -784,6 +790,15 @@ An agent proposed renaming five owner types the way `Events` became `FavaEvents`
 `fava_routing::Routing` is now `fava_routing::FavaRouting`. This renames the type only; behavior
 is unchanged.
 
+### Publication `p`-tag limit and list exclusion
+
+> when there are many p-tags in an event it shouldn't be delivered to their p-tagged recipients; and kind:3 nor any kind of list (10xxx) should either regardless of the number of p-tags. For non-list we should have a limit of maybe 5 p-tags -- if >= 5 p-tags we dont route to the p-tagged people.
+
+2026-12-03 09:08, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`. Changes the 2026-07-11
+07:27 statement above: keeps excluding `kind:3` and list events regardless of `p`-tag count, and
+lowers the non-list threshold from more than 10 to 5 or more (`>= 5`, allowing at most 4).
+Answered by A36–A38.
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -812,7 +827,7 @@ is unchanged.
 - A6. A read request, `RouteRequest::read(filters)`, carries every filter unsplit. Event
   references were removed on 2026-10-26: every caller passed none and no router read them
   ([fava-primitives](primitives.md) A15). A publication request carries the retained `Event` as a shared, fixed route-opening snapshot,
-  including before signing; its recipients are its `p` tags. Later signing does not replace
+  including before signing; its recipients come from `recipients(&Event)` (A36–A38). Later signing does not replace
   that snapshot or reopen routing. There is no second publication-specific description; the
   `Arc<Event>` representation is a design choice, not a new user requirement (2026-10-01).
 - A7. The engine runs one pass when a route opens and one each time a router's `changes()` fires.
@@ -893,7 +908,8 @@ is unchanged.
 - A17. A router's own lookups are never routed: they name their relays (fava-router-outbox's indexers) or ask no
   relay. The built-in routers follow this rule; the engine does not enforce it.
 - A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers: read authors
-  (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients.
+  (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients
+  (`recipients(&Event)`, A36–A38).
   It also takes an authorless read filter no earlier destination carries.
 - A19. Router order is the app's policy and is not checked.
 - A21. Reads that name pubkeys only in `#p` get outbox relays (A13); reads that name events in `#e`
@@ -1044,6 +1060,25 @@ is unchanged.
   - `fava-router-fallback` takes initial relays in `FallbackRouter::build(relays)` (matching
     `AppRouter::build(relays)` and UniFFI `fallbackRouter(relays:)`). Passing an empty iterator
     `FallbackRouter::build([])` starts with no relays.
+- A36. **Excluded list kinds for publication recipient routing (`10_000..=19_999`) (2026-12-03;
+  pending implementation).** The user excluded `kind:3` and `kind:1xxxx` on 2026-07-11, and
+  `kind:3` and "any kind of list (`10xxx`)" on 2026-12-03. `fava_routing::recipients` excludes
+  `kind:3` (`KIND_CONTACT_LIST`) and the full replaceable range `10_000..=19_999` (rather than only
+  `10_000..=10_999`), returning an empty set so neither `fava-router-outbox` nor
+  `fava-router-fallback` routes to their `p`-tagged pubkeys. This keeps one replaceable/list range
+  across `fava-routing` and `fava-router-outbox`'s indexer kinds (A13).
+- A37. **Distinct valid pubkey counting for the `>= 5` recipient limit (2026-12-03; pending
+  implementation).** For non-list kinds, `fava_routing::recipients` counts distinct valid recipient
+  public keys parsed via `PublicKey::from_hex`, rather than raw `"p"` tag entries. When the
+  deduplicated set contains 5 or more pubkeys (`len() >= 5`, allowing at most 4), it returns an
+  empty set so neither `fava-router-outbox` nor `fava-router-fallback` routes to any `p`-tagged
+  recipient. Duplicate `p` tags for the same pubkey and malformed `p` tag values do not inflate the
+  count.
+- A38. **Combined `"p"` and `"P"` recipient counting on `kind:1111` comments (2026-12-03; pending
+  implementation).** On `kind:1111` (`KIND_COMMENT`, NIP-22) only, `fava_routing::recipients`
+  includes valid hex pubkeys from uppercase `"P"` tags (which carry the root author on nested
+  comments) alongside lowercase `"p"` tags, and applies the `>= 5` threshold (A37) to their
+  combined deduplicated set. All other kinds ignore uppercase `"P"` tags.
 
 ## Design
 
@@ -1080,8 +1115,11 @@ no router crate outside their tests. A `Fava` with an empty router list routes n
 A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
 whole read or publication as made (A6): `RouteRequest::Read` gives every filter and the read's
 `nevent` references; `RouteRequest::publication(event)` carries the retained event snapshot in
-`RouteRequest::Publication(Arc<Event>)`. `recipients(&Event)` extracts its lowercase `p`-tagged
-public keys with the existing public-key parser. `RouterWork::routes(earlier)` answers at once
+`RouteRequest::Publication(Arc<Event>)`. `recipients(&Event)` extracts a publication's recipient
+public keys with the existing public-key parser: it returns an empty set for `kind:3` and
+`10_000..=19_999` (A36), reads uppercase `"P"` alongside lowercase `"p"` on `kind:1111` comments
+only (A38), and returns an empty set when 5 or more distinct valid recipient pubkeys are present
+(at most 4 allowed; A37). `RouterWork::routes(earlier)` answers at once
 from one read of what the router holds, given the destinations earlier routers picked, as
 `RouterObservation { destinations, finished }` (A4, A27). Each destination is
 `Destination { relay, filters, covers }` (A5). `RouterWork::changes()` wakes the engine when
@@ -1136,8 +1174,8 @@ through `Publication::route()` when it is routed.
 cache read. Pubkeys without one are read from the event level and then asked of the indexers
 through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
 for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). For a publication `OutboxRouter` adds every
-write relay of the author by default, or the configured number of candidates, and for the `p`-tagged
-recipients together, the relays the read rule picks (two per recipient, shared across recipients).
+write relay of the author by default, or the configured number of candidates, and for its
+`recipients(&Event)` (A36–A38) together, the relays the read rule picks (two per recipient, shared across recipients).
 The router keeps the map current from its relay-free scoped kind-10002 subscriptions, so a selected
 relay list that arrives for any reason updates it without relay work. It decodes relay-list meaning
 and consumes the event level's choice; generic
@@ -1164,6 +1202,10 @@ its destination set and can become terminal ([fava-publications](publications.md
 
 The user decided these; master does not do them.
 
+- Excluding `kind:3`, list kinds (`10_000..=19_999`), and events with `>= 5` `p` tags from
+  publication recipient routing (2026-07-11 07:27, changed 2026-12-03 09:08): master's
+  `fava_routing::recipients` currently extracts every lowercase `p` tag regardless of kind or count
+  (A36–A38).
 - A runtime-only view of why each relay was picked: "ideally … this stuff is very cherry-on-top and
   shouldn't add much complexity or code at all" (2026-09-10 10:31). Hedged. Master records no
   reason (A10).

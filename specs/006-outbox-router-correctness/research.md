@@ -14,21 +14,22 @@
   - Preserves Constitution Principle III: `OutboxRouter` keeps calling `fava.subscribe(...)`.
 - **Drop trace**: When all external `Fava` handles and active routes/subscriptions drop, `Arc<fava::Inner>` reaches strong count 0 -> `Inner.routing` drops -> `FavaRouting` drops -> `OutboxRouter::Shared::drop` aborts all held `run_held` tasks -> held cache-only `Subscription`s drop (their `FavaSubscriptions` task is `None` because `use_relays(false)`) -> `FavaEvents` worker thread and `EventStore` writer thread exit.
 
-## 2. Gating `kind:3` / `10000..=19999` / `>10` `p`-Tag Fan-Out and NIP-22 Uppercase `"P"`
+## 2. Gating `kind:3` / `10000..=19999` / `>= 5` `p`-Tag Fan-Out and NIP-22 Uppercase `"P"`
 
 - **Evidence**:
   - User ruling `11277/transcript^2` (2026-06-19): kind `3` and any kind `1xxxx` must not publish to `p`-tagged users' inbox relays.
   - User ruling `11725/transcript^27` (2026-07-11; `docs/notes/wanted-capabilities.md:827`): *"if an event has more than 10 p-tags or if the event is a kind:3 or kind:1xxxx we don't publish in their inbox relays"*.
   - User ruling `11725/transcript^28` (2026-07-11): *"3. 10 publishes; sure -- but only for kinds not 3 or 1xxxx"*.
+  - **Superseding user ruling** (2026-12-03 09:08 UTC, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`; recorded in `docs/EXPLICIT_REQUIREMENTS.md` and `docs/specs/routing.md` A36–A38): *"when there are many p-tags in an event it shouldn't be delivered to their p-tagged recipients; and kind:3 nor any kind of list (10xxx) should either regardless of the number of p-tags. For non-list we should have a limit of maybe 5 p-tags -- if >= 5 p-tags we dont route to the p-tagged people."*
   - `crates/fava-event-builder/src/lib.rs:442-477` and `reply_comment.feature:61-81`: nested `KIND_COMMENT` (`1111`) replies place the root author exclusively in uppercase `"P"`.
 - **Decision**: Place all recipient filtering inside `fava_routing::recipients(event)` (`crates/fava-routing/src/lib.rs:62-75`):
-  1. Return an empty `BTreeSet` when `matches!(event.kind, KIND_CONTACT_LIST | 10_000..=19_999)`.
-  2. Accept uppercase `"P"` tags **only** when `event.kind == KIND_COMMENT` (`1111`) — never universally, because other kinds such as NIP-57 kind `9735` zap receipts use `"P"` for the zap sender.
-  3. Return an empty `BTreeSet` when the deduplicated set of valid recipient pubkeys exceeds `10` (`MAX_INBOX_RECIPIENTS = 10`).
+  1. Return an empty `BTreeSet` when `matches!(event.kind, KIND_CONTACT_LIST | 10_000..=19_999)` (`docs/specs/routing.md` A36).
+  2. Accept uppercase `"P"` tags **only** when `event.kind == KIND_COMMENT` (`1111`), combined with lowercase `"p"` in the same deduplicated set (`docs/specs/routing.md` A38) — never universally, because other kinds such as NIP-57 kind `9735` zap receipts use `"P"` for the zap sender.
+  3. Return an empty `BTreeSet` when the deduplicated set of valid recipient pubkeys has 5 or more entries (`len() >= 5`, i.e. `MAX_INBOX_RECIPIENTS = 4`, allowing at most 4; `docs/specs/routing.md` A37).
 - **Rationale**:
   - Both `fava-router-outbox` (`crates/routers/outbox/src/lib.rs:550, 603`) and `fava-router-fallback` (`crates/routers/fallback/src/lib.rs:134`) call `fava_routing::recipients`. Placing the gate in `fava-routing` guarantees `fava-router-fallback` never fans out 500 uncovered `p` tags either (Constitution Principle II: one owner per rule).
-  - Counting distinct valid pubkeys prevents duplicate `p` tags for one user from falsely triggering the `>10` threshold.
-  - **Recorded assumption (skip-all vs first-10)**: Because `recipients` returns a `BTreeSet<PublicKey>` (sorted by pubkey bytes, not tag order) and `11725/transcript^27` explicitly specifies skipping inbox relays when an event has more than 10 `p` tags, exceeding 10 returns an empty set (skip-all) rather than picking 10 arbitrary hex-lowest keys. If the owner later prefers first-10 in tag order per `^28`, that change is a localized 5-line edit in `fava_routing::recipients`.
+  - Counting distinct valid pubkeys prevents duplicate or malformed `p` tags from falsely triggering the `>= 5` threshold (A37).
+  - Skip-all when `>= 5` is explicitly settled by the 2026-12-03 ruling (*"if >= 5 p-tags we dont route to the p-tagged people"*), superseding the earlier `> 10` threshold and removing any ambiguity between skip-all and partial truncation.
 
 ## 3. Coordinating Cache-Before-Indexer Backfill with Active-Route LRU Pinning
 
@@ -75,5 +76,5 @@
 
 ## 7. Ruling-Respected Exclusions
 
-- **`fava-profile` docs only (no indexer read routing for kind 0/3/1xxxx)**: `docs/specs/routing.md:1127-1128` and the user's 2026-11-06 ruling (`docs/EXPLICIT_REQUIREMENTS.md:5264`: *"no, it's ok to read the 1xxxx for now from the normal relays"*) govern current behavior. Only `crates/fava-profile/src/lib.rs:23-24` and `crates/fava-profile/README.md:92` are corrected.
+- **`fava-profile` docs only (no indexer read routing for kind 0/3/1xxxx)**: `docs/specs/routing.md` (`## Design`, Built-in routers) and the user's 2026-11-06 ruling (`docs/EXPLICIT_REQUIREMENTS.md`: *"no, it's ok to read the 1xxxx for now from the normal relays"*) govern current behavior. Only `crates/fava-profile/src/lib.rs:23-24` and `crates/fava-profile/README.md:92` are corrected.
 - **Empty indexers (`OutboxRouter::build([])`)**: Intentionally specified in `docs/specs/routing.md` A27/A29/A31 and tested at `crates/routers/outbox/src/lib.rs:909-929`. Left untouched pending an explicit owner ruling.

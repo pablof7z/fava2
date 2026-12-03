@@ -2869,6 +2869,22 @@ fava-scope).
   > I don't want the commands to be seen nor their output
 
   (e2e A100).
+- Publication recipient `p`-tag limit and list exclusion, change of direction: on 2026-07-11
+  (07:27 UTC, Claude Code session `fc712473-8d8b-4d5f-86cd-61b78dbc8b41`, in NMP), the user first
+  said that a publication also goes to `p`-tagged users' read relays, except for kind 3, kind
+  `1xxxx`, or events with more than 10 `p` tags:
+
+  > … I also mentioned only `authors` but the same concept is for `p` tags -- i.e. if the user publishes an event p-tagging a user we need to publish AS WELL in the relay they expect in their 10002 (to a limit, if an event has more than 10 p-tags or if the event is a kind:3 or kind:1xxxx we don't publish in their inbox relays)
+
+  On 2026-12-03 (09:08 UTC, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`), the user
+  reaffirmed excluding kind 3 and list events (`10xxx`) regardless of `p`-tag count and changed
+  the non-list threshold from more than 10 to 5 or more:
+
+  > when there are many p-tags in an event it shouldn't be delivered to their p-tagged recipients; and kind:3 nor any kind of list (10xxx) should either regardless of the number of p-tags. For non-list we should have a limit of maybe 5 p-tags -- if >= 5 p-tags we dont route to the p-tagged people.
+
+  The later statement holds: kind 3 and list events are never routed to `p`-tagged recipients
+  regardless of `p`-tag count, and non-list events with 5 or more `p` tags (`>= 5`) do not route
+  to `p`-tagged recipients (routing A36–A38).
 
 ## fava-scope
 
