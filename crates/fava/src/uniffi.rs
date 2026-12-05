@@ -216,10 +216,19 @@ impl Fava {
         self.publication(id).map(LivePublication::new)
     }
 
+    /// Every currently retained publication (restored and in-session), ordered by id.
+    #[uniffi::method(name = "publications")]
+    fn uniffi_publications(&self) -> Vec<Arc<LivePublication>> {
+        self.publications()
+            .into_iter()
+            .map(LivePublication::new)
+            .collect()
+    }
+
     /// Stops this publication's remaining delivery work, retaining its readable progress.
     #[uniffi::method(name = "stopPublication")]
-    fn uniffi_stop_publication(&self, id: PublicationId) -> Result<(), Arc<StoreFailure>> {
-        self.stop_publication(id).map_err(Arc::new)
+    fn uniffi_stop_publication(&self, id: PublicationId) {
+        self.stop_publication(id);
     }
 }
 

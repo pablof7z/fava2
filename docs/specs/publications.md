@@ -1417,7 +1417,7 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
 
 ## Assumptions
 
-- A45. **Drop-triggered delivery teardown (2026-12-03; pending implementation).**
+- A45. **Drop-triggered delivery teardown (2026-12-03; implemented).**
   `FavaPublications` consolidates its shared state behind a single `Arc<Inner>` owning a top-level
   `shutdown: CancellationToken` cancelled synchronously in `Inner::drop` (lock-free and requiring
   no Tokio runtime, preserving `FavaPublications::open`'s non-runtime contract). Per-publication
@@ -1660,18 +1660,21 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
   `Refused` and settles that destination. fava-relay exposes the count of actual connection attempts
   made while that send is retained; another intent's send of the same event has its own count.
   After another destination of the same intent has `Accepted`, a send that has made at least 20
-  attempts is given up locally: the owner releases it and does not retry that destination in that
-  run. **Agent implementation assumption (2026-10-14):** the release retains only an answer
-  already able to arrive on the current relay connection; it creates neither a reconnect demand
-  nor another event write. Wakes, polls and router
-  observations do not count. Give-up records no result, no count and no durable state; a later
-  factual `Accepted` or `Refused` remains the destination's first answer. There is no deadline,
-  invented refusal, intent-wide failure or relay retry policy here.
-- A13. **Delivery ending, reconciled with A33/A39.** A stopped publication releases signing,
-  routing and unsettled sends. Durable terminality is A33's signed event with routing finished
-  and every target answered, or stopped. A signing error ends the current attempt and is exposed
+  attempts is given up locally: the owner releases it, records the relay in
+  `PublicationRecord::gave_up` (keeping `RelayAnswer` and `answers` strictly factual), excludes it
+  from `unanswered_relays()` and intended-relay projections, reports `"gave up"` in
+  `RelayDelivery::status()`, and stops retrying that destination across restarts. **Reconciled
+  (2026-12-05):** the release still retains an open-connection `SendReply` so a late factual
+  `Accepted` or `Refused` arriving on that connection records in `answers` and clears `gave_up`.
+  Wakes, polls and router observations do not count. There is no deadline, invented refusal,
+  intent-wide failure or relay retry policy here.
+- A13. **Delivery ending, reconciled with A33/A39 (2026-12-05).** A stopped publication releases signing,
+  routing and unsettled sends. Durable terminality (`PublicationRecord::is_terminal()`) is a stopped
+  publication, or a signed event with `routing_finished` and `unanswered_relays()` empty (every
+  target in `answers` or `gave_up`). A signing error ends the current attempt and is exposed
   separately by A39. Routing can discover targets while signing or sending; A10 supplies them
-  as they arrive. Factual answers distinguish acceptance from refusal.
+  as they arrive. Factual answers distinguish acceptance from refusal, while `gave_up` records local
+  attempt exhaustion without fabricating a relay answer.
 - A13a. **Separate requested published policy, not implemented by A39.**
   `PublicationState::published()` is the earlier proposed spelling for the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
@@ -1692,43 +1695,49 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
 - A15. **Live reads, replacing the earlier custom handle (A39).** Each returned
   `Live<PublicationState>` reads the latest state and independently awaits changes according
   to fava-live's normal contract. Dropping a view leaves publication delivery unchanged.
-- A16. **Separate listing proposal, not implemented by A39.** The earlier proposal lists publications through `Fava::publications()`, a revisioned
-  `PublicationsSnapshot` (the owner's `current()`), and wakes on one publication's `changed()`;
-  `FavaPublications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
-  There is no separate pending list. The event input (`EventInput`) carries only the event; relays and account come from
-  the scope ([fava-scope](scope.md)).
-- A17. A publish needs relay work enabled and either a non-empty exclusive set or no exclusive
-  set (so routers may discover destinations). Otherwise it returns `PublishError::NoDeliveryPath`
-  before anything is retained. Admission
-  saves the newly admitted publication record; if the store fails that write, `publish` returns
-  `PublishError::Store(StoreFailure)` and retains nothing. That is the only place a store failure
-  reaches a caller. After admission each transition updates memory and notifies observers whatever
-  the store's result, and logs nothing: a failed write is lost if the process restarts. There is no
-  owner-failure state. The user said a persistence
-  error may simply lose the data and that the failure-state machinery needs "Complete deletion"
-  (predecessor, 2026-08-18 20:29).
-- A18. fava-publications owns the publication facts and transitions; the app-provided store owns
+- A16. **Single-door publication enumeration (reconciled 2026-12-05).** `FavaPublications::publications()`
+  and `Fava::publications()` return `Vec<Live<PublicationState>>` (projected in Swift as
+  `[LivePublication]`) containing every currently retained publication — both restored unfinished
+  intents and in-session publications — ordered by `PublicationId`. There is no separate pending
+  list, `PublicationsSnapshot` wrapper, `for_event` lookup, or cursor pagination. The event input
+  (`Publishable`) carries only the event; relays and account come from the scope ([fava-scope](scope.md)).
+- A17. **Store errors only at `open` and `publish` (reconciled 2026-12-05).** A publish needs relay
+  work enabled and either a non-empty exclusive set or no exclusive set (so routers may discover
+  destinations). Otherwise it returns `PublishError::NoDeliveryPath` before anything is retained.
+  Admission saves the newly admitted publication record; if the store fails that write, `publish`
+  returns `PublishError::Store(StoreFailure)` and retains nothing. That (plus startup `open`) is
+  the only place a store failure reaches a caller: post-admission transitions (`stop`, `answer`,
+  `Fava::stop_publication`, and internal delivery updates) return `()`, updating memory and
+  notifying observers whatever the store's result, and logging nothing: a failed write is lost if
+  the process restarts. There is no owner-failure state. The user said a persistence error may
+  simply lose the data and that the failure-state machinery needs "Complete deletion" (predecessor,
+  2026-08-18 20:29).
+- A18. **Publication store boundary and crash-safe JSON persistence (reconciled 2026-12-05).**
+  fava-publications owns the publication facts and transitions; the app-provided store owns
   encoding, storage and terminal-record retention. The initial adapter is
   `fava-publications-store-json`, storing each publication at an app-provided directory's
-  `<publication-id>.json`, as requested on 2026-10-07. Core fava-publications contains no filesystem
-  implementation or JSON codec. No old layout is migrated or tested for refusal
-  ([Verification](verification.md) A16, [Product](product.md) A9).
-  The synchronous `PublicationStore` boundary loads records with `load()` and saves the one
-  publication that changed with `save(PublicationRecord)`, including its terminal state. The canonical
-  `PublicationRecord` carries the event, routing state, destinations and
-  relay answers; app-defined `published()` is derived alongside it.
-  Status alone cannot resume signing or delivery. A whole-store persisted revision, opaque
-  owner-map envelope, public core codec and embedded file store are removed.
-  Runtime snapshots and revision signals still serve observation. The current caller contracts
-  are synchronous; an asynchronous coordinator is not proposed.
+  `<publication-id>.json`, as requested on 2026-10-07. Each non-terminal save writes to a unique
+  sibling temporary file (`<id>.json.<pid>.<seq>.tmp`) and atomically replaces `<id>.json` via
+  `fs::rename`, cleaning up the temp file on failure. `load()` returns an empty vector for a
+  missing directory, propagates directory-level I/O errors, ignores non-`.json` files (including
+  leftover `.tmp` files), and skips individual corrupt or unreadable `.json` files so one damaged
+  file cannot abort startup. Core fava-publications contains no filesystem implementation or JSON
+  codec. No old layout is migrated or tested for refusal ([Verification](verification.md) A16,
+  [Product](product.md) A9). The synchronous `PublicationStore` boundary loads records with
+  `load()` and saves the one publication that changed with `save(PublicationRecord)`, including its
+  terminal state. The canonical `PublicationRecord` carries the event, routing state, destinations,
+  factual relay answers, and `gave_up` relays.
 - A19. fava-publications reports terminal transitions to the adapter; it does not choose an on-disk
   retention algorithm or filter a durable queue itself. Only unfinished work resumes. Terminal
   results remain in memory for the running process (A14, A21), and `published()` is not the
   persistence cutoff. The user offered
   immediate deletion or periodic GC of terminal files. Immediate
-  deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
+  deletion is the chosen initial JSON-adapter policy because it needs no timer (including when
+  20-attempt give-up makes `is_terminal()` true, A12/A13); this is an agent
   implementation decision within the alternatives the user authorized.
-  If an adapter retains terminal records, they must not resurrect unfinished work on restart.
+  `fava-publications-store-memory` intentionally retains terminal records in memory per its
+  documented test/REPL contract. If an adapter retains terminal records, they must not resurrect
+  unfinished work on restart.
 - A20. On restart, `FavaPublications::new` loads the saved event and publication progress and resumes
   missing work. A missing signature is requested from the author's signer (A40); unfinished routing is requested
   again while keeping recorded destinations; events are sent again to unsettled destinations.
@@ -1865,15 +1874,18 @@ destination stays in `targets` and participates in the cache's current intention
 unanswered and unstopped (A44); acceptance sends the full event with that confirmed relay (A38). The first relay
 answer is recorded with its exact message and settles that destination (A11). A destination with
 no relay answer is given up locally only when another destination accepted the intent and its active
-send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
-its target stays unchanged and a later answer remains recordable.
+send has made 20 real connection attempts (A12). Give-up records that relay in `gave_up` (settling
+it for `unanswered_relays()`, `is_terminal()`, and intended-relay projections and displaying
+`"gave up"` in `RelayDelivery::status()`) without fabricating a factual `RelayAnswer`; a late
+factual answer arriving on the open connection still records in `answers` and clears `gave_up`.
 
 ### Stop and await progress
 
-`stop(id)` ends the publication's remaining work and keeps its receipt (A14).
-`publication(id)` returns its live state; callers read `snapshot()` and await `changed()` (A15).
+`stop(id)` ends the publication's remaining work and keeps its receipt (A14); `stop`, `answer`, and
+`stop_publication` return `()` (A17). `publication(id)` returns one live state and `publications()`
+lists every retained publication (A15, A16); callers read `snapshot()` and await `changed()`.
 Retained results stay inspectable in memory, including after stopping. The JSON adapter removes
-durably terminal records (A19/A33). Listing all publications remains the separate proposal in A16.
+durably terminal records (A19/A33).
 
 Dropping the last `FavaPublications` (or `Fava`) handle cancels all in-flight delivery tasks and
 releases their `Route`, `SendHandle`, `SendReply`, and signing handles without marking persisted

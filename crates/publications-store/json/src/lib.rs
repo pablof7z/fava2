@@ -3,8 +3,11 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fava_publications::{PublicationId, PublicationRecord, PublicationStore, StoreFailure};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(feature = "uniffi")]
 mod uniffi;
@@ -34,18 +37,19 @@ impl PublicationStore for JsonPublicationStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(StoreFailure::new(error.to_string())),
         };
-        entries
+        let records = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| {
                 path.extension()
                     .is_some_and(|extension| extension == "json")
             })
-            .map(|path| {
-                let bytes = fs::read(path).map_err(|error| StoreFailure::new(error.to_string()))?;
-                serde_json::from_slice(&bytes).map_err(|error| StoreFailure::new(error.to_string()))
+            .filter_map(|path| {
+                let bytes = fs::read(path).ok()?;
+                serde_json::from_slice(&bytes).ok()
             })
-            .collect()
+            .collect();
+        Ok(records)
     }
 
     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
@@ -60,8 +64,18 @@ impl PublicationStore for JsonPublicationStore {
             .map_err(|error| StoreFailure::new(error.to_string()))?;
         let bytes = serde_json::to_vec(publication)
             .map_err(|error| StoreFailure::new(error.to_string()))?;
-        fs::write(self.path(publication.id), bytes)
-            .map_err(|error| StoreFailure::new(error.to_string()))
+        let target = self.path(publication.id);
+        let temp = self.directory.join(format!(
+            "{}.json.{}.{}.tmp",
+            publication.id,
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        ));
+        if let Err(error) = fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, &target)) {
+            let _ = fs::remove_file(&temp);
+            return Err(StoreFailure::new(error.to_string()));
+        }
+        Ok(())
     }
 }
 
@@ -151,7 +165,7 @@ mod tests {
         let stopped = publications
             .publish(Arc::new(unsigned("stopped")), alices_scope())
             .unwrap();
-        publications.stop(stopped).unwrap();
+        publications.stop(stopped);
         let (unfinished, terminal) = (record_of(unfinished), record_of(stopped));
 
         store.save(&unfinished).unwrap();
@@ -168,5 +182,196 @@ mod tests {
 
         std::fs::remove_dir_all(directory).unwrap();
         std::fs::remove_dir_all(input_directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn gave_up_terminal_record_deletes_json_file_and_does_not_reload() {
+        use fava_publications::{PublicationStore, RelayAnswer};
+
+        let directory = std::env::temp_dir().join(format!(
+            "fava-publications-json-gave-up-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        let store = JsonPublicationStore::new(&directory);
+        let alice = TestAccount::new("alice");
+        let accepted = RelayUrl::parse("wss://accepted.example").unwrap();
+        let dead = RelayUrl::parse("wss://dead.example").unwrap();
+        let event = Arc::new(alice.note("give up json", 1).await);
+        let publications = FavaPublications::open(store.clone()).unwrap();
+        let id = publications
+            .publish(
+                event,
+                Scope::default().with_exclusive_relays([accepted.clone(), dead.clone()]),
+            )
+            .unwrap();
+        publications.answer(
+            id,
+            accepted,
+            RelayAnswer::Accepted {
+                message: "ok".into(),
+            },
+        );
+        let mut record = publications
+            .publication(id)
+            .unwrap()
+            .snapshot()
+            .record
+            .clone();
+        assert!(!record.is_terminal());
+        assert!(store.path(id).exists());
+
+        record.gave_up.insert(dead);
+        assert!(record.is_terminal());
+        store.save(&record).unwrap();
+        assert!(!store.path(id).exists());
+        assert!(store.load().unwrap().is_empty());
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn load_ignores_stray_tmp_files_and_skips_corrupt_json_files() {
+        use fava_publications::PublicationStore;
+
+        let directory = std::env::temp_dir().join(format!(
+            "fava-publications-json-corrupt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        let store = JsonPublicationStore::new(&directory);
+        let publications = FavaPublications::open(store.clone()).unwrap();
+        let id = publications
+            .publish(Arc::new(unsigned("valid")), alices_scope())
+            .unwrap();
+        let valid = publications
+            .publication(id)
+            .unwrap()
+            .snapshot()
+            .record
+            .clone();
+
+        std::fs::write(
+            directory.join(format!("{id}.json.99999.0.tmp")),
+            b"{\"truncated\":",
+        )
+        .unwrap();
+        std::fs::write(directory.join("corrupt.json"), b"{\"id\": \"truncated").unwrap();
+
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded, vec![valid]);
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn sigkill_mid_save_preserves_pre_kill_committed_records() {
+        use fava_publications::PublicationStore;
+        use std::time::{Duration, Instant};
+
+        const CHILD_DIR_ENV: &str = "FAVA_JSON_STORE_SIGKILL_CHILD_DIR";
+        const READY_FILE_ENV: &str = "FAVA_JSON_STORE_SIGKILL_READY_FILE";
+
+        if let (Ok(dir), Ok(ready_file)) = (
+            std::env::var(CHILD_DIR_ENV),
+            std::env::var(READY_FILE_ENV),
+        ) {
+            let store = JsonPublicationStore::new(&dir);
+            let publications = FavaPublications::open(store.clone()).unwrap();
+            let first = publications
+                .publish(Arc::new(unsigned("committed-first")), alices_scope())
+                .unwrap();
+            let second = publications
+                .publish(Arc::new(unsigned("committed-second")), alices_scope())
+                .unwrap();
+            let churn = publications
+                .publish(Arc::new(unsigned("churning")), alices_scope())
+                .unwrap();
+            let mut churn_record = publications
+                .publication(churn)
+                .unwrap()
+                .snapshot()
+                .record
+                .clone();
+
+            let ready_tmp = format!("{ready_file}.tmp");
+            std::fs::write(&ready_tmp, format!("{first}\n{second}\n")).unwrap();
+            std::fs::rename(&ready_tmp, &ready_file).unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut counter: u64 = 0;
+            while Instant::now() < deadline {
+                let relay = RelayUrl::parse(&format!("wss://churn-{}.example", counter % 64))
+                    .unwrap();
+                churn_record.targets.clear();
+                churn_record.targets.insert(relay);
+                let _ = store.save(&churn_record);
+                counter = counter.wrapping_add(1);
+            }
+            return;
+        }
+
+        let base = std::env::temp_dir().join(format!(
+            "fava-publications-json-sigkill-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let store_dir = base.join("store");
+        let ready_file = base.join("ready");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("tests::sigkill_mid_save_preserves_pre_kill_committed_records")
+            .env(CHILD_DIR_ENV, &store_dir)
+            .env(READY_FILE_ENV, &ready_file)
+            .spawn()
+            .expect("spawn sigkill child");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready_file.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for sigkill child to commit baseline records"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ids_text = std::fs::read_to_string(&ready_file).unwrap();
+        let committed_ids: BTreeSet<String> = ids_text
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        assert_eq!(committed_ids.len(), 2);
+
+        // Let the child actively churn atomic saves before hard kill (SIGKILL on Unix).
+        std::thread::sleep(Duration::from_millis(25));
+        child.kill().expect("send SIGKILL to child");
+        let _ = child.wait();
+
+        let store = JsonPublicationStore::new(&store_dir);
+        let loaded = store.load().expect("reopen after SIGKILL must succeed");
+        let loaded_ids: BTreeSet<String> = loaded
+            .iter()
+            .map(|record| record.id.to_string())
+            .collect();
+        for id in &committed_ids {
+            assert!(
+                loaded_ids.contains(id),
+                "committed publication {id} missing after SIGKILL; loaded={loaded_ids:?}"
+            );
+        }
+
+        let reopened = FavaPublications::open(store).expect("FavaPublications::open after SIGKILL");
+        let reopened_ids: BTreeSet<String> = reopened
+            .publications()
+            .into_iter()
+            .map(|live| live.snapshot().record.id.to_string())
+            .collect();
+        for id in &committed_ids {
+            assert!(reopened_ids.contains(id));
+        }
+
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

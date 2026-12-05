@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_event_builder::{BuildError, Publishable};
@@ -116,14 +116,18 @@ pub struct RelayDelivery {
     pub relay: RelayUrl,
     /// Its first answer, or `None` while it has not answered.
     pub answer: Option<RelayAnswer>,
+    /// Whether local delivery gave up after reaching the attempt limit without an answer.
+    pub gave_up: bool,
 }
 
 impl RelayDelivery {
-    /// What to tell the user: the answer as [`RelayAnswer`] displays it, or `waiting`.
+    /// What to tell the user: the answer as [`RelayAnswer`] displays it, `gave up`, or `waiting`.
     pub fn status(&self) -> String {
-        self.answer
-            .as_ref()
-            .map_or_else(|| "waiting".to_owned(), ToString::to_string)
+        match &self.answer {
+            Some(answer) => answer.to_string(),
+            None if self.gave_up => "gave up".to_owned(),
+            None => "waiting".to_owned(),
+        }
     }
 }
 
@@ -150,6 +154,9 @@ pub struct PublicationRecord {
     /// Each relay's first recorded answer, keyed by relay URL (see [`RelayAnswer`]). A relay can
     /// appear here even if it was never added to `targets`.
     pub answers: BTreeMap<RelayUrl, RelayAnswer>,
+    /// Target relays where local delivery gave up after reaching the attempt limit once another
+    /// relay accepted the event. Removed if a late factual answer arrives in `answers`.
+    pub gave_up: BTreeSet<RelayUrl>,
     /// Whether the router-discovered target set can still grow. `true` immediately when the
     /// publishing scope names an exclusive relay set (routing never runs); otherwise flips to
     /// `true` once routing reports it has no more relays to add.
@@ -160,7 +167,8 @@ pub struct PublicationRecord {
 
 impl PublicationRecord {
     /// Whether delivery has ended: explicitly stopped, or signed with routing finished and
-    /// every target answered. Stores can use this fact to choose terminal-record retention.
+    /// every target answered or given up on. Stores can use this fact to choose terminal-record
+    /// retention.
     pub fn is_terminal(&self) -> bool {
         self.stopped
             || (self.event.sig.is_some()
@@ -185,24 +193,35 @@ impl PublicationRecord {
         }
     }
 
-    /// Each relay of this publication once, in relay order, with its answer if it has one: the
-    /// `targets` and any relay that answered without being a target.
+    /// Each relay of this publication once, in relay order, with its factual answer or give-up
+    /// flag: the `targets`, any relay that answered without being a target, and any gave-up relay.
     pub fn deliveries(&self) -> Vec<RelayDelivery> {
-        let relays: BTreeSet<&RelayUrl> = self.targets.iter().chain(self.answers.keys()).collect();
+        let relays: BTreeSet<&RelayUrl> = self
+            .targets
+            .iter()
+            .chain(self.answers.keys())
+            .chain(self.gave_up.iter())
+            .collect();
         relays
             .into_iter()
-            .map(|relay| RelayDelivery {
-                relay: relay.clone(),
-                answer: self.answers.get(relay).cloned(),
+            .map(|relay| {
+                let answer = self.answers.get(relay).cloned();
+                let gave_up = answer.is_none() && self.gave_up.contains(relay);
+                RelayDelivery {
+                    relay: relay.clone(),
+                    answer,
+                    gave_up,
+                }
             })
             .collect()
     }
 
-    /// Every target relay with no recorded answer yet: `targets` minus the keys of `answers`.
+    /// Every target relay still awaiting delivery or a factual answer: `targets` minus `answers`
+    /// keys and minus `gave_up`.
     pub fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl> {
         self.targets
             .iter()
-            .filter(|relay| !self.answers.contains_key(*relay))
+            .filter(|relay| !self.answers.contains_key(*relay) && !self.gave_up.contains(*relay))
     }
 }
 
@@ -395,19 +414,60 @@ impl std::error::Error for PublishError {}
 /// crate README for the full state model and the store's exact save/load contract.
 #[derive(Clone)]
 pub struct FavaPublications {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     store: Arc<dyn PublicationStore>,
-    records: Arc<Mutex<BTreeMap<PublicationId, Value<PublicationState>>>>,
-    emitted: Arc<Mutex<Option<EventCallback>>>,
-    stopped: Arc<Mutex<Option<EventStopCallback>>>,
-    intended: Arc<Mutex<Option<EventIntentionCallback>>>,
-    delivery: Arc<Mutex<Option<Delivery>>>,
-    running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
+    records: Mutex<BTreeMap<PublicationId, Value<PublicationState>>>,
+    emitted: Mutex<Option<EventCallback>>,
+    stopped: Mutex<Option<EventStopCallback>>,
+    intended: Mutex<Option<EventIntentionCallback>>,
+    delivery: Mutex<Option<Delivery>>,
+    running: Mutex<BTreeMap<PublicationId, CancellationToken>>,
     /// The signer each unsigned publication was published with, in memory only. After a restart
     /// a publication gets its signer from [`bind_signer`](FavaPublications::bind_signer).
-    signers: Arc<Mutex<BTreeMap<PublicationId, Arc<dyn Signer>>>>,
+    signers: Mutex<BTreeMap<PublicationId, Arc<dyn Signer>>>,
     /// Known signers keyed by account public key, in memory only, forwarded to `fava-relay`
     /// alongside a publication's acting session.
-    bound_signers: Arc<Mutex<BTreeMap<PublicKey, Arc<dyn Signer>>>>,
+    bound_signers: Mutex<BTreeMap<PublicKey, Arc<dyn Signer>>>,
+    shutdown: CancellationToken,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+struct DeliveryGuard {
+    inner: Weak<Inner>,
+    id: PublicationId,
+}
+
+impl Drop for DeliveryGuard {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let publications = FavaPublications { inner };
+        if std::thread::panicking() {
+            publications
+                .inner
+                .running
+                .lock()
+                .expect("publication runners lock poisoned")
+                .remove(&self.id);
+            publications
+                .inner
+                .signers
+                .lock()
+                .expect("publication signers lock poisoned")
+                .remove(&self.id);
+        } else {
+            publications.finish_delivery(self.id);
+        }
+    }
 }
 
 impl FavaPublications {
@@ -424,7 +484,7 @@ impl FavaPublications {
     ///
     /// ```
     /// use std::collections::BTreeSet;
-    /// use std::sync::{Arc, Mutex};
+    /// use std::sync::{Arc, Mutex, Weak};
     ///
     /// use fava_event_builder::EventBuilder;
     /// use fava_publications::{
@@ -464,13 +524,11 @@ impl FavaPublications {
     /// assert!(publications.publication(id).unwrap().snapshot().record.unanswered_relays().any(|r| r == &relay));
     ///
     /// // The app owns relay delivery itself here, so it reports what happened.
-    /// publications
-    ///     .answer(
-    ///         id,
-    ///         relay,
-    ///         RelayAnswer::Accepted { message: "ok".into() },
-    ///     )
-    ///     .unwrap();
+    /// publications.answer(
+    ///     id,
+    ///     relay,
+    ///     RelayAnswer::Accepted { message: "ok".into() },
+    /// );
     ///
     /// // ...and once answered it stays inspectable by id.
     /// assert!(publications.publication(id).is_some());
@@ -491,15 +549,18 @@ impl FavaPublications {
             })
             .collect();
         Ok(Self {
-            store,
-            records: Arc::new(Mutex::new(records)),
-            emitted: Arc::new(Mutex::new(None)),
-            stopped: Arc::new(Mutex::new(None)),
-            intended: Arc::new(Mutex::new(None)),
-            delivery: Arc::new(Mutex::new(None)),
-            running: Arc::new(Mutex::new(BTreeMap::new())),
-            signers: Arc::new(Mutex::new(BTreeMap::new())),
-            bound_signers: Arc::new(Mutex::new(BTreeMap::new())),
+            inner: Arc::new(Inner {
+                store,
+                records: Mutex::new(records),
+                emitted: Mutex::new(None),
+                stopped: Mutex::new(None),
+                intended: Mutex::new(None),
+                delivery: Mutex::new(None),
+                running: Mutex::new(BTreeMap::new()),
+                signers: Mutex::new(BTreeMap::new()),
+                bound_signers: Mutex::new(BTreeMap::new()),
+                shutdown: CancellationToken::new(),
+            }),
         })
     }
 
@@ -508,6 +569,7 @@ impl FavaPublications {
     /// shares the callback.
     pub fn on_stop(&self, on_stop: EventStopCallback) {
         *self
+            .inner
             .stopped
             .lock()
             .expect("publication callback lock poisoned") = Some(on_stop);
@@ -518,6 +580,7 @@ impl FavaPublications {
     /// emits no loaded publications. Every clone shares the callback.
     pub fn on_event(&self, on_record: EventCallback) {
         *self
+            .inner
             .emitted
             .lock()
             .expect("publication callback lock poisoned") = Some(on_record);
@@ -527,6 +590,7 @@ impl FavaPublications {
     /// shrink; confirmed relay provenance continues through `on_event`.
     pub fn on_intended_relays(&self, callback: EventIntentionCallback) {
         *self
+            .inner
             .intended
             .lock()
             .expect("publication callback lock poisoned") = Some(callback);
@@ -536,6 +600,7 @@ impl FavaPublications {
     /// Opening and attaching callbacks themselves remain silent.
     pub fn restore_events(&self) {
         let records = self
+            .inner
             .records
             .lock()
             .expect("publication records lock poisoned");
@@ -569,10 +634,12 @@ impl FavaPublications {
         relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
     ) {
         *self
+            .inner
             .delivery
             .lock()
             .expect("publication delivery lock poisoned") = Some(Delivery::new(routing, relay_for));
         let restored = self
+            .inner
             .records
             .lock()
             .expect("publication records lock poisoned")
@@ -593,11 +660,13 @@ impl FavaPublications {
     /// signer there.
     pub fn bind_signer(&self, signer: Arc<dyn Signer>) {
         let author = signer.public_key();
-        self.bound_signers
+        self.inner
+            .bound_signers
             .lock()
             .expect("publication bound signers lock poisoned")
             .insert(author, Arc::clone(&signer));
         let candidates = self
+            .inner
             .records
             .lock()
             .expect("publication records lock poisoned")
@@ -615,6 +684,7 @@ impl FavaPublications {
         for id in candidates {
             let bound = {
                 let mut signers = self
+                    .inner
                     .signers
                     .lock()
                     .expect("publication signers lock poisoned");
@@ -684,25 +754,32 @@ impl FavaPublications {
             session: scope.session().map(Session::public_key),
             targets,
             answers: BTreeMap::new(),
+            gave_up: BTreeSet::new(),
             routing_finished,
             stopped: false,
         };
-        self.store.save(&publication).map_err(PublishError::Store)?;
+        self.inner
+            .store
+            .save(&publication)
+            .map_err(PublishError::Store)?;
         let id = publication.id;
         if let Some(session_signer) = scope.signer() {
-            self.bound_signers
+            self.inner
+                .bound_signers
                 .lock()
                 .expect("publication bound signers lock poisoned")
                 .insert(session_signer.public_key(), Arc::clone(session_signer));
         }
         if let Some(signer) = signer {
-            self.signers
+            self.inner
+                .signers
                 .lock()
                 .expect("publication signers lock poisoned")
                 .insert(id, signer);
         }
         {
             let mut records = self
+                .inner
                 .records
                 .lock()
                 .expect("publication records lock poisoned");
@@ -723,11 +800,24 @@ impl FavaPublications {
     /// Returns a read-only live view of one retained publication, or `None` for an unknown ID.
     /// Read its snapshot, await `changed()`, then reread current progress.
     pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>> {
-        self.records
+        self.inner
+            .records
             .lock()
             .expect("publication records lock poisoned")
             .get(&id)
             .map(Value::live)
+    }
+
+    /// Returns read-only live views of every currently retained publication (restored and
+    /// in-session), ordered by [`PublicationId`].
+    pub fn publications(&self) -> Vec<Live<PublicationState>> {
+        self.inner
+            .records
+            .lock()
+            .expect("publication records lock poisoned")
+            .values()
+            .map(Value::live)
+            .collect()
     }
 
     /// Records one relay's first answer to a publication (see [`RelayAnswer`]). Unknown `id`s are
@@ -735,28 +825,21 @@ impl FavaPublications {
     /// relay can be answered for, and an `Accepted` answer for a relay outside `targets` still
     /// counts as an accepting relay without adding it to `targets`. Only the *first* answer for
     /// a given relay is kept: calling this again for a relay already in `answers` leaves `answers`
-    /// unchanged and emits nothing; it still re-saves the identical record. See
-    /// [`FavaPublications::open`]'s example for this in use.
-    ///
-    /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
-    /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
-    /// what the store did (see the crate README's "The store contract" section).
-    pub fn answer(
-        &self,
-        id: PublicationId,
-        relay: RelayUrl,
-        answer: RelayAnswer,
-    ) -> Result<(), StoreFailure> {
+    /// unchanged and emits nothing; it still re-saves the identical record. A first factual answer
+    /// also clears any prior local give-up for `relay`. See [`FavaPublications::open`]'s example
+    /// for this in use.
+    pub fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer) {
         self.change(id, |publication| {
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 publication.answers.entry(relay.clone())
             {
                 let accepted = matches!(answer, RelayAnswer::Accepted { .. });
                 entry.insert(answer);
+                publication.gave_up.remove(&relay);
                 return accepted;
             }
             false
-        })
+        });
     }
 
     /// Marks a publication `stopped` and cancels its in-flight delivery task, if any — including a
@@ -765,16 +848,13 @@ impl FavaPublications {
     /// [`answer`](Self::answer) keeps working on a
     /// stopped publication afterward: delivery state and the durable record are separate things.
     /// There is no way to resume delivery for a stopped publication from this crate.
-    ///
-    /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
-    /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
-    /// what the store did (see the crate README's "The store contract" section).
-    pub fn stop(&self, id: PublicationId) -> Result<(), StoreFailure> {
+    pub fn stop(&self, id: PublicationId) {
         self.change(id, |publication| {
             publication.stopped = true;
             false
-        })?;
+        });
         if let Some(cancellation) = self
+            .inner
             .running
             .lock()
             .expect("publication runners lock poisoned")
@@ -782,28 +862,23 @@ impl FavaPublications {
         {
             cancellation.cancel();
         }
-        Ok(())
     }
 
     /// Applies `change` to one record, saves it, and emits the event when `change` returns
     /// `true`: it signed the event or recorded a new acceptance. Intended-relay changes are
-    /// projected separately, including target additions, refusals and stops.
-    fn change(
-        &self,
-        id: PublicationId,
-        change: impl FnOnce(&mut PublicationRecord) -> bool,
-    ) -> Result<(), StoreFailure> {
+    /// projected separately, including target additions, refusals, give-ups and stops.
+    fn change(&self, id: PublicationId, change: impl FnOnce(&mut PublicationRecord) -> bool) {
         self.update(id, |state| {
             let emits = change(&mut state.record);
-            let _ = self.store.save(&state.record);
+            let _ = self.inner.store.save(&state.record);
             emits
         });
-        Ok(())
     }
 
     fn update(&self, id: PublicationId, update: impl FnOnce(&mut PublicationState) -> bool) {
         let notification = {
             let records = self
+                .inner
                 .records
                 .lock()
                 .expect("publication records lock poisoned");
@@ -837,7 +912,8 @@ impl FavaPublications {
             }
             if !publication.stopped
                 && (publication.targets != before.record.targets
-                    || publication.answers != before.record.answers)
+                    || publication.answers != before.record.answers
+                    || publication.gave_up != before.record.gave_up)
             {
                 self.emit_intended(publication.event.id, &records);
             }
@@ -851,6 +927,7 @@ impl FavaPublications {
 
     fn emit_stop(&self, id: EventId) {
         let callback = self
+            .inner
             .stopped
             .lock()
             .expect("publication callback lock poisoned")
@@ -866,6 +943,7 @@ impl FavaPublications {
         records: &BTreeMap<PublicationId, Value<PublicationState>>,
     ) {
         let callback = self
+            .inner
             .intended
             .lock()
             .expect("publication callback lock poisoned")
@@ -889,6 +967,7 @@ impl FavaPublications {
 
     fn emit(&self, record: EventWithRelays) {
         let callback = self
+            .inner
             .emitted
             .lock()
             .expect("publication callback lock poisoned")
@@ -899,16 +978,18 @@ impl FavaPublications {
     }
 
     fn resume(&self, id: PublicationId) {
-        let Some(delivery) = self
+        if self
+            .inner
             .delivery
             .lock()
             .expect("publication delivery lock poisoned")
-            .clone()
-        else {
+            .is_none()
+        {
             return;
-        };
-        let cancellation = CancellationToken::new();
+        }
+        let cancellation = self.inner.shutdown.child_token();
         let mut running = self
+            .inner
             .running
             .lock()
             .expect("publication runners lock poisoned");
@@ -917,10 +998,13 @@ impl FavaPublications {
         }
         running.insert(id, cancellation.clone());
         drop(running);
-        let publications = self.clone();
+        let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
-            publications.deliver(id, delivery, cancellation).await;
-            publications.finish_delivery(id);
+            let _guard = DeliveryGuard {
+                inner: Weak::clone(&weak),
+                id,
+            };
+            deliver(weak, id, cancellation).await;
         });
     }
 
@@ -930,7 +1014,8 @@ impl FavaPublications {
     /// before the signer is looked at, and the look and the drop of the signer happen under the
     /// signers lock, so a bind landing later starts its own run and none is lost between.
     fn finish_delivery(&self, id: PublicationId) {
-        self.running
+        self.inner
+            .running
             .lock()
             .expect("publication runners lock poisoned")
             .remove(&id);
@@ -942,6 +1027,7 @@ impl FavaPublications {
         });
         let resume = {
             let mut signers = self
+                .inner
                 .signers
                 .lock()
                 .expect("publication signers lock poisoned");
@@ -957,210 +1043,41 @@ impl FavaPublications {
         }
     }
 
-    async fn deliver(
-        &self,
-        id: PublicationId,
-        delivery: Delivery,
-        cancellation: CancellationToken,
-    ) {
-        let Some(progress) = self.publication(id) else {
-            return;
-        };
-        let state = progress.snapshot();
-        let record = &state.record;
-        if record.stopped {
-            return;
-        }
-        if state.signing_error.is_some() {
-            self.update(id, |state| {
-                state.signing_error = None;
-                false
-            });
-        }
-        let mut route = (!record.routing_finished).then(|| {
-            delivery
-                .routing
-                .route(RouteRequest::publication((*record.event).clone()))
-        });
-        let mut route_progress = route.as_ref().map(|route| route.live());
-        if let Some(current) = &route {
-            match self.apply_route(id, current) {
-                Ok(true) => {
-                    route = None;
-                    route_progress = None;
-                }
-                Ok(false) => {}
-                Err(_) => return,
-            }
-        }
-        let signing = self.signed_event(id, record);
-        tokio::pin!(signing);
-        let mut event = None;
-        let mut sends = tokio::task::JoinSet::new();
-        let mut replies = tokio::task::JoinSet::new();
-        let mut started = BTreeSet::new();
-        let accepted = tokio::sync::watch::channel(
-            record
-                .answers
-                .values()
-                .any(|answer| matches!(answer, RelayAnswer::Accepted { .. })),
-        )
-        .0;
-        loop {
-            if let Some(event) = &event {
-                self.start_sends(id, &delivery, event, &mut started, &mut sends, &accepted);
-            }
-            if route.is_none() && event.is_some() && sends.is_empty() && replies.is_empty() {
-                return;
-            }
-            tokio::select! {
-                _ = cancellation.cancelled() => {
-                    sends.abort_all();
-                    replies.abort_all();
-                    return;
-                }
-                signed = &mut signing, if event.is_none() => {
-                    let Some(signed) = signed else { return; };
-                    event = Some(signed);
-                }
-                changed = async {
-                    match &mut route_progress {
-                        Some(progress) => progress.changed().await.is_ok(),
-                        None => std::future::pending().await,
-                    }
-                }, if route.is_some() => {
-                    if !changed {
-                        return;
-                    }
-                    if let Some(current) = &route {
-                        match self.apply_route(id, current) {
-                            Ok(true) => {
-                                route = None;
-                                route_progress = None;
-                            }
-                            Ok(false) => {},
-                            Err(_) => return,
-                        }
-                    }
-                }
-                answer = sends.join_next(), if !sends.is_empty() => {
-                    if let Some(Ok(Some((relay, result)))) = answer {
-                        match result {
-                            SendResult::Answer(SendOutcome::Accepted { message }) => {
-                                if self
-                                    .record_relay_answer(
-                                        id,
-                                        relay,
-                                        SendOutcome::Accepted { message },
-                                        &accepted,
-                                    )
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                            SendResult::Answer(SendOutcome::Refused { message }) => {
-                                if self
-                                    .record_relay_answer(
-                                        id,
-                                        relay,
-                                        SendOutcome::Refused { message },
-                                        &accepted,
-                                    )
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                            SendResult::GaveUp(reply) => {
-                                replies.spawn(async move { (relay, reply.await) });
-                            }
-                        }
-                    }
-                }
-                answer = replies.join_next(), if !replies.is_empty() => {
-                    if let Some(Ok((relay, Some(answer)))) = answer
-                        && self
-                            .record_relay_answer(id, relay, answer, &accepted)
-                            .is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
     fn record_relay_answer(
         &self,
         id: PublicationId,
         relay: RelayUrl,
         answer: SendOutcome,
         accepted: &tokio::sync::watch::Sender<bool>,
-    ) -> Result<(), StoreFailure> {
+    ) {
         match answer {
             SendOutcome::Accepted { message } => {
-                self.answer(id, relay, RelayAnswer::Accepted { message })?;
+                self.answer(id, relay, RelayAnswer::Accepted { message });
                 accepted.send_replace(true);
             }
             SendOutcome::Refused { message } => {
-                self.answer(id, relay, RelayAnswer::Refused { message })?;
+                self.answer(id, relay, RelayAnswer::Refused { message });
             }
         }
-        Ok(())
     }
 
-    async fn signed_event(&self, id: PublicationId, record: &PublicationRecord) -> Option<Event> {
-        if record.event.sig.is_some() {
-            return Some(record.event.as_ref().clone());
-        }
-        let author = record.event.pubkey;
-        let signer = self
-            .signers
-            .lock()
-            .expect("publication signers lock poisoned")
-            .get(&id)
-            .cloned();
-        let error = match signer {
-            None => SignError::SignerUnavailable(author),
-            Some(signer) => match signer.signature(&record.event).await {
-                Ok(signature) => {
-                    let mut signed = record.event.as_ref().clone();
-                    signed.sig = Some(signature);
-                    let event = signed.clone();
-                    self.change(id, |publication| {
-                        publication.event = Arc::new(event);
-                        true
-                    })
-                    .ok()?;
-                    return Some(signed);
-                }
-                Err(error) => SignError::Signer(error),
-            },
-        };
-        self.update(id, |state| {
-            state.signing_error = Some(error);
+    fn record_give_up(&self, id: PublicationId, relay: RelayUrl) {
+        self.change(id, |publication| {
+            if !publication.answers.contains_key(&relay) {
+                publication.gave_up.insert(relay);
+            }
             false
         });
-        None
     }
 
-    fn add_targets(
-        &self,
-        id: PublicationId,
-        targets: impl IntoIterator<Item = RelayUrl>,
-    ) -> Result<(), StoreFailure> {
+    fn add_targets(&self, id: PublicationId, targets: impl IntoIterator<Item = RelayUrl>) {
         self.change(id, |publication| {
             publication.targets.extend(targets);
             false
-        })
+        });
     }
 
-    fn apply_route(
-        &self,
-        id: PublicationId,
-        route: &fava_routing::Route,
-    ) -> Result<bool, StoreFailure> {
+    fn apply_route(&self, id: PublicationId, route: &fava_routing::Route) -> bool {
         let snapshot = route.snapshot();
         self.add_targets(
             id,
@@ -1168,25 +1085,33 @@ impl FavaPublications {
                 .destinations()
                 .iter()
                 .map(|destination| destination.relay().clone()),
-        )?;
+        );
         if snapshot.finished() {
             self.change(id, |publication| {
                 publication.routing_finished = true;
                 false
-            })?;
+            });
         }
-        Ok(snapshot.finished())
+        snapshot.finished()
     }
 
     fn start_sends(
         &self,
         id: PublicationId,
-        delivery: &Delivery,
         event: &Event,
         started: &mut BTreeSet<RelayUrl>,
         sends: &mut tokio::task::JoinSet<Option<(RelayUrl, SendResult)>>,
         accepted: &tokio::sync::watch::Sender<bool>,
     ) {
+        let Some(delivery) = self
+            .inner
+            .delivery
+            .lock()
+            .expect("publication delivery lock poisoned")
+            .clone()
+        else {
+            return;
+        };
         let Some(progress) = self.publication(id) else {
             return;
         };
@@ -1197,6 +1122,7 @@ impl FavaPublications {
         }
         let auth = record.session.map(|account| {
             let signer = self
+                .inner
                 .bound_signers
                 .lock()
                 .expect("publication bound signers lock poisoned")
@@ -1219,6 +1145,196 @@ impl FavaPublications {
             });
         }
     }
+}
+
+async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: CancellationToken) {
+    if cancellation.is_cancelled() {
+        return;
+    }
+    let (initial_event, initial_accepted, mut route, mut route_progress) = {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let publications = FavaPublications { inner };
+        let Some(progress) = publications.publication(id) else {
+            return;
+        };
+        let state = progress.snapshot();
+        let record = &state.record;
+        if record.stopped {
+            return;
+        }
+        if state.signing_error.is_some() {
+            publications.update(id, |state| {
+                state.signing_error = None;
+                false
+            });
+        }
+        let mut route = if !record.routing_finished {
+            let delivery = publications
+                .inner
+                .delivery
+                .lock()
+                .expect("publication delivery lock poisoned")
+                .clone();
+            delivery.map(|delivery| {
+                delivery
+                    .routing
+                    .route(RouteRequest::publication((*record.event).clone()))
+            })
+        } else {
+            None
+        };
+        let mut route_progress = route.as_ref().map(|route| route.live());
+        if let Some(current) = &route
+            && publications.apply_route(id, current)
+        {
+            route = None;
+            route_progress = None;
+        }
+        let initial_accepted = record
+            .answers
+            .values()
+            .any(|answer| matches!(answer, RelayAnswer::Accepted { .. }));
+        (
+            Arc::clone(&record.event),
+            initial_accepted,
+            route,
+            route_progress,
+        )
+    };
+    let signing = signed_event(Weak::clone(&weak), id, initial_event);
+    tokio::pin!(signing);
+    let mut event = None;
+    let mut sends = tokio::task::JoinSet::new();
+    let mut replies = tokio::task::JoinSet::new();
+    let mut started = BTreeSet::new();
+    let accepted = tokio::sync::watch::channel(initial_accepted).0;
+    loop {
+        if cancellation.is_cancelled() {
+            sends.abort_all();
+            replies.abort_all();
+            return;
+        }
+        if let Some(event) = &event {
+            let Some(inner) = weak.upgrade() else {
+                sends.abort_all();
+                replies.abort_all();
+                return;
+            };
+            let publications = FavaPublications { inner };
+            publications.start_sends(id, event, &mut started, &mut sends, &accepted);
+        }
+        if route.is_none() && event.is_some() && sends.is_empty() && replies.is_empty() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                sends.abort_all();
+                replies.abort_all();
+                return;
+            }
+            signed = &mut signing, if event.is_none() => {
+                let Some(signed) = signed else { return; };
+                event = Some(signed);
+            }
+            changed = async {
+                match &mut route_progress {
+                    Some(progress) => progress.changed().await.is_ok(),
+                    None => std::future::pending().await,
+                }
+            }, if route.is_some() => {
+                if !changed {
+                    return;
+                }
+                if let Some(current) = &route {
+                    let Some(inner) = weak.upgrade() else {
+                        sends.abort_all();
+                        replies.abort_all();
+                        return;
+                    };
+                    let publications = FavaPublications { inner };
+                    if publications.apply_route(id, current) {
+                        route = None;
+                        route_progress = None;
+                    }
+                }
+            }
+            answer = sends.join_next(), if !sends.is_empty() => {
+                if let Some(Ok(Some((relay, result)))) = answer {
+                    let Some(inner) = weak.upgrade() else {
+                        sends.abort_all();
+                        replies.abort_all();
+                        return;
+                    };
+                    let publications = FavaPublications { inner };
+                    match result {
+                        SendResult::Answer(outcome) => {
+                            publications.record_relay_answer(id, relay, outcome, &accepted);
+                        }
+                        SendResult::GaveUp(reply) => {
+                            publications.record_give_up(id, relay.clone());
+                            replies.spawn(async move { (relay, reply.await) });
+                        }
+                    }
+                }
+            }
+            answer = replies.join_next(), if !replies.is_empty() => {
+                if let Some(Ok((relay, Some(answer)))) = answer {
+                    let Some(inner) = weak.upgrade() else {
+                        sends.abort_all();
+                        replies.abort_all();
+                        return;
+                    };
+                    let publications = FavaPublications { inner };
+                    publications.record_relay_answer(id, relay, answer, &accepted);
+                }
+            }
+        }
+    }
+}
+
+async fn signed_event(weak: Weak<Inner>, id: PublicationId, event: Arc<Event>) -> Option<Event> {
+    if event.sig.is_some() {
+        return Some(event.as_ref().clone());
+    }
+    let author = event.pubkey;
+    let signer = {
+        let inner = weak.upgrade()?;
+        inner
+            .signers
+            .lock()
+            .expect("publication signers lock poisoned")
+            .get(&id)
+            .cloned()
+    };
+    let error = match signer {
+        None => SignError::SignerUnavailable(author),
+        Some(signer) => match signer.signature(&event).await {
+            Ok(signature) => {
+                let mut signed = event.as_ref().clone();
+                signed.sig = Some(signature);
+                let inner = weak.upgrade()?;
+                let publications = FavaPublications { inner };
+                let event = signed.clone();
+                publications.change(id, |publication| {
+                    publication.event = Arc::new(event);
+                    true
+                });
+                return Some(signed);
+            }
+            Err(error) => SignError::Signer(error),
+        },
+    };
+    if let Some(inner) = weak.upgrade() {
+        let publications = FavaPublications { inner };
+        publications.update(id, |state| {
+            state.signing_error = Some(error);
+            false
+        });
+    }
+    None
 }
 
 async fn wait_for_send(
@@ -1363,33 +1479,29 @@ mod tests {
             projected.recv().unwrap(),
             (event.id, [a.clone(), b.clone()].into())
         );
-        publications.stop(first).unwrap();
+        publications.stop(first);
         assert_eq!(
             projected.recv().unwrap(),
             (event.id, [a.clone(), b.clone()].into())
         );
         assert!(stops.try_recv().is_err());
-        publications
-            .answer(
-                second,
-                a,
-                RelayAnswer::Accepted {
-                    message: "ok".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            second,
+            a,
+            RelayAnswer::Accepted {
+                message: "ok".into(),
+            },
+        );
         assert_eq!(projected.recv().unwrap(), (event.id, [b.clone()].into()));
-        publications
-            .answer(
-                second,
-                b,
-                RelayAnswer::Refused {
-                    message: "no".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            second,
+            b,
+            RelayAnswer::Refused {
+                message: "no".into(),
+            },
+        );
         assert_eq!(projected.recv().unwrap(), (event.id, BTreeSet::new()));
-        publications.stop(second).unwrap();
+        publications.stop(second);
         assert_eq!(projected.recv().unwrap(), (event.id, BTreeSet::new()));
         assert_eq!(stops.recv().unwrap(), event.id);
     }
@@ -1412,10 +1524,10 @@ mod tests {
                 if self.calls.fetch_add(1, Ordering::SeqCst) != 0 {
                     return;
                 }
-                assert!(self.publications.records.try_lock().is_ok());
+                assert!(self.publications.inner.records.try_lock().is_ok());
                 let state = self.publications.publication(self.id).unwrap().snapshot();
                 assert_eq!(state.record.answers.len(), 1);
-                self.publications.stop(self.id).unwrap();
+                self.publications.stop(self.id);
                 assert!(
                     self.publications
                         .publication(self.id)
@@ -1452,15 +1564,13 @@ mod tests {
         let mut context = Context::from_waker(&waker);
         let mut changed = Box::pin(progress.changed());
         assert!(changed.as_mut().poll(&mut context).is_pending());
-        publications
-            .answer(
-                id,
-                relay.clone(),
-                RelayAnswer::Refused {
-                    message: "exact refusal".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            relay.clone(),
+            RelayAnswer::Refused {
+                message: "exact refusal".into(),
+            },
+        );
         assert!(changed.as_mut().poll(&mut context).is_ready());
         drop(changed);
         assert!(reenter.calls.load(Ordering::SeqCst) > 0);
@@ -1469,15 +1579,13 @@ mod tests {
         assert!(initial.record.answers.is_empty());
         assert_eq!(store.load().unwrap(), vec![same.snapshot().record.clone()]);
         let revision = progress.capture().revision();
-        publications
-            .answer(
-                id,
-                relay.clone(),
-                RelayAnswer::Accepted {
-                    message: "ignored repeat".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            relay.clone(),
+            RelayAnswer::Accepted {
+                message: "ignored repeat".into(),
+            },
+        );
         assert_eq!(progress.capture().revision(), revision);
         assert_eq!(
             progress.snapshot().record.answers.get(&relay),
@@ -1570,19 +1678,17 @@ mod tests {
         assert_eq!(restored.record, failed.record);
         assert!(restored.signing_error.is_none());
 
-        publications.stop(id).unwrap();
+        publications.stop(id);
         assert!(progress.snapshot().record.stopped);
         assert!(progress.snapshot().signing_error.is_some());
         let revision = progress.capture().revision();
-        publications
-            .answer(
-                id,
-                relay_url,
-                RelayAnswer::Accepted {
-                    message: "late factual answer".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            relay_url,
+            RelayAnswer::Accepted {
+                message: "late factual answer".into(),
+            },
+        );
         assert!(progress.capture().revision() > revision);
         assert!(progress.snapshot().record.stopped);
         assert_eq!(progress.snapshot().record.accepted_relays().len(), 1);
@@ -1617,7 +1723,7 @@ mod tests {
         .await
         .unwrap();
         // The current-thread delivery task exits in the same poll that reports the error.
-        assert!(!publications.running.lock().unwrap().contains_key(&id));
+        assert!(!publications.inner.running.lock().unwrap().contains_key(&id));
         let failed = progress.snapshot();
         // The new attempt starts clean; its own outcome replaces the refusal.
         publications.start_delivery(FavaRouting::new(), |_, _| panic!("unsigned event"));
@@ -1634,7 +1740,7 @@ mod tests {
         assert_eq!(progress.snapshot().record, failed.record);
         assert!(progress.snapshot().record.event.sig.is_none());
         assert!(matches!(failed.signing_error, Some(SignError::Signer(_))));
-        publications.stop(id).unwrap();
+        publications.stop(id);
     }
 
     #[derive(Clone, Default)]
@@ -1860,17 +1966,13 @@ mod tests {
         let accepted = |message: &str| RelayAnswer::Accepted {
             message: message.into(),
         };
-        publications
-            .answer(id, relay.clone(), accepted("stored"))
-            .unwrap();
+        publications.answer(id, relay.clone(), accepted("stored"));
         assert_eq!(
             records.try_recv().unwrap().relays,
             BTreeSet::from([relay.clone()])
         );
         // A repeat answer carries nothing new for the cache.
-        publications
-            .answer(id, relay, accepted("repeated"))
-            .unwrap();
+        publications.answer(id, relay, accepted("repeated"));
         assert!(records.try_recv().is_err());
     }
 
@@ -1890,16 +1992,14 @@ mod tests {
             )
             .unwrap();
         records.try_recv().unwrap();
-        publications
-            .answer(
-                id,
-                refusing,
-                RelayAnswer::Refused {
-                    message: "no".into(),
-                },
-            )
-            .unwrap();
-        publications.add_targets(id, [added.clone()]).unwrap();
+        publications.answer(
+            id,
+            refusing,
+            RelayAnswer::Refused {
+                message: "no".into(),
+            },
+        );
+        publications.add_targets(id, [added.clone()]);
         assert!(
             publications
                 .publication(id)
@@ -1931,30 +2031,26 @@ mod tests {
             )
             .unwrap();
         records.try_recv().unwrap();
-        publications.stop(id).unwrap();
-        publications.stop(id).unwrap();
+        publications.stop(id);
+        publications.stop(id);
         assert_eq!(stopped.try_recv().unwrap(), event_id);
         assert!(stopped.try_recv().is_err());
         assert!(records.try_recv().is_err());
-        publications
-            .answer(
-                id,
-                refusing,
-                RelayAnswer::Refused {
-                    message: "late".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            refusing,
+            RelayAnswer::Refused {
+                message: "late".into(),
+            },
+        );
         assert!(records.try_recv().is_err());
-        publications
-            .answer(
-                id,
-                confirming.clone(),
-                RelayAnswer::Accepted {
-                    message: "stored".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            confirming.clone(),
+            RelayAnswer::Accepted {
+                message: "stored".into(),
+            },
+        );
         assert_eq!(
             records.try_recv().unwrap().relays,
             BTreeSet::from([confirming])
@@ -1977,15 +2073,13 @@ mod tests {
             .unwrap();
 
         for (index, relay) in relays.into_iter().enumerate() {
-            publications
-                .answer(
-                    id,
-                    relay,
-                    RelayAnswer::Refused {
-                        message: "no".into(),
-                    },
-                )
-                .unwrap();
+            publications.answer(
+                id,
+                relay,
+                RelayAnswer::Refused {
+                    message: "no".into(),
+                },
+            );
             let record = publications
                 .publication(id)
                 .unwrap()
@@ -2013,7 +2107,7 @@ mod tests {
                 .is_terminal()
         );
 
-        publications.stop(id).unwrap();
+        publications.stop(id);
 
         assert!(
             publications
@@ -2062,15 +2156,13 @@ mod tests {
             )
             .unwrap();
 
-        publications
-            .answer(
-                id,
-                relay.clone(),
-                RelayAnswer::Refused {
-                    message: "blocked".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            relay.clone(),
+            RelayAnswer::Refused {
+                message: "blocked".into(),
+            },
+        );
 
         assert!(matches!(
             publications.publication(id).unwrap().snapshot().record.answers.get(&relay),
@@ -2120,8 +2212,8 @@ mod tests {
         second_call_seen.recv().unwrap();
         let overlapping_save = second_update_seen.recv_timeout(Duration::from_millis(100));
         store.release_first_update();
-        first.join().unwrap().unwrap();
-        second.join().unwrap().unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
 
         assert!(overlapping_save.is_err());
         let saved = store.load().unwrap();
@@ -2354,7 +2446,7 @@ mod tests {
         .await
         .unwrap();
         assert!(progress.snapshot().signing_error.is_none());
-        publications.stop(id).unwrap();
+        publications.stop(id);
     }
 
     #[tokio::test]
@@ -2397,13 +2489,14 @@ mod tests {
         // Let the first task finish, then replay its last moments: it has looked up its signer
         // and found none (SignerUnavailable recorded) but is still registered as running.
         tokio::time::timeout(Duration::from_secs(1), async {
-            while publications.running.lock().unwrap().contains_key(&id) {
+            while publications.inner.running.lock().unwrap().contains_key(&id) {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
         publications
+            .inner
             .running
             .lock()
             .unwrap()
@@ -2420,7 +2513,7 @@ mod tests {
         })
         .await
         .unwrap();
-        publications.stop(id).unwrap();
+        publications.stop(id);
     }
 
     #[tokio::test]
@@ -2432,15 +2525,13 @@ mod tests {
         let store = MemoryStore::default();
         let saved = open(store.clone(), discarded()).unwrap();
         let id = saved.publish(Arc::new(signed), scope).unwrap();
-        saved
-            .answer(
-                id,
-                relay_url.clone(),
-                RelayAnswer::Accepted {
-                    message: "stored".into(),
-                },
-            )
-            .unwrap();
+        saved.answer(
+            id,
+            relay_url.clone(),
+            RelayAnswer::Accepted {
+                message: "stored".into(),
+            },
+        );
         drop(saved);
 
         let transport = MockTransport::new();
@@ -2707,19 +2798,20 @@ mod tests {
         let accepted_for_delivery = accepted_relay.clone();
         let unreachable_for_delivery = unreachable_runtime.clone();
         let store = MemoryStore::default();
-        let publications = open_with_delivery(
-            store.clone(),
-            FavaRouting::new(),
-            move |relay, _| {
-                if relay == accepted_for_delivery {
-                    accepted_runtime.clone()
-                } else {
-                    unreachable_for_delivery.clone()
-                }
-            },
-            discarded(),
-        )
-        .unwrap();
+        let latest_intended = Arc::new(Mutex::new(BTreeSet::new()));
+        let latest_intended_cb = Arc::clone(&latest_intended);
+        let publications = open(store.clone(), discarded()).unwrap();
+        publications.on_intended_relays(Arc::new(move |_, relays| {
+            *latest_intended_cb.lock().unwrap() = relays;
+        }));
+        let routing = FavaRouting::new();
+        publications.start_delivery(routing.clone(), move |relay, _| {
+            if relay == accepted_for_delivery {
+                accepted_runtime.clone()
+            } else {
+                unreachable_for_delivery.clone()
+            }
+        });
         let id = publications
             .publish(
                 Arc::new(event),
@@ -2727,11 +2819,6 @@ mod tests {
                     .with_on_relays([accepted_relay.clone(), unreachable_relay.clone()]),
             )
             .unwrap();
-
-        let keep_connection = unreachable_runtime.request(
-            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
-            Default::default(),
-        );
 
         let wait_for = |what: &'static str, mut done: Box<dyn FnMut() -> bool>| async move {
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -2742,6 +2829,16 @@ mod tests {
             .await
             .expect(what);
         };
+        // Wait for the send itself to trigger connection attempt 1 before opening keep_connection.
+        wait_for("first send attempt connected", {
+            let unreachable = unreachable.clone();
+            Box::new(move || unreachable.connects() == 1 && unreachable.held() == 1)
+        })
+        .await;
+        let keep_connection = unreachable_runtime.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            Default::default(),
+        );
         // Each attempt writes the REQ and the EVENT; the connection then ends.
         for attempt in 1..=20 {
             let held = unreachable.clone();
@@ -2765,23 +2862,64 @@ mod tests {
                 .contains_key(&unreachable_relay)
         );
 
-        wait_for("the accepted relay answered", {
+        wait_for("the publication recorded give-up and became terminal", {
             let publications_for_wait = publications.clone();
             let accepted_relay = accepted_relay.clone();
+            let unreachable_relay = unreachable_relay.clone();
             Box::new(move || {
+                let record = &publications_for_wait
+                    .publication(id)
+                    .unwrap()
+                    .snapshot()
+                    .record;
                 matches!(
-                    publications_for_wait
-                        .publication(id)
-                        .unwrap()
-                        .snapshot()
-                        .record
-                        .answers
-                        .get(&accepted_relay),
+                    record.answers.get(&accepted_relay),
                     Some(RelayAnswer::Accepted { .. })
-                )
+                ) && record.gave_up.contains(&unreachable_relay)
             })
         })
         .await;
+        let gave_up_record = publications
+            .publication(id)
+            .unwrap()
+            .snapshot()
+            .record
+            .clone();
+        assert!(!gave_up_record.answers.contains_key(&unreachable_relay));
+        assert!(gave_up_record.unanswered_relays().next().is_none());
+        // Before routing finishes, give-up settles the relay without making the publication terminal.
+        assert!(!gave_up_record.routing_finished);
+        assert!(!gave_up_record.is_terminal());
+        let delivery = gave_up_record
+            .deliveries()
+            .into_iter()
+            .find(|delivery| delivery.relay == unreachable_relay)
+            .expect("unreachable relay listed in deliveries");
+        assert_eq!(delivery.answer, None);
+        assert!(delivery.gave_up);
+        assert_eq!(delivery.status(), "gave up");
+        assert!(
+            !latest_intended.lock().unwrap().contains(&unreachable_relay),
+            "gave-up relay must be cleared from intended-relay projections"
+        );
+        assert!(store.load().unwrap()[0].gave_up.contains(&unreachable_relay));
+
+        // Once routing finishes, the publication transitions to terminal.
+        routing.install(Routers::new());
+        wait_for("routing finished and publication became terminal", {
+            let publications_for_wait = publications.clone();
+            Box::new(move || {
+                publications_for_wait
+                    .publication(id)
+                    .unwrap()
+                    .snapshot()
+                    .record
+                    .is_terminal()
+            })
+        })
+        .await;
+        assert!(store.load().unwrap()[0].is_terminal());
+
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             transport
@@ -2801,7 +2939,7 @@ mod tests {
             20
         );
 
-        // The twentieth connection answers late; the publication keeps the fact.
+        // The twentieth connection answers late; the publication keeps the fact and clears gave_up.
         unreachable.answer_held().await;
         wait_for("the late answer was kept", {
             let publications_for_wait = publications.clone();
@@ -2820,10 +2958,26 @@ mod tests {
             })
         })
         .await;
+        let final_record = publications
+            .publication(id)
+            .unwrap()
+            .snapshot()
+            .record
+            .clone();
+        assert!(!final_record.gave_up.contains(&unreachable_relay));
+        let final_delivery = final_record
+            .deliveries()
+            .into_iter()
+            .find(|delivery| delivery.relay == unreachable_relay)
+            .unwrap();
+        assert!(!final_delivery.gave_up);
+        assert!(final_delivery.status().starts_with("accepted"));
+        let stored = &store.load().unwrap()[0];
         assert!(matches!(
-            store.load().unwrap()[0].answers.get(&unreachable_relay),
+            stored.answers.get(&unreachable_relay),
             Some(RelayAnswer::Accepted { .. })
         ));
+        assert!(!stored.gave_up.contains(&unreachable_relay));
         drop(keep_connection);
     }
 
@@ -2859,19 +3013,17 @@ mod tests {
                     .with_exclusive_relays([relay_url.clone()]),
             )
             .unwrap();
-        publications.stop(id).unwrap();
+        publications.stop(id);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(transport.relay(&relay_url).connects(), 0);
 
-        publications
-            .answer(
-                id,
-                relay_url.clone(),
-                RelayAnswer::Accepted {
-                    message: "late".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            relay_url.clone(),
+            RelayAnswer::Accepted {
+                message: "late".into(),
+            },
+        );
         assert!(matches!(
             publications.publication(id).unwrap().snapshot().record.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message }) if message == "late"
@@ -2898,24 +3050,20 @@ mod tests {
                 Scope::default().with_exclusive_relays([accepting.clone(), silent.clone()]),
             )
             .unwrap();
-        publications
-            .answer(
-                id,
-                accepting.clone(),
-                RelayAnswer::Accepted {
-                    message: String::new(),
-                },
-            )
-            .unwrap();
-        publications
-            .answer(
-                id,
-                refusing.clone(),
-                RelayAnswer::Refused {
-                    message: "blocked: no".into(),
-                },
-            )
-            .unwrap();
+        publications.answer(
+            id,
+            accepting.clone(),
+            RelayAnswer::Accepted {
+                message: String::new(),
+            },
+        );
+        publications.answer(
+            id,
+            refusing.clone(),
+            RelayAnswer::Refused {
+                message: "blocked: no".into(),
+            },
+        );
         let state = publications.publication(id).unwrap().snapshot();
 
         let rows: Vec<_> = state
@@ -3458,5 +3606,473 @@ mod tests {
             );
             mock.disconnect();
         }
+    }
+
+    #[tokio::test]
+    async fn publications_lists_empty_in_session_and_restored_intents() {
+        let store = MemoryStore::default();
+        let publications = open(store.clone(), discarded()).unwrap();
+        assert!(publications.publications().is_empty());
+
+        let alice = TestAccount::new("alice");
+        let relay = RelayUrl::parse("wss://enum.example").unwrap();
+        let first_event = Arc::new(alice.note("first", 1).await);
+        let second_event = Arc::new(alice.note("second", 2).await);
+        let first_id = publications
+            .publish(
+                first_event,
+                Scope::default().with_exclusive_relays([relay.clone()]),
+            )
+            .unwrap();
+        let second_id = publications
+            .publish(
+                second_event,
+                Scope::default().with_exclusive_relays([relay.clone()]),
+            )
+            .unwrap();
+
+        let listed = publications.publications();
+        let listed_ids: Vec<_> = listed.iter().map(|live| live.snapshot().record.id).collect();
+        let mut expected = vec![first_id, second_id];
+        expected.sort();
+        assert_eq!(listed_ids, expected);
+
+        // Returned handles are live and observe subsequent transitions.
+        let first_live = listed
+            .into_iter()
+            .find(|live| live.snapshot().record.id == first_id)
+            .unwrap();
+        publications.answer(
+            first_id,
+            relay.clone(),
+            RelayAnswer::Accepted {
+                message: "ok".into(),
+            },
+        );
+        assert!(
+            first_live
+                .snapshot()
+                .record
+                .answers
+                .contains_key(&relay)
+        );
+        let _ = first_live.capture();
+
+        drop(publications);
+
+        let reopened = open(store, discarded()).unwrap();
+        let restored_ids: Vec<_> = reopened
+            .publications()
+            .into_iter()
+            .map(|live| live.snapshot().record.id)
+            .collect();
+        assert_eq!(restored_ids, expected);
+    }
+
+    #[tokio::test]
+    async fn panicking_delivery_clears_running_and_signers_without_respawning() {
+        struct PanickingSigner {
+            pubkey: PublicKey,
+            calls: Arc<AtomicUsize>,
+        }
+        impl Signer for PanickingSigner {
+            fn public_key(&self) -> PublicKey {
+                self.pubkey
+            }
+            fn signature(&self, _: &Event) -> fava_signer::SignerFuture<Signature> {
+                let calls = Arc::clone(&self.calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    panic!("simulated signer panic");
+                })
+            }
+        }
+
+        let alice = TestAccount::new("alice");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let relay_url = RelayUrl::parse("wss://panic.example").unwrap();
+        let transport = MockTransport::new();
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |_, _| relay.clone(),
+            discarded(),
+        )
+        .unwrap();
+
+        let id = publications
+            .publish(
+                unsigned_by(alice.public_key()),
+                Scope::default()
+                    .with_session(Arc::new(PanickingSigner {
+                        pubkey: alice.public_key(),
+                        calls: Arc::clone(&calls),
+                    }))
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while publications.inner.running.lock().unwrap().contains_key(&id) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Give any accidental respawn a chance to fire; there must be none.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!publications.inner.running.lock().unwrap().contains_key(&id));
+        assert!(!publications.inner.signers.lock().unwrap().contains_key(&id));
+        assert!(
+            publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .event
+                .sig
+                .is_none()
+        );
+
+        // Once a working signer is bound, recovery proceeds cleanly.
+        publications.bind_signer(alice.signer());
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(progress.snapshot().record.event.sig.is_some());
+        assert!(progress.snapshot().record.is_terminal());
+    }
+
+    #[test]
+    fn drop_outside_tokio_runtime_does_not_panic() {
+        let publications = FavaPublications::open(MemoryStore::default()).unwrap();
+        drop(publications);
+    }
+
+    #[tokio::test]
+    async fn explicit_stop_cancels_only_the_stopped_publication() {
+        let alice = TestAccount::new("alice");
+        let relay_a = RelayUrl::parse("wss://stop-a.example").unwrap();
+        let relay_b = RelayUrl::parse("wss://stop-b.example").unwrap();
+        let transport = MockTransport::new();
+        transport.relay(&relay_a).silent(true);
+        let runtime_a = Relay::builder(
+            relay_a.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let runtime_b = Relay::builder(
+            relay_b.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let relay_a_match = relay_a.clone();
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
+        let (stops_tx, mut stops_rx) = mpsc::unbounded_channel();
+        publications.on_stop(Arc::new(move |id| {
+            let _ = stops_tx.send(id);
+        }));
+        publications.start_delivery(FavaRouting::new(), move |url, _| {
+            if url == relay_a_match {
+                runtime_a.clone()
+            } else {
+                runtime_b.clone()
+            }
+        });
+
+        let event_a = Arc::new(alice.note("stop me", 1).await);
+        let event_b = Arc::new(alice.note("keep going", 2).await);
+        let id_a = publications
+            .publish(
+                Arc::clone(&event_a),
+                Scope::default().with_exclusive_relays([relay_a.clone()]),
+            )
+            .unwrap();
+        let id_b = publications
+            .publish(
+                Arc::clone(&event_b),
+                Scope::default().with_exclusive_relays([relay_b.clone()]),
+            )
+            .unwrap();
+
+        publications.stop(id_a);
+        assert_eq!(stops_rx.try_recv().unwrap(), event_a.id);
+
+        let mut progress_b = publications.publication(id_b).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !progress_b.snapshot().record.answers.contains_key(&relay_b) {
+                progress_b.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!progress_b.snapshot().record.stopped);
+        assert!(progress_b.snapshot().record.is_terminal());
+        assert!(stops_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn drop_tears_down_parked_delivery_tasks_without_altering_durable_state() {
+        struct TrackedPendingSigner {
+            pubkey: PublicKey,
+            token: Arc<()>,
+        }
+        impl Signer for TrackedPendingSigner {
+            fn public_key(&self) -> PublicKey {
+                self.pubkey
+            }
+            fn signature(&self, _: &Event) -> fava_signer::SignerFuture<Signature> {
+                let _held = Arc::clone(&self.token);
+                Box::pin(async move {
+                    let _keep = _held;
+                    std::future::pending().await
+                })
+            }
+        }
+
+        struct TrackedUnfinishedRouter {
+            token: Arc<()>,
+            observation: Value<RouterObservation>,
+        }
+        struct TrackedUnfinishedWork {
+            _token: Arc<()>,
+            observation: Value<RouterObservation>,
+        }
+        impl Router for TrackedUnfinishedRouter {
+            fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+                Box::new(TrackedUnfinishedWork {
+                    _token: Arc::clone(&self.token),
+                    observation: self.observation.clone(),
+                })
+            }
+        }
+        impl RouterWork for TrackedUnfinishedWork {
+            fn routes(&self, _: &[Destination]) -> RouterObservation {
+                self.observation.snapshot().as_ref().clone()
+            }
+            fn changes(&self) -> Option<Changes> {
+                Some(self.observation.live().changes())
+            }
+        }
+
+        let alice = TestAccount::new("alice");
+        let silent_relay = RelayUrl::parse("wss://drop-silent.example").unwrap();
+        let accepted_relay = RelayUrl::parse("wss://drop-accepted.example").unwrap();
+        let gave_up_relay = RelayUrl::parse("wss://drop-gave-up.example").unwrap();
+        let transport = MockTransport::new();
+        transport.relay(&silent_relay).silent(true);
+        let gave_up_mock = transport.relay(&gave_up_relay);
+        gave_up_mock.silent(true);
+
+        let silent_runtime = Relay::builder(
+            silent_relay.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let accepted_runtime = Relay::builder(
+            accepted_relay.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let gave_up_runtime = Relay::builder(
+            gave_up_relay.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let gave_up_keep_runtime = gave_up_runtime.clone();
+
+        let signer_token = Arc::new(());
+        let signer_weak = Arc::downgrade(&signer_token);
+        let router_token = Arc::new(());
+        let router_weak = Arc::downgrade(&router_token);
+
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(TrackedUnfinishedRouter {
+            token: router_token,
+            observation: Value::new(RouterObservation {
+                destinations: Vec::new(),
+                finished: false,
+            }),
+        }));
+
+        let store = MemoryStore::default();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let stops_cb = Arc::clone(&stops);
+        let publications = open(store.clone(), discarded()).unwrap();
+        publications.on_stop(Arc::new(move |_| {
+            stops_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+        let inner_weak = Arc::downgrade(&publications.inner);
+
+        let silent_match = silent_relay.clone();
+        let accepted_match = accepted_relay.clone();
+        publications.start_delivery(routing, move |url, _| {
+            if url == silent_match {
+                silent_runtime.clone()
+            } else if url == accepted_match {
+                accepted_runtime.clone()
+            } else {
+                gave_up_runtime.clone()
+            }
+        });
+
+        // (a) Parked retrying an unreachable/silent relay.
+        let id_retrying = publications
+            .publish(
+                Arc::new(alice.note("retrying", 1).await),
+                Scope::default().with_exclusive_relays([silent_relay.clone()]),
+            )
+            .unwrap();
+        // (b) Parked waiting on a PendingSigner.
+        let id_signing = publications
+            .publish(
+                unsigned_by(alice.public_key()),
+                Scope::default()
+                    .with_session(Arc::new(TrackedPendingSigner {
+                        pubkey: alice.public_key(),
+                        token: signer_token,
+                    }))
+                    .with_exclusive_relays([accepted_relay.clone()]),
+            )
+            .unwrap();
+        // (c) Parked waiting on an unfinished Route.
+        let id_routing = publications
+            .publish(
+                Arc::new(alice.note("routing", 2).await),
+                Scope::default(),
+            )
+            .unwrap();
+        // (d) Parked waiting on a late SendReply after 20-attempt give-up.
+        let id_late_reply = publications
+            .publish(
+                Arc::new(alice.note("late-reply", 3).await),
+                Scope::default()
+                    .with_exclusive_relays([accepted_relay.clone(), gave_up_relay.clone()]),
+            )
+            .unwrap();
+
+        // Wait for (a) to connect, and drive (d) through 20 attempts into open-reply wait.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transport.relay(&silent_relay).connects() == 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while gave_up_mock.connects() < 1 || gave_up_mock.held() < 1 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let keep_gave_up_conn = gave_up_keep_runtime.request(
+            vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
+            Default::default(),
+        );
+        for attempt in 1..=20 {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while gave_up_mock.connects() < attempt || gave_up_mock.held() < 2 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if attempt < 20 {
+                gave_up_mock.disconnect();
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !publications
+                .publication(id_late_reply)
+                .unwrap()
+                .snapshot()
+                .record
+                .gave_up
+                .contains(&gave_up_relay)
+            {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Hold an external Live handle across drop: it must not retain Inner and must close.
+        let mut live_retrying = publications.publication(id_retrying).unwrap();
+        let saved_before_drop = store.load().unwrap();
+
+        // Drop the last FavaPublications handle: every detached delivery task must tear down.
+        drop(publications);
+
+        assert_eq!(inner_weak.strong_count(), 0, "Inner must drop immediately");
+        assert!(
+            live_retrying.changed().await.is_err(),
+            "held Live handle should observe closure after drop"
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while signer_weak.strong_count() > 0 || router_weak.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Drop must NOT stop persisted records, modify the store, or invoke on_stop.
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+        let saved_after_drop = store.load().unwrap();
+        assert_eq!(saved_after_drop, saved_before_drop);
+        for id in [id_retrying, id_signing, id_routing] {
+            let record = saved_after_drop
+                .iter()
+                .find(|record| record.id == id)
+                .expect("unfinished record preserved");
+            assert!(!record.stopped);
+        }
+
+        // Reopening against the same store resumes unfinished publications and delivers them.
+        let transport2 = MockTransport::new();
+        let reopened = open_with_delivery(
+            store,
+            FavaRouting::new(),
+            {
+                let transport2 = transport2.clone();
+                move |url, _| {
+                    Relay::builder(url, Arc::new(transport2.clone()), relay_input(discarded()))
+                        .build()
+                }
+            },
+            discarded(),
+        )
+        .unwrap();
+        reopened.bind_signer(alice.signer());
+        for id in [id_retrying, id_signing] {
+            let mut progress = reopened.publication(id).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !progress.snapshot().record.is_terminal() {
+                    progress.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!progress.snapshot().record.stopped);
+        }
+        drop(keep_gave_up_conn);
     }
 }

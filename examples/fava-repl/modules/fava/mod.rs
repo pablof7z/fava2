@@ -981,17 +981,38 @@ fn fava_type() -> TypeBinding {
                 },
             ),
             Function::sync(
+                "publications",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn publications(&self) -> Vec<Live<PublicationState>>",
+                "Every currently retained publication (restored and in-session), ordered by id.",
+                |call| {
+                    let list = this!(call, Fava)
+                        .publications()
+                        .into_iter()
+                        .map(|live| {
+                            native!(
+                                Live,
+                                LiveView::new(live, |state| native!(
+                                    PublicationState,
+                                    state.clone()
+                                ))
+                            )
+                        })
+                        .collect();
+                    Ok(Value::List(list))
+                },
+            ),
+            Function::sync(
                 "stop_publication",
                 Some(Receiver::Ref),
                 params![("id", "PublicationId")],
-                "pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure>",
+                "pub fn stop_publication(&self, id: PublicationId)",
                 "Stops this publication's remaining delivery work, keeping its readable progress.",
                 |call| {
                     let id = call.convert(0, convert::publication_id)?;
-                    this!(call, Fava)
-                        .stop_publication(id)
-                        .map(|()| Value::Null)
-                        .map_err(|error| Failure::call(&error))
+                    this!(call, Fava).stop_publication(id);
+                    Ok(Value::Null)
                 },
             ),
             Function::asynchronous(

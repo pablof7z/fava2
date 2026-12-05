@@ -92,7 +92,7 @@ assert_eq!($cancelled.record.stopped, true)
 ```
 
 ```rust,ignore
-fava.stop_publication(id)?;
+fava.stop_publication(id);
 assert!(fava.publication(id).unwrap().snapshot().record.stopped);
 ```
 

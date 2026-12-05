@@ -372,6 +372,7 @@ mod tests {
                 session: Some(account.public_key()),
                 targets: Default::default(),
                 answers: Default::default(),
+                gave_up: Default::default(),
                 routing_finished: false,
                 stopped: false,
             },
