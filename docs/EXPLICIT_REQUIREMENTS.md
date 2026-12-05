@@ -375,6 +375,15 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   This changes the 2026-11-02 design where the trait was named `Draft` and `EventBuilder` had no
   inherent methods.
+- On 2026-12-05 (17:38 UTC, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`), reviewing
+  a proposal to restore `EventBuilder::repost`, tighten NIP-22 malformed-parent root propagation,
+  and expose NIP-10/NIP-22 thread parsing with three types (`ThreadReference`, `ThreadRoot`,
+  `ThreadParent`) plus `reply_filter`, the user agreed to proceed with defensive parsing and asked
+  to review the redundant thread-parsing types:
+
+  > thread parsing is useful; I'm surprise it requires so many different types and duplicated data; I leave it up to you to review if that makes sense or not.
+  > defensive programming is good: events can carry any kind of crazy payloads so being a bit defensive on what we do and how we parse them is a good thing
+  > go ahead
 
 ## fava-nip19
 

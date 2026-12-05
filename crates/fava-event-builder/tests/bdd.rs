@@ -252,6 +252,23 @@ fn event(w: &mut W, name: String, kind: u16, author: String, step: &Step) {
     w.events.insert(name, event);
 }
 
+#[given(expr = "the signed event {word} of kind {int} by {word}( with the tags)")]
+fn signed_simple_event(w: &mut W, name: String, kind: u16, author: String, step: &Step) {
+    let tags = if step.table.is_some() {
+        rows(w, step)
+    } else {
+        Vec::new()
+    };
+    let event = EventBuilder::try_from(serde_json::json!({ "kind": kind, "tags": tags }))
+        .unwrap()
+        .set_content(name.clone())
+        .created_at(Timestamp::from_secs(1_000))
+        .sig(preset_sig())
+        .finalize(key(&author))
+        .unwrap();
+    w.events.insert(name, event);
+}
+
 #[given(expr = "the event {word} of kind {int} by {word} with a d tag of {int} bytes")]
 fn event_with_long_d(w: &mut W, name: String, kind: u16, author: String, bytes: usize) {
     let event = EventBuilder::new()
@@ -276,6 +293,11 @@ fn tag_event(w: &mut W, name: String) {
 #[when(expr = "the draft replies to the event {word}")]
 fn reply(w: &mut W, name: String) {
     w.draft = EventBuilder::reply(named_event(&w.events, &name));
+}
+
+#[when(expr = "the draft reposts the event {word}")]
+fn repost(w: &mut W, name: String) {
+    w.draft = EventBuilder::repost(named_event(&w.events, &name));
 }
 
 #[when(expr = "the draft's content is set to {string}")]
@@ -350,6 +372,14 @@ fn tags_are(w: &mut W, step: &Step) {
 fn finalized_has(w: &mut W, author: String, kind: u16, content: String) {
     let event = w.draft.finalize(key(&author)).unwrap();
     assert_eq!((event.kind, &event.content), (kind, &content));
+    w.finalized = Some(event);
+}
+
+#[then(expr = "the draft finalized for {word} has kind {int} and the JSON of the event {word}")]
+fn finalized_has_event_json(w: &mut W, author: String, kind: u16, target: String) {
+    let expected = serde_json::to_string(named_event(&w.events, &target)).unwrap();
+    let event = w.draft.finalize(key(&author)).unwrap();
+    assert_eq!((event.kind, &event.content), (kind, &expected));
     w.finalized = Some(event);
 }
 

@@ -235,3 +235,128 @@ Feature: Replying to an event that is not a text note
       | ["e", "{first.id}", "", "{bob}"] |
       | ["k", "1111"]                    |
       | ["p", "{bob}"]                   |
+
+  Scenario: A malformed comment with duplicate E tags propagates only the first readable E tag
+    Given the event root of kind 1063 by alice
+    And the event other of kind 1063 by carol
+    And the event first of kind 1111 by bob with the tags
+      | ["E", "{root.id}", "wss://first.example", "{alice}"]  |
+      | ["E", "{other.id}", "wss://other.example", "{carol}"] |
+      | ["K", "1063"]                                         |
+      | ["P", "{alice}"]                                      |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{root.id}", "wss://first.example", "{alice}"] |
+      | ["K", "1063"]                                        |
+      | ["P", "{alice}"]                                     |
+      | ["e", "{first.id}", "", "{bob}"]                     |
+      | ["k", "1111"]                                        |
+      | ["p", "{bob}"]                                       |
+
+  Scenario: A malformed comment with duplicate A tags propagates only the first readable A tag
+    Given the event first of kind 1111 by bob with the tags
+      | ["A", "30023:{alice}:first"] |
+      | ["A", "30023:{carol}:other"] |
+      | ["K", "30023"]               |
+      | ["P", "{alice}"]             |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["A", "30023:{alice}:first"]     |
+      | ["K", "30023"]                   |
+      | ["P", "{alice}"]                 |
+      | ["e", "{first.id}", "", "{bob}"] |
+      | ["k", "1111"]                    |
+      | ["p", "{bob}"]                   |
+
+  Scenario: A malformed comment with duplicate I tags propagates only the first readable I tag
+    Given the event first of kind 1111 by bob with the tags
+      | ["I", "https://example.com/one"] |
+      | ["I", "https://example.com/two"] |
+      | ["K", "web"]                     |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["I", "https://example.com/one"] |
+      | ["K", "web"]                     |
+      | ["e", "{first.id}", "", "{bob}"] |
+      | ["k", "1111"]                    |
+      | ["p", "{bob}"]                   |
+
+  Scenario: A malformed comment with duplicate K tags propagates only the first readable K tag
+    Given the event root of kind 1063 by alice
+    And the event first of kind 1111 by bob with the tags
+      | ["E", "{root.id}", "", "{alice}"] |
+      | ["K", "1063"]                     |
+      | ["K", "30023"]                    |
+      | ["P", "{alice}"]                  |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{root.id}", "", "{alice}"] |
+      | ["K", "1063"]                     |
+      | ["P", "{alice}"]                  |
+      | ["e", "{first.id}", "", "{bob}"]  |
+      | ["k", "1111"]                     |
+      | ["p", "{bob}"]                    |
+
+  Scenario: A malformed comment mixing E and I root tags keeps the first readable root family
+    Given the event root of kind 1063 by alice
+    And the event first of kind 1111 by bob with the tags
+      | ["E", "{root.id}", "", "{alice}"] |
+      | ["I", "https://example.com/post"] |
+      | ["K", "1063"]                     |
+    And the event second of kind 1111 by bob with the tags
+      | ["I", "https://example.com/post"] |
+      | ["E", "{root.id}", "", "{alice}"] |
+      | ["A", "30023:{alice}:post"]       |
+      | ["K", "web"]                      |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{root.id}", "", "{alice}"] |
+      | ["K", "1063"]                     |
+      | ["e", "{first.id}", "", "{bob}"]  |
+      | ["k", "1111"]                     |
+      | ["p", "{bob}"]                    |
+    When the draft replies to the event second
+    Then the draft's tags are
+      | ["I", "https://example.com/post"] |
+      | ["K", "web"]                      |
+      | ["e", "{second.id}", "", "{bob}"] |
+      | ["k", "1111"]                     |
+      | ["p", "{bob}"]                    |
+
+  Scenario: A malformed comment mixing A and I root tags keeps A and drops I
+    Given the event first of kind 1111 by bob with the tags
+      | ["A", "30023:{alice}:post"]       |
+      | ["I", "https://example.com/post"] |
+      | ["K", "30023"]                    |
+      | ["P", "{alice}"]                  |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["A", "30023:{alice}:post"]      |
+      | ["K", "30023"]                   |
+      | ["P", "{alice}"]                 |
+      | ["e", "{first.id}", "", "{bob}"] |
+      | ["k", "1111"]                    |
+      | ["p", "{bob}"]                   |
+
+  Scenario: A comment with one A and one E preserves both in order and drops extra E, A, or I tags
+    Given the event article of kind 30023 by alice with the tags
+      | ["d", "post"] |
+    And the event other of kind 30023 by carol with the tags
+      | ["d", "other"] |
+    And the event first of kind 1111 by bob with the tags
+      | ["A", "30023:{alice}:post"]          |
+      | ["E", "{article.id}", "", "{alice}"] |
+      | ["E", "{other.id}", "", "{carol}"]   |
+      | ["A", "30023:{carol}:other"]         |
+      | ["I", "https://example.com/post"]    |
+      | ["K", "30023"]                       |
+      | ["P", "{alice}"]                     |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["A", "30023:{alice}:post"]          |
+      | ["E", "{article.id}", "", "{alice}"] |
+      | ["K", "30023"]                       |
+      | ["P", "{alice}"]                     |
+      | ["e", "{first.id}", "", "{bob}"]     |
+      | ["k", "1111"]                        |
+      | ["p", "{bob}"]                       |

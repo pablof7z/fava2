@@ -1,12 +1,14 @@
 use crate::live_query::{Config, NestedQueries};
 use crate::*;
+use fava_event_builder::{EventBuilder, reply_filter};
 use fava_live::{Live, Value};
 use fava_primitives::{
-    FilterSnapshot, KIND_METADATA, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey, SingleLetterTag,
-    Timestamp,
+    EventId, FilterSnapshot, KIND_METADATA, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey,
+    SingleLetterTag, Tag, Timestamp,
 };
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 fn folded(input: impl Into<Vec<Filter>>) -> Live<Vec<FilterSnapshot>> {
     crate::filter::fold(&input.into(), &NestedQueries::new(Config::default())).used
@@ -145,4 +147,91 @@ fn a_field_is_the_union_of_its_parts_whatever_their_types() {
     // An empty set is written out, and matches nothing.
     filter.authors(BTreeSet::<PublicKey>::new());
     assert!(view.snapshot()[0].matches_nothing());
+}
+
+#[test]
+fn filter_from_snapshot_round_trips_all_fields_and_empty_sets() {
+    let alice = TestAccount::new("fs-a").public_key();
+    let id = EventId::from_byte_array([9; 32]);
+    let full = FilterSnapshot::new()
+        .id(id)
+        .author(alice)
+        .kinds([KIND_TEXT_NOTE, 30023])
+        .since(Timestamp::from_secs(10))
+        .until(Timestamp::from_secs(20))
+        .limit(42)
+        .custom_tag(SingleLetterTag::UPPERCASE_A, format!("30023:{alice}:post"))
+        .hashtag("nostr");
+
+    let filter = Filter::from(full.clone());
+    assert_eq!(snapshot(&filter), full);
+    assert_eq!(current(Filter::from(full.clone())), vec![full]);
+
+    // Empty Some(BTreeSet::new()) fields stay non-matching instead of becoming unconstrained.
+    let empty_ids = FilterSnapshot::new().ids(std::iter::empty());
+    assert!(empty_ids.matches_nothing());
+    assert_eq!(snapshot(&Filter::from(empty_ids.clone())), empty_ids);
+
+    let empty_authors = FilterSnapshot::new().authors(std::iter::empty());
+    assert!(empty_authors.matches_nothing());
+    assert_eq!(snapshot(&Filter::from(empty_authors.clone())), empty_authors);
+
+    let empty_kinds = FilterSnapshot::new().kinds(std::iter::empty());
+    assert!(empty_kinds.matches_nothing());
+    assert_eq!(snapshot(&Filter::from(empty_kinds.clone())), empty_kinds);
+
+    let empty_tag =
+        FilterSnapshot::new().custom_tags(SingleLetterTag::UPPERCASE_E, std::iter::empty::<String>());
+    assert!(empty_tag.matches_nothing());
+    assert_eq!(snapshot(&Filter::from(empty_tag.clone())), empty_tag);
+}
+
+#[tokio::test]
+async fn reply_filter_passes_directly_to_fava_subscribe_and_query() {
+    let fava = crate::tests::quiet_fava();
+    let alice = TestAccount::new("rf-a");
+    let bob = TestAccount::new("rf-b");
+
+    let article = alice
+        .sign(
+            EventBuilder::new()
+                .kind(30023)
+                .tag(Tag::identifier("post"))
+                .created_at(Timestamp::from_secs(100))
+                .finalize(alice.public_key())
+                .unwrap(),
+        )
+        .await;
+    let comment = bob
+        .sign(
+            EventBuilder::reply(&article)
+                .set_content("great post")
+                .created_at(Timestamp::from_secs(101))
+                .finalize(bob.public_key())
+                .unwrap(),
+        )
+        .await;
+
+    let sub = fava
+        .subscribe(Filter::from(reply_filter(&article)))
+        .use_relays(false)
+        .flat_map(|event| [event.id])
+        .start();
+
+    fava.publish(Arc::new(comment.clone())).start().unwrap();
+
+    let mut ids = sub.live();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if ids.snapshot().contains(&comment.id) {
+                break;
+            }
+            ids.changed().await.expect("subscription stays open");
+        }
+    })
+    .await
+    .expect("subscribe(Filter::from(reply_filter(&article))) should receive the comment");
+
+    let queried = fava.query(Filter::from(reply_filter(&article))).get();
+    assert!(queried.iter().any(|seen| seen.id == comment.id));
 }

@@ -7,18 +7,18 @@
 - **Previous code**: `c11cde96~1:crates/fava-publications/src/construction.rs` hosted `repost(&RepostTarget) -> Result<EventBuilder, ConstructionError>` (requiring a relay hint and a signed target, and skipping `content` on NIP-70 `["-"]`). That file was deleted in `c11cde96` (2026-10-13), and on 2026-10-27 the user placed semantic tagging and `EventBuilder::reply` directly on `EventBuilder` in `fava-event-builder` ([fava-event-builder](../../docs/specs/event-builder.md#L216-L221) A8).
 - **Decision**: Place `EventBuilder::repost(target: &Event) -> Self` directly on `EventBuilder` in `fava-event-builder`, alongside `EventBuilder::reply(parent: &Event) -> Self`, with `KIND_REPOST` (`6`) and `KIND_GENERIC_REPOST` (`16`) in `fava-primitives/src/kind.rs` (matching `KIND_COMMENT` at `docs/specs/boundaries.md:1455-1458`).
 - **Why infallible `-> Self` (no `RepostTarget` / `ConstructionError`)**:
-  - Matches `EventBuilder::reply(&Event) -> Self` and `Draft::tag_event(&Event) -> Self` in `crates/fava-event-builder/src/lib.rs:397, 625`.
+  - Matches `EventBuilder::reply(&Event) -> Self` and `EventBuilder::tag_event(&Event) -> Self` (`EventBuilderExt::tag_event`) in `crates/fava-event-builder/src/lib.rs:397, 585, 730`.
   - Avoids inventing a second target wrapper type (`RepostTarget`) or error enum (`ConstructionError`), honoring Constitution Principles III and IV and `docs/specs/protocols.md`'s rule against wrapper boilerplate.
   - Serializing an `Event` via `serde_json::to_string` cannot fail (same guarantee `fava_primitives::compute_id` relies on at `crates/fava-primitives/src/lib.rs:119-120`).
   - When `target.sig.is_none()` (unsigned local event) or `target` carries a NIP-70 protected tag (`tag.kind() == "-"`), `content` is left `""` rather than failing or embedding an unsigned `"sig": null` JSON blob or leaking a protected event.
 
 ## 2. Avoiding `nmp-nip18`'s Three Bugs
 
-The NMP audit (`docs/notes/nmp-audit/README.md` Plan `012` & Part 3 #10) verified three concrete defects in `nmp-nip18` that `EventBuilder::repost` avoids by composing `Draft::tag_event(target)`:
+The NMP audit (`docs/notes/nmp-audit/README.md` Plan `012` & Part 3 #10) verified three concrete defects in `nmp-nip18` that `EventBuilder::repost` avoids by composing `EventBuilder::tag_event(target)`:
 
-1. **No forwarding of target's `p` tags**: `nmp-nip18` copied every `p` tag from the reposted event. `Draft::tag_event(target)` emits only `["p", "<target.pubkey>"]`.
+1. **No forwarding of target's `p` tags**: `nmp-nip18` copied every `p` tag from the reposted event. `EventBuilder::tag_event(target)` emits only `["p", "<target.pubkey>"]`.
 2. **Replaceable `a` tags included**: `nmp-nip18` only checked `is_addressable` (`30000..=39999`), dropping `a` tags for replaceable kinds (`0`, `3`, `10000..=19999`). `target.coordinate()` (`crates/fava-primitives/src/lib.rs:58-72`) covers both replaceable and addressable kinds uniformly.
-3. **Valid 2-cell `a` tag**: `nmp-nip18` emitted a malformed 4-cell `a` tag. `Tag::coordinate(&coordinate, None)` inside `Draft::tag_event` emits a valid 2-cell `["a", "<kind>:<pubkey>:<d>"]` (with empty relay hint omitted per `event-builder.md` A11).
+3. **Valid 2-cell `a` tag**: `nmp-nip18` emitted a malformed 4-cell `a` tag. `Tag::coordinate(&coordinate, None)` inside `EventBuilderExt::tag_event` emits a valid 2-cell `["a", "<kind>:<pubkey>:<d>"]` (with empty relay hint omitted per `event-builder.md` A11).
 
 Additionally, calling `tag_event` directly (never `reply_to_note` or `comment_on`) guarantees the **anti-threading** property: reposting a NIP-10 reply or a NIP-22 comment never copies thread root tags and never writes `"root"`/`"reply"` markers.
 
@@ -34,20 +34,24 @@ Additionally, calling `tag_event` directly (never `reply_to_note` or `comment_on
   - If no readable `A`, `E`, or `I` tag exists, the parent is treated as the root (unchanged from A14 and `reply_comment.feature:224-237`).
 - **Rationale**: Preserves exact tag ordering and every valid NIP-22 scenario in `reply_comment.feature` (including an addressable `A` paired with a version `E`, or `P`/`A`/`K` in caller order), while preventing malformed parents from producing multi-root or multi-`K` children.
 
-## 4. Public `ThreadRoot`, `ThreadParent`, and `reply_filter` Without Dependency Cycles
+## 4. Public `ThreadTarget`, `thread_root`, `thread_parent`, and `reply_filter` Without Dependency Cycles
 
 - **Dependency constraint verified**:
-  - `fava` depends on `fava-event-builder` (`crates/fava/BUILD.bazel:108`).
+  - `fava` depends on `fava-event-builder` (`crates/fava/BUILD.bazel:137`).
   - `fava-event-builder` depends only on `fava-primitives`, `fava-nip19`, `serde`, `serde_json` (`crates/fava-event-builder/Cargo.toml:10-16`). It cannot depend on `fava`.
   - `fava-primitives` owns `FilterSnapshot` (`crates/fava-primitives/src/filter.rs:14`) and `SingleLetterTag` (`LOWERCASE_A`, `UPPERCASE_A`, `LOWERCASE_E`, `UPPERCASE_E` already exist at `crates/fava-primitives/src/tag.rs:29-32`).
-  - `fava` owns reactive `Filter`, and `fava.subscribe(...)` / `fava.query(...)` take `impl Into<Vec<Filter>>` (`crates/fava/src/lib.rs:326, 337`), which currently has no `From<FilterSnapshot>` conversion (`rg` confirmed zero hits in `crates/fava/src/`).
+  - `fava` owns reactive `Filter`, and `fava.subscribe(...)` / `fava.query(...)` take `impl Into<Vec<Filter>>` (`crates/fava/src/lib.rs:505, 516`), which currently has no `From<FilterSnapshot>` conversion (`rg` confirmed zero hits in `crates/fava/src/`).
+- **Type simplification (2026-12-05 user review)**:
+  - The initial draft proposed three types (`ThreadReference`, `ThreadRoot`, `ThreadParent`) where `ThreadRoot` and `ThreadParent` were identical structs and `author` / `kind` were duplicated across the inner enum, `Coordinate`, and outer structs.
+  - On 2026-12-05 the user noted: *"thread parsing is useful; I'm surprise it requires so many different types and duplicated data; I leave it up to you to review if that makes sense or not."*
+  - Replaced all three types with one single `enum ThreadTarget` (`Event { id, kind: Option<u16>, author, hint }`, `Coordinate { coordinate, id, hint }`, `External { id, kind: Option<String>, hint }`) plus `author()`, `hint()`, `event_id()`, `coordinate()` accessors, returned by two free functions `thread_root(&Event)` and `thread_parent(&Event)`. Zero duplicate structs, zero duplicate fields (`Coordinate` already owns `kind` and `public_key`; `External` has no Nostr author; `Event.kind` is `Option<u16>` matching `Event.kind` and `KIND_*` constants).
 - **Decision**:
-  1. Put `ThreadReference`, `ThreadRoot`, `ThreadParent`, and `reply_filter(&Event) -> FilterSnapshot` in `fava-event-builder` (pure functions/types over `fava-primitives`, zero new dependencies).
-  2. Refactor `EventBuilder::reply_to_note` and `EventBuilder::comment_on` to reuse the same NIP-10 and NIP-22 extraction helpers as `ThreadRoot::of`, guaranteeing one source of truth for thread parsing.
-  3. Add `impl From<FilterSnapshot> for Filter` and `impl From<FilterSnapshot> for Vec<Filter>` in `crates/fava/src/filter.rs` (~25 LOC).
+  1. Put `ThreadTarget`, `thread_root(&Event) -> Option<ThreadTarget>`, `thread_parent(&Event) -> Option<ThreadTarget>`, and `reply_filter(&Event) -> FilterSnapshot` in `fava-event-builder` (pure functions/types over `fava-primitives`, zero new dependencies).
+  2. Refactor `EventBuilder::reply_to_note` and `EventBuilder::comment_on` to reuse the exact same NIP-10 and NIP-22 extraction helpers as `thread_root`/`thread_parent`, guaranteeing one source of truth for thread parsing.
+  3. Add `impl From<FilterSnapshot> for Filter` in `crates/fava/src/filter.rs` (~25 LOC). (Rust's orphan rule E0117 prohibits `impl From<FilterSnapshot> for Vec<Filter>`, and `fava.md` A30 explicitly keeps `fava`'s `subscribe`/`query` signatures on `impl Into<Vec<Filter>>` with no extra filter types.)
 - **Rationale**:
   - Pure callers and tests can inspect or match `reply_filter(&event)` directly via `fava_primitives::matches_filter`.
-  - App callers pass `reply_filter(&event)` straight into `fava.subscribe(reply_filter(&event)).start()` or `fava.query(reply_filter(&event)).get()` with zero glue code — matching Constitution Principle III (*"Fix the owning primitive when callers have to repeat library policy, assemble internals or write workarounds"*).
+  - App callers pass `Filter::from(reply_filter(&event))` into `fava.subscribe(...).start()` or `fava.query(...).get()` with zero manual field copying and can chain `.limit(...)`/`.since(...)` on the resulting live `Filter`.
 - **Reply filter exact tag choice**:
   - `target.kind == KIND_TEXT_NOTE` (`1`): `kinds: [1]`, `#e: [target.id]`. Matches NIP-10 direct replies and (when `target` is root) the whole NIP-10 thread.
   - `target.coordinate().is_some()` (replaceable/addressable, e.g., `30023` or `10002`): `kinds: [1111]`, `#A: [coordinate]`. Matches both direct comments and nested replies in the NIP-22 thread (`reply_comment.feature:18, 31, 76`).

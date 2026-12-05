@@ -6,6 +6,10 @@ pub const KIND_TEXT_NOTE: u16 = 1;
 pub const KIND_CONTACT_LIST: u16 = 3;
 /// Kind 5: event deletion request.
 pub const KIND_EVENT_DELETION: u16 = 5;
+/// Kind 6: repost of a kind 1 text note (NIP-18).
+pub const KIND_REPOST: u16 = 6;
+/// Kind 16: generic repost of any non-kind-1 event (NIP-18).
+pub const KIND_GENERIC_REPOST: u16 = 16;
 /// Kind 1111: comment (NIP-22).
 pub const KIND_COMMENT: u16 = 1111;
 /// Kind 10002: relay list metadata.

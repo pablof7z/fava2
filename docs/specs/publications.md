@@ -1751,18 +1751,12 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
   record only with matching retained destination intent or actual relay provenance
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
-- A22. Open: whether `repost` and the group `h` `TagValue` builder (`tag_value(group)`,
-  [protocols](protocols.md) A13) live in `fava-publications` ([boundaries](boundaries.md) A8). It returns an ordinary `fava_event_builder::EventBuilder`.
-  `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
-  a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
-  source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target whose `sig` is
-  `Some` (`ConstructionError::UnsignedTarget`). It is a free function, not a method of a fava
-  builder type. Mention substitution in content is `fava-event-builder`'s `content!` (A15).
-
-  Superseded on 2026-10-27, when the user said “add support on event builder to tag events and
-  pubkeys”: event and pubkey tagging and reply builders are methods of `EventBuilder` in
-  `fava-event-builder` ([event-builder](event-builder.md) A8), not `EventBuilderExt` and `reply` in
-  `fava-publications`.
+- A22. **Superseded (2026-10-27 / 2026-11-09 / 2026-12-05).** Event/pubkey tagging, `reply`, and
+  `repost` do not live in `fava-publications`; all of them live on `EventBuilder` in
+  `fava-event-builder` ([event-builder](event-builder.md) A8, A13–A15, A27;
+  [boundaries](boundaries.md) A8), and group `h` preparation lives in `fava-simple-groups`
+  ([protocols](protocols.md) A13–A15). `fava-publications` accepts `Publishable` drafts/events and
+  does not construct protocol events.
 - A23. For a routed publication, fava-publications passes its existing event information through
   [fava-routing](routing.md)'s publication request as a fixed snapshot when the route opens, before
   signing if needed, and reads back relay URLs only. Signing does not update that snapshot or

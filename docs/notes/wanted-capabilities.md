@@ -210,10 +210,10 @@ How to read it:
 
 **Applies to fava2:** adapt. One crate per concept holds. The shared edit primitive is `fava-nip51` (asked for on 2026-11-02, designed in [fava-nip51](../specs/nip51.md)); it owns no kind, so 10009 stays with simple groups. The encrypted half builds on signer encryption, asked for on 2026-11-02 ([fava-signer](../specs/signer.md) A11–A14).
 
-**Current availability (2026-10-18):** the group implementation and its saved-group helper are absent.
-The desired saved-group, bookmark and mute capabilities remain in scope as described above; removing
-the obsolete executable group example does not implement or withdraw them. Edits that rebase onto a
-newer list remain separate from the chosen-record edit demonstrated by `replaceable-update`.
+**Current availability (updated 2026-12-05):** `fava-simple-groups` provides NIP-29 group
+operations and saved-group lists (`10009`) on top of `fava-nip51` ([Protocols](../specs/protocols.md)).
+Bookmarks and mutes remain absent. Edits that rebase onto a newer list remain separate from the
+chosen-record edit demonstrated by `replaceable-update`.
 
 ## Mutes and blocks
 
@@ -315,7 +315,14 @@ newer list remain separate from the chosen-record edit demonstrated by `replacea
 
 **Applies to fava2:** yes, through the event builder and live queries.
 
-**On master today:** `fava-publications` builds replies and reposts: `reply(&EventTarget)` (NIP-10 markers for kind 1, kind 1111 comment tags otherwise), `repost(&RepostTarget)`, `EventTarget::from_record`; an ordinary `EventBuilder` comes back, published through `FavaPublications` (crate README, "Build a reply from an event record"). Reading replies is a plain live query through `fava-subscriptions`. No per-kind resolver crate; a general tagging helper (`e`/`a`/`p` plus relay hints) beyond these builders: not found (searched `pub fn` in `fava-publications/src/lib.rs` for tag helpers: only `reply`, `repost`, `EventTarget`, thread markers).
+**On master today (updated 2026-12-05):** `fava-event-builder` owns semantic tagging
+(`tag_pubkey`, `tag_event`), `EventBuilder::reply(&Event)` (NIP-10 for kind 1, NIP-22 kind 1111
+otherwise), `EventBuilder::repost(&Event)` (NIP-18 kind 6 for kind 1, kind 16 otherwise), thread
+reading (`ThreadTarget`, `thread_root`, `thread_parent`), and `reply_filter(&Event) -> FilterSnapshot`,
+which converts into `fava::Filter` via `Filter::from(reply_filter(&target))` for
+`fava.subscribe(...)` and `fava.query(...)` ([fava-event-builder](../specs/event-builder.md)
+A8–A14, A27–A29). Automatic relay
+hints on `fava-event-builder` remain an open owner call (A11). No per-kind resolver crate.
 
 ## Feeds and timelines
 
@@ -1486,10 +1493,10 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 |---|---|---|---|
 | Profiles | yes | no crate | best-effort name and avatar, demand from the presentation layer, no spinner |
 | Social graph | yes / adapt | `fava-follows`; web of trust: none | web of trust wanted as a client-side filter, not requested in fava2 |
-| Lists | adapt | saved-group implementation absent; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items build on signer encryption |
+| Lists | adapt | `fava-simple-groups` (`10009`) on `fava-nip51`; bookmarks: none | one crate per list concept, `fava-nip51` shared edit primitive; encrypted items build on signer encryption |
 | Mutes and blocks | adapt | none | mute list and blocked relays; blocked relays never connected |
 | Reactions | yes | none | builder; counting deferred (2026-10-22) |
-| Threads and replies | yes | `fava-event-builder` `reply`; the repost builder stays open; reading: live query | NIP-10 or NIP-22 chosen from the target |
+| Threads and replies | yes | `fava-event-builder` (`reply`, `repost`, `thread_root`, `thread_parent`, `reply_filter`); reading: live query | NIP-10 or NIP-22 chosen from the target |
 | Feeds | adapt | `fava-feed`: merged ordered list, older pages | perspectives, repost items remain the app's |
 | Articles and content rendering | adapt | none | typed builder idea; rendering out of scope |
 | Direct messages | parked | none | own routing crate; "no marmot" (2026-07-11) |

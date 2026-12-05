@@ -175,13 +175,65 @@ A parent that is the root has `["A", "<kind>:<pubkey>:<d>"]` when it is replacea
 else `["E", "<id>", "", "<author>"]`, then `["K", "<kind>"]` and `["P", "<author>"]`. The parent
 group is `["a", ...]` (replaceable or addressable only), `["e", "<id>", "", "<author>"]`,
 `["k", "<kind>"]` and `["p", "<author>"]`. When the parent is a kind 1111 comment with a readable
-`E`, `A` or `I` tag, its readable `E`, `A`, `I`, `K` and `P` tags are the root scope, in its order.
-`E` needs an event id, `A` a coordinate and `P`
-a public key, and they are written in canonical form; `I` and `K` need a non-empty value (`K` can be
-an external type such as `web`); an `E` tag keeps its id and hint and, when its fourth value is a
-public key, that author in canonical form; the later values of the
-other tags are kept as written; a tag that cannot be read is skipped. A comment with no readable root tag is an ordinary parent and becomes the
-root.
+`E`, `A` or `I` tag, its readable root-scope tags are copied in its order, keeping one root
+identity family (the first readable `I`, or at most one `A` and at most one `E` — first readable
+family wins), at most one readable `K`, and deduplicated `P` tags. `E` needs an event id, `A` a
+coordinate and `P` a public key, and they are written in canonical form; `I` and `K` need a
+non-empty value (`K` can be an external type such as `web`); an `E` tag keeps its id and hint and,
+when its fourth value is a public key, that author in canonical form; the later values of the
+other tags are kept as written; a tag that cannot be read is skipped. A comment with no readable
+root tag is an ordinary parent and becomes the root.
+
+## Repost an event
+
+`EventBuilder::repost(&target)` builds a NIP-18 repost draft: kind 6 (`KIND_REPOST`) for a kind 1
+text note, or kind 16 (`KIND_GENERIC_REPOST`) for any other kind.
+
+```rust,ignore
+let repost = EventBuilder::repost(&note).finalize(bob)?;
+// kind 6, tags: ["e", note.id, "", alice], ["p", alice], content: JSON of note
+
+let generic = EventBuilder::repost(&article).finalize(bob)?;
+// kind 16, tags: ["a", "30023:<alice>:my-article"], ["e", article.id, "", alice],
+//                ["p", alice], ["k", "30023"], content: JSON of article
+```
+
+- Tags `target` via `tag_event` (adding `a` for replaceable or addressable targets, 4-cell `e`, and
+  `p` for `target`'s author only — never copying thread tags or other `p` tags from `target`), plus
+  `["k", "<target.kind>"]` when `target` is not kind 1.
+- Sets `content` to the serialized JSON of `target` when `target` is signed and has no NIP-70
+  protected tag (`["-"]`); leaves `content` empty `""` for unsigned or protected targets.
+- Returns an ordinary `EventBuilder`, so setters such as `set_content("")` or `created_at(...)`
+  still apply.
+
+## Read a thread and query replies
+
+`thread_root(&event)` and `thread_parent(&event)` return `Option<ThreadTarget>` using the same
+NIP-10 (`kind: 1`) and NIP-22 (`kind: 1111`) rules as `EventBuilder::reply`, and return `None` for
+non-reply events or events without readable thread tags:
+
+```rust,ignore
+use fava_event_builder::{ThreadTarget, reply_filter, thread_parent, thread_root};
+
+if let Some(root) = thread_root(&event) {
+    match root {
+        ThreadTarget::Event { id, kind, author, hint } => { /* NIP-10 note or NIP-22 E */ }
+        ThreadTarget::Coordinate { coordinate, id, hint } => { /* NIP-22 A (+ optional E) */ }
+        ThreadTarget::External { id, kind, hint } => { /* NIP-22 I (NIP-73) */ }
+    }
+}
+if let Some(parent) = thread_parent(&event) {
+    let _author = parent.author();
+    let _event_id = parent.event_id();
+}
+
+// Subscribe or query replies to any event without branching on NIP-10 vs NIP-22:
+let replies = fava.subscribe(Filter::from(reply_filter(&target))).start()?;
+```
+
+`reply_filter(&target)` returns a `FilterSnapshot` (`kinds: [1], #e` for kind 1; `kinds: [1111], #A`
+for replaceable/addressable targets; `kinds: [1111], #e` for kind 1111 comments; `kinds: [1111], #E`
+for other kinds), which converts into `fava::Filter` via `Filter::from(...)`.
 
 ## Mention keys and events in content
 
@@ -281,6 +333,6 @@ let draft = EventBuilder::try_from(shown)?;
 ## Swift
 
 With the `uniffi` feature `EventBuilder` is a Swift object (`kind`, `setContent`, `tagPubkey`,
-`tagEvent`, `createdAt`, `reply`; each setter returns a changed copy) and `Publishable` is the
+`tagEvent`, `createdAt`, `reply`, `repost`; each setter returns a changed copy) and `Publishable` is the
 Swift enum `.builder(EventBuilder)` or `.event(Event)`. See
 [Swift bindings](../../docs/specs/swift-bindings.md).

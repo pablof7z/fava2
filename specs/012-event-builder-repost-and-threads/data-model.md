@@ -44,65 +44,78 @@ impl EventBuilder {
 }
 ```
 
-## Thread Reading Types (`fava-event-builder`)
+## Thread Reading (`fava-event-builder`)
+
+One single public type (`ThreadTarget`) with zero duplicated fields, returned by two pure functions (`thread_root` and `thread_parent`) alongside `reply_filter`:
 
 ```rust
-/// The target a thread root or direct parent names.
+/// The thread root or direct reply parent parsed from an event's NIP-10 (`kind: 1`) or
+/// NIP-22 (`kind: 1111`) tags.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ThreadReference {
+pub enum ThreadTarget {
     /// A Nostr event referenced by id (`e` / `E` tag).
     Event {
         id: EventId,
-        /// The relay hint carried by the tag, `None` when absent or empty.
-        hint: Option<String>,
-        /// The author public key carried by the tag, when present and valid hex.
+        /// The event's kind (`Some(KIND_TEXT_NOTE)` for NIP-10; parsed `u16` from the first
+        /// readable `K` / `k` tag for NIP-22, `None` when absent or non-numeric).
+        kind: Option<u16>,
+        /// The event's author (NIP-10 `e` tag author slot; NIP-22 first readable `P`/`p` tag,
+        /// falling back to the `E`/`e` tag's author slot).
         author: Option<PublicKey>,
+        /// Relay hint carried by the tag, `None` when absent or empty.
+        hint: Option<String>,
     },
     /// A replaceable or addressable event referenced by coordinate (`a` / `A` tag),
-    /// optionally paired with a specific event id (`e` / `E` tag).
+    /// optionally paired with a specific version id (`e` / `E` tag).
+    ///
+    /// Its kind and author are `coordinate.kind` and `coordinate.public_key`.
     Coordinate {
         coordinate: Coordinate,
+        /// Specific event id paired with the coordinate (`e` / `E` tag), when present.
         id: Option<EventId>,
-        /// The relay hint carried by the coordinate (or paired event) tag, when non-empty.
+        /// Relay hint carried by the `a`/`A` tag (or paired `e`/`E` tag), `None` when absent or empty.
         hint: Option<String>,
-        /// The author public key from the paired event tag or coordinate.
-        author: Option<PublicKey>,
     },
     /// An external identifier referenced by a NIP-22 `I` / `i` tag (NIP-73).
     External {
         id: String,
+        /// External resource type from the first readable `K` / `k` tag (for example `"web"`).
+        kind: Option<String>,
+        /// Source hint carried by the `i`/`I` tag, `None` when absent or empty.
+        hint: Option<String>,
     },
 }
 
-/// The root of the thread an event belongs to, read from NIP-10 `e` tags (kind 1) or
-/// NIP-22 uppercase root tags (`A`, `E`, `I`, `K`, `P` on kind 1111).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ThreadRoot {
-    pub target: ThreadReference,
-    /// The root kind (`"1"` for NIP-10; first readable `K` tag for NIP-22).
-    pub kind: Option<String>,
-    /// The root author (from NIP-10 root `e` tag author slot, or first readable `P` tag / `E` author in NIP-22).
-    pub author: Option<PublicKey>,
+impl ThreadTarget {
+    /// The author public key, when known (`author` for `Event`, `Some(coordinate.public_key)`
+    /// for `Coordinate`, `None` for `External`).
+    pub fn author(&self) -> Option<PublicKey>;
+
+    /// The relay or source hint carried by the target tag, when present and non-empty.
+    pub fn hint(&self) -> Option<&str>;
+
+    /// The Nostr event id, when known (`Event { id, .. }` or `Coordinate { id: Some(id), .. }`).
+    pub fn event_id(&self) -> Option<EventId>;
+
+    /// The coordinate, when this target is a [`Self::Coordinate`].
+    pub fn coordinate(&self) -> Option<&Coordinate>;
 }
 
-/// The direct parent an event replies to, read from NIP-10 `e` tags (kind 1) or
-/// NIP-22 lowercase parent tags (`a`, `e`, `i`, `k`, `p` on kind 1111).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ThreadParent {
-    pub target: ThreadReference,
-    /// The parent kind (`"1"` for NIP-10; first readable `k` tag for NIP-22).
-    pub kind: Option<String>,
-    /// The parent author (from NIP-10 parent `e` tag author slot, or first readable `p` tag / `e` author in NIP-22).
-    pub author: Option<PublicKey>,
-}
+/// The root of the thread `event` belongs to, parsed from NIP-10 `e` tags (`kind: 1`) or
+/// NIP-22 uppercase root tags (`kind: 1111`), or `None` when `event` names no thread root.
+pub fn thread_root(event: &Event) -> Option<ThreadTarget>;
+
+/// The direct parent `event` replies to, parsed from NIP-10 `e` tags (`kind: 1`) or
+/// NIP-22 lowercase parent tags (`kind: 1111`), or `None` when `event` names no parent.
+pub fn thread_parent(event: &Event) -> Option<ThreadTarget>;
 ```
 
 ### Parsing Rules Matrix
 
-| Event Kind | `ThreadRoot::of(event)` | `ThreadParent::of(event)` |
+| Event Kind | `thread_root(event)` | `thread_parent(event)` |
 |---|---|---|
-| `1` (`KIND_TEXT_NOTE`) | NIP-10: first `e` marked `"root"`, else first `e` marked `"reply"`, else first `e` not marked `"mention"`. `None` if no valid `EventId` `e` tag exists. Author from 5th slot (marked) or 4th slot (positional). `kind: Some("1")`. | NIP-10: first `e` marked `"reply"`, else first `e` marked `"root"`, else last `e` not marked `"mention"`. `None` if no valid `EventId` `e` tag exists. `kind: Some("1")`. |
-| `1111` (`KIND_COMMENT`) | NIP-22 uppercase scope: first readable root identity family wins (`I` alone, or `A` + optional first `E`, or `E` + optional first `A`), first readable `K`, first readable `P` (falling back to `E`'s 4th-slot author or `A`'s `coordinate.public_key`). `None` if no readable `A`, `E`, or `I` tag exists. | NIP-22 lowercase scope: first readable parent identity family wins (`i` alone, or `a` + optional first `e`, or `e` + optional first `a`), first readable `k`, first readable `p` (falling back to `e`'s 4th-slot author or `a`'s `coordinate.public_key`). `None` if no readable `a`, `e`, or `i` tag exists. |
+| `1` (`KIND_TEXT_NOTE`) | NIP-10: first `e` marked `"root"`, else first `e` marked `"reply"`, else first `e` not marked `"mention"`. `None` if no valid `EventId` `e` tag exists. Author from 5th slot (marked) or 4th slot (positional); `hint` from non-empty 3rd slot; `kind: Some(KIND_TEXT_NOTE)`. | NIP-10: first `e` marked `"reply"`, else first `e` marked `"root"`, else last `e` not marked `"mention"`. `None` if no valid `EventId` `e` tag exists. Author from 5th slot (marked) or 4th slot (positional); `hint` from non-empty 3rd slot; `kind: Some(KIND_TEXT_NOTE)`. |
+| `1111` (`KIND_COMMENT`) | NIP-22 uppercase scope: first readable root identity family wins (`I` alone -> `External`, or `A` + optional first `E` / `E` + optional first `A` -> `Coordinate` when `A` is present else `Event`); first readable `K` (parsed as `u16` for `Event`, kept as `String` for `External`); `author` for `Event` from first readable `P` falling back to `E`'s 4th-slot author; `hint` from non-empty 3rd slot (`A` preferred over paired `E`). `None` if no readable `A`, `E`, or `I` tag exists. | NIP-22 lowercase scope: identical single-family rules over `a`, `e`, `i`, `k`, `p`. `None` if no readable `a`, `e`, or `i` tag exists. |
 | Any other kind | `None` | `None` |
 
 ## Reply-Thread Filter Helper (`fava-event-builder` + `fava`)
@@ -124,11 +137,6 @@ pub fn reply_filter(target: &Event) -> FilterSnapshot;
 
 ```rust
 impl From<FilterSnapshot> for Filter { ... }
-impl From<FilterSnapshot> for Vec<Filter> {
-    fn from(snapshot: FilterSnapshot) -> Self {
-        vec![Filter::from(snapshot)]
-    }
-}
 ```
 
-Copies every `Some(...)` field (`ids`, `authors`, `kinds`, `since`, `until`, `limit`) and every `(letter, values)` entry in `generic_tags` into static `Filter` slots, preserving empty `Some(BTreeSet::new())` sets exactly.
+Copies every `Some(...)` field (`ids`, `authors`, `kinds`, `since`, `until`, `limit`) and every `(letter, values)` entry in `generic_tags` into static `Filter` slots, preserving empty `Some(BTreeSet::new())` sets exactly. (`From<FilterSnapshot> for Vec<Filter>` is prohibited by Rust's orphan rule E0117, and `fava.md` A30 keeps `subscribe`/`query` on `impl Into<Vec<Filter>>`; callers pass `Filter::from(reply_filter(&target))`.)
