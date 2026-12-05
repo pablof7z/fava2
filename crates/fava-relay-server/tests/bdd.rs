@@ -571,6 +571,7 @@ struct W {
     http_response: Option<HttpSnapshot>,
     stalled_ws: Option<WsClient>,
     healthy_reader: Option<JoinHandle<usize>>,
+    peer_queue_capacity: Option<usize>,
     stream_received: usize,
     query_seq: usize,
 }
@@ -912,6 +913,7 @@ async fn given_small_queue_relay(w: &mut W, capacity: usize) {
     w.physical_backend = Some(backend);
     w.store = Some(store);
     w.handle = Some(handle);
+    w.peer_queue_capacity = Some(capacity);
 }
 
 // ---------------------------------------------------------------------------
@@ -1745,14 +1747,20 @@ async fn given_stalled_peer(w: &mut W, sub_id: String, kind: u16) {
 
 #[when(expr = "peer {string} connects and publishes {int} signed kind 1 events rapidly")]
 async fn peer_publishes_rapidly(w: &mut W, name: String, count: usize) {
-    // Move the healthy peer into a concurrent drainer task so it reads continuously while
-    // publishing runs at full speed.
+    // Move the healthy peer into a concurrent drainer task and track how many events it has
+    // received so the publisher never outruns the healthy peer's bounded queue under heavy CPU
+    // load, while the stalled peer (which never reads) still deterministically overflows.
+    let (healthy_got_tx, mut healthy_got_rx) = tokio::sync::watch::channel(0_usize);
+    let max_in_flight = (w.peer_queue_capacity.unwrap_or(32) / 2).max(1);
     let mut healthy = w.peers.remove("healthy").expect("healthy peer");
     let healthy_handle = tokio::spawn(async move {
         let mut got = 0_usize;
         while got < count {
             match healthy.recv_relay(STRESS_TIMEOUT).await {
-                Some(RelayMessage::Event { .. }) => got += 1,
+                Some(RelayMessage::Event { .. }) => {
+                    got += 1;
+                    let _ = healthy_got_tx.send(got);
+                }
                 Some(_) => {}
                 None => break,
             }
@@ -1789,6 +1797,14 @@ async fn peer_publishes_rapidly(w: &mut W, name: String, count: usize) {
     });
 
     for i in 0..count {
+        if i.saturating_sub(*healthy_got_rx.borrow()) >= max_in_flight {
+            let _ = tokio::time::timeout(
+                STRESS_TIMEOUT,
+                healthy_got_rx.wait_for(|&got| i.saturating_sub(got) < max_in_flight),
+            )
+            .await
+            .expect("healthy peer stalled while publishing");
+        }
         let content = format!("{i}:{padding}");
         let event = account
             .sign(

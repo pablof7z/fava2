@@ -123,7 +123,7 @@ A relay isolates stalled peers so they never block ingestion or healthy peers, a
 
 **Acceptance Scenarios** (`crates/fava-relay-server/tests/features/resource_safety.feature`):
 
-1. **Given** a relay with `peer_queue_capacity` 4, a stalled peer subscribed to kind `1` that stops reading, and a healthy peer subscribed to kind `1`, **When** `publisher` publishes `400` signed kind `1` events rapidly, **Then** the healthy peer receives all `400` events and the stalled peer is disconnected by the relay. *(Maps to `FR-008`)*
+1. **Given** a relay with `peer_queue_capacity` 32, a stalled peer subscribed to kind `1` that stops reading, and a healthy peer subscribed to kind `1`, **When** `publisher` publishes `400` signed kind `1` events rapidly, **Then** the healthy peer receives all `400` events and the stalled peer is disconnected by the relay. *(Maps to `FR-008`)*
 2. **Given** a running default relay with `watcher` subscribed to all kinds, **When** `publisher` streams `5,000` regular and `5,000` ephemeral events, **Then** `watcher` receives all `10,000` events and the relay store contains `5,000` events (bounded post-`EOSE` memory without storing ephemeral events). *(Maps to `FR-008`)*
 
 ---

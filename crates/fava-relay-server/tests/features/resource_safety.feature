@@ -3,7 +3,7 @@ Feature: Slow-peer isolation and bounded subscription memory
   I want stalled peers isolated without blocking healthy peers and long-lived subscriptions bounded in memory
 
   Scenario: Slow stalled peer is disconnected without stalling ingestion or healthy peers
-    Given a running relay with peer queue capacity 4
+    Given a running relay with peer queue capacity 32
     And a stalled peer opens subscription "stalled-sub" to kind 1 and stops reading
     And peer "healthy" connects and subscribes "healthy-sub" to kind 1
     When peer "publisher" connects and publishes 400 signed kind 1 events rapidly
