@@ -50,17 +50,20 @@ by the scope's session key unless it names an author; an `Event` or `Arc<Event>`
 is. A builder with no session fails with `PublishError::NoSigner`, one with no kind with
 `PublishError::Build`.
 `publication(id)` returns `Option<Live<PublicationState>>`, including for retained stopped or
-finished publications. Unknown IDs return `None`.
+finished publications. Unknown IDs return `None`. `publications()` returns every currently retained
+publication (restored and in-session) as `Vec<Live<PublicationState>>` in `PublicationId` order.
 
 `PublicationState::record` is the publication's `PublicationRecord`:
 
 - `event`: the event, with its signature when available.
 - `session`: the publishing scope's session key. It differs from the event's author when you republish someone else's event.
-- `targets` and `answers`: intended destinations and each relay's first `Accepted` or `Refused`
-  answer, including its message. `unanswered_relays()` identifies pending targets.
-  `deliveries()` is what an app lists: each relay once, with its answer or none yet, and
-  `RelayDelivery::status()` is the line to show (`accepted`, `refused: <relay's text>`,
-  `waiting`). `RelayAnswer` displays the same way.
+- `targets`, `answers`, and `gave_up`: intended destinations, each relay's first factual `Accepted`
+  or `Refused` answer (including its message), and target relays where local delivery gave up after
+  20 connection attempts once another relay accepted. `unanswered_relays()` identifies pending
+  targets (neither answered nor given up). `deliveries()` is what an app lists: each relay once,
+  with its factual answer or give-up flag, and `RelayDelivery::status()` is the line to show
+  (`accepted`, `refused: <relay's text>`, `gave up`, `waiting`). `RelayAnswer` displays factual
+  answers the same way.
 - `routing_finished` and `stopped`: destination discovery has finished, and delivery was
   cancelled.
 
@@ -106,8 +109,8 @@ loop {
 ```
 
 `PublicationRecord::is_terminal()` means stopped, or signed with routing finished and every
-target answered. A refusal settles its target too. Signing errors remain distinct from this
-durable terminality.
+target answered or given up on. A refusal or local give-up settles its target too. Signing errors
+remain distinct from this durable terminality.
 
 Publishing requires a relay delivery path in the scope and a successful initial save. An unsigned
 event is signed by the signer whose key is its author. `publish` refuses an unsigned event
@@ -123,21 +126,25 @@ unfinished publication by that key that has no signer of its own and was not ref
 (`SignError::Signer(..)`), then resumes each. It is safe to repeat, and it takes nothing back: a
 publication already bound keeps its signer.
 
-## Stop delivery
+## Stop delivery and drop teardown
 
 `stop(id)` marks the record stopped and cancels unfinished signing, routing and sends. Its
 in-memory receipt remains readable through the same progress view. A late factual relay answer
 can still update a stopped publication.
 
 ```rust
-# use fava_publications::{FavaPublications, PublicationId, StoreFailure};
-# fn example(publications: &FavaPublications, id: PublicationId) -> Result<(), StoreFailure> {
+# use fava_publications::{FavaPublications, PublicationId};
+# fn example(publications: &FavaPublications, id: PublicationId) {
 let progress = publications.publication(id).expect("retained publication");
-publications.stop(id)?;
+publications.stop(id);
 assert!(progress.snapshot().record.stopped);
-# Ok(())
 # }
 ```
+
+Dropping the last `FavaPublications` handle cancels every in-flight delivery task promptly (releasing
+routing, relay send, and signing handles) without marking records `stopped`, calling
+`PublicationStore::save`, deleting durable files, or invoking callbacks, so reopening against the
+same store resumes unfinished publications normally.
 
 ## Receive event and stop callbacks
 
@@ -156,19 +163,20 @@ with the scope's relays and adds destinations reported by its `fava_routing::Rou
 `routing_finished` when the route finishes. Targets accumulate as routing proceeds.
 
 Each unanswered target retains a `Relay::send`. After another target accepts, a send with twenty
-connection attempts is released; it stays unanswered unless a factual reply arrives.
+connection attempts is released and recorded in `gave_up`, settling that target for
+`unanswered_relays()`, `is_terminal()`, and intended-relay projections without fabricating a
+factual `RelayAnswer`; if a late factual reply still arrives on the open connection, it is recorded
+in `answers` and removed from `gave_up`.
 
 Callers can drive relay delivery for a signed event and an exclusive relay set using `open`,
 `publish`, `answer` and `stop`. `answer(id, relay, answer)` records a relay's first factual answer;
 accepted relays can include relays outside the intended targets.
 
 ```rust
-# use fava_publications::{FavaPublications, PublicationId, RelayAnswer, StoreFailure};
+# use fava_publications::{FavaPublications, PublicationId, RelayAnswer};
 # use fava_primitives::RelayUrl;
-# fn example(publications: &FavaPublications, id: PublicationId, relay: RelayUrl, message: String)
-#     -> Result<(), StoreFailure> {
-publications.answer(id, relay, RelayAnswer::Accepted { message })?;
-# Ok(())
+# fn example(publications: &FavaPublications, id: PublicationId, relay: RelayUrl, message: String) {
+publications.answer(id, relay, RelayAnswer::Accepted { message });
 # }
 ```
 

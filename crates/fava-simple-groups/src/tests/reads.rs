@@ -702,3 +702,63 @@ async fn saved_groups_preserve_attribution_when_authors_come_from_a_nested_query
     transport.relay(&relay).push(updated).await;
     wait_values(&saved, BTreeSet::from([(bob.public_key(), group)])).await;
 }
+
+#[tokio::test]
+async fn administrator_roles_ignore_empty_strings_and_preserve_order() {
+    let transport = MockTransport::new();
+    let group = group();
+    let signer = TestAccount::new("roles-signer");
+    let alice = TestAccount::new("roles-alice").public_key();
+    let bob = TestAccount::new("roles-bob").public_key();
+    let carol = TestAccount::new("roles-carol").public_key();
+    transport.relay(&group.relays()[0]).store([state(
+        &signer,
+        KIND_SIMPLE_GROUP_ADMINS,
+        "pizza",
+        [
+            Tag::custom("p", [alice.to_hex(), String::new()]),
+            Tag::custom(
+                "p",
+                [
+                    bob.to_hex(),
+                    String::new(),
+                    "moderator".into(),
+                    String::new(),
+                ],
+            ),
+            Tag::custom("p", [carol.to_hex(), "admin".into(), "moderator".into()]),
+        ],
+        1,
+    )
+    .await]);
+    let fava = fava(&transport);
+    let (_, query) = group.admins(&fava).into_iter().next().unwrap();
+    let started = query.start();
+    wait_values(
+        &started,
+        BTreeSet::from([
+            (
+                signer.public_key(),
+                SimpleGroupAdmin {
+                    pubkey: alice,
+                    roles: vec![],
+                },
+            ),
+            (
+                signer.public_key(),
+                SimpleGroupAdmin {
+                    pubkey: bob,
+                    roles: vec!["moderator".into()],
+                },
+            ),
+            (
+                signer.public_key(),
+                SimpleGroupAdmin {
+                    pubkey: carol,
+                    roles: vec!["admin".into(), "moderator".into()],
+                },
+            ),
+        ]),
+    )
+    .await;
+}

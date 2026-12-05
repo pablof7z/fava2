@@ -49,6 +49,12 @@ impl EventBuilder {
         Arc::new(Self::reply(parent))
     }
 
+    /// A NIP-18 repost of `target`: kind 6 for a kind 1 note, kind 16 otherwise.
+    #[uniffi::constructor(name = "repost")]
+    fn uniffi_repost(target: &Arc<Event>) -> Arc<Self> {
+        Arc::new(Self::repost(target))
+    }
+
     #[uniffi::method(name = "tagEvent")]
     fn uniffi_tag_event(&self, event: &Arc<Event>) -> Arc<Self> {
         Arc::new(self.clone().tag_event(event))

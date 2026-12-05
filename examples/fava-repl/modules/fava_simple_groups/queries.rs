@@ -30,12 +30,12 @@ pub(super) fn register(module: Module) -> Module {
     for (name, signature, member) in [
         (
             "simple_groups_admined_by",
-            "pub fn simple_groups_admined_by(fava: &Fava, people: impl Values<PublicKey>, group_hosts: impl IntoIterator<Item = RelayUrl>) -> LiveQuery<(PublicKey, SimpleGroup)>",
+            "pub fn simple_groups_admined_by(fava: &Fava, people: impl Values<PublicKey> + Clone, group_hosts: impl IntoIterator<Item = RelayUrl>) -> LiveQuery<(PublicKey, SimpleGroup)>",
             false,
         ),
         (
             "simple_groups_membered_by",
-            "pub fn simple_groups_membered_by(fava: &Fava, people: impl Values<PublicKey>, group_hosts: impl IntoIterator<Item = RelayUrl>) -> LiveQuery<(PublicKey, SimpleGroup)>",
+            "pub fn simple_groups_membered_by(fava: &Fava, people: impl Values<PublicKey> + Clone, group_hosts: impl IntoIterator<Item = RelayUrl>) -> LiveQuery<(PublicKey, SimpleGroup)>",
             true,
         ),
     ] {
@@ -44,7 +44,7 @@ pub(super) fn register(module: Module) -> Module {
             None,
             params![
                 ("fava", "&Fava"),
-                ("people", "impl Values<PublicKey>"),
+                ("people", "impl Values<PublicKey> + Clone"),
                 ("group_hosts", "impl IntoIterator<Item = RelayUrl>")
             ],
             signature,

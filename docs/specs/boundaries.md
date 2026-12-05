@@ -1402,15 +1402,14 @@ Answered by A12 and [Product](product.md) A12.
 - A7. "Master vs rulings" in Design is an agent audit of `master`. Each item names the file, the
   line and the rule. An item is a violation only where the rule is the user's own words; where the
   location of code was the agent's choice, the item says so. None of it is scheduled work.
-- A8. Open: whether reply, repost and tag-value builders (`EventBuilderExt`, `TagValue`,
-  `EventTarget`, `reply`, `repost`) belong in `fava-publications`. The user asked for the
-  capabilities (2026-09-04) and, of NMP, for a replies crate that decides NIP-10 versus NIP-22
-  (2026-06-30) and for construction, signing and publishing as three separate things (2026-06-28);
-  they did not say where the builders live in fava2. On 2026-10-27 the user asked to "add support
-  on event builder to tag events and pubkeys", so event and pubkey tagging and reply builders live
-  in `fava-event-builder` ([event-builder](event-builder.md) A8). Repost remains open. The group's
-  `h` preparation is settled by the 2026-11-09 `fava-simple-groups` publish operation
-  ([Protocols](protocols.md) A13–A15); no `TagValue` extension is required.
+- A8. **Resolved (2026-10-27 / 2026-11-09 / 2026-12-05).** Reply, repost, and semantic tagging
+  builders do not live in `fava-publications`. On 2026-10-27 the user asked to "add support on
+  event builder to tag events and pubkeys", placing event/pubkey tagging and `reply` in
+  `fava-event-builder`; on 2026-12-05 `EventBuilder::repost` and the NIP-10/NIP-22 thread helpers
+  (`ThreadTarget`, `thread_root`, `thread_parent`, `reply_filter`) joined them there
+  ([event-builder](event-builder.md) A8, A27–A29). The group's `h` preparation is settled by the
+  2026-11-09 `fava-simple-groups` publish operation ([Protocols](protocols.md) A13–A15); no
+  `TagValue` extension is required.
 - A9. Open: whether `fava-subscriptions` may keep its own reduction of accepted events and
   retained publications, including its own replaceable-winner and deletion rules, or whether that
   reduction belongs beside the event store's. The user agreed to one event level (2026-09-19, see
@@ -1455,7 +1454,7 @@ entries used only in tests.
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
 | `fava-primitives` | Nostr's values: `Event`, ids and their calculation, keys, signatures, kinds, tags, filters and their matching, relay URLs, and `Decrypted` (an event with its plaintext) ([fava-primitives](primitives.md)) | none | I/O, policy, private keys, signing |
-| `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts, content pending encryption and the `Encryptor` trait, and finalization ([fava-event-builder](event-builder.md)) | `fava-nip19`, `fava-primitives` | signing, any cipher, routing, publishing |
+| `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts, semantic tagging (`reply`, `repost`), NIP-10/NIP-22 thread helpers, content pending encryption and the `Encryptor` trait, and finalization ([fava-event-builder](event-builder.md)) | `fava-nip19`, `fava-primitives` | signing, any cipher, routing, publishing |
 | `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-nip49` | password encryption and decryption of raw 32-byte private keys as `ncryptsec` ([fava-nip49](nip49.md)) | none | signers, key validity, storage |
 | `fava-nip51` | list items of any kind: public tags, encrypted content, their edits and reads ([fava-nip51](nip51.md)) | `fava-primitives`, `fava-event-builder` | any list kind or row meaning, decrypting, encrypting, querying, signing, publishing |
@@ -1491,10 +1490,11 @@ entries used only in tests.
 management events and kind 10009; its restored operations are in [Protocols](protocols.md),
 including live group metadata composed from native query ordering and a live-value projection
 (A17 there). `fava-router-outbox` owns kind 10002.
-`fava-event-builder` builds kind 1111 comments (NIP-22 replies,
-[event-builder](event-builder.md) A14) and names the kind through `KIND_COMMENT` in
-`fava-primitives`, the same way `fava-router-outbox` uses `KIND_RELAY_LIST`. No other crate names
-those kinds.
+`fava-event-builder` builds kind 6 and kind 16 reposts (NIP-18,
+[event-builder](event-builder.md) A27) and kind 1111 comments (NIP-22 replies,
+[event-builder](event-builder.md) A14) and names those kinds through `KIND_REPOST`,
+`KIND_GENERIC_REPOST`, and `KIND_COMMENT` in `fava-primitives`, the same way `fava-router-outbox`
+uses `KIND_RELAY_LIST`. No other crate names those kinds.
 
 ### Direction of knowledge
 
@@ -1539,18 +1539,11 @@ ruling is open.
    `coordinate_winners`, the deletion index and `is_deleted`) do the same over accepted events and publications. `fava-event-model` owns
    `deletes` (`crates/fava-event-model/src/lib.rs:107`), which subscriptions uses. Rule: one owner
    per fact (2026-08-30). Owner open: A9.
-2. **`fava-publications` builds other protocols' events (open owner).** Resolved for `reply` on
-   2026-10-27: tagging and `reply` live in `fava-event-builder` (A8; the code below was removed
-   earlier, in c11cde9). Only `repost` stays open; group `h` preparation is now the
-   `fava-simple-groups` publish operation (A8). The
-   original finding: `crates/fava-publications/src/lib.rs:122-355`
-   (`EventTarget`, `RepostTarget`, `ThreadMarker`, `TagValue`, `EventReference`, `EventBuilderExt`,
-   `ConstructionError`), `:406-497` (`reply`: NIP-10 for kind 1, NIP-22 kind 1111 otherwise) and
-   `:499-538` (`repost`: kind 6 or 16) sit in the crate that owns publication intent and signing
-   waits, and `fava-simple-groups` imports them (`crates/fava-simple-groups/src/lib.rs:16`).
-   Rules: construction, signing and publishing are "three separate things" (2026-06-28); a crate
-   decides NIP-10 versus NIP-22 for reads and writes (2026-06-30); "publish is not concerned with
-   how to route" (2026-08-18). Owner open: A8.
+2. **Resolved: `fava-publications` no longer builds other protocols' events.** Event/pubkey
+   tagging and `reply` moved to `fava-event-builder` on 2026-10-27 (after deletion of
+   `fava-publications`' construction module in `c11cde96`), group `h` preparation moved to
+   `fava-simple-groups` on 2026-11-09, and `EventBuilder::repost` landed in `fava-event-builder`
+   on 2026-12-05 (A8). `fava-publications` owns publication intent and delivery only.
 3. **Manifests name dependencies the crates use only in tests, or not at all.** Used only under
    `#[cfg(test)]` in `src`: `fava-events` in `fava-relay-pools` (`Cargo.toml:10`; use at
    `src/lib.rs:86`) and `fava-live` in `fava-publications` (`Cargo.toml:13`; use at

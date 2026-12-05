@@ -601,8 +601,7 @@ fn relay_answers_accepted(w: &mut W, relay: String, message: String) {
     let id = w.current_id();
     w.emitted_seen = w.emitted.lock().unwrap().len();
     w.pubs()
-        .answer(id, parse_relay(&relay), RelayAnswer::Accepted { message })
-        .unwrap();
+        .answer(id, parse_relay(&relay), RelayAnswer::Accepted { message });
 }
 
 #[when(expr = "relay {string} answers refused with {string}")]
@@ -610,8 +609,7 @@ fn relay_answers_refused(w: &mut W, relay: String, message: String) {
     let id = w.current_id();
     w.emitted_seen = w.emitted.lock().unwrap().len();
     w.pubs()
-        .answer(id, parse_relay(&relay), RelayAnswer::Refused { message })
-        .unwrap();
+        .answer(id, parse_relay(&relay), RelayAnswer::Refused { message });
 }
 
 #[when("publications is reopened from the same store")]
@@ -670,19 +668,19 @@ fn dynamic_router_adds_and_finishes(w: &mut W, relay: String) {
 #[when(expr = "{word} stops the publication")]
 fn stop_current_publication(w: &mut W, _caller: String) {
     let id = w.current_id();
-    w.pubs().stop(id).unwrap();
+    w.pubs().stop(id);
 }
 
 #[when(expr = "{word} stops the first publication")]
 fn stop_first_publication(w: &mut W, _caller: String) {
     let id = w.first_id.expect("first publication id");
-    w.pubs().stop(id).unwrap();
+    w.pubs().stop(id);
 }
 
 #[when(expr = "{word} stops the second publication")]
 fn stop_second_publication(w: &mut W, _caller: String) {
     let id = w.second_id.expect("second publication id");
-    w.pubs().stop(id).unwrap();
+    w.pubs().stop(id);
 }
 
 #[then("publishing succeeds")]

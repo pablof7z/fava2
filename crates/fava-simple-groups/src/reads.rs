@@ -116,7 +116,11 @@ fn admins(event: &Event) -> Vec<(PublicKey, SimpleGroupAdmin)> {
                 event.pubkey,
                 SimpleGroupAdmin {
                     pubkey: key,
-                    roles: tag.as_slice()[2..].to_vec(),
+                    roles: tag.as_slice()[2..]
+                        .iter()
+                        .filter(|role| !role.is_empty())
+                        .cloned()
+                        .collect(),
                 },
             ))
         })

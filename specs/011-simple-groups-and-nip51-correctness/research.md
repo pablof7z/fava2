@@ -19,7 +19,7 @@
         item.starts_with(tag) || (item.len() > 1 && tag.starts_with(item))
     }
     ```
-  - All existing in-repo callers of `fava-nip51`: `fava-follows` (`Tag::public_key(key)`), `fava-simple-groups` (`["group", id, relay]`, `["r", relay]`), and `fava-blossom` (`["server", url]`, which had to work around string-only matching by scanning `draft_ref().tags()` and calling `remove_item` per matching tag at `crates/fava-blossom/src/server_list.rs:80-108`).
+  - All existing in-repo callers of `fava-nip51`: `fava-follows` (`Tag::public_key(key)`), `fava-simple-groups` (`["group", id, relay]`, `["r", relay]`), and `fava-blossom` (`["server", url]`, which had to work around string-only matching by scanning `event_builder().tags()` and calling `remove_item` per matching tag at `crates/fava-blossom/src/server_list.rs:80-108`).
 - **Root cause of both bugs**:
   - **Bug A (malformed 2-cell prefix)**: `item.len() > 1 && tag.starts_with(item)` was originally written only so `add_item(["p", pk]).add_item(["p", pk, "wss://hint"])` would deduplicate. On multi-cell tags such as `["group", id, relay]`, it falsely treats a malformed 2-cell `["group", "pizza"]` as matching a valid 3-cell `["group", "pizza", "wss://pizza.example"]`.
   - **Bug B (differing relay hints)**: When `item = ["e", id, "wss://a"]` and `tag = ["e", id, "wss://b"]`, neither slice starts with the other, so `add_item` appends a duplicate and `remove_item` fails to remove the row.

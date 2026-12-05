@@ -110,10 +110,17 @@ impl List {
         Some(self.private.as_ref()?.iter().filter_map(row_tag).collect())
     }
 
-    /// Adds `tag` to the public items unless one already matches it. Items match when the values
-    /// of one start with all the values of the other.
+    /// Adds `tag` to the public items unless one already matches it. Single-letter tags match on
+    /// tag name and primary value (`[..2]`), multi-letter tags match when an existing row starts
+    /// with `tag`, and 1-cell tags match only identical tags.
     pub fn add_item(self, tag: Tag) -> Self {
-        let builder = if self.builder.tags().iter().any(|item| matches(item, &tag)) {
+        let candidate = tag.clone();
+        self.add_item_matching(tag, |item| matches(item, &candidate))
+    }
+
+    /// Adds `tag` to the public items unless any existing tag satisfies `matches`.
+    pub fn add_item_matching(self, tag: Tag, matches: impl FnMut(&Tag) -> bool) -> Self {
+        let builder = if self.builder.tags().iter().any(matches) {
             self.builder
         } else {
             self.builder.tag(tag)
@@ -123,8 +130,13 @@ impl List {
 
     /// Removes every public item that matches `tag`. The content is not touched.
     pub fn remove_item(self, tag: Tag) -> Self {
+        self.remove_items_matching(|item| matches(item, &tag))
+    }
+
+    /// Removes every public item satisfying `matches`. The content is not touched.
+    pub fn remove_items_matching(self, mut matches: impl FnMut(&Tag) -> bool) -> Self {
         Self {
-            builder: self.builder.retain_tags(|item| !matches(item, &tag)),
+            builder: self.builder.retain_tags(|item| !matches(item)),
             ..self
         }
     }
@@ -133,8 +145,23 @@ impl List {
     /// content to encrypt. On a list whose encrypted items are unknown, the edit is refused: the
     /// list no longer finalizes (`BuildError::Refused`), and its public edits still work.
     pub fn add_private_item(self, tag: Tag) -> Self {
+        let candidate = tag.clone();
+        self.add_private_item_matching(tag, |item| matches(item, &candidate))
+    }
+
+    /// Adds `tag` to the encrypted items unless any existing decrypted tag satisfies `matches`,
+    /// and sets them as the content to encrypt. On a list whose encrypted items are unknown, the
+    /// edit is refused as for [`List::add_private_item`].
+    pub fn add_private_item_matching(
+        self,
+        tag: Tag,
+        mut matches: impl FnMut(&Tag) -> bool,
+    ) -> Self {
         self.edit_private(|rows| {
-            if !rows.iter().any(|row| row_matches(row, &tag)) {
+            if !rows
+                .iter()
+                .any(|row| row_tag(row).as_ref().is_some_and(&mut matches))
+            {
                 rows.push(Value::from(tag.as_slice()));
             }
         })
@@ -144,7 +171,16 @@ impl List {
     /// encrypt; the content becomes empty when none is left. On a list whose encrypted items are
     /// unknown, the edit is refused as for [`List::add_private_item`].
     pub fn remove_private_item(self, tag: Tag) -> Self {
-        self.edit_private(|rows| rows.retain(|row| !row_matches(row, &tag)))
+        self.remove_private_items_matching(|item| matches(item, &tag))
+    }
+
+    /// Removes every encrypted item satisfying `matches` and sets the rest as the content to
+    /// encrypt; the content becomes empty when none is left. On a list whose encrypted items are
+    /// unknown, the edit is refused as for [`List::add_private_item`].
+    pub fn remove_private_items_matching(self, mut matches: impl FnMut(&Tag) -> bool) -> Self {
+        self.edit_private(|rows| {
+            rows.retain(|row| !row_tag(row).as_ref().is_some_and(&mut matches))
+        })
     }
 
     fn edit_private(self, edit: impl FnOnce(&mut Vec<Value>)) -> Self {
@@ -178,16 +214,22 @@ fn row_tag(row: &Value) -> Option<Tag> {
     Tag::parse(strings?).ok()
 }
 
-fn row_matches(row: &Value, tag: &Tag) -> bool {
-    row_tag(row).is_some_and(|item| matches(&item, tag))
-}
-
-/// One matching rule for both sections: the values of one start with all the values of the other.
-/// A row that is only a tag name, such as a stray `["p"]`, is not an item of that name: it matches
-/// only an identical tag, so it neither blocks an add nor goes with a removal.
+/// One matching rule for both sections:
+/// - Tags of length `<= 1` (such as a stray `["p"]`) match only an identical tag.
+/// - Single-letter NIP-01 tags compare `[..2]` (tag name and primary value), ignoring optional
+///   hints in cells `2+`.
+/// - Multi-letter tags use one-way prefix matching (`item.starts_with(tag)`), so shorter
+///   malformed rows never match longer valid tags while rows with trailing metadata still match.
 fn matches(item: &Tag, tag: &Tag) -> bool {
-    let (item, tag) = (item.as_slice(), tag.as_slice());
-    item.starts_with(tag) || (item.len() > 1 && tag.starts_with(item))
+    let (item_cells, tag_cells) = (item.as_slice(), tag.as_slice());
+    if item_cells.len() <= 1 || tag_cells.len() <= 1 {
+        return item_cells == tag_cells;
+    }
+    if tag.single_letter_tag().is_some() {
+        item_cells[..2] == tag_cells[..2]
+    } else {
+        item_cells.starts_with(tag_cells)
+    }
 }
 
 #[cfg(test)]

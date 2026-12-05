@@ -16,7 +16,9 @@ let store = JsonPublicationStore::new("/path/to/publications");
 ## Save progress and release finished intents
 
 `save(&publication)` writes the complete `PublicationRecord`, including its event, resolved
-scope, destinations and relay answers. Each nonterminal save replaces that publication's file.
+scope, destinations, factual relay answers and gave-up relays. Each nonterminal save writes to a
+sibling temporary file (`<id>.json.<pid>.<seq>.tmp`) and atomically replaces `<id>.json` via
+rename, removing the temporary file if writing or renaming fails.
 When `publication.is_terminal()` is true, `save` removes the file; saving that terminal record
 again also succeeds if the file is already absent. fava-publications supplies terminality;
 this adapter owns the file-retention policy.
@@ -34,8 +36,9 @@ Filesystem and JSON errors return `StoreFailure` through the `PublicationStore` 
 ## Load retained intents
 
 `load()` decodes the directory's `*.json` files into `Vec<PublicationRecord>`. A missing directory
-returns an empty vector. Non-JSON files are ignored; reading or decoding a selected file can
-fail the load.
+returns an empty vector, while directory-level read errors return `StoreFailure`. Non-JSON files
+(including leftover `*.tmp` staging files) are ignored, and individual corrupt or unreadable
+`*.json` files are skipped so one damaged file cannot block startup.
 
 ```rust,ignore
 for publication in store.load()? {

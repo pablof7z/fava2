@@ -257,3 +257,137 @@ fn a_row_that_is_only_a_tag_name_matches_no_item() {
     let removed = event(List::from(&added).remove_item(p(1)));
     assert_eq!(rows(&removed), vec![bare]);
 }
+
+#[test]
+fn single_letter_tags_with_differing_relay_hints_deduplicate_and_remove_in_both_sections() {
+    let id = "11".repeat(32);
+    let pk = key(2).to_hex();
+    let coord = format!("30023:{pk}:article");
+
+    for (name, value) in [
+        ("e", id.as_str()),
+        ("p", pk.as_str()),
+        ("a", coord.as_str()),
+    ] {
+        let hint_a = Tag::custom(name, [value, "wss://a.example"]);
+        let hint_b = Tag::custom(name, [value, "wss://b.example"]);
+
+        let public_added = event(list().add_item(hint_a.clone()).add_item(hint_b.clone()));
+        assert_eq!(rows(&public_added), vec![hint_a.clone()]);
+
+        let public_removed = event(List::from(&public_added).remove_item(hint_b.clone()));
+        assert!(rows(&public_removed).is_empty());
+
+        let private_added = event(
+            list()
+                .add_private_item(hint_a.clone())
+                .add_private_item(hint_b.clone()),
+        );
+        assert_eq!(
+            List::from(&decrypted(private_added.clone())).private_items(),
+            Some(vec![hint_a])
+        );
+
+        let private_removed =
+            event(List::from(&decrypted(private_added)).remove_private_item(hint_b));
+        assert_eq!(private_removed.content, "");
+        assert_eq!(
+            List::from(&decrypted(private_removed)).private_items(),
+            Some(Vec::new())
+        );
+    }
+}
+
+#[test]
+fn malformed_shorter_multi_letter_row_neither_blocks_add_nor_is_removed() {
+    let malformed = Tag::custom("group", ["pizza"]);
+    let valid = Tag::custom("group", ["pizza", "wss://pizza.example"]);
+    let named = Tag::custom("group", ["pizza", "wss://pizza.example", "Pizza Lovers"]);
+
+    let public_base = event(list().add_item(malformed.clone()));
+    let public_added = event(List::from(&public_base).add_item(valid.clone()));
+    assert_eq!(rows(&public_added), vec![malformed.clone(), valid.clone()]);
+
+    let public_removed = event(List::from(&public_added).remove_item(valid.clone()));
+    assert_eq!(rows(&public_removed), vec![malformed.clone()]);
+
+    // Longer multi-letter rows still match a shorter valid prefix.
+    let named_base = event(list().add_item(named.clone()));
+    assert_eq!(
+        rows(&event(List::from(&named_base).add_item(valid.clone()))),
+        vec![named]
+    );
+    assert!(rows(&event(List::from(&named_base).remove_item(valid.clone()))).is_empty());
+
+    // Identical one-way rule in encrypted rows.
+    let private_base = event(list().add_private_item(malformed.clone()));
+    let private_added = event(List::from(&decrypted(private_base)).add_private_item(valid.clone()));
+    assert_eq!(
+        List::from(&decrypted(private_added.clone())).private_items(),
+        Some(vec![malformed.clone(), valid.clone()])
+    );
+    let private_removed = event(List::from(&decrypted(private_added)).remove_private_item(valid));
+    assert_eq!(
+        List::from(&decrypted(private_removed)).private_items(),
+        Some(vec![malformed])
+    );
+}
+
+#[test]
+fn predicate_helpers_apply_custom_matching_preserve_non_tag_json_and_refuse_unknown_private() {
+    let existing = Tag::custom("server", ["https://MEDIA.example/"]);
+    let canonical = Tag::custom("server", ["https://media.example"]);
+    let same_host = |tag: &Tag| {
+        tag.kind() == "server"
+            && tag.content().is_some_and(|raw| {
+                raw.trim_end_matches('/')
+                    .eq_ignore_ascii_case("https://media.example")
+            })
+    };
+
+    let public_kept = event(
+        list()
+            .add_item(existing.clone())
+            .add_item_matching(canonical.clone(), same_host),
+    );
+    assert_eq!(rows(&public_kept), vec![existing.clone()]);
+    let public_removed = event(List::from(&public_kept).remove_items_matching(same_host));
+    assert!(rows(&public_removed).is_empty());
+
+    // Encrypted section with non-string-array JSON values preserved alongside predicate edits.
+    let stored = EventBuilder::new()
+        .kind(KIND)
+        .set_content("ciphertext")
+        .finalize(key(1))
+        .unwrap();
+    let with_extra = List::from(&Decrypted {
+        event: stored,
+        plaintext: r#"[7, ["server", "https://MEDIA.example/"]]"#.to_owned(),
+    });
+    let private_kept = decrypted(event(
+        with_extra
+            .clone()
+            .add_private_item_matching(canonical.clone(), same_host),
+    ));
+    let kept_rows: Vec<Value> = serde_json::from_str(&private_kept.plaintext).unwrap();
+    assert_eq!(
+        kept_rows,
+        vec![json!(7), json!(["server", "https://MEDIA.example/"])]
+    );
+
+    let private_removed = decrypted(event(with_extra.remove_private_items_matching(same_host)));
+    let remaining_rows: Vec<Value> = serde_json::from_str(&private_removed.plaintext).unwrap();
+    assert_eq!(remaining_rows, vec![json!(7)]);
+
+    // Unknown private items refuse identically for predicate private helpers.
+    let opaque = event(list().add_private_item(p(1)));
+    for edited in [
+        List::from(&opaque).add_private_item_matching(canonical, same_host),
+        List::from(&opaque).remove_private_items_matching(same_host),
+    ] {
+        assert!(matches!(
+            EventBuilder::from(edited).finalize(key(1)),
+            Err(BuildError::Refused(_))
+        ));
+    }
+}

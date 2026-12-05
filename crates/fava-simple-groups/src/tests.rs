@@ -201,7 +201,51 @@ fn metadata_edit_keeps_unknown_malformed_and_ordered_children_rows() {
             row(&["picture"]),
             row(&["supported_kinds", "9", "broken", "65535"]),
             row(&["name", "New name"]),
+            row(&["public"]),
         ]
+    );
+}
+
+#[test]
+fn metadata_flag_toggles_emit_opposing_markers_without_contradictions() {
+    let public_and_open = SimpleGroupMetadata::from_event(&event(
+        EventBuilder::new()
+            .kind(KIND_SIMPLE_GROUP_METADATA)
+            .add_tags([row(&["d", "pizza"]), row(&["public"]), row(&["open"])]),
+    ))
+    .unwrap();
+    let made_private_and_closed = event(
+        group()
+            .edit_metadata(Some(&public_and_open))
+            .private(true)
+            .closed(true),
+    );
+    assert_eq!(
+        made_private_and_closed.tags.as_slice(),
+        [row(&["h", "pizza"]), row(&["private"]), row(&["closed"])]
+    );
+
+    let private_and_closed = SimpleGroupMetadata::from_event(&event(
+        EventBuilder::new()
+            .kind(KIND_SIMPLE_GROUP_METADATA)
+            .add_tags([row(&["d", "pizza"]), row(&["private"]), row(&["closed"])]),
+    ))
+    .unwrap();
+    let made_public_and_open = event(
+        group()
+            .edit_metadata(Some(&private_and_closed))
+            .private(false)
+            .closed(false),
+    );
+    assert_eq!(
+        made_public_and_open.tags.as_slice(),
+        [row(&["h", "pizza"]), row(&["public"]), row(&["open"])]
+    );
+
+    let fresh = event(group().edit_metadata(None).private(false).closed(false));
+    assert_eq!(
+        fresh.tags.as_slice(),
+        [row(&["h", "pizza"]), row(&["public"]), row(&["open"])]
     );
 }
 
@@ -357,8 +401,13 @@ async fn private_list_edits_use_the_shared_encryption_path_and_preserve_unknown_
     let draft = List::from(&old)
         .add_private_group(&secret)
         .add_private_relay(&relay);
-    assert_eq!(draft.groups().len(), 2);
-    assert_eq!(draft.relays().as_slice(), std::slice::from_ref(&relay));
+    assert!(draft.groups().is_empty());
+    assert!(draft.relays().is_empty());
+    assert_eq!(draft.private_groups().unwrap().len(), 2);
+    assert_eq!(
+        draft.private_relays().unwrap().as_slice(),
+        std::slice::from_ref(&relay)
+    );
     assert_eq!(
         EventBuilder::from(draft.clone()).finalize(author.public_key()),
         Err(BuildError::Unencrypted)
@@ -373,12 +422,161 @@ async fn private_list_edits_use_the_shared_encryption_path_and_preserve_unknown_
     let list = List::from(&decrypted)
         .remove_private_group(&secret)
         .remove_private_relay(&relay);
-    assert_eq!(
-        list.groups(),
-        [SimpleGroup::new("old", ["wss://old.example"]).unwrap()]
-    );
+    assert!(list.groups().is_empty());
     assert!(list.relays().is_empty());
+    assert_eq!(
+        list.private_groups(),
+        Some(vec![
+            SimpleGroup::new("old", ["wss://old.example"]).unwrap()
+        ])
+    );
+    assert_eq!(list.private_relays(), Some(Vec::new()));
     assert_eq!(list.tags(), [row(&["x", "public"])]);
+}
+
+#[test]
+fn list_distinguishes_unknown_private_items_from_empty_and_public_items() {
+    let empty_new = List::new();
+    assert!(empty_new.groups().is_empty());
+    assert!(empty_new.relays().is_empty());
+    assert_eq!(empty_new.private_groups(), Some(Vec::new()));
+    assert_eq!(empty_new.private_relays(), Some(Vec::new()));
+
+    let empty_event = event(List::new().add_group(&group()));
+    let from_empty_event = List::from(&empty_event);
+    assert_eq!(from_empty_event.groups(), vec![group()]);
+    assert_eq!(from_empty_event.private_groups(), Some(Vec::new()));
+    assert_eq!(from_empty_event.private_relays(), Some(Vec::new()));
+
+    let relay = RelayUrl::parse("wss://browser.example").unwrap();
+    let opaque_event = event(
+        List::new()
+            .add_group(&group())
+            .add_relay(&relay)
+            .set_content("opaque ciphertext"),
+    );
+    let from_opaque = List::from(&opaque_event);
+    assert_eq!(from_opaque.groups(), vec![group()]);
+    assert_eq!(from_opaque.relays(), vec![relay.clone()]);
+    assert_eq!(from_opaque.private_groups(), None);
+    assert_eq!(from_opaque.private_relays(), None);
+
+    let secret = SimpleGroup::new("secret", ["wss://secret.example"]).unwrap();
+    let secret_relay = RelayUrl::parse("wss://secret-relay.example").unwrap();
+    let decrypted = Decrypted {
+        event: opaque_event.clone(),
+        plaintext:
+            r#"[["group","secret","wss://secret.example"],["r","wss://secret-relay.example"]]"#
+                .into(),
+    };
+    let from_decrypted = List::from(&decrypted);
+    assert_eq!(from_decrypted.groups(), vec![group()]);
+    assert_eq!(from_decrypted.relays(), vec![relay]);
+    assert_eq!(from_decrypted.private_groups(), Some(vec![secret]));
+    assert_eq!(from_decrypted.private_relays(), Some(vec![secret_relay]));
+
+    let bad_plaintext = Decrypted {
+        event: opaque_event,
+        plaintext: r#"{"not":"an array"}"#.into(),
+    };
+    let from_bad = List::from(&bad_plaintext);
+    assert_eq!(from_bad.private_groups(), None);
+    assert_eq!(from_bad.private_relays(), None);
+}
+
+#[test]
+fn list_matches_relays_canonically_across_sections_and_ignores_malformed_two_cell_group_rows() {
+    let pizza = SimpleGroup::new("pizza", ["wss://pizza.example"]).unwrap();
+    let pizza_slashed = SimpleGroup::new("pizza", ["wss://pizza.example/"]).unwrap();
+    let mirror = SimpleGroup::new("pizza", ["wss://mirror.example"]).unwrap();
+    let path_slashed = SimpleGroup::new("pizza", ["wss://pizza.example/room/"]).unwrap();
+    let browser = RelayUrl::parse("wss://browser.example").unwrap();
+    let browser_slashed = RelayUrl::parse("wss://browser.example/").unwrap();
+
+    // New writes emit canonical root relay strings without redundant trailing slash,
+    // while preserving non-root path trailing slashes.
+    let written = event(
+        List::new()
+            .add_group(&pizza_slashed)
+            .add_group(&path_slashed)
+            .add_relay(&browser_slashed),
+    );
+    assert_eq!(
+        written.tags.as_slice(),
+        [
+            row(&["group", "pizza", "wss://pizza.example"]),
+            row(&["group", "pizza", "wss://pizza.example/room/"]),
+            row(&["r", "wss://browser.example"]),
+        ]
+    );
+
+    // Public rows with trailing slashes, uppercase hosts, and malformed 2-cell group rows.
+    let existing_public = event(EventBuilder::new().kind(KIND_SIMPLE_GROUP_LIST).add_tags([
+        row(&["group", "pizza"]),
+        row(&["group", "pizza", "WSS://Pizza.Example/", "Pizza Lovers"]),
+        row(&["group", "pizza", "wss://mirror.example"]),
+        row(&["r", "WSS://Browser.Example/"]),
+    ]));
+    let deduped = event(
+        List::from(&existing_public)
+            .add_group(&pizza)
+            .add_relay(&browser),
+    );
+    assert_eq!(deduped.tags, existing_public.tags);
+
+    let removed = event(
+        List::from(&existing_public)
+            .remove_group(&pizza)
+            .remove_relay(&browser),
+    );
+    assert_eq!(
+        removed.tags.as_slice(),
+        [
+            row(&["group", "pizza"]),
+            row(&["group", "pizza", "wss://mirror.example"]),
+        ]
+    );
+
+    // Malformed 2-cell row alone does not block adding a valid 3-cell group row.
+    let only_malformed = event(
+        EventBuilder::new()
+            .kind(KIND_SIMPLE_GROUP_LIST)
+            .tag(row(&["group", "pizza"])),
+    );
+    let added = event(List::from(&only_malformed).add_group(&pizza));
+    assert_eq!(
+        added.tags.as_slice(),
+        [
+            row(&["group", "pizza"]),
+            row(&["group", "pizza", "wss://pizza.example"]),
+        ]
+    );
+    assert_eq!(
+        event(List::from(&added).remove_group(&mirror)).tags,
+        added.tags
+    );
+
+    // Private rows behave identically for trailing-slash / uppercase-host matching and malformed rows.
+    let existing_private = Decrypted {
+        event: event(List::new().set_content("ciphertext")),
+        plaintext: r#"[["group","pizza"],["group","pizza","WSS://Pizza.Example/","Pizza Lovers"],["r","WSS://Browser.Example/"]]"#.into(),
+    };
+    let priv_deduped = List::from(&existing_private)
+        .add_private_group(&pizza)
+        .add_private_relay(&browser);
+    assert_eq!(priv_deduped.private_groups().unwrap().len(), 1);
+    assert_eq!(priv_deduped.private_relays().unwrap().len(), 1);
+
+    let priv_removed = List::from(&existing_private)
+        .remove_private_group(&pizza)
+        .remove_private_relay(&browser);
+    assert_eq!(priv_removed.private_groups(), Some(Vec::new()));
+    assert_eq!(priv_removed.private_relays(), Some(Vec::new()));
+    // The malformed 2-cell row remained in the encrypted section, so content is still pending encryption.
+    assert_eq!(
+        EventBuilder::from(priv_removed).finalize(existing_private.event.pubkey),
+        Err(BuildError::Unencrypted)
+    );
 }
 
 #[test]

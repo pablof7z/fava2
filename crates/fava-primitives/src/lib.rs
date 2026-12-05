@@ -24,8 +24,9 @@ pub use filter::{FilterSnapshot, PreparedEvent, matches_filter};
 pub use filter_index::FilterIndex;
 pub use ids::{EventId, PublicKey, Signature};
 pub use kind::{
-    KIND_AUTH, KIND_COMMENT, KIND_CONTACT_LIST, KIND_EVENT_DELETION, KIND_METADATA,
-    KIND_RELAY_LIST, KIND_TEXT_NOTE, is_addressable, is_ephemeral, is_replaceable,
+    KIND_AUTH, KIND_COMMENT, KIND_CONTACT_LIST, KIND_EVENT_DELETION, KIND_GENERIC_REPOST,
+    KIND_METADATA, KIND_RELAY_LIST, KIND_REPOST, KIND_TEXT_NOTE, is_addressable, is_ephemeral,
+    is_replaceable,
 };
 pub use mapping::{authors, coordinates, event_ids, hashtags, identifier, ids, public_keys};
 pub use relay_url::RelayUrl;

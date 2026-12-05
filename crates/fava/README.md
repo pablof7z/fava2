@@ -227,10 +227,12 @@ loop {
 }
 ```
 
-`stop_publication(id)` stops remaining delivery and leaves the receipt readable:
+`publications()` returns every currently retained publication (restored and in-session) as
+`Vec<Live<PublicationState>>`. `stop_publication(id)` stops remaining delivery and leaves the
+receipt readable:
 
 ```rust,ignore
-fava.stop_publication(id)?;
+fava.stop_publication(id);
 assert!(fava.publication(id).unwrap().snapshot().record.stopped);
 ```
 
@@ -490,7 +492,7 @@ governs children it starts from the returned builders.
 
 With the `uniffi` feature the crate projects `FavaBuilder` (`FavaBuilder(store, cache, pool)`,
 `routers`, `recentCheckCapacity`, `build`), `Fava` (`logIn`, `logOut`,
-`currentPubkey`, `subscribe`, `publish`, `publication`, `stopPublication`), `Filter`, the subscribe
+`currentPubkey`, `subscribe`, `publish`, `publication`, `publications`, `stopPublication`), `Filter`, the subscribe
 and publish builders for Swift through `fava-uniffi`, and `swift/` holds the `@Held` and `@Live`
 property wrappers. Swift calls are unlabeled (`Filter().kinds([1]).limit(50)`, `uniffi.toml`).
 With the feature on, a Rust app sees none of it but the public module `fava::uniffi`, which

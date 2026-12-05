@@ -10,7 +10,7 @@ tools/bazelw test \
   //crates/fava-simple-groups:... \
   //crates/fava-follows:... \
   //crates/fava-blossom:... \
-  //examples/fava-repl/modules/fava_simple_groups:...
+  //examples/fava-repl:fava_simple_groups_scripts
 ```
 
 And under Cargo:

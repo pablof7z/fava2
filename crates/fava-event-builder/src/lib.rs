@@ -5,8 +5,8 @@ use std::fmt;
 
 use fava_nip19::Nip19;
 use fava_primitives::{
-    Coordinate, Event, EventId, KIND_COMMENT, KIND_TEXT_NOTE, PublicKey, Signature, Tag, Tags,
-    Timestamp, compute_id,
+    Coordinate, Event, EventId, FilterSnapshot, KIND_COMMENT, KIND_GENERIC_REPOST, KIND_REPOST,
+    KIND_TEXT_NOTE, PublicKey, Signature, SingleLetterTag, Tag, Tags, Timestamp, compute_id,
 };
 use serde::Serialize;
 
@@ -384,16 +384,17 @@ impl EventBuilder {
     /// # Any other parent: NIP-22
     ///
     /// The root scope comes first, in uppercase. A parent that is a comment with a readable `E`, `A`
-    /// or `I` row passes on its readable `E`, `A`, `I`, `K` and `P` rows in its order: `E` needs an
-    /// event id, `A` a coordinate and `P` a public key and are written in canonical form, `I` and
-    /// `K` need a non-empty value. An `E` row keeps its id and hint and, when its fourth value is a
-    /// public key, that author in canonical form; nothing after it is kept. The later values of
-    /// the other rows are kept as written. Any other parent is the root: `["A", <coordinate>]`
-    /// when it is replaceable or addressable, else `["E", <id>, "", <author>]`, then
-    /// `["K", <parent kind>]` and `["P", <author>]`. The parent follows,
-    /// in lowercase: `["a", <coordinate>]` when it is replaceable or addressable, `["e", <id>, "",
-    /// <author>]`, `["k", <parent kind>]` and `["p", <author>]`. The parent's own `p` rows are not
-    /// copied.
+    /// or `I` row passes on its readable root-scope rows in parent order, keeping one root identity
+    /// family (the first readable `I`, or at most one `A` and at most one `E` — first readable
+    /// family wins), at most one readable `K`, and deduplicated `P` rows: `E` needs an event id,
+    /// `A` a coordinate and `P` a public key and are written in canonical form, `I` and `K` need a
+    /// non-empty value. An `E` row keeps its id and hint and, when its fourth value is a public
+    /// key, that author in canonical form; nothing after it is kept. The later values of the other
+    /// rows are kept as written. Any other parent is the root: `["A", <coordinate>]` when it is
+    /// replaceable or addressable, else `["E", <id>, "", <author>]`, then `["K", <parent kind>]`
+    /// and `["P", <author>]`. The parent follows, in lowercase: `["a", <coordinate>]` when it is
+    /// replaceable or addressable, `["e", <id>, "", <author>]`, `["k", <parent kind>]` and
+    /// `["p", <author>]`. The parent's own `p` rows are not copied.
     pub fn reply(parent: &Event) -> Self {
         if parent.kind == KIND_TEXT_NOTE {
             Self::reply_to_note(parent)
@@ -402,24 +403,59 @@ impl EventBuilder {
         }
     }
 
+    /// A NIP-18 repost of `target`: kind 6 ([`KIND_REPOST`]) for a kind 1 text note, or kind 16
+    /// ([`KIND_GENERIC_REPOST`]) for any other kind.
+    ///
+    /// Tags `target` through [`Self::tag_event`] (`a` when replaceable or addressable, 4-cell `e`,
+    /// and `p` for `target`'s author only — never copying thread tags or other `p` tags from
+    /// `target`), appends `["k", "<target.kind>"]` when `target` is not kind 1, and sets `content`
+    /// to the serialized JSON of `target` unless `target` is unsigned or carries a NIP-70
+    /// protected tag (`["-"]`). Every setter still applies.
+    pub fn repost(target: &Event) -> Self {
+        let is_note = target.kind == KIND_TEXT_NOTE;
+        let kind = if is_note {
+            KIND_REPOST
+        } else {
+            KIND_GENERIC_REPOST
+        };
+        let mut draft = Self::new().kind(kind).tag_event(target);
+        if !is_note {
+            draft = draft.tag_unless_referenced(Tag::custom("k", [target.kind.to_string()]));
+        }
+        let is_protected = target.tags.iter().any(|row| row.kind() == "-");
+        if target.sig.is_some() && !is_protected {
+            let json = serde_json::to_string(target)
+                .expect("serializing a valid Nostr event does not fail");
+            draft = draft.set_content(json);
+        }
+        draft
+    }
+
     /// The NIP-10 reply to a kind 1 `parent`.
     fn reply_to_note(parent: &Event) -> Self {
-        let root = ThreadRoot::of(parent);
+        let root = thread_root(parent);
         let mut draft = Self::new().kind(KIND_TEXT_NOTE);
         match &root {
             None => {
                 draft = draft.tag_unless_referenced(marked_event(parent, "root"));
             }
-            Some(root) => {
-                let mut row = vec![root.id.to_hex(), root.hint.clone(), "root".to_owned()];
-                row.extend(root.author.map(|author| author.to_hex()));
+            Some(ThreadTarget::Event {
+                id, author, hint, ..
+            }) => {
+                let mut row = vec![
+                    id.to_hex(),
+                    hint.clone().unwrap_or_default(),
+                    "root".to_owned(),
+                ];
+                row.extend(author.map(|author| author.to_hex()));
                 draft = draft
                     .tag_unless_referenced(Tag::custom("e", row))
                     .tag_unless_referenced(marked_event(parent, "reply"));
             }
+            Some(_) => unreachable!("kind 1 thread_root always yields ThreadTarget::Event"),
         }
         draft = draft.tag_pubkey(parent.pubkey);
-        if let Some(author) = root.and_then(|root| root.author) {
+        if let Some(author) = root.and_then(|root| root.author()) {
             draft = draft.tag_pubkey(author);
         }
         for row in parent.tags.iter().filter(|row| row.kind() == "p") {
@@ -443,16 +479,13 @@ impl EventBuilder {
         let author = parent.pubkey.to_hex();
         let kind = parent.kind.to_string();
         let coordinate = parent.coordinate();
-        let scope: Vec<Tag> = if parent.kind == KIND_COMMENT {
-            parent.tags.iter().filter_map(root_scope_row).collect()
+        let scope = if parent.kind == KIND_COMMENT {
+            nip22_scope_rows(parent, true)
         } else {
             Vec::new()
         };
-        let continues_comment = scope
-            .iter()
-            .any(|row| matches!(row.kind(), "E" | "A" | "I"));
         let mut draft = Self::new().kind(KIND_COMMENT);
-        if continues_comment {
+        if !scope.is_empty() {
             draft = scope.into_iter().fold(draft, Self::tag_unless_referenced);
         } else {
             let root = match &coordinate {
@@ -815,6 +848,124 @@ impl EventBuilderExt for EventBuilder {
     }
 }
 
+/// The thread root or direct reply parent parsed from an event's NIP-10 (`kind: 1`) or
+/// NIP-22 (`kind: 1111`) tags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadTarget {
+    /// A Nostr event referenced by id (`e` / `E` tag).
+    Event {
+        /// The referenced event id.
+        id: EventId,
+        /// The event's kind (`Some(KIND_TEXT_NOTE)` for NIP-10; parsed `u16` from the first
+        /// readable `K` / `k` tag for NIP-22, `None` when absent or non-numeric).
+        kind: Option<u16>,
+        /// The event's author (NIP-10 `e` tag author slot; NIP-22 first readable `P`/`p` tag,
+        /// falling back to the `E`/`e` tag's author slot).
+        author: Option<PublicKey>,
+        /// Relay hint carried by the tag, `None` when absent or empty.
+        hint: Option<String>,
+    },
+    /// A replaceable or addressable event referenced by coordinate (`a` / `A` tag), optionally
+    /// paired with a specific version id (`e` / `E` tag).
+    ///
+    /// Its kind and author are `coordinate.kind` and `coordinate.public_key`.
+    Coordinate {
+        /// The target's replaceable or addressable coordinate.
+        coordinate: Coordinate,
+        /// Specific event id paired with the coordinate (`e` / `E` tag), when present.
+        id: Option<EventId>,
+        /// Relay hint carried by the `a`/`A` tag (or paired `e`/`E` tag), `None` when absent or empty.
+        hint: Option<String>,
+    },
+    /// An external identifier referenced by a NIP-22 `I` / `i` tag (NIP-73).
+    External {
+        /// The external identifier value (for example a URL or ISBN).
+        id: String,
+        /// External resource type from the first readable `K` / `k` tag (for example `"web"`).
+        kind: Option<String>,
+        /// Source hint carried by the `i`/`I` tag, `None` when absent or empty.
+        hint: Option<String>,
+    },
+}
+
+impl ThreadTarget {
+    /// The author public key, when known: `author` for [`Self::Event`],
+    /// `Some(coordinate.public_key)` for [`Self::Coordinate`], and `None` for [`Self::External`].
+    pub fn author(&self) -> Option<PublicKey> {
+        match self {
+            Self::Event { author, .. } => *author,
+            Self::Coordinate { coordinate, .. } => Some(coordinate.public_key),
+            Self::External { .. } => None,
+        }
+    }
+
+    /// The relay or source hint carried by the target tag, when present and non-empty.
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            Self::Event { hint, .. }
+            | Self::Coordinate { hint, .. }
+            | Self::External { hint, .. } => hint.as_deref(),
+        }
+    }
+
+    /// The Nostr event id, when known (`Event { id, .. }` or `Coordinate { id: Some(id), .. }`).
+    pub fn event_id(&self) -> Option<EventId> {
+        match self {
+            Self::Event { id, .. } => Some(*id),
+            Self::Coordinate { id, .. } => *id,
+            Self::External { .. } => None,
+        }
+    }
+
+    /// The coordinate, when this target is a [`Self::Coordinate`].
+    pub fn coordinate(&self) -> Option<&Coordinate> {
+        match self {
+            Self::Coordinate { coordinate, .. } => Some(coordinate),
+            Self::Event { .. } | Self::External { .. } => None,
+        }
+    }
+}
+
+/// The root of the thread `event` belongs to, parsed from NIP-10 `e` tags (`kind: 1`) or
+/// NIP-22 uppercase root tags (`kind: 1111`), or `None` when `event` names no thread root.
+pub fn thread_root(event: &Event) -> Option<ThreadTarget> {
+    match event.kind {
+        KIND_TEXT_NOTE => nip10_target(event, false),
+        KIND_COMMENT => nip22_target(event, true),
+        _ => None,
+    }
+}
+
+/// The direct parent `event` replies to, parsed from NIP-10 `e` tags (`kind: 1`) or
+/// NIP-22 lowercase parent tags (`kind: 1111`), or `None` when `event` names no parent.
+pub fn thread_parent(event: &Event) -> Option<ThreadTarget> {
+    match event.kind {
+        KIND_TEXT_NOTE => nip10_target(event, true),
+        KIND_COMMENT => nip22_target(event, false),
+        _ => None,
+    }
+}
+
+/// A filter matching replies to `target`: NIP-10 kind 1 replies for a text note, or NIP-22
+/// kind 1111 comments otherwise.
+pub fn reply_filter(target: &Event) -> FilterSnapshot {
+    if target.kind == KIND_TEXT_NOTE {
+        FilterSnapshot::new()
+            .kind(KIND_TEXT_NOTE)
+            .event(target.id)
+    } else if let Some(coordinate) = target.coordinate() {
+        FilterSnapshot::new()
+            .kind(KIND_COMMENT)
+            .custom_tag(SingleLetterTag::UPPERCASE_A, coordinate.to_string())
+    } else if target.kind == KIND_COMMENT {
+        FilterSnapshot::new().kind(KIND_COMMENT).event(target.id)
+    } else {
+        FilterSnapshot::new()
+            .kind(KIND_COMMENT)
+            .custom_tag(SingleLetterTag::UPPERCASE_E, target.id.to_hex())
+    }
+}
+
 /// `["e", <id>, "", <marker>, <author>]`, the NIP-10 marked row for `event`.
 fn marked_event(event: &Event, marker: &str) -> Tag {
     Tag::custom(
@@ -828,23 +979,29 @@ fn marked_event(event: &Event, marker: &str) -> Tag {
     )
 }
 
-/// A parent's NIP-22 root-scope row as this draft writes it, `None` when the row is not one or its
-/// first value cannot be read: `E` an event id, `A` a coordinate and `P` a public key, written in
-/// canonical form; `I` and `K` any non-empty value as written (`K` can be an external type such
-/// as `web`). An `E` row keeps its id and hint and, when its fourth value is a public key, that
-/// author in canonical form; nothing after it is kept. The later values of the other rows stay as
-/// written.
-fn root_scope_row(row: &Tag) -> Option<Tag> {
+/// One NIP-22 scope row (`E`/`A`/`I`/`K`/`P` when `uppercase`, else `e`/`a`/`i`/`k`/`p`) in
+/// canonical form, or `None` when `row` is not in that scope or its first value cannot be read.
+fn nip22_scope_row(row: &Tag, uppercase: bool) -> Option<Tag> {
     let value = row.content()?;
-    let canonical = match row.kind() {
-        "E" => EventId::from_hex(value).ok()?.to_hex(),
-        "A" => value.parse::<Coordinate>().ok()?.to_string(),
-        "P" => PublicKey::from_hex(value).ok()?.to_hex(),
-        "I" | "K" if !value.is_empty() => value.to_owned(),
-        _ => return None,
+    let (e_tag, a_tag, i_tag, k_tag, p_tag) = if uppercase {
+        ("E", "A", "I", "K", "P")
+    } else {
+        ("e", "a", "i", "k", "p")
+    };
+    let name = row.kind();
+    let canonical = if name == e_tag {
+        EventId::from_hex(value).ok()?.to_hex()
+    } else if name == a_tag {
+        value.parse::<Coordinate>().ok()?.to_string()
+    } else if name == p_tag {
+        PublicKey::from_hex(value).ok()?.to_hex()
+    } else if (name == i_tag || name == k_tag) && !value.is_empty() {
+        value.to_owned()
+    } else {
+        return None;
     };
     let rest = &row.as_slice()[2..];
-    let later: Vec<String> = if row.kind() == "E" {
+    let later: Vec<String> = if name == e_tag {
         let author = rest.get(1).and_then(|text| PublicKey::from_hex(text).ok());
         rest.iter()
             .take(1)
@@ -854,51 +1011,181 @@ fn root_scope_row(row: &Tag) -> Option<Tag> {
     } else {
         rest.to_vec()
     };
-    Some(Tag::custom(
-        row.kind(),
-        std::iter::once(canonical).chain(later),
-    ))
+    Some(Tag::custom(name, std::iter::once(canonical).chain(later)))
 }
 
-/// The root of the thread a parent belongs to, as that parent's own `e` tags name it.
-struct ThreadRoot {
-    id: EventId,
-    /// The relay hint of the parent's row, empty when it has none.
-    hint: String,
-    /// The author the parent's row carries when it is a public key: the fifth value of a marked
-    /// row, the fourth value of an unmarked row (NIP-01).
-    author: Option<PublicKey>,
+enum Nip22Family {
+    Nostr { has_a: bool, has_e: bool },
+    External,
 }
 
-impl ThreadRoot {
-    /// `None` when the parent has no `e` tag that can name a root: the parent is the root. A row
-    /// whose first value is not an event id names nothing and is skipped.
-    fn of(parent: &Event) -> Option<Self> {
-        let rows = || {
-            parent
-                .tags
-                .iter()
-                .filter(|row| row.kind() == "e")
-                .filter_map(|row| Some((row, EventId::from_hex(row.content()?).ok()?)))
-        };
-        fn marker(row: &Tag) -> Option<&str> {
-            row.as_slice().get(3).map(String::as_str)
+/// Extracts canonical NIP-22 scope rows from `event` in parent order while enforcing a single
+/// identity family (`I`/`i` alone, or at most one `A`/`a` and at most one `E`/`e` — first
+/// readable family wins) and at most one readable `K`/`k`. Returns an empty `Vec` when no
+/// readable `E`/`A`/`I` (or `e`/`a`/`i`) row exists.
+fn nip22_scope_rows(event: &Event, uppercase: bool) -> Vec<Tag> {
+    let (e_tag, a_tag, i_tag, k_tag) = if uppercase {
+        ("E", "A", "I", "K")
+    } else {
+        ("e", "a", "i", "k")
+    };
+    let mut family: Option<Nip22Family> = None;
+    let mut has_k = false;
+    let mut kept = Vec::new();
+    for row in event
+        .tags
+        .iter()
+        .filter_map(|row| nip22_scope_row(row, uppercase))
+    {
+        let name = row.kind();
+        if name == i_tag {
+            if family.is_some() {
+                continue;
+            }
+            family = Some(Nip22Family::External);
+        } else if name == a_tag {
+            match &mut family {
+                None => {
+                    family = Some(Nip22Family::Nostr {
+                        has_a: true,
+                        has_e: false,
+                    });
+                }
+                Some(Nip22Family::Nostr { has_a, .. }) if !*has_a => *has_a = true,
+                _ => continue,
+            }
+        } else if name == e_tag {
+            match &mut family {
+                None => {
+                    family = Some(Nip22Family::Nostr {
+                        has_a: false,
+                        has_e: true,
+                    });
+                }
+                Some(Nip22Family::Nostr { has_e, .. }) if !*has_e => *has_e = true,
+                _ => continue,
+            }
+        } else if name == k_tag {
+            if has_k {
+                continue;
+            }
+            has_k = true;
         }
-        let marked = |name: &str| rows().find(|(row, _)| marker(row) == Some(name));
-        let ((row, id), author) = match marked("root").or_else(|| marked("reply")) {
-            Some(found) => (found, 4),
-            // The deprecated positional scheme; a row marked `mention` (removed from NIP-10) is no root.
-            None => (rows().find(|(row, _)| marker(row) != Some("mention"))?, 3),
-        };
-        Some(Self {
-            id,
-            hint: row.as_slice().get(2).cloned().unwrap_or_default(),
-            author: row
-                .as_slice()
-                .get(author)
-                .and_then(|text| PublicKey::from_hex(text).ok()),
-        })
+        kept.push(row);
     }
+    if family.is_none() {
+        Vec::new()
+    } else {
+        kept
+    }
+}
+
+fn nip22_target(event: &Event, uppercase: bool) -> Option<ThreadTarget> {
+    let rows = nip22_scope_rows(event, uppercase);
+    if rows.is_empty() {
+        return None;
+    }
+    let (e_tag, a_tag, i_tag, k_tag, p_tag) = if uppercase {
+        ("E", "A", "I", "K", "P")
+    } else {
+        ("e", "a", "i", "k", "p")
+    };
+    let hint_of = |row: &Tag| {
+        row.as_slice()
+            .get(2)
+            .filter(|hint| !hint.is_empty())
+            .cloned()
+    };
+    let a_row = rows.iter().find(|row| row.kind() == a_tag);
+    let e_row = rows.iter().find(|row| row.kind() == e_tag);
+    let i_row = rows.iter().find(|row| row.kind() == i_tag);
+    let k_val = rows
+        .iter()
+        .find(|row| row.kind() == k_tag)
+        .and_then(Tag::content);
+    let p_key = rows
+        .iter()
+        .find(|row| row.kind() == p_tag)
+        .and_then(Tag::content)
+        .and_then(|value| PublicKey::from_hex(value).ok());
+
+    if let Some(a_row) = a_row {
+        let coordinate = a_row.content()?.parse::<Coordinate>().ok()?;
+        let id = e_row
+            .and_then(Tag::content)
+            .and_then(|value| EventId::from_hex(value).ok());
+        let hint = hint_of(a_row).or_else(|| e_row.and_then(hint_of));
+        Some(ThreadTarget::Coordinate {
+            coordinate,
+            id,
+            hint,
+        })
+    } else if let Some(e_row) = e_row {
+        let id = EventId::from_hex(e_row.content()?).ok()?;
+        let e_author = e_row
+            .as_slice()
+            .get(3)
+            .and_then(|value| PublicKey::from_hex(value).ok());
+        Some(ThreadTarget::Event {
+            id,
+            kind: k_val.and_then(|value| value.parse::<u16>().ok()),
+            author: p_key.or(e_author),
+            hint: hint_of(e_row),
+        })
+    } else if let Some(i_row) = i_row {
+        Some(ThreadTarget::External {
+            id: i_row.content()?.to_owned(),
+            kind: k_val.map(str::to_owned),
+            hint: hint_of(i_row),
+        })
+    } else {
+        None
+    }
+}
+
+fn nip10_target(event: &Event, direct_parent: bool) -> Option<ThreadTarget> {
+    let rows = || {
+        event
+            .tags
+            .iter()
+            .filter(|row| row.kind() == "e")
+            .filter_map(|row| Some((row, EventId::from_hex(row.content()?).ok()?)))
+    };
+    fn marker(row: &Tag) -> Option<&str> {
+        row.as_slice().get(3).map(String::as_str)
+    }
+    let marked = |name: &str| rows().find(|(row, _)| marker(row) == Some(name));
+    let found_marked = if direct_parent {
+        marked("reply").or_else(|| marked("root"))
+    } else {
+        marked("root").or_else(|| marked("reply"))
+    };
+    let ((row, id), author_slot) = match found_marked {
+        Some(found) => (found, 4),
+        // The deprecated positional scheme; a row marked `mention` (removed from NIP-10) is no root or parent.
+        None => {
+            let mut positional = rows().filter(|(row, _)| marker(row) != Some("mention"));
+            let found = if direct_parent {
+                positional.next_back()?
+            } else {
+                positional.next()?
+            };
+            (found, 3)
+        }
+    };
+    Some(ThreadTarget::Event {
+        id,
+        kind: Some(KIND_TEXT_NOTE),
+        author: row
+            .as_slice()
+            .get(author_slot)
+            .and_then(|text| PublicKey::from_hex(text).ok()),
+        hint: row
+            .as_slice()
+            .get(2)
+            .filter(|hint| !hint.is_empty())
+            .cloned(),
+    })
 }
 
 /// Why a draft cannot yet be finalized.

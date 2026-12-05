@@ -36,11 +36,17 @@ fava.publish(list).start()?;
 author, creation time, id and signature are unset. `List::new()` is the empty list, so the first edit
 of a list that does not exist yet is the same call.
 
-- An item matches a tag when the values of one start with all the values of the other:
-  `["p", alice]` and `["p", alice, "wss://hint"]` match each other. A row that is only a tag
-  name, such as a stray `["p"]`, matches only an identical tag. An add does nothing when its
-  section already has a match; a removal removes every match. Each call touches only its own
-  section; other tags, such as a set's `d`, stay.
+- Default matching uses one rule in both sections:
+  - A tag of length `<= 1`, such as a stray `["p"]`, matches only an identical tag.
+  - A single-letter NIP-01 tag (`p`, `e`, `a`, `t`, `r`, …) compares `[..2]` (tag name and primary
+    value), ignoring differing optional hints in cells `2+`: `["e", id, "wss://a"]` and
+    `["e", id, "wss://b"]` match each other.
+  - A multi-letter tag uses one-way prefix matching (`item.starts_with(tag)`), so longer rows with
+    trailing metadata match while shorter malformed rows neither block adds nor get removed.
+  - For domain-specific equivalence (such as canonical URL equality), use `add_item_matching`,
+    `remove_items_matching`, `add_private_item_matching`, and `remove_private_items_matching`.
+  An add does nothing when its section already has a match; a removal removes every match. Each
+  call touches only its own section; other tags, such as a set's `d`, stay.
 - No edit decrypts. A public edit leaves the content byte for byte, and so does a list whose
   encrypted items were not edited.
 - A private edit sets the encrypted items as content to encrypt (`Encrypted::to_self`), or empty

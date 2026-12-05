@@ -380,6 +380,7 @@ async fn pub_store_presigned(w: &mut W, content: String, author_name: String) {
         session: Some(author.public_key()),
         targets: BTreeSet::new(),
         answers: BTreeMap::new(),
+        gave_up: BTreeSet::new(),
         routing_finished: false,
         stopped: false,
     });
@@ -403,6 +404,7 @@ fn pub_store_unsigned(w: &mut W, content: String, author_name: String, relay: St
         session: Some(author.public_key()),
         targets: BTreeSet::from([relay_url(&relay)]),
         answers: BTreeMap::new(),
+        gave_up: BTreeSet::new(),
         routing_finished: true,
         stopped: false,
     });
@@ -1584,6 +1586,7 @@ async fn pub_store_presigned_targeting_challenging(
         targets: BTreeSet::from([url.clone()]),
         routing_finished: true,
         answers: BTreeMap::new(),
+        gave_up: BTreeSet::new(),
         stopped: false,
     });
     let transport = MockTransport::new();

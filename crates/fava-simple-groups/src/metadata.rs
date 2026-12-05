@@ -119,7 +119,7 @@ impl SimpleGroupMetadataEdit {
 
     /// Whether only members may read.
     pub fn private(self, value: bool) -> Self {
-        self.flag("private", value)
+        self.toggle("private", "public", value)
     }
 
     /// Whether only members may write.
@@ -134,7 +134,7 @@ impl SimpleGroupMetadataEdit {
 
     /// Whether the relay ignores ordinary join requests.
     pub fn closed(self, value: bool) -> Self {
-        self.flag("closed", value)
+        self.toggle("closed", "open", value)
     }
 
     /// Whether the group supports LiveKit rooms.
@@ -166,6 +166,15 @@ impl SimpleGroupMetadataEdit {
 
     fn flag(self, name: &str, value: bool) -> Self {
         self.replace(name, value.then(|| Tag::custom(name, [] as [&str; 0])))
+    }
+
+    fn toggle(self, when_true: &str, when_false: &str, value: bool) -> Self {
+        let chosen = if value { when_true } else { when_false };
+        Self(
+            self.0
+                .retain_tags(|row| row.kind() != when_true && row.kind() != when_false)
+                .tag(Tag::custom(chosen, [] as [&str; 0])),
+        )
     }
 
     fn replace(self, name: &str, tag: Option<Tag>) -> Self {

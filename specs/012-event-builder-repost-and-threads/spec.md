@@ -42,7 +42,7 @@ An app user reposts a text note (`kind: 1`), a long-form article (`kind: 30023`)
 4. **Given** a signed regular non-kind-1 event (such as kind `1063` by Alice), **When** the caller builds `EventBuilder::repost(&file)`, **Then** the draft has kind `16`, tags `["e", "<file.id>", "", "<alice>"]`, `["p", "<alice>"]`, and `["k", "1063"]`, with no `a` tag.
 5. **Given** a kind `1` reply carrying NIP-10 `"root"`/`"reply"` `e` tags and multiple `p` tags (Alice, Bob, Carol), OR a kind `1111` NIP-22 comment carrying `A`/`E`/`I`/`K`/`P` root tags and `a`/`e`/`k`/`p` parent tags, **When** the caller builds `EventBuilder::repost(&target)`, **Then** the repost does NOT copy any thread root tags, emits NO `"root"` or `"reply"` markers on its `e` tag, and `p`-tags ONLY the target's author (anti-threading).
 6. **Given** a signed event carrying a NIP-70 protected tag `["-"]`, OR an unsigned event (`sig == None`), **When** the caller builds `EventBuilder::repost(&target)`, **Then** the draft has empty `content` `""` while retaining the exact NIP-18 kind and tags.
-7. **Given** any repost draft, **When** the caller chains `Draft` setters such as `.set_content("")`, `.created_at(...)`, or `.tag(...)`, **Then** all ordinary draft setters apply and `finalize` produces a valid event.
+7. **Given** any repost draft, **When** the caller chains `EventBuilder` / `EventBuilderExt` setters such as `.set_content("")`, `.created_at(...)`, or `.tag(...)`, **Then** all ordinary builder setters apply and `finalize` produces a valid event.
 
 ---
 
@@ -66,23 +66,23 @@ An app replies to an existing kind `1111` comment received from the network whos
 
 ### User Story 3 — Read Thread Root/Parent and Build Reply-Thread Filters (Priority: P2)
 
-An app displays a note, article, or comment thread. Without writing NIP-10 or NIP-22 tag parsers or duplicating kind-selection logic, the app reads an event's `ThreadRoot` and direct `ThreadParent` and opens a live subscription or cache query for replies using `reply_filter(&target)`.
+An app displays a note, article, or comment thread. Without writing NIP-10 or NIP-22 tag parsers or duplicating kind-selection logic, the app reads an event's thread root and direct parent via `thread_root(&event)` and `thread_parent(&event)` (returning `Option<ThreadTarget>`) and opens a live subscription or cache query for replies using `reply_filter(&target)`.
 
-**Why this priority**: Eliminates repeated NIP-10/NIP-22 tag parsing in apps (`docs/notes/wanted-capabilities.md:300-314`) and lets `EventBuilder::reply` and callers share one single owner for thread interpretation.
+**Why this priority**: Eliminates repeated NIP-10/NIP-22 tag parsing in apps (`docs/notes/wanted-capabilities.md:300-314`) and lets `EventBuilder::reply` and callers share one single owner for thread interpretation with one non-redundant `ThreadTarget` type.
 
-**Independent Test**: Unit tests in `fava-event-builder` verifying `ThreadRoot::of`, `ThreadParent::of`, and `reply_filter` across NIP-10 marked/positional notes, NIP-22 comments (event, coordinate, external roots, malformed parents), and non-reply kinds, plus a `fava` test passing `reply_filter(&event)` directly to `fava.subscribe(...)` and `fava.query(...)`.
+**Independent Test**: Unit tests in `fava-event-builder` verifying `thread_root`, `thread_parent`, and `reply_filter` across NIP-10 marked/positional notes, NIP-22 comments (event, coordinate, external roots, malformed parents), and non-reply kinds, plus a `fava` test passing `Filter::from(reply_filter(&event))` into `fava.subscribe(...)` and `fava.query(...)`.
 
 **Acceptance Scenarios**:
 
-1. **Given** a kind `1` reply (marked `root`+`reply`, marked `root`-only, marked `reply`-only, or deprecated positional `e` tags with `mention` skipped), **When** the app calls `ThreadRoot::of(&event)` and `ThreadParent::of(&event)`, **Then** root and direct parent `EventId`, optional hint, and optional author match NIP-10 rules identically to `EventBuilder::reply`.
-2. **Given** a kind `1111` comment on an event (`E`), coordinate (`A`, with or without accompanying `E`), or external identifier (`I`), **When** the app calls `ThreadRoot::of(&event)` and `ThreadParent::of(&event)`, **Then** the uppercase root scope and lowercase parent scope are returned using the same single-root rules as `EventBuilder::reply`.
-3. **Given** a root kind `1` note (no usable `e` tags), a kind `1111` comment with no readable root tags, or any other kind (e.g., `kind: 30023` or `kind: 1063`), **When** the app calls `ThreadRoot::of(&event)`, **Then** it returns `None`.
+1. **Given** a kind `1` reply (marked `root`+`reply`, marked `root`-only, marked `reply`-only, or deprecated positional `e` tags with `mention` skipped), **When** the app calls `thread_root(&event)` and `thread_parent(&event)`, **Then** root and direct parent `ThreadTarget::Event` (`id`, `kind: Some(1)`, optional `hint`, and optional `author`) match NIP-10 rules identically to `EventBuilder::reply`.
+2. **Given** a kind `1111` comment on an event (`E`), coordinate (`A`, with or without accompanying `E`), or external identifier (`I`), **When** the app calls `thread_root(&event)` and `thread_parent(&event)`, **Then** the uppercase root scope and lowercase parent scope are returned as `ThreadTarget` using the same single-root rules as `EventBuilder::reply`.
+3. **Given** a root kind `1` note (no usable `e` tags), a kind `1111` comment with no readable root tags, or any other kind (e.g., `kind: 30023` or `kind: 1063`), **When** the app calls `thread_root(&event)`, **Then** it returns `None`.
 4. **Given** any target event, **When** the app calls `reply_filter(&target)`, **Then**:
    - for `kind == 1`, it returns `FilterSnapshot` matching `kinds: [1]` and `#e: [target.id]`;
    - for replaceable/addressable targets (`target.coordinate().is_some()`), it returns `FilterSnapshot` matching `kinds: [1111]` and `#A: [coordinate]`;
    - for `kind == 1111`, it returns `FilterSnapshot` matching `kinds: [1111]` and `#e: [target.id]`;
    - for any other regular/ephemeral kind, it returns `FilterSnapshot` matching `kinds: [1111]` and `#E: [target.id]`.
-5. **Given** a `FilterSnapshot` returned by `reply_filter(&target)`, **When** the app passes it directly to `fava.subscribe(reply_filter(&target))` or `fava.query(reply_filter(&target))`, **Then** it compiles and matches replies built by `EventBuilder::reply(&target)` without manual field copying.
+5. **Given** a `FilterSnapshot` returned by `reply_filter(&target)`, **When** the app passes `Filter::from(reply_filter(&target))` to `fava.subscribe(...)` or `fava.query(...)`, **Then** it compiles and matches replies built by `EventBuilder::reply(&target)` without manual field copying.
 
 ---
 
@@ -96,8 +96,8 @@ A contributor or agent reading repository specs and capability notes finds accur
 
 **Acceptance Scenarios**:
 
-1. **Given** `docs/notes/wanted-capabilities.md:213, 318, 1489, 1492`, **When** updated, **Then** it accurately records `fava-event-builder`'s `reply`, `repost`, `ThreadRoot`/`ThreadParent`, and `reply_filter`, and records `fava-simple-groups` for saved-group lists (`10009`).
-2. **Given** `docs/specs/boundaries.md:1376-1384, 1455-1458, 1500-1503`, `docs/specs/publications.md:1717-1728`, and `docs/specs/event-builder.md:220, 313-322`, **When** updated, **Then** all three specs agree that `repost` lives in `fava-event-builder` alongside `reply`, document the tightened A14 root rule, and record the new assumptions for `repost`, `ThreadRoot`/`ThreadParent`, and `reply_filter`.
+1. **Given** `docs/notes/wanted-capabilities.md:213, 318, 1489, 1492`, **When** updated, **Then** it accurately records `fava-event-builder`'s `reply`, `repost`, `thread_root`/`thread_parent`, and `reply_filter`, and records `fava-simple-groups` for saved-group lists (`10009`).
+2. **Given** `docs/specs/boundaries.md:1376-1384, 1455-1458, 1500-1503`, `docs/specs/publications.md:1745-1756`, `docs/specs/event-builder.md`, and `docs/EXPLICIT_REQUIREMENTS.md`, **When** updated, **Then** all specs agree that `repost` lives in `fava-event-builder` alongside `reply`, record the 2026-12-05 ruling on simplified thread parsing and defensive parsing, document the tightened A14 root rule, and record the new assumptions for `repost`, `ThreadTarget` (`thread_root`/`thread_parent`), and `reply_filter`.
 
 ### Edge Cases
 
@@ -105,7 +105,7 @@ A contributor or agent reading repository specs and capability notes finds accur
 - **Reposting an addressable event whose `d` tag is empty or absent**: `target.coordinate()` yields `"<kind>:<pubkey>:"`, matching `tag_event` and `reply`.
 - **NIP-70 protected tag check**: Any tag with `tag.kind() == "-"` (e.g., `["-"]`) suppresses embedding `target`'s JSON in `content`, yielding `content == ""`.
 - **Malformed NIP-22 parent with unreadable first root tag followed by readable root tag**: Unreadable tags (`["E"]`, `["A", "junk"]`, `["I", ""]`) are skipped before selecting the winning root family, preserving existing `reply_comment.feature:181-200` behavior.
-- **NIP-10 positional parent with 1 vs 2+ `e` tags**: With 1 unmarked `e` tag `[e0]`, both `ThreadRoot::of` and `ThreadParent::of` return `e0`; with 2+ unmarked `e` tags `[e0, e1, e2]` (skipping any `mention`-marked tags), `ThreadRoot::of` returns `e0` and `ThreadParent::of` returns `e2`.
+- **NIP-10 positional parent with 1 vs 2+ `e` tags**: With 1 unmarked `e` tag `[e0]`, both `thread_root` and `thread_parent` return `e0`; with 2+ unmarked `e` tags `[e0, e1, e2]` (skipping any `mention`-marked tags), `thread_root` returns `e0` and `thread_parent` returns `e2`.
 - **`Filter::from(FilterSnapshot)` with empty sets**: Preserves `Some(BTreeSet::new())` semantics (so `matches_nothing()` filters stay non-matching rather than becoming unconstrained).
 
 ## Requirements
@@ -117,24 +117,22 @@ A contributor or agent reading repository specs and capability notes finds accur
 - **FR-003**: Project `EventBuilder::repost` through UniFFI in `crates/fava-event-builder/src/uniffi.rs` as `#[uniffi::constructor(name = "repost")] fn uniffi_repost(target: &Arc<Event>) -> Arc<Self>`.
 - **FR-004**: Add executable BDD coverage in `crates/fava-event-builder/tests/features/repost.feature` (and step bindings in `tests/bdd.rs`) covering all target kinds, NIP-70/unsigned content suppression, and anti-threading (reply and comment targets).
 - **FR-005**: Tighten NIP-22 root-scope extraction in `fava-event-builder` so a malformed kind `1111` parent propagates at most one root identity family (`I` alone, or `A` with optional single `E`, or `E` with optional single `A` — first readable family wins) and at most one readable `K` tag; update `docs/specs/event-builder.md` A14 and `crates/fava-event-builder/tests/features/reply_comment.feature`.
-- **FR-006**: Expose public `ThreadReference`, `ThreadRoot`, and `ThreadParent` types in `fava-event-builder` with `ThreadRoot::of(&Event) -> Option<ThreadRoot>` and `ThreadParent::of(&Event) -> Option<ThreadParent>` covering both NIP-10 (`kind: 1`) and NIP-22 (`kind: 1111`), sharing the exact parsing logic used internally by `EventBuilder::reply`.
-- **FR-007**: Expose `pub fn reply_filter(target: &Event) -> FilterSnapshot` in `fava-event-builder` selecting NIP-10 (`kind: 1`, `#e`) or NIP-22 (`kind: 1111`, `#A` / `#E` / `#e`) from `target`, and implement `From<FilterSnapshot> for fava::Filter` and `From<FilterSnapshot> for Vec<fava::Filter>` in `fava` so `fava.subscribe(reply_filter(&target))` and `fava.query(reply_filter(&target))` work directly.
-- **FR-008**: Update stale documentation in `docs/notes/wanted-capabilities.md`, `docs/specs/boundaries.md`, `docs/specs/publications.md`, `docs/specs/event-builder.md`, and `crates/fava-event-builder/README.md`.
+- **FR-006**: Expose one public `ThreadTarget` enum (`Event`, `Coordinate`, `External`, with zero duplicated fields and convenience accessors `author()`, `hint()`, `event_id()`, `coordinate()`) and two pure functions `pub fn thread_root(event: &Event) -> Option<ThreadTarget>` and `pub fn thread_parent(event: &Event) -> Option<ThreadTarget>` in `fava-event-builder`, covering both NIP-10 (`kind: 1`) and NIP-22 (`kind: 1111`), sharing the exact parsing logic used internally by `EventBuilder::reply`.
+- **FR-007**: Expose `pub fn reply_filter(target: &Event) -> FilterSnapshot` in `fava-event-builder` selecting NIP-10 (`kind: 1`, `#e`) or NIP-22 (`kind: 1111`, `#A` / `#E` / `#e`) from `target`, and implement `From<FilterSnapshot> for fava::Filter` in `fava` (preserving `fava.md` A30's `impl Into<Vec<Filter>>` signatures; Rust's orphan rule E0117 prohibits `From<FilterSnapshot> for Vec<Filter>`) so `fava.subscribe(Filter::from(reply_filter(&target)))` and `fava.query(Filter::from(reply_filter(&target)))` work without manual field copying.
+- **FR-008**: Record the user's 2026-12-05 ruling in `docs/EXPLICIT_REQUIREMENTS.md` and `docs/specs/event-builder.md`, and update stale documentation in `docs/notes/wanted-capabilities.md`, `docs/specs/boundaries.md`, `docs/specs/publications.md`, `docs/specs/event-builder.md`, and `crates/fava-event-builder/README.md`.
 - **FR-009**: Leave `content!` `nprofile` vs `npub` (`event-builder.md` A15) and empty relay hints (`event-builder.md` A11) untouched as separate owner calls, and never delegate `Target::Event` in `content!` to `fava_nip19::Nip19::encode_event`.
 
 ### Key Entities
 
 - **`KIND_REPOST` / `KIND_GENERIC_REPOST`**: `u16` kind constants (`6` and `16`) in `fava-primitives`.
 - **`EventBuilder::repost`**: Infallible constructor in `fava-event-builder` (with UniFFI projection).
-- **`ThreadReference`**: Enum naming a thread target (`Event`, `Coordinate`, or `External`).
-- **`ThreadRoot`**: Public struct describing an event's thread root (target, optional kind string, optional root author).
-- **`ThreadParent`**: Public struct describing an event's direct reply parent (target, optional kind string, optional parent author).
+- **`ThreadTarget`**: Single public enum naming a thread root or direct parent (`Event`, `Coordinate`, or `External`) with no duplicated fields, returned by `thread_root(&Event)` and `thread_parent(&Event)`.
 - **`reply_filter`**: Pure function returning a `FilterSnapshot` for replies to a target event.
 
 ## Success Criteria
 
-- **SC-001**: `tools/bazelw test //crates/fava-primitives:... //crates/fava-event-builder:... //crates/fava:tests` passes cleanly, including the new `repost.feature` and tightened `reply_comment.feature` BDD scenarios and doctests.
-- **SC-002**: `EventBuilder::repost` passes with `--config=uniffi` / `--features uniffi` build checks (`fava-event-builder/src/uniffi.rs`).
+- **SC-001**: `tools/bazelw test //crates/fava-primitives/... //crates/fava-event-builder/... //crates/fava/...` passes cleanly, including the new `repost.feature` and tightened `reply_comment.feature` BDD scenarios and doctests.
+- **SC-002**: `EventBuilder::repost` passes with `--features uniffi` checks (`fava-event-builder/src/uniffi.rs` and `fava --features uniffi`).
 - **SC-003**: `fava-event-builder` adds zero new crate dependencies (`fava-primitives` + `fava-nip19` only; no dependency on `fava`).
-- **SC-004**: `EventBuilder::reply` and `ThreadRoot::of` share one single NIP-10 and NIP-22 root parser with zero duplicated tag-matching rules.
+- **SC-004**: `EventBuilder::reply`, `thread_root`, and `thread_parent` share one single NIP-10 and NIP-22 parser with zero duplicated tag-matching rules.
 - **SC-005**: Stale repost/reply/saved-group claims in `wanted-capabilities.md`, `boundaries.md`, `publications.md`, and `event-builder.md` are reconciled consistently.

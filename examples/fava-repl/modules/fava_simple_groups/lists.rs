@@ -31,12 +31,30 @@ pub(super) fn binding() -> TypeBinding {
             },
         ),
         Function::sync(
-            "groups", Some(Receiver::Ref), params![], "pub fn groups(&self) -> Vec<SimpleGroup>", "Reads the public and known decrypted group rows as actual handles.",
+            "groups", Some(Receiver::Ref), params![], "pub fn groups(&self) -> Vec<SimpleGroup>", "Reads the public group rows as actual handles.",
             |call| Ok(Value::List(call.app::<Held<List>>()?.value.groups().into_iter().map(group).collect())),
         ),
         Function::sync(
-            "relays", Some(Receiver::Ref), params![], "pub fn relays(&self) -> Vec<RelayUrl>", "Reads the public and known decrypted relay-browser rows.",
+            "private_groups", Some(Receiver::Ref), params![], "pub fn private_groups(&self) -> Option<Vec<SimpleGroup>>", "Reads the encrypted group rows as actual handles, or null when encrypted content is unknown.",
+            |call| {
+                Ok(match call.app::<Held<List>>()?.value.private_groups() {
+                    Some(groups) => Value::List(groups.into_iter().map(group).collect()),
+                    None => Value::Null,
+                })
+            },
+        ),
+        Function::sync(
+            "relays", Some(Receiver::Ref), params![], "pub fn relays(&self) -> Vec<RelayUrl>", "Reads the public relay-browser rows.",
             |call| Ok(Value::List(call.app::<Held<List>>()?.value.relays().into_iter().map(|relay| Value::Text(relay.to_string())).collect())),
+        ),
+        Function::sync(
+            "private_relays", Some(Receiver::Ref), params![], "pub fn private_relays(&self) -> Option<Vec<RelayUrl>>", "Reads the encrypted relay-browser rows, or null when encrypted content is unknown.",
+            |call| {
+                Ok(match call.app::<Held<List>>()?.value.private_relays() {
+                    Some(relays) => Value::List(relays.into_iter().map(|relay| Value::Text(relay.to_string())).collect()),
+                    None => Value::Null,
+                })
+            },
         ),
         Function::asynchronous(
             "encrypt", Some(Receiver::Value), params![("encryptor", "&E")], "fn encrypt<E: Encryptor + ?Sized>(self, encryptor: &E) -> impl Future<Output = Result<Self, E::Error>>", "Encrypts the draft's private edits through the supplied Fava's normal signer path.",

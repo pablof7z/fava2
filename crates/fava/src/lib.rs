@@ -638,9 +638,13 @@ impl Fava {
     pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>> {
         self.inner.publications.publication(id)
     }
+    /// Every currently retained publication (restored and in-session), ordered by id.
+    pub fn publications(&self) -> Vec<Live<PublicationState>> {
+        self.inner.publications.publications()
+    }
     /// Stops this publication's remaining delivery work, retaining its readable progress.
-    pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure> {
-        self.inner.publications.stop(id)
+    pub fn stop_publication(&self, id: PublicationId) {
+        self.inner.publications.stop(id);
     }
 }
 
@@ -2167,5 +2171,190 @@ mod tests {
         assert_eq!(transport.relay(&url).liveness_checks(), 1);
         assert_eq!(transport.relay(&idle_url).connects(), 0);
         sub.stop();
+    }
+
+    #[tokio::test]
+    async fn dropping_fava_with_parked_publications_tears_down_runtime_and_preserves_json_store() {
+        use fava_live::Changes;
+        use fava_publications_store_json::JsonPublicationStore;
+        use fava_routing::{Destination, RouteRequest, RouterObservation, RouterWork};
+
+        struct TrackedPendingSigner {
+            pubkey: PublicKey,
+            token: Arc<()>,
+        }
+        impl Signer for TrackedPendingSigner {
+            fn public_key(&self) -> PublicKey {
+                self.pubkey
+            }
+            fn signature(
+                &self,
+                _: &Event,
+            ) -> fava_signer::SignerFuture<fava_primitives::Signature> {
+                let held = Arc::clone(&self.token);
+                Box::pin(async move {
+                    let _keep = held;
+                    std::future::pending().await
+                })
+            }
+        }
+
+        struct UnfinishedRouter {
+            token: Arc<()>,
+            observation: Value<RouterObservation>,
+        }
+        struct UnfinishedWork {
+            _token: Arc<()>,
+            observation: Value<RouterObservation>,
+        }
+        impl Router for UnfinishedRouter {
+            fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+                Box::new(UnfinishedWork {
+                    _token: Arc::clone(&self.token),
+                    observation: self.observation.clone(),
+                })
+            }
+        }
+        impl RouterWork for UnfinishedWork {
+            fn routes(&self, _: &[Destination]) -> RouterObservation {
+                self.observation.snapshot().as_ref().clone()
+            }
+            fn changes(&self) -> Option<Changes> {
+                Some(self.observation.live().changes())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "fava-drop-teardown-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let alice = TestAccount::new("alice-drop");
+        let silent_relay = RelayUrl::parse("wss://fava-drop-silent.example").unwrap();
+        let accepted_relay = RelayUrl::parse("wss://fava-drop-accepted.example").unwrap();
+
+        let transport_arc = Arc::new(MockTransport::new());
+        transport_arc.relay(&silent_relay).silent(true);
+        let transport_weak = Arc::downgrade(&transport_arc);
+        let silent_mock = transport_arc.relay(&silent_relay);
+        let transport_dyn: Arc<dyn fava_relay::Transport> = transport_arc.clone();
+
+        let event_cache = cache();
+        let cache_weak = Arc::downgrade(&event_cache);
+
+        let router_token = Arc::new(());
+        let router_weak = Arc::downgrade(&router_token);
+        let router_obs = Value::new(RouterObservation {
+            destinations: Vec::new(),
+            finished: false,
+        });
+        let prepared_router = PreparedRouter::new(move |_| UnfinishedRouter {
+            token: Arc::clone(&router_token),
+            observation: router_obs.clone(),
+        });
+
+        let signer_token = Arc::new(());
+        let signer_weak = Arc::downgrade(&signer_token);
+
+        let fava = Fava::builder(
+            JsonPublicationStore::new(&dir),
+            Arc::clone(&event_cache),
+            FavaRelayPools::builder(transport_dyn),
+        )
+        .routers([prepared_router])
+        .build()
+        .unwrap();
+        let fava_inner_weak = Arc::downgrade(&fava.inner);
+
+        let id_retrying = fava
+            .publish(Arc::new(alice.note("retrying", 1).await))
+            .only_on_relays([silent_relay.clone()])
+            .start()
+            .unwrap();
+        let id_signing = fava
+            .publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("signing"))
+            .with_session(Session::Signer(Arc::new(TrackedPendingSigner {
+                pubkey: alice.public_key(),
+                token: signer_token,
+            })))
+            .only_on_relays([accepted_relay.clone()])
+            .start()
+            .unwrap();
+        let id_routing = fava
+            .publish(Arc::new(alice.note("routing", 2).await))
+            .start()
+            .unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while silent_mock.connects() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(silent_mock);
+        drop(event_cache);
+        drop(transport_arc);
+        drop(fava);
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while fava_inner_weak.strong_count() > 0
+                || router_weak.strong_count() > 0
+                || signer_weak.strong_count() > 0
+                || cache_weak.strong_count() > 0
+                || transport_weak.strong_count() > 0
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("dropping Fava must release Fava, routing, signer, relay pool, and event store");
+
+        // All three unfinished <id>.json files remain intact on disk with stopped == false.
+        let persisted = JsonPublicationStore::new(&dir).load().unwrap();
+        assert_eq!(persisted.len(), 3);
+        for id in [id_retrying, id_signing, id_routing] {
+            let record = persisted
+                .iter()
+                .find(|record| record.id == id)
+                .expect("persisted record survives Fava drop");
+            assert!(!record.stopped);
+        }
+
+        // Reopen Fava against the same JsonPublicationStore: publications() enumerates all three
+        // and delivery resumes and completes cleanly.
+        let reopened = Fava::builder(
+            JsonPublicationStore::new(&dir),
+            cache(),
+            FavaRelayPools::builder(Arc::new(MockTransport::new())),
+        )
+        .build()
+        .unwrap();
+        let mut restored_ids: Vec<_> = reopened
+            .publications()
+            .into_iter()
+            .map(|live| live.snapshot().record.id)
+            .collect();
+        restored_ids.sort();
+        let mut expected_ids = vec![id_retrying, id_signing, id_routing];
+        expected_ids.sort();
+        assert_eq!(restored_ids, expected_ids);
+
+        reopened.log_in(alice.signer());
+        for id in [id_retrying, id_signing, id_routing] {
+            let mut progress = reopened.publication(id).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while !progress.snapshot().record.is_terminal() {
+                    progress.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!progress.snapshot().record.stopped);
+        }
+        assert!(JsonPublicationStore::new(&dir).load().unwrap().is_empty());
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

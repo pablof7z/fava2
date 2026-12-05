@@ -151,6 +151,7 @@ fn build_record(
         session: Some(session_account.public_key()),
         targets: BTreeSet::from([parse_relay(relay)]),
         answers: BTreeMap::new(),
+        gave_up: BTreeSet::new(),
         routing_finished: false,
         stopped,
     };

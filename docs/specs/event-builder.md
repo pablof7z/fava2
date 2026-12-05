@@ -179,6 +179,19 @@ inherit all `EventBuilder` methods via `EventBuilderExt`. The user agreed:
 
 2026-12-04, current session; exact UTC message time unavailable. This changes A22 and A24.
 
+An agent presented a plan to restore `EventBuilder::repost`, tighten NIP-22 malformed-parent root
+propagation, and expose NIP-10/NIP-22 thread parsing (initially proposed as three types:
+`ThreadReference`, `ThreadRoot`, and `ThreadParent`) plus `reply_filter`. The user answered:
+
+> thread parsing is useful; I'm surprise it requires so many different types and duplicated data; I leave it up to you to review if that makes sense or not.
+> defensive programming is good: events can carry any kind of crazy payloads so being a bit defensive on what we do and how we parse them is a good thing
+> go ahead
+
+2026-12-05 17:38, Antigravity session `bd09f2b9-fa71-49fb-9960-3656d021cba5`. Thread parsing is
+simplified to one non-redundant `ThreadTarget` enum returned by `thread_root` and `thread_parent`
+(A28); defensive NIP-22 root extraction is tightened in A14; `repost` and `reply_filter` are A27
+and A29.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -226,12 +239,13 @@ inherit all `EventBuilder` methods via `EventBuilderExt`. The user agreed:
   reads the serialized form back into the same draft. A caller
   that inspects a draft or edits it as JSON uses this serialization instead of a second copy of
   the fields; no setters were added for it.
-- A8. **Owner of semantic tagging (2026-10-27).** The user asked to "add support on event builder
-  to tag events and pubkeys". Event and pubkey tagging and reply builders live in
-  `fava-event-builder`, as methods on `EventBuilder`. This supersedes their placement in
-  [publications](publications.md) A22 and leaves [boundaries](boundaries.md) A8 (which asks where
-  such builders live) partly answered (repost and the group `h` builder stay open). The scenarios
-  in `crates/fava-event-builder/tests/features/` are the executable specification.
+- A8. **Owner of semantic tagging (2026-10-27; completed 2026-12-05).** The user asked to "add
+  support on event builder to tag events and pubkeys" (2026-10-27) and for `EventBuilder::repost`
+  (2026-09-04). Event and pubkey tagging, `reply`, `repost` (A27), and thread-reading/filter
+  helpers (A28, A29) all live in `fava-event-builder`. This supersedes their placement in
+  [publications](publications.md) A22 and closes [boundaries](boundaries.md) A8 (group `h`
+  preparation lives in `fava-simple-groups`). The scenarios in
+  `crates/fava-event-builder/tests/features/` are the executable specification.
 - A9. **Reference identity and verbatim raw rows (2026-10-27).** A row's *reference* is its tag
   name plus its first value, the part NIP-01 indexes
   (`https://raw.githubusercontent.com/nostr-protocol/nips/master/01.md`, nostr-protocol/nips
@@ -323,19 +337,24 @@ inherit all `EventBuilder` methods via `EventBuilderExt`. The user agreed:
   carry the authors of nostr events, and "when the parent event is replaceable or addressable,
   also include an `e` tag referencing its id". Rows, in order, each through the reference check of
   A9 (uppercase and lowercase names are different references, so `E` and `e` never collide):
-  - Root scope. A parent of kind 1111 passes on the readable ones of its `E`, `A`, `I`, `K` and
-    `P` rows in the parent's order. A row is readable when its first value is: `E` an event id
-    (`EventId`), `A` a coordinate (`Coordinate`) and `P` a public key (`PublicKey`), each written
-    in canonical form (lowercase hex); `I` and `K` any non-empty value as written, because `K` can
-    be an external type such as `web` (NIP-73). An `E` row keeps its id and hint and, when its
-    fourth value is a public key (`PublicKey::from_hex`), that author in canonical form; nothing
-    after it is kept, as on the NIP-10 path. The later values of the other rows stay as written.
-    A row that is not readable is skipped. The parent continues a thread only when one of these
-    rows is an `E`, `A` or `I`. The copied rows go through the reference check of
-    A9, so a `P` row with the key in uppercase hex and one in lowercase become one row, the first. A
-    comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
-    is the root: `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable, else
-    `["E", "<id>", "", "<author>"]`; then `["K", "<parent kind>"]` and `["P", "<author>"]`.
+  - Root scope. A parent of kind 1111 passes on its readable `E`, `A`, `I`, `K` and `P` rows in
+    the parent's order, defensively enforcing a single root identity family and at most one `K`
+    tag (tightened 2026-12-05): the first readable `E`, `A` or `I` locks the root family — an `I`
+    locks to external (keeping that one `I` and dropping any subsequent `I`, `A` or `E`), while an
+    `A` or `E` locks to Nostr (keeping at most one `A` and at most one `E`, and dropping any
+    subsequent duplicate `A`/`E` or conflicting `I`); at most one readable `K` is kept (the first).
+    A row is readable when its first value is: `E` an event id (`EventId`), `A` a coordinate
+    (`Coordinate`) and `P` a public key (`PublicKey`), each written in canonical form (lowercase
+    hex); `I` and `K` any non-empty value as written, because `K` can be an external type such as
+    `web` (NIP-73). An `E` row keeps its id and hint and, when its fourth value is a public key
+    (`PublicKey::from_hex`), that author in canonical form; nothing after it is kept, as on the
+    NIP-10 path. The later values of the other rows stay as written. A row that is not readable is
+    skipped. The parent continues a thread only when one of these rows is an `E`, `A` or `I`. The
+    copied rows go through the reference check of A9, so a `P` row with the key in uppercase hex
+    and one in lowercase become one row, the first. A comment on an external identifier has an `I`
+    and no `P`, and none is added. Any other parent is the root: `["A", "<kind>:<pubkey>:<d>"]`
+    when it is replaceable or addressable, else `["E", "<id>", "", "<author>"]`; then
+    `["K", "<parent kind>"]` and `["P", "<author>"]`.
   - Parent, always the event replied to: `["a", "<kind>:<pubkey>:<d>"]` when it is replaceable or
     addressable, then `["e", "<id>", "", "<author>"]`; then `["k", "<parent kind>"]` and
     `["p", "<author>"]`. The relay slot is `""` for the reason in A11.
@@ -498,23 +517,64 @@ inherit all `EventBuilder` methods via `EventBuilderExt`. The user agreed:
   logged-in signer) and `fava-signer` for `dyn Signer` ([fava-signer](signer.md) A15); the orphan
   rule allows no impl for every `S: Signer`, so a signer is passed as `Arc<dyn Signer>`. Agent
   design, reviewed by Opus.
+- A27. **`repost` (2026-12-05).** `EventBuilder::repost(target: &Event) -> Self` is an infallible
+  constructor matching `reply` (A13) and `tag_event` (A11), with no wrapper target type or error
+  type. It selects `KIND_REPOST` (`6`, `fava-primitives`) for a kind `1` text note and
+  `KIND_GENERIC_REPOST` (`16`) for every other kind; tags `target` via `tag_event(target)`
+  (emitting a valid 2-cell `a` tag for any replaceable or addressable target via
+  `target.coordinate()`, a 4-cell `e` tag with an empty relay hint and target author, and `p` for
+  `target`'s author only — anti-threading: never copying thread tags, `"root"`/`"reply"` markers,
+  or other `p` tags from `target`); appends `["k", "<target.kind>"]` when `target.kind != 1`; and
+  sets `content` to `serde_json::to_string(target)` when `target.sig.is_some()` and `target` has
+  no NIP-70 protected tag (`tag.kind() == "-"`), leaving `content` empty `""` otherwise. Projected
+  through UniFFI as `#[uniffi::constructor(name = "repost")]`. Empty relay hints follow A11 (still
+  an open owner call).
+- A28. **Thread parsing: `ThreadTarget`, `thread_root`, and `thread_parent` (2026-12-05).**
+  Following the user's review rejecting redundant structs and duplicated fields, thread parsing
+  exposes one enum `ThreadTarget` (`Event { id, kind: Option<u16>, author, hint }`,
+  `Coordinate { coordinate, id, hint }`, `External { id, kind: Option<String>, hint }`) with
+  convenience accessors (`author()`, `hint()`, `event_id()`, `coordinate()`) and two pure
+  functions: `thread_root(&Event) -> Option<ThreadTarget>` and
+  `thread_parent(&Event) -> Option<ThreadTarget>`. `Coordinate` carries its own `kind` and
+  `public_key` without duplicating them; `External` carries no Nostr `author`; `Event.kind` is
+  `Option<u16>` (`Some(KIND_TEXT_NOTE)` for NIP-10, parsed `u16` from the first readable `K`/`k`
+  for NIP-22, `None` if absent or non-numeric). Both functions share the exact NIP-10 and
+  single-family NIP-22 parsing logic used by `EventBuilder::reply` (A13, A14) and return `None`
+  for non-reply kinds or events without readable thread tags.
+- A29. **`reply_filter` and `From<FilterSnapshot> for fava::Filter` (2026-12-05).**
+  `pub fn reply_filter(target: &Event) -> FilterSnapshot` selects the reply filter from `target`
+  so apps never duplicate NIP-10 vs NIP-22 filter selection: kind `1` -> `kinds: [1], #e: [id]`;
+  replaceable or addressable (`target.coordinate().is_some()`) -> `kinds: [1111], #A: [coordinate]`;
+  kind `1111` -> `kinds: [1111], #e: [id]`; any other kind -> `kinds: [1111], #E: [id]`.
+  `fava-event-builder` keeps zero dependency on `fava`; `fava` implements
+  `From<FilterSnapshot> for Filter` (preserving empty `Some(BTreeSet::new())` non-matching sets),
+  keeping `fava`'s `subscribe`/`query` signatures on `impl Into<Vec<Filter>>` ([fava](fava.md) A30)
+  with no extra filter types (Rust's orphan rule E0117 prohibits `From<FilterSnapshot> for
+  Vec<Filter>`). Callers pass `Filter::from(reply_filter(&target))` to `fava.subscribe(...)` or
+  `fava.query(...)` and can chain `.limit(...)`/`.since(...)` on the returned live `Filter`.
 
 ## Design
 
-`fava-event-builder` owns event drafts, their DSL and JSON input, and finalization.
-`fava-primitives` owns `Event`, its field types and the canonical id calculation. Protocol
-construction composes the DSL; signing receives the resulting event through its separate owner.
+`fava-event-builder` owns event drafts, their DSL and JSON input, semantic tagging (`tag_pubkey`,
+`tag_event`, `reply`, `repost`), NIP-10/NIP-22 thread parsing (`ThreadTarget`, `thread_root`,
+`thread_parent`, `reply_filter`), and finalization. `fava-primitives` owns `Event`, its field
+types, kind constants (`KIND_REPOST`, `KIND_GENERIC_REPOST`, `KIND_COMMENT`, …), `FilterSnapshot`,
+and the canonical id calculation. Protocol construction composes the DSL; signing receives the
+resulting event through its separate owner.
 
 A draft can be incomplete and can carry any event field. Callers start empty, from a JSON object
-(`try_from`) or from an existing event (`from(&Event)`, which keeps kind, tags and content), and
-edit through the same chained methods. Finalization requires `kind` and keeps every field the
-draft has; it fills an unset author from its argument, an unset creation time with the current
-time, and an unset id with the id operation from `fava-primitives` (A16 to A19). Failure
-identifies the missing `kind` and leaves the draft available to complete and finalize again.
+(`try_from`), from an existing event (`from(&Event)`, which keeps kind, tags and content), or from
+a reply or repost (`reply(&Event)`, `repost(&Event)`), and edit through the same chained methods.
+Finalization requires `kind` and keeps every field the draft has; it fills an unset author from
+its argument, an unset creation time with the current time, and an unset id with the id operation
+from `fava-primitives` (A16 to A19). Failure identifies the missing `kind` and leaves the draft
+available to complete and finalize again.
 
-Semantic helpers such as `tag_pubkey`, `tag_event` and `reply` skip a row the draft already
-references; raw `tag`, `tags`, `try_from` and `from(&Event)` keep every row as written (A9 to
-A14).
+Semantic helpers such as `tag_pubkey`, `tag_event`, `reply` and `repost` skip a row the draft
+already references; raw `tag`, `add_tags`, `try_from` and `from(&Event)` keep every row as written
+(A9 to A14, A27). `EventBuilder::reply`, `thread_root`, and `thread_parent` share one defensive
+NIP-10/NIP-22 tag parser (A13, A14, A28), and `reply_filter` builds the matching `FilterSnapshot`
+which converts into `fava::Filter` via `Filter::from(reply_filter(&target))` (A29).
 
 The setters and readers are written once, in the `EventBuilderExt` trait, so a type that wraps a
 builder, such as a list or profile, inherits all of them by handing out its builder (A22).

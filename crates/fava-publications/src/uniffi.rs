@@ -55,7 +55,7 @@ impl PublicationRecord {
         self.session
     }
 
-    /// Each relay of this publication once, with its answer or `waiting`.
+    /// Each relay of this publication once, with its answer, `gave up`, or `waiting`.
     #[uniffi::method(name = "deliveries")]
     fn uniffi_deliveries(&self) -> Vec<DeliveryToRelay> {
         self.deliveries()
@@ -90,6 +90,11 @@ impl PublicationRecord {
     #[uniffi::method(name = "unansweredRelays")]
     fn uniffi_unanswered_relays(&self) -> Vec<RelayUrl> {
         self.unanswered_relays().cloned().collect()
+    }
+
+    #[uniffi::method(name = "gaveUpRelays")]
+    fn uniffi_gave_up_relays(&self) -> Vec<RelayUrl> {
+        self.gave_up.iter().cloned().collect()
     }
 }
 

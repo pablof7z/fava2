@@ -403,7 +403,7 @@ async fn relay_scoped_optimism_follows_streamed_routes_for_existing_and_new_subs
         fava.query(&filter).only_on_relays([b]).get().unwrap(),
         vec![event]
     );
-    fava.stop_publication(publication).unwrap();
+    fava.stop_publication(publication);
     wait_for(|| {
         (first.events.snapshot().is_empty()
             && second.events.snapshot().is_empty()
@@ -438,15 +438,13 @@ async fn recovered_intentions_are_readable_before_new_returns_with_either_cache_
             Scope::default().with_exclusive_relays([b.clone()]),
         )
         .unwrap();
-    publications
-        .answer(
-            refused,
-            b.clone(),
-            RelayAnswer::Refused {
-                message: "no".into(),
-            },
-        )
-        .unwrap();
+    publications.answer(
+        refused,
+        b.clone(),
+        RelayAnswer::Refused {
+            message: "no".into(),
+        },
+    );
     let caches: Vec<Arc<dyn EventCache>> = vec![
         Arc::new(EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
@@ -1246,4 +1244,69 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
             .collect::<Vec<_>>(),
         vec![later.id]
     );
+}
+
+#[tokio::test]
+async fn fava_publications_enumerates_restored_and_in_session_intents() {
+    use fava_publications_store_json::JsonPublicationStore;
+
+    let dir = std::env::temp_dir().join(format!(
+        "fava-scoped-publications-enum-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let relay = RelayUrl::parse("wss://enum-reopen.example").unwrap();
+    let silent_transport = MockTransport::new();
+    silent_transport.relay(&relay).silent(true);
+
+    let first_fava = Fava::builder(
+        JsonPublicationStore::new(&dir),
+        Arc::new(EventStore::new(MemoryCache::default())),
+        FavaRelayPools::builder(Arc::new(silent_transport)),
+    )
+    .build()
+    .unwrap();
+    assert!(first_fava.publications().is_empty());
+
+    let alice = TestAccount::new("enum-reopen");
+    let first_id = first_fava
+        .publish(Arc::new(alice.note("first", 1).await))
+        .only_on_relays([relay.clone()])
+        .start()
+        .unwrap();
+    let second_id = first_fava
+        .publish(Arc::new(alice.note("second", 2).await))
+        .only_on_relays([relay.clone()])
+        .start()
+        .unwrap();
+    let mut expected = vec![first_id, second_id];
+    expected.sort();
+    let initial_ids: Vec<_> = first_fava
+        .publications()
+        .into_iter()
+        .map(|live| live.snapshot().record.id)
+        .collect();
+    assert_eq!(initial_ids, expected);
+    drop(first_fava);
+
+    let reopened = Fava::builder(
+        JsonPublicationStore::new(&dir),
+        Arc::new(EventStore::new(MemoryCache::default())),
+        FavaRelayPools::builder(Arc::new(MockTransport::new())),
+    )
+    .build()
+    .unwrap();
+    let restored = reopened.publications();
+    let restored_ids: Vec<_> = restored
+        .iter()
+        .map(|live| live.snapshot().record.id)
+        .collect();
+    assert_eq!(restored_ids, expected);
+    for live in restored {
+        wait_for(|| live.snapshot().record.is_terminal().then_some(())).await;
+        let _ = live.capture();
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

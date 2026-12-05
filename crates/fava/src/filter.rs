@@ -18,6 +18,33 @@ impl From<Filter> for Vec<Filter> {
         vec![filter]
     }
 }
+impl From<FilterSnapshot> for Filter {
+    fn from(snapshot: FilterSnapshot) -> Self {
+        let filter = Filter::new();
+        if let Some(ids) = snapshot.ids {
+            filter.ids(ids);
+        }
+        if let Some(authors) = snapshot.authors {
+            filter.authors(authors);
+        }
+        if let Some(kinds) = snapshot.kinds {
+            filter.kinds(kinds);
+        }
+        if let Some(since) = snapshot.since {
+            filter.since(since);
+        }
+        if let Some(until) = snapshot.until {
+            filter.until(until);
+        }
+        if let Some(limit) = snapshot.limit {
+            filter.limit(limit);
+        }
+        for (letter, values) in snapshot.generic_tags {
+            filter.custom_tags(letter, values);
+        }
+        filter
+    }
+}
 
 /// The filters folded into one live list of one-instant filters, one per handle, as one
 /// operation reads them: each [`LiveQuery`] field is started through `nested`.
