@@ -122,10 +122,35 @@ async fn state_selectors_match_live_people_p_rows_without_requiring_a_state_even
     values(&from_plain_key, BTreeSet::from([(z, group)])).await;
     let empty = simple_groups_membered_by(&fava, [x], []).start();
     assert!(empty.live().snapshot().is_empty());
+    let p_tag = SingleLetterTag::LOWERCASE_P;
     for (relay, _, filters) in transport.reqs() {
         assert_eq!(relay, host);
         assert!(filters.iter().all(|filter| filter.authors.is_none()));
+        assert!(
+            filters.iter().all(|filter| {
+                filter
+                    .generic_tags
+                    .get(&p_tag)
+                    .is_some_and(|keys| !keys.is_empty())
+            }),
+            "every host state REQ must push #p down to the wire: {filters:?}"
+        );
     }
+
+    // Empty people set sends zero wire REQs to group hosts until populated.
+    let quiet_transport = MockTransport::new();
+    let quiet_fava = super::fava(&quiet_transport);
+    let empty_people: Value<BTreeSet<PublicKey>> = Value::new(BTreeSet::new());
+    let empty_admins =
+        simple_groups_admined_by(&quiet_fava, empty_people.live(), [host.clone()]).start();
+    let empty_members =
+        simple_groups_membered_by(&quiet_fava, empty_people.live(), [host.clone()]).start();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        quiet_transport.reqs().is_empty(),
+        "empty people set must emit zero host REQs"
+    );
+    drop((empty_admins, empty_members));
 }
 
 #[tokio::test]
@@ -233,6 +258,14 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
     let relays = feed.relays();
     assert!(events.snapshot().is_empty());
     assert!(list.live().snapshot().is_empty());
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(
+        transport
+            .reqs()
+            .into_iter()
+            .all(|(relay, _, _)| relay == discovery),
+        "no host REQs may fire before follows becomes non-empty"
+    );
 
     transport
         .relay(&discovery)
@@ -361,6 +394,8 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
     .await;
 
     let h = SingleLetterTag::from_char('h').unwrap();
+    let p = SingleLetterTag::LOWERCASE_P;
+    let mut saw_host_state_req = false;
     for (relay, _, filters) in transport.reqs() {
         for filter in filters {
             if let Some(groups) = filter.generic_tags.get(&h) {
@@ -376,6 +411,19 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
                 assert!(groups.is_subset(&allowed));
                 assert_eq!(filter.limit, Some(50));
             }
+            if filter.kinds.as_ref().is_some_and(|kinds| {
+                kinds.contains(&KIND_SIMPLE_GROUP_ADMINS)
+                    || kinds.contains(&KIND_SIMPLE_GROUP_MEMBERS)
+            }) {
+                saw_host_state_req = true;
+                assert!(relay == red_host || relay == blue_host);
+                let pushed = filter
+                    .generic_tags
+                    .get(&p)
+                    .expect("host admin/member REQ must carry #p");
+                assert!(!pushed.is_empty());
+                assert!(!pushed.contains(&outsider.public_key().to_hex()));
+            }
             if filter
                 .kinds
                 .as_ref()
@@ -385,6 +433,7 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
             }
         }
     }
+    assert!(saw_host_state_req);
     // A relay processing barrier also shows that the upstream discovery still works after
     // sources have been removed and later recreated.
     processed(&fava, discovery, owner.note("barrier", 30).await.id).await;

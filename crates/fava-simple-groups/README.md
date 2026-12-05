@@ -232,7 +232,8 @@ pizza.publish(&fava, edit).start()?;
 ```
 
 Text setters (`name`, `picture`, `banner`, `about`, `parent`) take `Option<String>`; `None`
-removes the field. Flags (`private`, `restricted`, `hidden`, `closed`, `livekit`) take a bool.
+removes the field. Flags (`private`, `restricted`, `hidden`, `closed`, `livekit`) take a bool;
+`private` toggles between `private`/`public` and `closed` toggles between `closed`/`open`.
 `supported_kinds(None)` permits every kind; `supported_kinds(Some(vec![]))` permits none.
 
 ## Find simple groups on a relay
@@ -274,18 +275,27 @@ For public and encrypted entries together, supply an already decrypted event:
 ```rust,ignore
 let list = List::from(&decrypted_list);
 for group in list.groups() {
-    println!("{} on {:?}", group.id(), group.relays());
+    println!("public: {} on {:?}", group.id(), group.relays());
+}
+for group in list.private_groups().unwrap_or_default() {
+    println!("private: {} on {:?}", group.id(), group.relays());
 }
 for relay in list.relays() {
-    println!("{relay}");
+    println!("public relay: {relay}");
+}
+for relay in list.private_relays().unwrap_or_default() {
+    println!("private relay: {relay}");
 }
 
 let draft = list.add_private_group(&secret).encrypt(&fava).await?;
 ```
 
-Private edits use `add_private_group`, `remove_private_group`, `add_private_relay` and
-`remove_private_relay`. They require known decrypted rows; encrypt the edited draft before
-passing it to the ordinary publisher. Public edits preserve existing encrypted content.
+`groups()` and `relays()` return public rows; `private_groups()` and `private_relays()` return
+`Option<Vec<...>>`, returning `None` when encrypted rows are unknown (such as on an undecrypted
+event with ciphertext). Private edits use `add_private_group`, `remove_private_group`,
+`add_private_relay` and `remove_private_relay`. They require known decrypted rows; encrypt the
+edited draft before passing it to the ordinary publisher. Public edits preserve existing encrypted
+content.
 
 A `List` is an event draft and takes the ordinary draft setters. Its edits use the supplied
 list; choose the newest known version when preparing a publication.

@@ -113,10 +113,11 @@ saver, group ID and explicit host from its public rows. Private rows remain avai
 the existing explicit decrypt/list API; this public-follow workflow does not decrypt others' lists.
 
 Add admin/member selectors over an explicit fixed corpus of enforcing group hosts. For each
-host, read kind 39001 or 39002 there, decode `(person, SimpleGroup(d, [host]))`, then apply the
-generic keyed semijoin to the live people query. The matching person is in a `p` row, not the
-state event's author. Initially querying all selected state on each host and matching afterward
-is sufficient; a later `#p` restriction must retain the independent semijoin and discovery context.
+host, read kind 39001 or 39002 there with `#p` pushed down via
+`Filter::new().kinds(kind).pubkeys(people)`, decode `(person, SimpleGroup(d, [host]))`, then apply
+the generic keyed semijoin `.intersect_by(people, |(person, _)| *person)` so `people` stays bound
+in the outer discovery context and unrelated `p` entries in multi-member roster events stay
+excluded. The matching person is in a `p` row, not the state event's author.
 
 This searches the supplied hosts only. NIP-29 does not provide a worldwide reverse membership
 index. Neither a relay-signing key nor an indexer's seen-on URL identifies an enforcing host.

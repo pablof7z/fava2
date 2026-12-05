@@ -132,14 +132,17 @@ $saved.relays()
 
 $known = List::from($decrypted)
 $known.groups()
+$known.private_groups()
 $known.relays()
+$known.private_relays()
 $edit = $known.remove_private_group($secret).add_private_group($replacement).encrypt($fava)
 $edit
 ```
 
 Group and relay edits have `add_`, `remove_`, `add_private_` and `remove_private_` methods.
-`groups()` returns actual handles; `relays()` returns relay-browser entries. Both include public
-and known decrypted rows. `$decrypted` supplies the original list event and its known plaintext.
+`groups()` and `relays()` return public rows; `private_groups()` and `private_relays()` return
+encrypted rows, or `null` when encrypted content is unknown (such as on an undecrypted event).
+`$decrypted` supplies the original list event and its known plaintext.
 `encrypt($fava)` encrypts private edits through the supplied session and returns the editable
 list draft for the ordinary publication interface.
 

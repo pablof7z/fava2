@@ -968,7 +968,8 @@ async fn decrypt_preserves_unknown_row(w: &mut W, row_json: String) {
 fn decrypted_list_exposes(w: &mut W, groups_csv: String, relay_str: String) {
     let list = List::from(w.existing_decrypted_list.as_ref().unwrap());
     let actual_ids: Vec<String> = list
-        .groups()
+        .private_groups()
+        .expect("decrypted list exposes private groups")
         .into_iter()
         .map(|g| g.id().to_owned())
         .collect();
@@ -977,7 +978,10 @@ fn decrypted_list_exposes(w: &mut W, groups_csv: String, relay_str: String) {
         .map(str::to_owned)
         .collect();
     assert_eq!(actual_ids, expected_ids);
-    assert_eq!(list.relays(), vec![RelayUrl::parse(&relay_str).unwrap()]);
+    assert_eq!(
+        list.private_relays(),
+        Some(vec![RelayUrl::parse(&relay_str).unwrap()])
+    );
 }
 
 // ---------------------------------------------------------------------------

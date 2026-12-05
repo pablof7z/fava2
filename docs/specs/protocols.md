@@ -1067,9 +1067,15 @@ This explicitly selects OR across the requested relationships, rather than requi
   returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
   `group.admins(&fava)` and `group.members(&fava)` return per-relay
   `(RelayUrl, LiveQuery<(PublicKey, T)>)` collections; the inner key is the event signer and
-  `T` is an admin or member key. The relay URL remains explicit even if relays
+  `T` is an admin or member key. Admin decoding strips empty `""` role cells from `p` rows while
+  preserving non-empty role order. The relay URL remains explicit even if relays
   share a signer. Ordinary query lifetime, replacement, deletion and expiry stay with the
   existing owners.
+  `simple_groups_admined_by` and `simple_groups_membered_by` take
+  `people: impl Values<PublicKey> + Clone`, push `#p` down to each supplied group host via
+  `Filter::new().kinds(kind).pubkeys(people)`, and keep `.intersect_by(people, ...)` as the outer
+  semijoin so `people` stays bound in the outer discovery context and unrelated `p` entries in
+  returned roster events are excluded.
 
   `group.metadata(&fava) -> fava::LatestQuery<SimpleGroupMetadata>` (updated 2026-12-02,
   [fava](fava.md) A57) describes a lazy read of one metadata value across the group's chosen
@@ -1093,7 +1099,10 @@ This explicitly selects OR across the requested relationships, rather than requi
   fields use the first readable row; flags are presence; malformed typed rows are skipped.
   The raw tags preserve information for edits. `edit_metadata(Some(&current))` keeps every
   row, replaces `d` with the group's `h`, and changes only fields selected by setters.
-  `edit_metadata(None)` begins with `h`. The app publishes through the same handle and its
+  `edit_metadata(None)` begins with `h`. `private(bool)` toggles between `["private"]` and
+  `["public"]` (stripping both before appending the chosen marker), and `closed(bool)` toggles
+  between `["closed"]` and `["open"]` identically; `restricted`, `hidden`, and `livekit` remain
+  presence flags pending live relay verification. The app publishes through the same handle and its
   selected relays; a separate narrower selection is needed only for an intentionally
   narrower operation.
 - A19. Management builders exist for kinds 9000, 9001, 9002, 9005, 9007, 9008, 9009, 9010, 9021 and
@@ -1301,11 +1310,14 @@ changing only the fields the app sets. The same handle supplies the edit's publi
 
 **Saved-group list edits.** `fava_simple_groups::List` is kind 10009 on `fava_nip51::List`:
 `add_group`, `remove_group`, `add_relay` and `remove_relay`, each with a private variant for
-encrypted rows (`add_private_group` and the rest, [fava-nip51](nip51.md) A6), writing
-`["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A11).
-It implements `EventBuilderExt` and converts into `EventBuilder`. `groups()` and `relays()` read public rows and
-known decrypted rows. Edits retain other rows, content and order through the primitive and use
-the supplied best-known list without later rebasing.
+encrypted rows (`add_private_group` and the rest, [fava-nip51](nip51.md) A6), writing canonical
+`["group", id, relay]` rows (one per host, stripping redundant root trailing slashes) and
+`["r", relay]` rows ([fava-nip51](nip51.md) A11) and matching existing rows by parsed `RelayUrl`
+equality through `fava-nip51`'s predicate helpers.
+It implements `EventBuilderExt` and converts into `EventBuilder`. `groups()` and `relays()` read
+public rows; `private_groups()` and `private_relays()` return `Option<Vec<...>>` (`None` when
+encrypted rows are unknown, per [fava-nip51](nip51.md) A9). Edits retain other rows, content and
+order through the primitive and use the supplied best-known list without later rebasing.
 
 **Deferred.** `previous` tags remain skipped. Reference codecs, the LiveKit flow and typed
 39003–39005 readers remain separate work.

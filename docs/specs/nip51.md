@@ -145,18 +145,34 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
   known only when the content is empty. `List` implements `EventBuilderExt`
   ([fava-event-builder](event-builder.md) A22), so every event-builder setter, `encrypt`
   included, works on it and returns the `List`. On a list, `set_content` sets the raw encrypted
-  section and leaves the known rows as they were. It adds `add_item(tag)` and `remove_item(tag)`
-  for public items and `add_private_item(tag)` and `remove_private_item(tag)` for encrypted ones
+  section and leaves the known rows as they were. It adds `add_item(tag)`, `remove_item(tag)`,
+  `add_item_matching(tag, pred)`, and `remove_items_matching(pred)` for public items, and
+  `add_private_item(tag)`, `remove_private_item(tag)`, `add_private_item_matching(tag, pred)`,
+  and `remove_private_items_matching(pred)` for encrypted ones
   (A6), and converts into an `EventBuilder` (A7). The user's `list.reset()` (2026-08-12) is not
   built: `List::new()` is the empty list.
-- A3. **One matching rule.** An item matches a tag when the values of one start with all the
-  values of the other: `["p", alice]` and `["p", alice, "wss://hint"]` match each other. A row that
-  is only a tag name, such as a stray `["p"]`, is not an item of that name and matches only an
-  identical tag: otherwise it would block an add and go with a removal of every row of its name.
+- A3. **One matching rule and predicate helpers.** Default tag matching applies one rule in both
+  sections:
+  - A tag of length `<= 1`, such as a stray `["p"]` or `["group"]`, is not an item of that name
+    and matches only an identical tag, so it neither blocks an add nor goes with a removal.
+  - A single-letter NIP-01 tag (`tag.single_letter_tag().is_some()`, length `>= 2`) compares tag
+    name and primary value (`[..2]`), ignoring differing optional hints in cells `2+`:
+    `["p", alice]`, `["p", alice, "wss://a"]`, and `["p", alice, "wss://b"]` all match each other
+    (and identically for `e`, `a`, `t`, `r`, etc.).
+  - A multi-letter tag (length `>= 2`) uses one-way prefix matching (`item.starts_with(tag)`), so
+    a longer row carrying trailing metadata (such as `["group", "pizza", "wss://a", "Name"]`)
+    matches `["group", "pizza", "wss://a"]`, while a malformed shorter row (`["group", "pizza"]`)
+    neither blocks adding a valid row nor is silently deleted when removing one.
+  - Typed list crates that need domain-specific equivalence (such as canonical `RelayUrl` equality
+    across trailing slashes or mixed-case hosts) use `add_item_matching`, `remove_items_matching`,
+    `add_private_item_matching`, and `remove_private_items_matching`, which apply a caller-supplied
+    predicate to decoded tags while keeping `fava-nip51` kind-blind and tag-name-blind and keeping
+    the `UNKNOWN_PRIVATE_ITEMS` refusal contract on undecrypted private sections.
   An add appends the tag at the end of its section unless an item in that section matches it,
   so adding twice adds once. A removal removes every item of its section that matches. Each
-  call touches only its own section: `add_item` and `remove_item` the public one,
-  `add_private_item` and `remove_private_item` the encrypted one. Every other row, tags that are not items such as
+  call touches only its own section: `add_item` and `remove_item` (and their `_matching` variants)
+  the public one, `add_private_item` and `remove_private_item` (and their `_matching` variants)
+  the encrypted one. Every other row, tags that are not items such as
   a set's `d` and rows nothing can read, keeps its place. A public edit is applied to the builder at
   once, through the builder's `tags()`, `tag` and `retain_tags`; the encrypted section is read
   through `content()` ([fava-event-builder](event-builder.md) A22–A23).

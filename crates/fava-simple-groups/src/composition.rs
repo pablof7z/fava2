@@ -11,10 +11,10 @@ use crate::{
 /// named by a `p` row in each host's current administrator state, not by its signing key.
 pub fn simple_groups_admined_by(
     fava: &Fava,
-    people: impl Values<PublicKey>,
+    people: impl Values<PublicKey> + Clone,
     group_hosts: impl IntoIterator<Item = RelayUrl>,
 ) -> LiveQuery<(PublicKey, SimpleGroup)> {
-    state_groups_on(fava, KIND_SIMPLE_GROUP_ADMINS, group_hosts)
+    state_groups_on(fava, KIND_SIMPLE_GROUP_ADMINS, people.clone(), group_hosts)
         .intersect_by(people, |(person, _)| *person)
 }
 
@@ -22,25 +22,27 @@ pub fn simple_groups_admined_by(
 /// Hosts may disclose only part of their member list; this query follows their positive rows.
 pub fn simple_groups_membered_by(
     fava: &Fava,
-    people: impl Values<PublicKey>,
+    people: impl Values<PublicKey> + Clone,
     group_hosts: impl IntoIterator<Item = RelayUrl>,
 ) -> LiveQuery<(PublicKey, SimpleGroup)> {
-    state_groups_on(fava, KIND_SIMPLE_GROUP_MEMBERS, group_hosts)
+    state_groups_on(fava, KIND_SIMPLE_GROUP_MEMBERS, people.clone(), group_hosts)
         .intersect_by(people, |(person, _)| *person)
 }
 
 fn state_groups_on(
     fava: &Fava,
     kind: u16,
+    people: impl Values<PublicKey>,
     group_hosts: impl IntoIterator<Item = RelayUrl>,
 ) -> LiveQuery<(PublicKey, SimpleGroup)> {
+    let filter = Filter::new().kinds(kind).pubkeys(people);
     group_hosts
         .into_iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|host| {
             let source = host.clone();
-            fava.subscribe(Filter::new().kinds(kind))
+            fava.subscribe(filter.clone())
                 .only_on_relays([host])
                 .flat_map(move |event| state_groups(event, &source))
         })

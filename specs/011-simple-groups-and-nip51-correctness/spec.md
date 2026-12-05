@@ -97,7 +97,7 @@ An app discovers groups administered or joined by a live set of followed users (
 ### Edge Cases
 
 - **Stray 1-cell tags in `fava-nip51`**: A bare tag such as `["p"]` or `["group"]` matches only an identical 1-cell tag, never blocking valid adds or being removed by valid removals (preserving existing test `a_row_that_is_only_a_tag_name_matches_no_item`).
-- **Private edits on unknown private content**: Predicate-based private edit helpers (`add_private_item_matching` / `remove_private_items_matching`) must refuse through `Draft::refuse(UNKNOWN_PRIVATE_ITEMS)` identically to `add_private_item` / `remove_private_item` when `self.private` is `None`.
+- **Private edits on unknown private content**: Predicate-based private edit helpers (`add_private_item_matching` / `remove_private_items_matching`) must refuse through `EventBuilderExt::refuse(UNKNOWN_PRIVATE_ITEMS)` identically to `add_private_item` / `remove_private_item` when `self.private` is `None`.
 - **Same group ID on two different relays**: `["group", "pizza", "wss://pizza.example", "Pizza Lovers"]` and `["group", "pizza", "wss://mirror.example"]` must remain distinct and never match each other.
 - **Non-root relay URL paths**: Canonicalizing `"wss://pizza.example/"` strips the redundant root slash to `"wss://pizza.example"`, while preserving any path component where removing a trailing slash changes `RelayUrl` equality.
 - **Empty `people` set in `simple_groups_admined_by` / `simple_groups_membered_by`**: Produces `#p: []` (`matches_nothing() == true`), emitting zero wire `REQ`s to group hosts until `people` becomes non-empty.
