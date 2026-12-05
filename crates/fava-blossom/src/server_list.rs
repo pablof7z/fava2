@@ -121,12 +121,12 @@ pub(crate) async fn resolve_author_servers(
         return Err(BlossomError::Cancelled);
     }
 
-    let cached = fava
+    if let Ok(cached) = fava
         .query(Filter::new().kinds(KIND_SERVER_LIST).authors(author))
-        .get();
-    if let Some(best) = cached
-        .into_iter()
-        .max_by_key(|event| (event.created_at, event.id))
+        .get()
+        && let Some(best) = cached
+            .into_iter()
+            .max_by_key(|event| (event.created_at, event.id))
     {
         return Ok(ServerList::from(&*best).servers());
     }

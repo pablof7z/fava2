@@ -7,6 +7,13 @@ use std::sync::Arc;
 use fava_primitives::{Coordinate, Event, EventId, PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 
+pub mod rules;
+
+pub use rules::{
+    AdmissionOutcome, VerifyTrust, check_lifecycle_gate, deletion_targets, supersedes,
+    verify_event,
+};
+
 /// An event and the relays that accepted it (answered `OK` true) or showed it (returned it on a
 /// REQ). A relay an event is merely intended for is not in `relays`.
 #[derive(Clone, Debug, PartialEq, Eq)]

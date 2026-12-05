@@ -612,7 +612,7 @@ async fn cache_only_resolution_and_one_shot_query_work_without_relay_requests() 
     assert!(transport.reqs().is_empty());
 
     // One-shot cache query using reference.filter().
-    let events = fava.query(reference.filter()).get();
+    let events = fava.query(reference.filter()).get().unwrap();
     assert_eq!(events.len(), 1);
     let decoded = NappletManifest::from_event(&events[0]).unwrap();
     assert_eq!(decoded.title.as_deref(), Some("Calendar"));

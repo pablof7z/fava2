@@ -16,6 +16,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava-signer](signer.md): the `Signer` trait and its errors; scopes carry the signer.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and which account a connection is authenticated as.
 - [fava-relay and fava-relay-pools](relays.md): connections, REQ sharing and coverage, sends, and relay documents.
+- [fava-relay-server](relay-server.md): thin Rust-only NIP-01/NIP-11/NIP-42 relay server and policy hooks over fava-event-store.
 - [fava-event-store](event-store.md): read-visible cache state, physical storage, fava-event-store-sqlite and fava-event-store-memory.
 - [fava-events](events.md): shared event knowledge, merging, replacement, deletion and expiry.
 - [fava-observations](observations.md): filtered views, affected-reader matching and final selection.

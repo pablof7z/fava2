@@ -1,12 +1,8 @@
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 
-exports_files([
-    "nostr-rs-relay-post-bind.patch",
-])
-
 alias(
-    name = "nostr-rs-relay",
-    actual = "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
+    name = "local-relay",
+    actual = "//fixtures/local-relay:fava-local-relay",
     visibility = ["//visibility:public"],
 )
 

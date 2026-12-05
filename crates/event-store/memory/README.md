@@ -3,10 +3,11 @@
 An in-memory `fava_event_store::StoreBackend` that keeps events, coordinate state and
 author-qualified deletion markers in one configurable LRU. Clones share the same retained entries.
 
-## Open a bounded cache
+## Open a cache
 
-Construct `MemoryStoreBackend::new(NonZeroUsize)` and wrap it in `EventStore` for read-visible
-writes and final query selection.
+Construct `MemoryStoreBackend::new(NonZeroUsize)` (or `MemoryStoreBackend::unbounded()` for an
+unbounded in-memory store) and wrap it in `EventStore` for read-visible writes and final query
+selection.
 
 ```rust
 # use std::num::NonZeroUsize;
@@ -15,7 +16,7 @@ writes and final query selection.
 # use fava_primitives::FilterSnapshot;
 let backend = MemoryStoreBackend::new(NonZeroUsize::new(1_000).unwrap());
 let cache = EventStore::new(backend);
-assert!(cache.query(&[FilterSnapshot::new()], None).is_empty());
+assert!(cache.query(&[FilterSnapshot::new()], None).unwrap().is_empty());
 ```
 
 ## Retention and reads

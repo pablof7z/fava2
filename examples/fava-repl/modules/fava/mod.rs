@@ -1092,13 +1092,14 @@ fn query_builder_type() -> TypeBinding {
                 "get",
                 Some(Receiver::Value),
                 params![],
-                "pub fn get(self) -> Vec<Arc<Event>>",
+                "pub fn get(self) -> Result<Vec<Arc<Event>>, CacheError>",
                 "The known events matching any of the filters now, newest first. Requests no relay work.",
                 |call| {
                     let builder: fava::QueryBuilder = (**this!(call, QueryBuilder)).clone();
                     Ok(Value::List(
                         builder
                             .get()
+                            .map_err(|error| Failure::call(&error))?
                             .iter()
                             .map(|event| native!(Event, event.as_ref().clone()))
                             .collect(),

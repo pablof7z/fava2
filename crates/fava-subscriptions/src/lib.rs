@@ -2548,7 +2548,7 @@ mod tests {
         mock.reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 

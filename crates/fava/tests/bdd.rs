@@ -421,6 +421,7 @@ fn ordered_prepared_routers(w: &mut W, first: String, second: String, relay: Str
                 &[fava_primitives::FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
                 None,
             )
+            .unwrap()
             .is_empty();
         *saw_restored.lock().unwrap() = Some(restored_present);
         FirstRouter(target.clone())
@@ -617,7 +618,7 @@ async fn seed_cached_event_at_ts(
 
 #[when(expr = "a one-shot query runs for kind {int}")]
 fn run_one_shot_query(w: &mut W, kind: u16) {
-    w.query_result = w.fava().query(Filter::new().kinds(kind)).get();
+    w.query_result = w.fava().query(Filter::new().kinds(kind)).get().unwrap();
 }
 
 #[when(expr = "a one-shot query runs for kind {int} restricted to relay {string}")]
@@ -626,7 +627,8 @@ fn run_one_shot_query_restricted(w: &mut W, kind: u16, relay: String) {
         .fava()
         .query(Filter::new().kinds(kind))
         .only_on_relays([relay_url(&relay)])
-        .get();
+        .get()
+        .unwrap();
 }
 
 #[when(
@@ -646,7 +648,8 @@ fn run_one_shot_nested_query(w: &mut W, outer_kind: u16, author_name: String, in
     w.query_result = w
         .fava()
         .query(Filter::new().kinds(outer_kind).authors(inner))
-        .get();
+        .get()
+        .unwrap();
 }
 
 #[then(expr = "the query result contains notes {string}")]
@@ -1429,7 +1432,7 @@ async fn subscribe_private_challenging_relays(w: &mut W, user_name: String, rela
             .reply(RelayMessage::Ok {
                 event_id: auth_event.id,
                 accepted: true,
-                message: Some(String::new()),
+                message: String::new(),
             })
             .await;
 
@@ -1642,7 +1645,7 @@ async fn relay_challenges_and_accepts_restored_note(
         .reply(RelayMessage::Ok {
             event_id: sent_event.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
 
@@ -1661,7 +1664,7 @@ async fn relay_challenges_and_accepts_restored_note(
         .reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -1677,7 +1680,7 @@ async fn relay_challenges_and_accepts_restored_note(
         .reply(RelayMessage::Ok {
             event_id: resent.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -1835,7 +1838,7 @@ async fn publish_and_authenticate_in_place(w: &mut W, user_name: String, relay: 
         .reply(RelayMessage::Ok {
             event_id: bob_event.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
 
@@ -1853,7 +1856,7 @@ async fn publish_and_authenticate_in_place(w: &mut W, user_name: String, relay: 
         .reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -1872,7 +1875,7 @@ async fn publish_and_authenticate_in_place(w: &mut W, user_name: String, relay: 
                     .reply(RelayMessage::Ok {
                         event_id: event.id,
                         accepted: true,
-                        message: Some(String::new()),
+                        message: String::new(),
                     })
                     .await;
             }
@@ -2041,7 +2044,7 @@ async fn publish_other_authors_presigned_note(
         .reply(RelayMessage::Ok {
             event_id: sent.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
 
@@ -2079,7 +2082,7 @@ async fn check_repub_auth_and_session(
         .reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -2095,7 +2098,7 @@ async fn check_repub_auth_and_session(
         .reply(RelayMessage::Ok {
             event_id: resent.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -2234,7 +2237,7 @@ async fn check_logged_out_policy_signin_and_delivery(
         .reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -2335,7 +2338,7 @@ async fn publish_and_wait_for_prompt(w: &mut W, _user: String, relay: String) {
         .reply(RelayMessage::Ok {
             event_id: event.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
 
@@ -2408,7 +2411,7 @@ async fn check_prompt_auth_and_accept(w: &mut W, relay: String, user_name: Strin
         .reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -2424,7 +2427,7 @@ async fn check_prompt_auth_and_accept(w: &mut W, relay: String, user_name: Strin
         .reply(RelayMessage::Ok {
             event_id: resent.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
 
@@ -2498,7 +2501,7 @@ async fn publish_challenging_no_policy(w: &mut W, _user: String, relay: String) 
         .reply(RelayMessage::Ok {
             event_id: event.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
 }

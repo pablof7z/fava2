@@ -1118,6 +1118,47 @@ relay-restricted reads also show matching optimistic publications. The full requ
 owner split are in [fava-event-store](event-store.md#optimistic-reads-restricted-to-relays).
 Confirmed relay provenance remains the meaning of `EventWithRelays`.
 
+### Composable relay building (2026-12-03, 2026-12-05)
+
+- On 2026-12-03 (current session; exact UTC time unavailable), answering an agent's assessment of
+  relay-building options, the user chose Option B: a thin Rust-only relay-serving crate
+  (`fava-relay-server`) over `fava2`'s shared primitives and `fava-event-store`, targeting personal
+  and custom programmable relays plus in-repo dogfooding in `fava2`'s tests and REPL (replacing
+  `nostr-rs-relay`), covering NIP-01, NIP-11, server-side NIP-42 `AUTH`, and write/read policy
+  hooks. This resolves the 2026-10-07 relay-building discussion (A12).
+
+> the fire and forget is fine; it's a small cornerstore -- there are no guarantees in life. that's fine that the relay answers with OK true meaning I accepted this event... whether its persisted or not.. its fine if its not fully guaranteed. Yes, perhaps adding a flush() would be useful for shutdown though.
+
+2026-12-03, current session (exact UTC time unavailable). Answering whether `fava-event-store`'s
+fire-and-forget writes fit `fava-relay-server` and whether shutdown `flush()` is useful. *Adjacent*
+([fava-event-store](event-store.md)).
+
+> let's just delete them -- we can revisit how to make the restoration of older versions work, but that's very much YAGNI compared to all this stuff youre pointing to
+
+2026-12-03, current session (exact UTC time unavailable). Answering whether replaced rows stay in
+storage for restoring older versions or are hard-deleted (dropping `EventCache::versions` and
+keeping lightweight in-memory V1 rollback inside `fava-events`). *Adjacent*
+([fava-event-store](event-store.md), [fava-events](events.md)).
+
+> yeah, a reading error can return a result; sounds better for clients too, right?
+
+2026-12-03, current session (exact UTC time unavailable). Answering whether storage reads and
+one-shot `query().get()` should return `Result` while live `observe`/`subscribe` stay infallible.
+*Adjacent* ([fava-event-store](event-store.md), [fava](fava.md)).
+
+> 3. I would rather not hand roll http support; I would rather have a new depedency instead
+
+2026-12-05, current session (exact UTC time unavailable). Answering an agent's proposal to
+hand-roll HTTP/1.1 parsing with `httparse` for `fava-relay-server` instead of using a real HTTP
+server dependency (A12).
+
+> 4. I would prefer to not have to allow/reject any filter -- if there's no reason to have that validation of whether the filter received something known or not, then just dont validate it. If there's something beyond too-eager, validate-things-just-in-case, then I'm ok if for now we can't support unknwon filters. But we'd need to revisit that because supporting unknown filters would be good.
+
+2026-12-05, current session (exact UTC time unavailable). Answering an agent's proposal to reject
+unknown non-`#` filter keys during wire filter deserialization: unknown keys are ignored (matching
+`Event::Deserialize`), with supporting unknown/custom filter fields noted to revisit later
+(*Adjacent*: [fava-primitives](primitives.md)).
+
 ## Assumptions
 
 - A16. **Relay wording (2026-10-22), type replaced 2026-10-23.** Describe which relays accepted or
@@ -1194,14 +1235,23 @@ Confirmed relay provenance remains the meaning of `EventWithRelays`.
   no generated list of symbols. Every public name is still reviewed by the user's name review
   (2026-08-25 16:33); the user signs acceptance of names in Symbol Gate (2026-09-06 13:20), and no
   gate makes a merge wait on it (2026-08-26, 2026-09-02).
-- A12. Open: the public-facing requirements and composition that let a consumer build a relay
-  from fava's primitives. The 2026-10-07 request starts a requirements discussion; it selects no
-  new owner, crate, constructor, serving API or change to existing event semantics.
+- A12. **Resolved (2026-12-03, 2026-12-05).** Relay builders compose `fava2`'s shared primitives
+  (`fava-primitives` for bidirectional NIP-01 wire framing, `FilterSnapshot` deserialization
+  ignoring unknown non-`#` keys, and `FilterIndex`; `fava-event-model` for single-owner Nostr
+  event verification and lifecycle rules; `fava-event-store` with `fava-event-store-sqlite`,
+  `fava-event-store-memory`, or custom backends, hard-deleting replaced rows, surfacing `Result` on
+  reads, and exposing `flush()`) with one thin Rust-only serving crate, `fava-relay-server`.
+  `fava-relay-server` uses a real HTTP server dependency (not hand-rolled HTTP parsing) to serve
+  same-port NIP-11 metadata and WebSocket NIP-01 sessions, server-side NIP-42 `AUTH`, and
+  caller-supplied write/read policies, without requiring client-only crates (`fava`,
+  `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-signer`) and is
+  dogfooded in `fava2`'s own E2E tests and REPL (retiring `nostr-rs-relay`).
 
 ## Design
 
 fava2 is a Rust library of composable Nostr primitives for building apps, including clients and
-relays. The public-facing composition needed for relay builders is unresolved (A12). An app's
+relays. Relay builders compose `fava-relay-server` directly over `fava-event-store` and shared
+primitives without client-only crates (A12). An app's
 current client assembly runs through the `fava` crate ([fava](fava.md)) and uses it for everything
 Nostr: accounts and signing, events
 from the local cache and from relays as live results, publishing that works offline, relay
@@ -1228,6 +1278,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 | `FavaPublications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([fava-publications](publications.md) A18, A19) |
 | `FavaRelayPools`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay identity/reuse; each relay's connection, REQs, sends, AUTH and NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
+| `RelayServer` | `fava-relay-server` | Incoming HTTP (NIP-11) + WebSocket NIP-01 sessions, slow-peer isolation, server-side NIP-42 `AUTH`, and write/read policy hooks over `fava-event-store` (A12) |
 | `FavaRouting` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
 | `FavaSubscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
 | `Scope` | `fava-scope` | The defaults an operation runs under, including its signer ([fava-scope](scope.md)) |
@@ -1255,6 +1306,7 @@ no domain state of its own ([fava](fava.md)).
 | `fava-publications-store-json` | JSON publication storage in an app-provided directory |
 | `fava-relay` | One relay: connection, REQ, EVENT, NOTICE, AUTH, NIP-11 |
 | `fava-relay-pools` | One relay per URL |
+| `fava-relay-server` | Thin Rust-only NIP-01/NIP-11/NIP-42 relay-serving layer and policy hooks over `fava-event-store` (A12) |
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |
 | `fava-routing` | The router contract and the ordered pass over routers |
 | `fava-router-app`, `fava-router-hints`, `fava-router-outbox`, `fava-router-fallback` | The four routers |

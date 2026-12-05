@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::EventChange;
+pub use fava_events::CacheError;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
@@ -144,12 +145,13 @@ impl FavaObservations {
         &self,
         filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<Arc<Event>> {
-        self.events
-            .query(filters, admitted_relays)
+    ) -> Result<Vec<Arc<Event>>, CacheError> {
+        Ok(self
+            .events
+            .query(filters, admitted_relays)?
             .into_iter()
             .map(|record| record.event)
-            .collect()
+            .collect())
     }
 }
 
@@ -174,7 +176,6 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
             if !contexts.is_empty() {
                 let event = prepared.get_or_init(|| PreparedEvent::new(&record.event));
                 affected = registry.routing.matching(
-                    &record.event,
                     event,
                     &contexts,
                     registry.holders.get(&record.event.id),
@@ -289,14 +290,17 @@ impl View {
                 );
             let mut backfill = Vec::new();
             if self.backfill {
-                backfill = self.source.query(filters, self.admitted_relays.as_ref());
+                if let Ok(records) = self.source.query(filters, self.admitted_relays.as_ref()) {
+                    backfill = records;
+                }
                 // Held events the limited read missed come back by ID, so they stay held.
                 let missed = selection.missed(&backfill);
-                if !missed.is_empty() {
-                    backfill.extend(
-                        self.source
-                            .query(&[FilterSnapshot::new().ids(missed)], None),
-                    );
+                if !missed.is_empty()
+                    && let Ok(extra) = self
+                        .source
+                        .query(&[FilterSnapshot::new().ids(missed)], None)
+                {
+                    backfill.extend(extra);
                 }
             }
             let (next, events) = selection.backfilled(

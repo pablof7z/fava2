@@ -13,7 +13,7 @@ that the launcher notices.
 `run-supervised.py --start-ordinary --relay-bin <path> [--ttl <seconds>]` starts just one ordinary
 relay and returns JSON `{ "address": "ws://127.0.0.1:<port>", "pid": <owner-pid> }` after the
 actual bind. The detached owner uses this launcher's existing readiness and cleanup. It owns the
-child relay and temporary config/database until SIGTERM or the absolute TTL (default 180 seconds),
+child relay and temporary database until SIGTERM or the absolute TTL (default 180 seconds),
 whichever comes first. The TTL includes startup and healthy client sessions. The starter closes its
 capture pipes while the owner remains alive. `run!("relays/ordinary")` composes this starter with
 `hook!("on_exit", "pid_cleanup", <owner-pid>)`; normal `fava-repl` launch supplies the declared
@@ -81,9 +81,10 @@ accepts an explicit parent directory and reports only recorded identities; it
 does not probe ports, signal processes, or infer ownership from a reused PID.
 An absent record is reported as unknown ownership, not as a clean machine.
 
-the pinned ordinary relay is declared as `//:nostr-rs-relay`. its reviewed
-patch uses `Server::try_bind`, writes `BOUND:<actual socket address>` to
-`FAVA_E2E_READY_FIFO` after binding, and reports bind errors through that FIFO.
+The ordinary relay is declared as `//:local-relay` (`fixtures/local-relay`, built on
+`fava-relay-server` and `fava-event-store-sqlite`). It binds the requested address, writes
+`BOUND:<actual socket address>` to `FAVA_E2E_READY_FIFO` after binding, and reports store or bind
+errors through that FIFO.
 
 For a manual REPL scenario, run from the repository root:
 
@@ -93,6 +94,5 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 
 The first argument selects the existing fixture profile (`ordinary`, `feed` or
 `publication-progress`); the remaining arguments go to the REPL. This target supplies the built
-relay, REPL and supervisor as runfiles. The standalone `fava-e2e-relay-fixture` package carries
-dependency metadata; it is not a relay executable. The runner refuses missing required inputs before
+relay, REPL and supervisor as runfiles. The runner refuses missing required inputs before
 fixture startup; it does not search caches or prepare replacements.

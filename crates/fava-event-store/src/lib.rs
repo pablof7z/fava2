@@ -13,31 +13,39 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::{Arc, Mutex, mpsc};
 
+/// Error returned when a backing [`StoreBackend`] read fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheError(pub String);
+
+impl std::fmt::Display for CacheError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for CacheError {}
+
 /// Physical storage of supplied event and metadata changes.
-pub trait StoreBackend {
+pub trait StoreBackend: Send + Sync + 'static {
     type Error: Error + Send + Sync + 'static;
     /// Stores `change.event` and adds its relays, sets the coordinate pointer `pointer(change)`,
-    /// records `change.mark_deleted` and hard-deletes `change.deletes`, in one transaction.
+    /// records `change.mark_deleted`, and hard-deletes `change.deletes` and `change.replaces`,
+    /// in one transaction.
     fn write(&self, change: &EventChange) -> Result<(), Self::Error>;
-    /// Hard-deletes `stopped`, removes the supplied markers, and moves its
-    /// coordinate's pointer to `restored` (or clears it) only if the pointer names `stopped`.
-    fn stop(
-        &self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) -> Result<(), Self::Error>;
-    /// The newest stored events matching each filter: at most `limit` per filter when a filter
-    /// has one, every match otherwise, in `created_at` descending then ID ascending order so an
-    /// index on `created_at` can serve the limit. The union over all filters, in no promised
-    /// order. `EventStore` drops non-current, expired and wrong-relay events afterward and does
-    /// not read again to fill the vacated places, so a caller can get fewer than `limit`.
+    /// Hard-deletes `stopped`, removes the supplied markers, and clears its
+    /// coordinate's pointer only if the pointer names `stopped`.
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error>;
+    /// The newest non-expired stored events matching each filter: at most `limit` per filter when
+    /// a filter has one, every match otherwise, in `created_at` descending then ID ascending order
+    /// so an index on `created_at` can serve the limit. The union over all filters, in no promised
+    /// order. `EventStore` drops events outside `admitted_relays` or at/before a coordinate's
+    /// deletion cutoff afterward and does not read again to fill the vacated places.
     fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
-    /// How many events are stored: every version of a replaceable event the backend still holds,
-    /// expired events nothing has found yet included. Deletion markers and coordinate records are
-    /// not events and are not counted.
+    /// How many events are stored: every event the backend still holds, expired events nothing has
+    /// found yet included. Deletion markers and coordinate records are not events and are not
+    /// counted.
     fn count(&self) -> Result<u64, Self::Error>;
 }
 
@@ -46,33 +54,25 @@ pub trait StoreBackend {
 pub const DEFAULT_QUERY_LIMIT: usize = 500;
 
 /// Accepted changes are readable independently of physical writes.
-pub trait EventCache: Send + Sync {
+pub trait EventCache: Send + Sync + 'static {
     /// Matching events, newest first (`created_at` descending, then ID ascending). Each filter's
-    /// limit applies, the filter's ID count when it names IDs and `DEFAULT_QUERY_LIMIT` otherwise; an explicit limit wins even when
-    /// larger. A filter naming an ID gets that exact stored version; any other filter gets only
-    /// a coordinate's current version. Removed and expired events are never returned, and an
-    /// expired one found is deleted. `admitted_relays` of `Some` restricts results to events seen
-    /// on at least one of them or currently intended for one; `None` admits every event.
-    ///
-    /// The answer is not a completeness guarantee: the limited read happens before version
-    /// selection, expiry and relay admission drop events, so fewer than the limit can come back
-    /// while more matching events exist.
+    /// limit applies, the filter's ID count when it names IDs and `DEFAULT_QUERY_LIMIT` otherwise;
+    /// an explicit limit wins even when larger. Removed and expired events are never returned, and
+    /// any unflushed expired event found is deleted. Non-ID filters exclude events at or before
+    /// their coordinate's deletion cutoff. `admitted_relays` of `Some` restricts results to events
+    /// seen on at least one of them or currently intended for one; `None` admits every event.
     fn query(
         &self,
         filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays>;
-    /// `None` is failure; a default state is a successful unknown coordinate.
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState>;
-    /// Every stored version of a coordinate, replaced ones included, newest first. `None` is
-    /// failure.
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>>;
+    ) -> Result<Vec<EventWithRelays>, CacheError>;
+    /// A default state is a successful unknown coordinate.
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError>;
     /// Exact author-qualified ID marker; coordinate cutoffs are read separately.
-    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool>;
-    /// How many events are stored, as [`StoreBackend::count`]. `None` is failure. A peek, not a
-    /// query: writes not yet applied are not counted, so just after a write it can disagree with
-    /// `query`.
-    fn count(&self) -> Option<u64>;
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError>;
+    /// How many events are stored, as [`StoreBackend::count`]. A peek, not a query: writes not yet
+    /// applied are not counted, so just after a write it can disagree with `query`.
+    fn count(&self) -> Result<u64, CacheError>;
     /// Replaces the relays this event is currently intended for. This read projection stays in
     /// memory; the publication owner supplies it again after reopening.
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>);
@@ -80,22 +80,64 @@ pub trait EventCache: Send + Sync {
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl>;
     /// Stores `change.event` (skipped if ephemeral) and adds its relays. Makes it its
     /// coordinate's current version unless `superseded`. Records `mark_deleted`.
-    /// Hard-deletes `deletes`.
+    /// Hard-deletes `deletes` and `replaces`.
     fn write(&self, change: &EventChange);
-    /// `stopped` was never published. Hard-deletes its row and removes the supplied markers.
-    /// Only if the coordinate's pointer names `stopped.id`, the
-    /// pointer moves to `restored` or is cleared when `restored` is `None`.
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]);
+    /// `stopped` was never published. Hard-deletes its row, removes the supplied markers, and
+    /// clears its coordinate's pointer only if the pointer names `stopped.id`.
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]);
+    /// Blocks until all previously enqueued background writes have completed.
+    fn flush(&self);
 }
 
-/// One queued write: a resolved change, or the undoing of an unpublished event.
+/// Resolves NIP-09 `Id` (author-verified) and `Coordinate` (current version `<= before`) targets
+/// against `EventCache`. Shared by `fava-events` and `fava-relay-server`.
+pub fn resolve_deletions(
+    cache: &dyn EventCache,
+    targets: &[DeletionTarget],
+) -> Result<Vec<EventId>, CacheError> {
+    let mut id_targets = Vec::new();
+    let mut unique_ids = BTreeSet::new();
+    let mut deletes = BTreeSet::new();
+    for target in targets {
+        match target {
+            DeletionTarget::Id { id, author } => {
+                id_targets.push((*id, *author));
+                unique_ids.insert(*id);
+            }
+            DeletionTarget::Coordinate { coordinate, before } => {
+                if let Some(current) = cache
+                    .latest(coordinate)?
+                    .latest
+                    .filter(|current| current.created_at <= *before)
+                {
+                    deletes.insert(current.id);
+                }
+            }
+        }
+    }
+    if !unique_ids.is_empty() {
+        let records = cache.query(&[FilterSnapshot::new().ids(unique_ids)], None)?;
+        let authors: BTreeMap<EventId, PublicKey> = records
+            .into_iter()
+            .map(|record| (record.id(), record.event.pubkey))
+            .collect();
+        for (id, author) in id_targets {
+            if authors.get(&id) == Some(&author) {
+                deletes.insert(id);
+            }
+        }
+    }
+    Ok(deletes.into_iter().collect())
+}
+
+/// One queued write: a resolved change, the undoing of an unpublished event, or a flush barrier.
 enum Write {
     Change(EventChange),
     Stop {
         stopped: Event,
-        restored: Option<EventWithRelays>,
         unmark: Vec<DeletionTarget>,
     },
+    Flush(mpsc::SyncSender<()>),
 }
 
 impl Write {
@@ -107,8 +149,10 @@ impl Write {
                 .iter()
                 .map(EventWithRelays::id)
                 .chain(change.deletes.iter().copied())
+                .chain(change.replaces.iter().copied())
                 .collect(),
             Self::Stop { stopped, .. } => vec![stopped.id],
+            Self::Flush(_) => Vec::new(),
         }
     }
 
@@ -119,9 +163,8 @@ impl Write {
                 &change.mark_deleted,
                 pointer(change).map(|(coordinate, _)| coordinate),
             ),
-            Self::Stop {
-                stopped, unmark, ..
-            } => (unmark, stopped.coordinate()),
+            Self::Stop { stopped, unmark } => (unmark, stopped.coordinate()),
+            Self::Flush(_) => return (BTreeSet::new(), BTreeSet::new()),
         };
         let mut coordinates: BTreeSet<_> = pointer.into_iter().collect();
         let mut ids = BTreeSet::new();
@@ -143,11 +186,8 @@ impl Write {
 #[derive(Clone, Copy)]
 enum CoordinateOp {
     Latest(EventRank),
-    /// Only if the pointer names `if_current`, it moves to `to`; `None` clears it.
-    Restore {
-        if_current: EventId,
-        to: Option<EventRank>,
-    },
+    /// Clears the pointer only if it names this event.
+    ClearIfCurrent(EventId),
     Cutoff(Timestamp),
     Uncut(Timestamp),
 }
@@ -193,24 +233,14 @@ impl Pending {
                     }
                     self.records.insert(incoming.id(), (seq, Some(incoming)));
                 }
-                for id in &change.deletes {
+                for id in change.deletes.iter().chain(&change.replaces) {
                     self.records.insert(*id, (seq, None));
                 }
             }
-            Write::Stop {
-                stopped,
-                restored,
-                unmark,
-            } => {
+            Write::Stop { stopped, unmark } => {
                 self.records.insert(stopped.id, (seq, None));
                 if let Some(coordinate) = stopped.coordinate() {
-                    coordinate_op(
-                        coordinate,
-                        CoordinateOp::Restore {
-                            if_current: stopped.id,
-                            to: restored.as_ref().map(|r| EventRank::of(&r.event)),
-                        },
-                    );
+                    coordinate_op(coordinate, CoordinateOp::ClearIfCurrent(stopped.id));
                 }
                 for target in unmark {
                     match target {
@@ -223,6 +253,7 @@ impl Pending {
                     }
                 }
             }
+            Write::Flush(_) => {}
         }
         seq
     }
@@ -275,18 +306,25 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             let pending = Arc::clone(&pending);
             move || {
                 for (seq, write) in receiver {
-                    let _ = match &*write {
-                        Write::Change(change) => backend.write(change),
-                        Write::Stop {
-                            stopped,
-                            restored,
-                            unmark,
-                        } => backend.stop(stopped, restored.as_ref(), unmark),
-                    };
-                    pending
-                        .lock()
-                        .expect("cache pending lock poisoned")
-                        .complete(seq, &write);
+                    match &*write {
+                        Write::Change(change) => {
+                            let _ = backend.write(change);
+                            pending
+                                .lock()
+                                .expect("cache pending lock poisoned")
+                                .complete(seq, &write);
+                        }
+                        Write::Stop { stopped, unmark } => {
+                            let _ = backend.stop(stopped, unmark);
+                            pending
+                                .lock()
+                                .expect("cache pending lock poisoned")
+                                .complete(seq, &write);
+                        }
+                        Write::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
                 }
             }
         });
@@ -296,6 +334,18 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             pending,
             intended_relays: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Blocks until all previously enqueued background writes have completed.
+    pub fn flush(&self) {
+        let (done, wait) = mpsc::sync_channel(1);
+        {
+            let _pending = self.pending.lock().expect("cache pending lock poisoned");
+            if self.sender.send((0, Arc::new(Write::Flush(done)))).is_err() {
+                return;
+            }
+        }
+        let _ = wait.recv();
     }
 
     fn submit(&self, write: Write) {
@@ -325,7 +375,10 @@ impl<B: Clone> Clone for EventStore<B> {
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     /// The backend's limited read of every filter, unflushed writes included. A filter without
     /// a limit reads every match.
-    fn stored(&self, filters: &[FilterSnapshot]) -> Option<BTreeMap<EventId, EventWithRelays>> {
+    fn stored(
+        &self,
+        filters: &[FilterSnapshot],
+    ) -> Result<BTreeMap<EventId, EventWithRelays>, CacheError> {
         // Snapshot before the backend read: a write absent from pending is committed, so the
         // read sees it.
         let pending: Vec<_> = {
@@ -350,7 +403,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
                     .collect()
             }
         };
-        let stored = self.backend.read(filters).ok()?;
+        let stored = self
+            .backend
+            .read(filters)
+            .map_err(|error| CacheError(error.to_string()))?;
         let mut records: BTreeMap<_, _> = stored.into_iter().map(|r| (r.id(), r)).collect();
         for (id, record) in pending {
             match record {
@@ -370,7 +426,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
                 _ => {}
             }
         }
-        Some(records)
+        Ok(records)
     }
 }
 
@@ -379,7 +435,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         &self,
         filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays> {
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         let filters: Vec<FilterSnapshot> = filters
             .iter()
             .cloned()
@@ -392,10 +448,9 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 filter
             })
             .collect();
-        let Some(mut records) = self.stored(&filters) else {
-            return Vec::new();
-        };
-        // An expired event is never returned, and is deleted so it cannot linger.
+        let mut records = self.stored(&filters)?;
+        // An expired event is never returned, and any expired pending/backend row found is
+        // deleted so it cannot linger.
         let now = Timestamp::now();
         let lapsed: Vec<EventId> = records
             .values()
@@ -411,11 +466,9 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 ..Default::default()
             });
         }
-        // Version selection: a filter naming an ID gets that exact version; any other filter
-        // gets only the coordinate's current version, and never one at or before the
-        // coordinate's deletion cutoff.
-        // When every filter names IDs, each match is its exact version and no coordinate state
-        // is read.
+        // Coordinate deletion cutoff enforcement: non-ID filters never return a coordinate's
+        // event at or before its deletion cutoff. When every filter names IDs, no coordinate
+        // state is read.
         let mut current = BTreeMap::<Coordinate, CoordinateState>::new();
         if !names_ids(&filters) {
             for record in records.values() {
@@ -425,9 +478,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 if current.contains_key(&coordinate) {
                     continue;
                 }
-                let Some(state) = self.latest(&coordinate) else {
-                    return Vec::new();
-                };
+                let state = self.latest(&coordinate)?;
                 current.insert(coordinate, state);
             }
         }
@@ -461,14 +512,9 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                                 .as_ref()
                                 .is_some_and(|ids| ids.contains(&record.id()))
                                 || record.event.coordinate().is_none_or(|coordinate| {
-                                    let state = &current[&coordinate];
-                                    state
-                                        .latest
-                                        .as_ref()
-                                        .is_none_or(|rank| rank.id == record.id())
-                                        && state
-                                            .deleted_before
-                                            .is_none_or(|at| record.event.created_at > at)
+                                    current[&coordinate]
+                                        .deleted_before
+                                        .is_none_or(|at| record.event.created_at > at)
                                 }))
                     })
                     .take(filter.limit.unwrap_or(usize::MAX))
@@ -476,10 +522,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             );
         }
         records.retain(|record| included.contains(&record.id()));
-        records
+        Ok(records)
     }
 
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         let pending = self
             .pending
             .lock()
@@ -487,13 +533,16 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .coordinates
             .get(coordinate)
             .cloned();
-        let mut state = self.backend.latest(coordinate).ok()?;
+        let mut state = self
+            .backend
+            .latest(coordinate)
+            .map_err(|error| CacheError(error.to_string()))?;
         for (_, op) in pending.into_iter().flatten() {
             match op {
                 CoordinateOp::Latest(rank) => state.latest = Some(rank),
-                CoordinateOp::Restore { if_current, to } => {
+                CoordinateOp::ClearIfCurrent(if_current) => {
                     if state.latest.is_some_and(|rank| rank.id == if_current) {
-                        state.latest = to;
+                        state.latest = None;
                     }
                 }
                 CoordinateOp::Cutoff(at) => {
@@ -506,28 +555,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 }
             }
         }
-        Some(state)
+        Ok(state)
     }
 
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        let mut versions: Vec<_> = self
-            .stored(&[FilterSnapshot::new()
-                .kind(coordinate.kind)
-                .author(coordinate.public_key)])?
-            .into_values()
-            .filter(|record| record.event.coordinate().as_ref() == Some(coordinate))
-            .collect();
-        versions.sort_by(|left, right| {
-            right
-                .event
-                .created_at
-                .cmp(&left.event.created_at)
-                .then_with(|| left.id().cmp(&right.id()))
-        });
-        Some(versions)
-    }
-
-    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
         if let Some((_, marked)) = self
             .pending
             .lock()
@@ -535,13 +566,17 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .deletions
             .get(&(*id, *author))
         {
-            return Some(*marked);
+            return Ok(*marked);
         }
-        self.backend.is_deleted(id, author).ok()
+        self.backend
+            .is_deleted(id, author)
+            .map_err(|error| CacheError(error.to_string()))
     }
 
-    fn count(&self) -> Option<u64> {
-        self.backend.count().ok()
+    fn count(&self) -> Result<u64, CacheError> {
+        self.backend
+            .count()
+            .map_err(|error| CacheError(error.to_string()))
     }
 
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
@@ -574,18 +609,25 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         {
             change.event = None;
         }
-        if change.event.is_none() && change.deletes.is_empty() && change.mark_deleted.is_empty() {
+        if change.event.is_none()
+            && change.deletes.is_empty()
+            && change.replaces.is_empty()
+            && change.mark_deleted.is_empty()
+        {
             return;
         }
         self.submit(Write::Change(change));
     }
 
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
         self.submit(Write::Stop {
             stopped: stopped.clone(),
-            restored: restored.cloned(),
             unmark: unmark.to_vec(),
         });
+    }
+
+    fn flush(&self) {
+        EventStore::flush(self);
     }
 }
 

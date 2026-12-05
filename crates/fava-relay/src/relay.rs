@@ -357,7 +357,7 @@ impl SendHandle {
     /// mock.reply(RelayMessage::Ok {
     ///     event_id: event.id,
     ///     accepted: true,
-    ///     message: Some("stored".into()),
+    ///     message: "stored".into(),
     /// }).await;
     /// assert_eq!(reply.await, Some(SendOutcome::Accepted { message: "stored".into() }));
     /// # }
@@ -705,7 +705,7 @@ impl Relay {
     /// mock.reply(fava_relay::RelayMessage::Ok {
     ///     event_id: sent_id,
     ///     accepted: true,
-    ///     message: Some("stored".into()),
+    ///     message: "stored".into(),
     /// }).await;
     ///
     /// assert_eq!(send.await, Some(SendOutcome::Accepted { message: "stored".into() }));
@@ -2204,7 +2204,7 @@ fn receive(
                             auth.phase = InternalAuthPhase::Authenticated(account);
                             Some(Ok(account))
                         } else {
-                            let reason = message.clone().unwrap_or_default();
+                            let reason = message.clone();
                             auth.phase = InternalAuthPhase::RelayRejected {
                                 message: reason.clone(),
                             };
@@ -2251,7 +2251,7 @@ fn receive(
                 }
             }
 
-            let msg = message.unwrap_or_default();
+            let msg = message;
             if !accepted && is_auth_required(&msg) {
                 let send_account = inner
                     .pending

@@ -1,12 +1,16 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
 
-use serde::Serialize;
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::ser::{SerializeMap, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::{Coordinate, Event, EventId, PublicKey, SingleLetterTag, Timestamp};
 
-/// One NIP-01 subscription filter. It is written to relays and matched against events here;
-/// it is never read back from the wire.
+/// One NIP-01 subscription filter, serialized to and deserialized from the wire and matched
+/// against events.
 ///
 /// A field that is `None` does not constrain. `generic_tags` maps a tag letter to the values
 /// of which an event must have at least one.
@@ -228,6 +232,99 @@ impl Serialize for FilterSnapshot {
     }
 }
 
+impl<'de> Deserialize<'de> for FilterSnapshot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FilterVisitor;
+
+        impl<'de> Visitor<'de> for FilterVisitor {
+            type Value = FilterSnapshot;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a NIP-01 filter object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut ids = None;
+                let mut authors = None;
+                let mut kinds = None;
+                let mut since = None;
+                let mut until = None;
+                let mut limit = None;
+                let mut generic_tags = BTreeMap::new();
+
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "ids" => {
+                            if ids.is_some() {
+                                return Err(de::Error::duplicate_field("ids"));
+                            }
+                            ids = Some(map.next_value::<BTreeSet<EventId>>()?);
+                        }
+                        "authors" => {
+                            if authors.is_some() {
+                                return Err(de::Error::duplicate_field("authors"));
+                            }
+                            authors = Some(map.next_value::<BTreeSet<PublicKey>>()?);
+                        }
+                        "kinds" => {
+                            if kinds.is_some() {
+                                return Err(de::Error::duplicate_field("kinds"));
+                            }
+                            kinds = Some(map.next_value::<BTreeSet<u16>>()?);
+                        }
+                        "since" => {
+                            if since.is_some() {
+                                return Err(de::Error::duplicate_field("since"));
+                            }
+                            since = Some(map.next_value::<Timestamp>()?);
+                        }
+                        "until" => {
+                            if until.is_some() {
+                                return Err(de::Error::duplicate_field("until"));
+                            }
+                            until = Some(map.next_value::<Timestamp>()?);
+                        }
+                        "limit" => {
+                            if limit.is_some() {
+                                return Err(de::Error::duplicate_field("limit"));
+                            }
+                            limit = Some(map.next_value::<usize>()?);
+                        }
+                        other => {
+                            if let Some(suffix) = other.strip_prefix('#') {
+                                let letter = SingleLetterTag::from_str(suffix).map_err(|_| {
+                                    de::Error::custom(format!("invalid tag filter key `{other}`"))
+                                })?;
+                                if generic_tags.contains_key(&letter) {
+                                    return Err(de::Error::custom(format!(
+                                        "duplicate field `{other}`"
+                                    )));
+                                }
+                                let values = map.next_value::<BTreeSet<String>>()?;
+                                generic_tags.insert(letter, values);
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                }
+
+                Ok(FilterSnapshot {
+                    ids,
+                    authors,
+                    kinds,
+                    since,
+                    until,
+                    limit,
+                    generic_tags,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(FilterVisitor)
+    }
+}
+
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.
 pub fn matches_filter(event: &Event, filter: &FilterSnapshot) -> bool {
     if filter.generic_tags.is_empty() {
@@ -253,6 +350,11 @@ impl<'a> PreparedEvent<'a> {
             }
         }
         Self { event, tags }
+    }
+
+    /// The borrowed event.
+    pub fn event(&self) -> &'a Event {
+        self.event
     }
 
     /// Returns searchable tag names and values for candidate lookup.

@@ -1,0 +1,18 @@
+[package]
+name = "fava-local-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Minimal local Nostr relay binary built on fava-relay-server and fava-event-store"
+
+[dependencies]
+clap.workspace = true
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
+fava-event-store-sqlite.workspace = true
+fava-relay-server.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+
+[dev-dependencies]
+tempfile.workspace = true

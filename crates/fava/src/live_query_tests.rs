@@ -397,6 +397,7 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
     wait_until(|| {
         fava.query(Filter::new().kinds([KIND_TEXT_NOTE, LIST]))
             .get()
+            .unwrap()
             .len()
             == 3
     })
@@ -407,7 +408,8 @@ async fn a_query_reads_a_nested_field_once_without_relay_work() {
                 .kinds(KIND_TEXT_NOTE)
                 .authors(named_by(&fava, owner.public_key())),
         )
-        .get();
+        .get()
+        .unwrap();
     assert_eq!(
         found.iter().map(|event| event.id).collect::<Vec<_>>(),
         vec![from_bob.id]

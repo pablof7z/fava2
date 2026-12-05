@@ -1045,7 +1045,8 @@ async fn upload_invalid_json_returns_invalid_response_and_download_uses_cached_a
                         .kinds(crate::KIND_SERVER_LIST)
                         .authors(author.public_key()),
                 )
-                .get();
+                .get()
+                .unwrap();
             if !cached.is_empty() {
                 break;
             }

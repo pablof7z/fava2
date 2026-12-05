@@ -926,7 +926,59 @@ instructions supplied by fava-events. The original change-type ruling is quoted 
 [`fava-events`](events.md#one-change-type-and-the-relays-the-cache-keeps). A55 records
 the storage contract.
 
+### Unified storage for clients and relays (2026-12-03)
+
+> the fire and forget is fine; it's a small cornerstore -- there are no guarantees in life. that's fine that the relay answers with OK true meaning I accepted this event... whether its persisted or not.. its fine if its not fully guaranteed. Yes, perhaps adding a flush() would be useful for shutdown though.
+
+2026-12-03, current session (exact UTC time unavailable). Answering whether `fava-event-store`'s
+asynchronous fire-and-forget writes work for `fava-relay-server` and whether adding `flush()` for
+shutdown is useful (A56).
+
+> let's just delete them -- we can revisit how to make the restoration of older versions work, but that's very much YAGNI compared to all this stuff youre pointing to
+
+2026-12-03, current session (exact UTC time unavailable). Answering whether replaced versions stay
+in storage for `ids` queries and restoration or are hard-deleted on replacement. This changes the
+2026-10-23 `superseded: true` / retained-versions behavior: replaced rows are hard-deleted from
+storage and `EventCache::versions` is deleted (A56).
+
+> yeah, a reading error can return a result; sounds better for clients too, right?
+
+2026-12-03, current session (exact UTC time unavailable). Answering whether storage reads and
+one-shot `query().get()` should return `Result` while live `observe`/`subscribe` stay infallible.
+This changes the 2026-10-13 empty-`Vec` / `Option` read-error swallowing on storage reads (A56).
+
 ## Assumptions
+
+- A56. **Unified client/relay storage: `CacheError`, `flush()`, `resolve_deletions`, hard-deleted
+  replacements, backend-filtered `expires_at`, and `MemoryStoreBackend::unbounded()` (2026-12-03,
+  user rulings above; updates A30, A37, A42, A43, A46, A47, A48, A49, A52).**
+  - **Fallible reads (`CacheError`)**: `EventCache::query`, `latest`, `is_deleted`, and `count`
+    return `Result<_, CacheError>` (wrapping backend read failures cleanly) instead of silently
+    returning an empty `Vec` or `None`.
+  - **Shutdown flush (`EventCache::flush`)**: `EventCache::flush(&self)` / `EventStore::flush`
+    enqueues a barrier on the background writer and blocks until all previously submitted writes
+    have finished against the physical backend (used by `fava-relay-server`'s
+    `RelayHandle::shutdown()`).
+  - **Shared deletion target resolution**: `fava_event_store::resolve_deletions(cache, targets) -> Result<Vec<EventId>, CacheError>`
+    resolves NIP-09 `Id` (author-checked) and `Coordinate` (current version `<= before`) targets
+    against `EventCache` once for both `fava-events` and `fava-relay-server`.
+  - **Hard-deleted replacements and removed version machinery**: `Pending::insert`,
+    `Write::record_ids`, `EventStore::write`, `SqliteStoreBackend::write`, and
+    `MemoryStoreBackend::write` hard-delete every ID in `change.replaces` alongside
+    `change.deletes`. `EventCache::versions` is deleted, `StoreBackend::stop` and
+    `EventCache::stop` drop their `restored` parameter (`stop(&self, stopped: &Event, unmark: &[DeletionTarget])`),
+    and `EventStore::query` drops replaced-row post-filtering while retaining `deleted_before`
+    cutoff checks. Same-session rollback of an unconfirmed local replaceable edit now lives
+    privately inside `fava-events` ([fava-events](events.md) A61).
+  - **Backend-side expiration filtering before `LIMIT`**: `fava-event-store-sqlite` stores a
+    nullable `events.expires_at` (`BLOB`, 8-byte big-endian `u64` matching `values::timestamp`,
+    populated from the NIP-40 `expiration` tag on insert) and filters
+    `AND (expires_at IS NULL OR expires_at >= ?)` before `ORDER BY ... LIMIT ?`;
+    `fava-event-store-memory` skips expired records before `truncate(limit)`. Expired rows no
+    longer waste query `limit` slots. `EventStore::query` still guards pending expired records and
+    submits cleanup deletes for any unflushed expired event it finds.
+  - **Unbounded memory backend**: `fava-event-store-memory` adds `MemoryStoreBackend::unbounded()`
+    backed by `LruCache::unbounded()` for in-memory relays and tests without silent LRU eviction.
 
 - A55. **Apply supplied deletion markers (2026-11-25, implementation design).** Both storage
   traits use `EventChange.mark_deleted` for writes and accept an explicit
@@ -1305,82 +1357,73 @@ the storage contract.
 
 ### Read-visible records and targeted metadata
 
-`EventCache::query(&[FilterSnapshot]) -> Vec<EventWithRelays>` returns matching records including logical
-pending writes. `EventCache::latest(coordinate)` returns compact winner/cutoff state and
-`is_deleted(id, author)` checks an exact marker. `Some` means success, including absent state;
-`None` means a metadata read failed. Physical backend read methods retain their
-`Result` contracts and cache diagnostics count their failures.
+`EventCache` is the single storage boundary shared by `fava-events` (clients) and
+`fava-relay-server` (relays) (A56). `EventCache::query(&[FilterSnapshot], Option<&BTreeSet<RelayUrl>>) -> Result<Vec<EventWithRelays>, CacheError>`
+returns matching non-expired records including logical pending writes. `EventCache::latest(coordinate)`
+returns `Result<CoordinateState, CacheError>`, `is_deleted(id, author)` returns
+`Result<bool, CacheError>`, and `count()` returns `Result<u64, CacheError>`. Backend read failures
+propagate honestly as `Err(CacheError)`; default coordinate state and `false` represent successful
+absence (A56). `EventCache::flush()` blocks until previously submitted background writes finish on
+the physical backend, and `resolve_deletions(cache, targets)` resolves NIP-09 `Id` and `Coordinate`
+targets once for both clients and relays (A56).
 
-The cache query returns the answer ([fava-events](events.md) A48): it selects the version (a filter
-without `ids` gets the coordinate's current version, the one `latest(coordinate)` names; a filter
-naming an ID gets that stored version, replaced or not), never returns a removed event, orders
-results by descending `created_at` then ascending ID, and applies each filter's `limit` (its ID count when it names IDs, else 500; A49). A
-filter without `ids` never returns a version at or before the coordinate's `deleted_before` cutoff,
-pointer or not; otherwise a coordinate record with no `latest` pointer is returned. If an event or
-metadata read fails, the query returns nothing for that call and counts a read failure. `EventStore` does this once above
-every backend, so the memory and SQLite adapters stay plain storage. The cache receives each
-same-ID arrival contribution and preserves stored signatures and relay information through its
-existing additive merge.
+The cache query returns the final answer: replaced versions are hard-deleted on replacement
+(`change.replaces`) and deleted events are hard-deleted (`change.deletes`), so no replaced rows
+remain to filter out or waste `limit` slots; expired events are excluded inside each backend before
+`limit` (with unflushed expired rows guarded and deleted by `EventStore::query`); results are
+ordered by descending `created_at` then ascending ID with each filter's `limit` applied (its ID
+count when it names IDs, else `DEFAULT_QUERY_LIMIT = 500`; A49, A56). A filter without `ids`
+excludes any event at or before its coordinate's `deleted_before` cutoff. `EventStore` provides
+pending visibility, intended-relay admission, cutoff enforcement, and ephemeral write exclusion
+once above every backend, so `fava-event-store-sqlite` and `fava-event-store-memory` stay plain
+storage. `EventCache::write` merges same-ID signatures and confirmed relays idempotently;
+`EventCache::stop(stopped, unmark)` hard-deletes an unpublished event, unmarks its deletion
+targets, and clears its coordinate pointer if current (with no `restored` parameter and no
+`EventCache::versions`; A56).
 
 Relay-restricted admission accepts confirmed or current intended associations (A54). The
 returned `EventWithRelays` still contains confirmed provenance only; the cache supplies intended
 associations separately for ordered live admission changes.
 
-The required cache owns received-data visibility and physical storage. fava-events supplies
-additive events and event–relay associations without an existence/relay-history read. The cache
-merges same-ID signing upgrades and confirmed relays idempotently. Current intended relays are
-a separate in-memory association supplied by fava-publications (A54), never persisted as
-confirmed provenance. `created_at` never changes with another arrival. fava-events owns Nostr
-ranking, deletion and expiry, supplying chosen ranks and explicit resolved deletion instructions.
-
-The app supplies one event cache. Reads return matching records and targeted compact metadata,
-including accepted updates whose physical writes have not completed. The cache owns that
-visibility; fava-events has no second searchable collection to cover flush delays. Storage scheduling,
-physical errors and status remain inside this boundary. Small races do not require an external
-coordination or replay protocol. The coherent query and scoped-view split remains as in A41.
+The required cache owns received-data visibility and physical storage. `fava-events` and
+`fava-relay-server` supply additive events, confirmed relays, chosen ranks, replaced/deleted IDs,
+and interpreted deletion markers. Current intended relays are a separate in-memory association
+supplied by `fava-publications` (A54), never persisted as confirmed provenance. `created_at` never
+changes with another arrival.
 
 The cache indexes pending events/removals, coordinates and exact deletion markers by key rather
 than scanning the write queue. Submission sequences prevent older completion from deleting newer
-pending state. fava-event-store-sqlite owns its write transactions.
-Targeted reads resolve compact coordinate ranks, named deletion targets and relevant author-scoped
-deletion metadata, replacing broad `EventFacts`/`read_facts` and global deletion scans. Exact keys
-and adapter-local acceleration keep the common negative check cheap. A cold acceleration miss
-can verify against backing storage and retract a briefly visible event; it is not proof that
-retained deletion metadata has disappeared.
+pending state. `fava-event-store-sqlite` owns its write transactions.
 
 The logical cache excludes ephemeral records entirely: `EventStore::write` drops the change's event
 when its kind is ephemeral before it reaches the pending queue or a backend, while still applying
-the change's `deletes`. The same exclusion applies to ephemeral event–relay associations. There is no separate
-ephemeral app surface. Targeted metadata supports fava-events' decisions after a cold start without
-requiring a broad event/relay/deletion envelope.
+the change's `deletes` and `replaces`. The same exclusion applies to ephemeral event–relay
+associations.
 
-The configurable memory adapter supplies one LRU. Records, coordinates and deletion markers
-are separate entries in the same capacity budget; eviction does not create a second historical store. Targeted
-retained-metadata lookups do not scan every deletion. No adapter is required to
-keep an old version forever merely because an existing observation still holds it.
+`fava-event-store-memory` supports both capacity-bounded LRU (`MemoryStoreBackend::new`) and
+unbounded storage (`MemoryStoreBackend::unbounded()`, A56). Records, coordinates and deletion
+markers share the cache map, and `read` filters expired entries before `truncate(limit)`.
 
 ### SQLite storage
 
-fava-event-store-sqlite stores each event once as parsed fields with binary IDs, keys and
-signatures, plus its full ordered tags as one JSON column. Each event has an internal integer
-sequence number (`seq`, an explicit primary key so it survives `VACUUM`); the 32-byte ID appears
-once, in a unique index, and the secondary indexes, searchable tag rows and relay associations
-refer to `seq`. Searchable tags follow NIP-01: only single-letter tag names and only each
-tag's first value are indexed, as `(name, value, seq)` rows with no positions and no separate index. Because nothing queries by `seq` alone there, removing an event deletes
-its tag rows explicitly from its stored tags instead of through a cascading foreign key, which
-would scan the tag key per removal. Indexed SQL collects matching event fields and tags by
-author/kind/time, ID or tag value, then loads relay associations in sets within the same read
-transaction. A limited read orders by `created_at` descending so a time index serves the limit
-(A49); otherwise results are unordered. The cache selects versions and applies the final limit,
-relay admission and expiry.
+`fava-event-store-sqlite` stores each event once as parsed fields with binary IDs, keys and
+signatures, a nullable 8-byte big-endian `expires_at` (`BLOB`, matching `values::timestamp`; A56),
+and its full ordered tags as one JSON column. Each event has an internal integer sequence number
+(`seq`, an explicit primary key so it survives `VACUUM`); the 32-byte ID appears once, in a unique
+index, and the secondary indexes, searchable tag rows and relay associations refer to `seq`.
+Searchable tags follow NIP-01: only single-letter tag names and only each tag's first value are
+indexed, as `(name, value, seq)` rows with no positions and no separate index. Removing an event
+(via `change.deletes`, `change.replaces`, or `stop`) deletes its event row, tag rows, and relay
+associations while retaining coordinate/deletion metadata. Indexed SQL filters
+`expires_at IS NULL OR expires_at >= ?` before `ORDER BY created_at DESC, seq DESC LIMIT ?` (A49,
+A56), then loads relay associations in sets within the same read transaction.
 
 Event–relay associations have their own table. An arrival inserts the immutable event and tags
 once, upgrades a missing signature when supplied, and merges each supplied relay association
 without reading stored event or relay history. A relay row exists only for a relay that accepted or
-showed the event, and holds no time (A48). Event removal also removes its tags and associations while
-retaining coordinate/deletion metadata. Typed metadata stores already-interpreted caller decisions.
-fava-event-store-sqlite owns prepared operations and transactions; the logical cache retains
-pending visibility and excludes ephemeral records before they reach a backend (A43).
+showed the event, and holds no time (A48). Typed metadata stores already-interpreted caller
+decisions. `fava-event-store-sqlite` owns prepared operations and transactions; the logical cache
+retains pending visibility and excludes ephemeral records before they reach a backend (A43, A56).
 
 ## Replaced cache-store design (historical)
 

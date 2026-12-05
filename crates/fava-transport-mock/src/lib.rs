@@ -785,7 +785,7 @@ impl MockRelay {
             .deliver(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: !refused,
-                message: Some(if refused { "blocked: refused" } else { "" }.to_owned()),
+                message: if refused { "blocked: refused" } else { "" }.to_owned(),
             })
             .await;
     }
@@ -797,7 +797,7 @@ impl MockRelay {
             .deliver(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: !refused,
-                message: Some(if refused { "refused" } else { "" }.to_owned()),
+                message: if refused { "refused" } else { "" }.to_owned(),
             })
             .await;
     }
@@ -878,25 +878,7 @@ fn closed() -> TransportError {
 
 /// The text of a message a relay sends, as it is on the wire.
 fn relay_text(message: &RelayMessage) -> String {
-    match message {
-        RelayMessage::Event {
-            subscription_id,
-            event,
-        } => serde_json::json!(["EVENT", subscription_id, event]),
-        RelayMessage::Eose { subscription_id } => serde_json::json!(["EOSE", subscription_id]),
-        RelayMessage::Closed {
-            subscription_id,
-            message,
-        } => serde_json::json!(["CLOSED", subscription_id, message]),
-        RelayMessage::Ok {
-            event_id,
-            accepted,
-            message,
-        } => serde_json::json!(["OK", event_id.to_string(), accepted, message]),
-        RelayMessage::Notice { message } => serde_json::json!(["NOTICE", message]),
-        RelayMessage::Auth { challenge } => serde_json::json!(["AUTH", challenge]),
-    }
-    .to_string()
+    fava_primitives::wire::encode_relay_message(message).expect("relay message encodes")
 }
 
 impl Writer {
@@ -1524,7 +1506,7 @@ mod tests {
             Some(Ok(RelayMessage::Ok {
                 event_id,
                 accepted: true,
-                message: Some(msg),
+                message: msg,
             })) if event_id == auth_event.id && msg.is_empty()
         ));
 
@@ -1539,7 +1521,7 @@ mod tests {
             Some(Ok(RelayMessage::Ok {
                 event_id,
                 accepted: false,
-                message: Some(msg),
+                message: msg,
             })) if event_id == auth_event.id && msg == "refused"
         ));
 
@@ -1557,7 +1539,7 @@ mod tests {
             Some(Ok(RelayMessage::Ok {
                 event_id,
                 accepted: true,
-                message: Some(msg),
+                message: msg,
             })) if event_id == auth_event.id && msg.is_empty()
         ));
     }

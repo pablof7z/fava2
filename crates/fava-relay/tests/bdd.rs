@@ -1173,7 +1173,7 @@ async fn reply_ok(w: &mut W, accepted: String, message: String, _caller: String)
         .reply(RelayMessage::Ok {
             event_id,
             accepted: accepted.parse().unwrap(),
-            message: Some(message),
+            message,
         })
         .await;
     let mut outcomes = Vec::new();
@@ -1535,7 +1535,7 @@ async fn relay_refuses_event_without_draining(w: &mut W, _caller: String, messag
         .reply(RelayMessage::Ok {
             event_id,
             accepted: false,
-            message: Some(message),
+            message,
         })
         .await;
     yield_tasks().await;
@@ -1583,7 +1583,7 @@ async fn relay_accepts_auth_event(w: &mut W) {
         .reply(RelayMessage::Ok {
             event_id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
     yield_tasks().await;
@@ -1596,7 +1596,7 @@ async fn relay_rejects_auth_event(w: &mut W, reason: String) {
         .reply(RelayMessage::Ok {
             event_id,
             accepted: false,
-            message: Some(reason),
+            message: reason,
         })
         .await;
     yield_tasks().await;

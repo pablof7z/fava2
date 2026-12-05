@@ -326,7 +326,30 @@ request is in [fava-event-store](event-store.md#optimistic-reads-restricted-to-r
 Observation results still contain plain events. Live admission must follow intended-relay
 changes, including removals, just as a newly opened read does.
 
+### Fallible one-shot queries and infallible live observations (2026-12-03)
+
+> yeah, a reading error can return a result; sounds better for clients too, right?
+
+2026-12-03, current session (exact UTC time unavailable). *Adjacent*
+([fava-event-store](event-store.md) A56, [fava](fava.md) A14): `FavaObservations::query` returns
+`Result<Vec<Arc<Event>>, CacheError>`, while `FavaObservations::observe` stays infallible and
+degrades gracefully to empty backfill on cache read error so live subscriptions and SwiftUI
+bindings continue receiving online relay events (A26).
+
 ## Assumptions
+
+- A26. **`FilterIndex` delegation, `Result` on `query()`, and infallible `observe()` (2026-12-03;
+  updates A11, A12).**
+  - **Shared `FilterIndex` delegation**: `fava-observations`' per-scope routing table delegates
+    inverted filter indexing to `fava_primitives::FilterIndex` via `matching_slots` (passing a
+    skip predicate for already-held views and preserving matched filter slot indices), inheriting
+    the `filter.matches_nothing()` empty-anchor fix ([fava-primitives](primitives.md) A26).
+  - **Fallible one-shot `query()`**: `FavaObservations::query(filters, admitted_relays)` returns
+    `Result<Vec<Arc<Event>>, CacheError>`, propagating `FavaEvents::query` errors directly to
+    one-shot callers (`QueryBuilder::get`).
+  - **Infallible `observe()`**: `FavaObservations::observe(...) -> Observation` remains infallible;
+    if the cache read fails during initial backfill or a live refilter, the observation degrades
+    gracefully to an empty backfill so live delivery from online relays keeps working undisturbed.
 
 - A25. **Admission follows current publishing intentions (2026-11-09).** The shared cache
   admits a backfill using confirmed or current intended relays. Ordered intention changes from
@@ -727,15 +750,15 @@ changes, including removals, just as a newly opened read does.
 
 ## Design
 
-The app opens an observation through its scoped operation handle. fava-observations records its
-filters, queries fava-events directly (A5) with its admitted relays, applies live matching,
+The app opens an observation through its scoped operation handle. `fava-observations` records its
+filters, queries `fava-events` directly (A5) with its admitted relays, applies live matching,
 and delivers relevant changes through the creation-time callback (A15). Relay
-URLs are admission inputs; relay timestamps never enter fava-observations. Provenance uses a separate mechanism whose
-API remains unspecified (A12). The cache and fava-publications expose equivalent `query(filters)`
-operations; fava-events combines their event knowledge into coherent records. One-shot queries
-apply per-filter selection; live observations apply the same predicates and resolved effects
-incrementally, with limits confined to backfill reads. Registration indexes one required constraint per filter and every alternative
-value for that constraint. Matching index entries are deduplicated before the full predicate check.
+URLs are admission inputs; relay timestamps never enter `fava-observations`. Provenance uses a
+separate mechanism whose API remains unspecified (A12). One-shot `FavaObservations::query` returns
+`Result<Vec<Arc<Event>>, CacheError>` (A26); live `FavaObservations::observe` stays infallible
+(degrading gracefully to empty backfill on cache read error, A26) and applies the same predicates
+and resolved effects incrementally, with limits confined to backfill reads. Per-scope registration
+delegates inverted filter indexing to `fava_primitives::FilterIndex` via `matching_slots` (A26).
 Eligible admission contexts already evaluated for that event are skipped (A16). Otherwise the
 event's searchable tags are prepared once for the remaining checks.
 

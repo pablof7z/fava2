@@ -135,12 +135,14 @@ impl AuthenticationPolicy for AcceptUserRelays {
                     _ => None,
                 }
             })?;
-            let events = observations.query(
-                &[FilterSnapshot::new()
-                    .kind(KIND_RELAY_LIST)
-                    .author(account)],
-                None,
-            );
+            let events = observations
+                .query(
+                    &[FilterSnapshot::new()
+                        .kind(KIND_RELAY_LIST)
+                        .author(account)],
+                    None,
+                )
+                .ok()?;
             let relay_list = events.first()?;
             if relay_list_contains(relay_list, &challenge.relay) {
                 Some(AuthenticationDecision::Authenticate { signer })
@@ -314,6 +316,7 @@ mod tests {
                         .author(alice.public_key())],
                     None,
                 )
+                .unwrap()
                 .len(),
             1
         );

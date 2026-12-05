@@ -680,3 +680,109 @@ fn tag_matching_uses_the_first_value_of_single_letter_tags_only() {
         &FilterSnapshot::new().hashtag("upper")
     ));
 }
+
+#[test]
+fn a_filter_deserializes_valid_fields_empty_arrays_limit_zero_and_ignores_unknown_keys() {
+    use std::collections::BTreeSet;
+
+    assert_eq!(
+        serde_json::from_str::<FilterSnapshot>("{}").unwrap(),
+        FilterSnapshot::new()
+    );
+
+    let id = EventId::from_hex(&"ab".repeat(32)).unwrap();
+    let expected = FilterSnapshot::new()
+        .id(id)
+        .author(author())
+        .kinds([KIND_METADATA, KIND_TEXT_NOTE])
+        .since(Timestamp::from_secs(5))
+        .until(Timestamp::from_secs(9))
+        .limit(3)
+        .hashtag("rust")
+        .custom_tag(SingleLetterTag::UPPERCASE_T, "RUST")
+        .event(id)
+        .pubkey(author());
+
+    let encoded = serde_json::to_string(&expected).unwrap();
+    let decoded: FilterSnapshot = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, expected);
+
+    // Unknown non-# keys (such as NIP-50 "search") are ignored rather than rejected.
+    let with_unknown: FilterSnapshot = serde_json::from_str(
+        r#"{"kinds":[1],"limit":0,"search":"nostr","extra":{"nested":[1,true,null]}}"#,
+    )
+    .unwrap();
+    assert_eq!(with_unknown, FilterSnapshot::new().kind(1).limit(0));
+    assert_eq!(with_unknown.limit, Some(0));
+
+    // Empty arrays are preserved as Some(empty) and match nothing.
+    let empty_arrays: FilterSnapshot =
+        serde_json::from_str(r##"{"ids":[],"authors":[],"kinds":[],"#t":[]}"##).unwrap();
+    assert_eq!(empty_arrays.ids, Some(BTreeSet::new()));
+    assert_eq!(empty_arrays.authors, Some(BTreeSet::new()));
+    assert_eq!(empty_arrays.kinds, Some(BTreeSet::new()));
+    assert_eq!(
+        empty_arrays.generic_tags.get(&SingleLetterTag::LOWERCASE_T),
+        Some(&BTreeSet::new())
+    );
+    assert!(empty_arrays.matches_nothing());
+
+    // Escaped '#' tag key decodes properly.
+    let escaped: FilterSnapshot = serde_json::from_str(r#"{"\u0023t":["rust"]}"#).unwrap();
+    assert_eq!(escaped, FilterSnapshot::new().hashtag("rust"));
+}
+
+#[test]
+fn a_filter_rejects_malformed_tags_duplicates_nulls_negatives_and_bad_hex() {
+    let valid_id = "ab".repeat(32);
+    let invalid_cases = [
+        // Non-object top-level values.
+        "[]",
+        "null",
+        "\"filter\"",
+        // Malformed '#' tag keys.
+        r##"{"#":["x"]}"##,
+        r##"{"#ab":["x"]}"##,
+        r##"{"#1":["x"]}"##,
+        r##"{"#-":["x"]}"##,
+        r##"{"#é":["x"]}"##,
+        r##"{"# t":["x"]}"##,
+        r##"{"#t":[123]}"##,
+        r##"{"#t":"rust"}"##,
+        // Duplicate keys.
+        &format!(r#"{{"ids":["{valid_id}"],"ids":["{valid_id}"]}}"#),
+        &format!(r#"{{"authors":["{AUTHOR_HEX}"],"authors":["{AUTHOR_HEX}"]}}"#),
+        r#"{"kinds":[1],"kinds":[2]}"#,
+        r#"{"since":1,"since":2}"#,
+        r#"{"until":1,"until":2}"#,
+        r#"{"limit":1,"limit":2}"#,
+        r##"{"#t":["a"],"#t":["b"]}"##,
+        r##"{"#T":["a"],"#T":["b"]}"##,
+        // Null optional fields.
+        r#"{"ids":null}"#,
+        r#"{"authors":null}"#,
+        r#"{"kinds":null}"#,
+        r#"{"since":null}"#,
+        r#"{"until":null}"#,
+        r#"{"limit":null}"#,
+        r##"{"#t":null}"##,
+        // Negative integers and out-of-range kinds.
+        r#"{"kinds":[-1]}"#,
+        r#"{"kinds":[65536]}"#,
+        r#"{"since":-1}"#,
+        r#"{"until":-1}"#,
+        r#"{"limit":-1}"#,
+        // Invalid hex ids and authors.
+        r#"{"ids":["abcd"]}"#,
+        r#"{"ids":["zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"]}"#,
+        r#"{"authors":["abcd"]}"#,
+        r#"{"authors":["npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"]}"#,
+    ];
+
+    for raw in invalid_cases {
+        assert!(
+            serde_json::from_str::<FilterSnapshot>(raw).is_err(),
+            "expected filter rejection for {raw}"
+        );
+    }
+}

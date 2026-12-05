@@ -2,10 +2,12 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, merge, pointer,
+    CoordinateState, DeletionTarget, EventChange, EventWithRelays, expired, merge, pointer,
 };
 use fava_event_store::StoreBackend;
-use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey, matches_filter};
+use fava_primitives::{
+    Coordinate, Event, EventId, FilterSnapshot, PublicKey, Timestamp, matches_filter,
+};
 use lru::LruCache;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -33,6 +35,12 @@ impl MemoryStoreBackend {
     pub fn new(capacity: NonZeroUsize) -> Self {
         Self {
             entries: Arc::new(Mutex::new(LruCache::new(capacity))),
+        }
+    }
+
+    pub fn unbounded() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(LruCache::unbounded())),
         }
     }
 }
@@ -90,25 +98,20 @@ impl StoreBackend for MemoryStoreBackend {
                 }
             }
         }
-        for id in &change.deletes {
+        for id in change.deletes.iter().chain(&change.replaces) {
             entries.pop(&Key::Record(*id));
         }
         Ok(())
     }
 
-    fn stop(
-        &self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) -> Result<(), Infallible> {
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
         entries.pop(&Key::Record(stopped.id));
         if let Some(coordinate) = stopped.coordinate()
             && let Some(Entry::Coordinate(state)) = entries.get_mut(&Key::Coordinate(coordinate))
             && state.latest.is_some_and(|rank| rank.id == stopped.id)
         {
-            state.latest = restored.map(|restored| EventRank::of(&restored.event));
+            state.latest = None;
         }
         for target in unmark {
             match target {
@@ -130,21 +133,30 @@ impl StoreBackend for MemoryStoreBackend {
 
     fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
+        let now = Timestamp::now();
         let mut found = std::collections::BTreeMap::new();
         for filter in filters {
+            if filter.matches_nothing() {
+                continue;
+            }
             let mut matching: Vec<EventWithRelays> = match &filter.ids {
-                Some(ids) if !ids.is_empty() => ids
+                Some(ids) => ids
                     .iter()
-                    .filter_map(|id| match entries.get(&Key::Record(*id)) {
+                    .filter_map(|id| match entries.peek(&Key::Record(*id)) {
                         Some(Entry::Record(record)) => Some(record.clone()),
                         _ => None,
                     })
-                    .filter(|record| matches_filter(&record.event, filter))
+                    .filter(|record| {
+                        !expired(&record.event, now) && matches_filter(&record.event, filter)
+                    })
                     .collect(),
-                _ => entries
+                None => entries
                     .iter()
                     .filter_map(|(_, value)| match value {
-                        Entry::Record(record) if matches_filter(&record.event, filter) => {
+                        Entry::Record(record)
+                            if !expired(&record.event, now)
+                                && matches_filter(&record.event, filter) =>
+                        {
                             Some(record.clone())
                         }
                         _ => None,
@@ -208,7 +220,8 @@ impl StoreBackend for MemoryStoreBackend {
 mod tests {
     use super::*;
     use fava_event_builder::EventBuilder;
-    use fava_primitives::{KIND_EVENT_DELETION, KIND_METADATA, Tag, Timestamp};
+    use fava_event_model::EventRank;
+    use fava_primitives::{KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, Tag};
     use fava_test_support::TestAccount;
 
     async fn event(account: &TestAccount, at: u64) -> EventWithRelays {
@@ -384,16 +397,16 @@ mod tests {
                 .unwrap();
         }
         assert!(backend.is_deleted(&new.id(), &author.public_key()).unwrap());
-        backend.stop(&four.event, None, &markers_at(4)).unwrap();
+        backend.stop(&four.event, &markers_at(4)).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().deleted_before,
             Some(Timestamp::from_secs(5))
         );
         // The explicit ID marker is shared by both deletion events.
         assert!(!backend.is_deleted(&new.id(), &author.public_key()).unwrap());
-        backend.stop(&five.event, None, &markers_at(5)).unwrap();
+        backend.stop(&five.event, &markers_at(5)).unwrap();
         assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
-        backend.stop(&new.event, None, &[]).unwrap();
+        backend.stop(&new.event, &[]).unwrap();
         assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
         assert!(
             backend
@@ -404,7 +417,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stopping_restores_the_pointer_only_when_it_names_the_stopped_event() {
+    async fn stopping_clears_the_pointer_only_when_it_names_the_stopped_event() {
         let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
         let author = TestAccount::new("author");
         let old = event(&author, 1).await;
@@ -412,15 +425,129 @@ mod tests {
         let coordinate = new.event.coordinate().unwrap();
         backend.write(&change(&old)).unwrap();
         backend.write(&change(&new)).unwrap();
-        backend.stop(&old.event, Some(&old), &[]).unwrap();
+        backend.stop(&old.event, &[]).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
             Some(EventRank::of(&new.event))
         );
-        backend.stop(&new.event, Some(&old), &[]).unwrap();
+        backend.stop(&new.event, &[]).unwrap();
+        assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
+    }
+
+    #[tokio::test]
+    async fn unbounded_retains_all_written_events_without_eviction() {
+        let backend = MemoryStoreBackend::unbounded();
+        let author = TestAccount::new("author");
+        let mut ids = Vec::new();
+        for at in 1..=64 {
+            let record = EventWithRelays {
+                event: Arc::new(
+                    author
+                        .sign(
+                            EventBuilder::new()
+                                .kind(KIND_TEXT_NOTE)
+                                .set_content(format!("note-{at}"))
+                                .created_at(Timestamp::from_secs(at))
+                                .finalize(author.public_key())
+                                .unwrap(),
+                        )
+                        .await,
+                ),
+                relays: Default::default(),
+            };
+            ids.push(record.id());
+            backend.write(&change(&record)).unwrap();
+        }
+        assert_eq!(backend.count().unwrap(), 64);
+        assert_eq!(backend.read(&[FilterSnapshot::new()]).unwrap().len(), 64);
+        assert_eq!(
+            backend.read(&[FilterSnapshot::new().id(ids[0])]).unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_an_event_hard_deletes_the_replaced_record() {
+        let backend = MemoryStoreBackend::unbounded();
+        let author = TestAccount::new("author");
+        let old = event(&author, 1).await;
+        let new = event(&author, 2).await;
+        let coordinate = old.event.coordinate().unwrap();
+        backend.write(&change(&old)).unwrap();
+        backend
+            .write(&EventChange {
+                event: Some(new.clone()),
+                replaces: vec![old.id()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(backend.count().unwrap(), 1);
+        assert!(
+            backend
+                .read(&[FilterSnapshot::new().id(old.id())])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            backend.read(&[FilterSnapshot::new().id(new.id())]).unwrap(),
+            vec![new.clone()]
+        );
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
-            Some(EventRank::of(&old.event))
+            Some(EventRank::of(&new.event))
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_events_are_filtered_before_truncate() {
+        let backend = MemoryStoreBackend::unbounded();
+        let author = TestAccount::new("author");
+        let make = async |at: u64, tags: Vec<Tag>| EventWithRelays {
+            event: Arc::new(
+                author
+                    .sign(
+                        EventBuilder::new()
+                            .kind(KIND_TEXT_NOTE)
+                            .set_content(format!("note-{at}"))
+                            .created_at(Timestamp::from_secs(at))
+                            .add_tags(tags)
+                            .finalize(author.public_key())
+                            .unwrap(),
+                    )
+                    .await,
+            ),
+            relays: Default::default(),
+        };
+        let expired_newest = make(50, vec![Tag::expiration(Timestamp::from_secs(1))]).await;
+        let expired_second = make(40, vec![Tag::expiration(Timestamp::from_secs(2))]).await;
+        let live_future = make(30, vec![Tag::expiration(Timestamp::from_secs(u64::MAX))]).await;
+        let live_plain = make(20, vec![]).await;
+        let live_oldest = make(10, vec![]).await;
+        for record in [
+            &expired_newest,
+            &expired_second,
+            &live_future,
+            &live_plain,
+            &live_oldest,
+        ] {
+            backend.write(&change(record)).unwrap();
+        }
+
+        let mut got: Vec<_> = backend
+            .read(&[FilterSnapshot::new().limit(2)])
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id())
+            .collect();
+        got.sort();
+        let mut expected = vec![live_future.id(), live_plain.id()];
+        expected.sort();
+        assert_eq!(got, expected);
+        assert!(
+            backend
+                .read(&[FilterSnapshot::new().id(expired_newest.id())])
+                .unwrap()
+                .is_empty()
         );
     }
 

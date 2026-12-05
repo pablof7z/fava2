@@ -293,10 +293,11 @@ enum RelayMessage {
     Event { subscription_id: String, event: fava_primitives::Event },
     Eose { subscription_id: String },
     Closed { subscription_id: String, message: String },
-    Ok { event_id: EventId, accepted: bool, message: Option<String> },
+    Ok { event_id: EventId, accepted: bool, message: String },
     Notice { message: String },
+    Auth { challenge: String },
 }
-struct WireError(String);                 // Display, Error
+enum WireError { .. }                     // Display, Error (re-exported from fava_primitives::wire)
 fn encode(message: &ClientMessage) -> Result<String, WireError>
 fn decode(text: &str) -> Result<Option<RelayMessage>, WireError>
 ```
@@ -364,7 +365,7 @@ async fn main() {
     mock.reply(RelayMessage::Ok {
         event_id: sent_id,
         accepted: true,
-        message: Some("stored".into()),
+        message: "stored".into(),
     })
     .await;
 
@@ -558,7 +559,7 @@ async fn main() {
     mock.reply(RelayMessage::Ok {
         event_id: event.id,
         accepted: true,
-        message: Some("stored".into()),
+        message: "stored".into(),
     })
     .await;
     assert_eq!(
@@ -628,7 +629,7 @@ assert_eq!(
     Some(RelayMessage::Ok {
         event_id: EventId::from_byte_array([0; 32]),
         accepted: true,
-        message: Some("stored".into()),
+        message: "stored".into(),
     })
 );
 

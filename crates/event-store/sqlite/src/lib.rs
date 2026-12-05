@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS events (
     kind INTEGER NOT NULL,
     content TEXT NOT NULL,
     sig BLOB,
-    tags TEXT NOT NULL
+    tags TEXT NOT NULL,
+    expires_at BLOB
 );
 CREATE INDEX IF NOT EXISTS events_author_kind_time ON events(pubkey, kind, created_at);
 CREATE INDEX IF NOT EXISTS events_kind_time ON events(kind, created_at);
@@ -230,7 +231,7 @@ impl StoreBackend for SqliteStoreBackend {
                 }
             }
         }
-        for id in &change.deletes {
+        for id in change.deletes.iter().chain(&change.replaces) {
             records::remove(&transaction, id)?;
         }
         transaction.commit()?;
@@ -246,12 +247,7 @@ impl StoreBackend for SqliteStoreBackend {
         Ok(())
     }
 
-    fn stop(
-        &self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) -> Result<(), Self::Error> {
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
         let mut connection = self
             .connection
             .lock()
@@ -259,10 +255,9 @@ impl StoreBackend for SqliteStoreBackend {
         let transaction = connection.transaction()?;
         records::remove(&transaction, &stopped.id)?;
         if let Some(coordinate) = stopped.coordinate() {
-            let rank = restored.map(|restored| EventRank::of(&restored.event));
             transaction
                 .prepare_cached(
-                    "UPDATE coordinates SET latest_id = ?5, latest_at = ?6
+                    "UPDATE coordinates SET latest_id = NULL, latest_at = NULL
                  WHERE kind = ?1 AND pubkey = ?2 AND identifier = ?3 AND latest_id = ?4",
                 )?
                 .execute(params![
@@ -270,8 +265,6 @@ impl StoreBackend for SqliteStoreBackend {
                     coordinate.public_key.as_bytes(),
                     coordinate.identifier,
                     stopped.id.as_bytes(),
-                    rank.map(|rank| rank.id.to_bytes()),
-                    rank.map(|rank| values::timestamp(rank.created_at))
                 ])?;
         }
         for target in unmark {
@@ -811,7 +804,7 @@ mod tests {
             coordinate: coordinate.clone(),
             before: Timestamp::from_secs(1),
         };
-        reopened.stop(&delete.event, None, &[mismatched]).unwrap();
+        reopened.stop(&delete.event, &[mismatched]).unwrap();
         assert!(
             reopened
                 .is_deleted(&record.id(), &author.public_key())
@@ -821,7 +814,7 @@ mod tests {
             reopened.latest(&coordinate).unwrap().deleted_before,
             Some(cutoff)
         );
-        reopened.stop(&delete.event, None, &markers).unwrap();
+        reopened.stop(&delete.event, &markers).unwrap();
         assert!(
             !reopened
                 .is_deleted(&record.id(), &author.public_key())
@@ -838,5 +831,88 @@ mod tests {
         assert_eq!(reopened.latest(&coordinate).unwrap().deleted_before, None);
         drop(reopened);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn replacing_an_event_hard_deletes_the_replaced_row_and_its_auxiliary_rows() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let author = TestAccount::new("author");
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let old = EventWithRelays {
+            event: Arc::new(
+                author
+                    .sign(
+                        EventBuilder::new()
+                            .kind(KIND_METADATA)
+                            .set_content("v1")
+                            .add_tags([Tag::hashtag("old")])
+                            .created_at(Timestamp::from_secs(1))
+                            .finalize(author.public_key())
+                            .unwrap(),
+                    )
+                    .await,
+            ),
+            relays: [relay.clone()].into(),
+        };
+        let new = EventWithRelays {
+            event: Arc::new(
+                author
+                    .sign(
+                        EventBuilder::new()
+                            .kind(KIND_METADATA)
+                            .set_content("v2")
+                            .add_tags([Tag::hashtag("new")])
+                            .created_at(Timestamp::from_secs(2))
+                            .finalize(author.public_key())
+                            .unwrap(),
+                    )
+                    .await,
+            ),
+            relays: [relay].into(),
+        };
+        let coordinate = old.event.coordinate().unwrap();
+        backend.write(&change(&old)).unwrap();
+        backend
+            .write(&EventChange {
+                event: Some(new.clone()),
+                replaces: vec![old.id()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(backend.count().unwrap(), 1);
+        assert!(
+            backend
+                .read(&[FilterSnapshot::new().id(old.id())])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            backend
+                .read(&[FilterSnapshot::new().hashtag("old")])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            backend.read(&[FilterSnapshot::new().id(new.id())]).unwrap(),
+            vec![new.clone()]
+        );
+        assert_eq!(
+            backend.latest(&coordinate).unwrap().latest,
+            Some(EventRank::of(&new.event))
+        );
+        for table in ["events", "event_tags", "event_relays"] {
+            assert_eq!(
+                backend
+                    .connection
+                    .lock()
+                    .unwrap()
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .unwrap(),
+                1,
+                "{table} should hold only the replacement"
+            );
+        }
     }
 }

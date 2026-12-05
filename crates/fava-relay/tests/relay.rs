@@ -423,7 +423,7 @@ async fn shares_demand_reconnects_and_emits_full_records() {
             .send(Ok(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
-                message: Some("stored".into()),
+                message: "stored".into(),
             }))
             .await
             .unwrap();
@@ -486,7 +486,7 @@ async fn released_written_send_receives_an_answer_while_another_demand_keeps_the
         .send(Ok(RelayMessage::Ok {
             event_id: event.id,
             accepted: true,
-            message: Some("stored".into()),
+            message: "stored".into(),
         }))
         .await
         .unwrap();
@@ -526,7 +526,7 @@ async fn released_same_event_reply_ends_on_disconnect_before_another_send_retrie
         .send(Ok(RelayMessage::Ok {
             event_id: event.id,
             accepted: true,
-            message: Some("stored".into()),
+            message: "stored".into(),
         }))
         .await
         .unwrap();
@@ -2870,7 +2870,7 @@ async fn is_idle_tracks_active_requests_and_pending_sends() {
         .send(Ok(RelayMessage::Ok {
             event_id: second.id,
             accepted: true,
-            message: None,
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -3060,7 +3060,7 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
         .send(Ok(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -3152,7 +3152,7 @@ async fn nip42_closed_auth_required_parks_req_and_recovers_after_ok_true() {
         .send(Ok(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -3231,7 +3231,7 @@ async fn nip42_send_parks_while_policy_pending_and_unrelated_reads_keep_flowing(
         .send(Ok(RelayMessage::Ok {
             event_id: published.id,
             accepted: false,
-            message: Some("auth-required: sign in to publish".into()),
+            message: "auth-required: sign in to publish".into(),
         }))
         .await
         .unwrap();
@@ -3297,7 +3297,7 @@ async fn nip42_send_parks_while_policy_pending_and_unrelated_reads_keep_flowing(
         .send(Ok(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -3318,7 +3318,7 @@ async fn nip42_send_parks_while_policy_pending_and_unrelated_reads_keep_flowing(
         .send(Ok(RelayMessage::Ok {
             event_id: published.id,
             accepted: true,
-            message: Some("stored".into()),
+            message: "stored".into(),
         }))
         .await
         .unwrap();
@@ -3385,7 +3385,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             .send(Ok(RelayMessage::Ok {
                 event_id: note.id,
                 accepted: false,
-                message: Some("auth-required: send denied".into()),
+                message: "auth-required: send denied".into(),
             }))
             .await
             .unwrap();
@@ -3442,7 +3442,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             .send(Ok(RelayMessage::Ok {
                 event_id: note.id,
                 accepted: false,
-                message: Some("auth-required: no policy".into()),
+                message: "auth-required: no policy".into(),
             }))
             .await
             .unwrap();
@@ -3496,7 +3496,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             .send(Ok(RelayMessage::Ok {
                 event_id: note.id,
                 accepted: false,
-                message: Some("auth-required: signer needed".into()),
+                message: "auth-required: signer needed".into(),
             }))
             .await
             .unwrap();
@@ -3561,7 +3561,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             .send(Ok(RelayMessage::Ok {
                 event_id: note.id,
                 accepted: false,
-                message: Some("auth-required: send first".into()),
+                message: "auth-required: send first".into(),
             }))
             .await
             .unwrap();
@@ -3578,7 +3578,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             .send(Ok(RelayMessage::Ok {
                 event_id: auth_event.id,
                 accepted: false,
-                message: Some("restricted: unknown pubkey".into()),
+                message: "restricted: unknown pubkey".into(),
             }))
             .await
             .unwrap();
@@ -3834,7 +3834,7 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
         .send(Ok(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -3881,7 +3881,7 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
         .send(Ok(RelayMessage::Ok {
             event_id: note.id,
             accepted: false,
-            message: Some("auth-required: no write perm".into()),
+            message: "auth-required: no write perm".into(),
         }))
         .await
         .unwrap();
@@ -4022,7 +4022,7 @@ async fn nip42_reconnect_resets_state_clears_declines_and_cancels_in_flight_poli
             .send(Ok(RelayMessage::Ok {
                 event_id: auth_event.id,
                 accepted: true,
-                message: Some(String::new()),
+                message: String::new(),
             }))
             .await
             .unwrap();
@@ -4078,7 +4078,7 @@ async fn nip42_writes_signer_signature_verbatim_without_verification_or_event_in
         .send(Ok(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -4152,7 +4152,7 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
         .send(Ok(RelayMessage::Ok {
             event_id: bob_note.id,
             accepted: false,
-            message: Some("auth-required: bob must auth".into()),
+            message: "auth-required: bob must auth".into(),
         }))
         .await
         .unwrap();
@@ -4165,7 +4165,7 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
         .send(Ok(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         }))
         .await
         .unwrap();
@@ -4187,7 +4187,7 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
         .send(Ok(RelayMessage::Ok {
             event_id: bob_note.id,
             accepted: true,
-            message: Some("ok".into()),
+            message: "ok".into(),
         }))
         .await
         .unwrap();

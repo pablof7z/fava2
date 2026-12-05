@@ -28,11 +28,10 @@ expiry and relay admission.
 ## Write event contributions
 
 `StoreBackend::write(&EventChange)` stores the change's event, sets the coordinate pointer
-`pointer(change)`, applies `change.mark_deleted` and hard-deletes `change.deletes` in one
-transaction. It returns after that transaction completes.
-`StoreBackend::stop(stopped, restored, unmark)` hard-deletes the stopped event, clears the
-supplied markers and moves the coordinate's pointer to `restored` (or clears it) only if the
-pointer names `stopped`.
+`pointer(change)`, applies `change.mark_deleted` and hard-deletes `change.deletes` and
+`change.replaces` in one transaction. It returns after that transaction completes.
+`StoreBackend::stop(stopped, unmark)` hard-deletes the stopped event, clears the supplied markers
+and clears the coordinate's pointer only if the pointer names `stopped`.
 
 The first arrival inserts an event's immutable fields and tags. A later arrival with the same ID
 can add its missing signature and relays. `event_relays` holds one row per relay that accepted or
@@ -72,9 +71,9 @@ inclusive `since`/`until` bounds and single-letter tag conditions select candida
 indexes. Values within one field are alternatives; different fields and tag names must all match.
 The returned records include their full ordered tags and accumulated relay associations.
 
-Reads return every matching stored version up to each filter's limit, leaving version selection,
-expiry and relay admission to the logical cache, which may return fewer events than the limit. Empty IDs, authors or
-kinds leave that field unconstrained; an empty tag-value set matches nothing.
+Reads exclude expired events before applying each filter's `limit`, leaving deletion cutoffs and
+relay admission to the logical cache. Empty IDs, authors or kinds match nothing; an empty tag-value
+set matches nothing.
 
 ```rust
 # use std::sync::Arc;

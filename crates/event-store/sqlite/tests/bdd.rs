@@ -535,9 +535,7 @@ fn stop_with_mismatched_cutoff(w: &mut W, label: String, cutoff: u64, author: St
         coordinate: Coordinate::new(KIND_METADATA, pk),
         before: Timestamp::from_secs(cutoff),
     };
-    w.backend()
-        .stop(&stopped, None, &[target])
-        .expect("stop event");
+    w.backend().stop(&stopped, &[target]).expect("stop event");
 }
 
 #[when(
@@ -566,20 +564,14 @@ fn stop_with_matching_markers(
         },
     ];
     w.backend()
-        .stop(&stopped, None, &unmark)
+        .stop(&stopped, &unmark)
         .expect("stop event with matching markers");
 }
 
-#[when(expr = "stopping {string} restores {string}")]
-fn stop_restoring_event(w: &mut W, stopped_label: String, restored_label: String) {
+#[when(expr = "stopping {string}")]
+fn stop_event(w: &mut W, stopped_label: String) {
     let stopped = w.event(&stopped_label).clone();
-    let restored = EventWithRelays {
-        event: Arc::new(w.event(&restored_label).clone()),
-        relays: BTreeSet::new(),
-    };
-    w.backend()
-        .stop(&stopped, Some(&restored), &[])
-        .expect("stop restoring event");
+    w.backend().stop(&stopped, &[]).expect("stop event");
 }
 
 #[then(expr = "reading by id {string} returns {int} event")]
@@ -806,6 +798,15 @@ fn latest_profile_no_cutoff(w: &mut W, author: String, label: String) {
     assert_eq!(
         w.backend().latest(&coordinate).expect("read latest"),
         expected
+    );
+}
+
+#[then(expr = "the latest state for {word} profile has no latest event and no deletion cutoff")]
+fn latest_profile_empty(w: &mut W, author: String) {
+    let coordinate = Coordinate::new(KIND_METADATA, w.pubkey(&author));
+    assert_eq!(
+        w.backend().latest(&coordinate).expect("read latest"),
+        CoordinateState::default()
     );
 }
 

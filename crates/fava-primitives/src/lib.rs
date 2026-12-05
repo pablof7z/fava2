@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 mod coordinate;
 mod error;
 mod filter;
+pub mod filter_index;
 mod hex;
 mod ids;
 mod kind;
@@ -15,10 +16,12 @@ mod tag;
 mod time;
 #[cfg(feature = "uniffi")]
 mod uniffi;
+pub mod wire;
 
 pub use coordinate::Coordinate;
 pub use error::ParseError;
 pub use filter::{FilterSnapshot, PreparedEvent, matches_filter};
+pub use filter_index::FilterIndex;
 pub use ids::{EventId, PublicKey, Signature};
 pub use kind::{
     KIND_AUTH, KIND_COMMENT, KIND_CONTACT_LIST, KIND_EVENT_DELETION, KIND_METADATA,
@@ -28,6 +31,10 @@ pub use mapping::{authors, coordinates, event_ids, hashtags, identifier, ids, pu
 pub use relay_url::RelayUrl;
 pub use tag::{SingleLetterTag, Tag, Tags};
 pub use time::Timestamp;
+pub use wire::{
+    ClientMessage, RelayMessage, WireError, decode_client_message, decode_relay_message,
+    encode_client_message, encode_relay_message,
+};
 
 /// A Nostr event. A locally created event may not have its signature yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

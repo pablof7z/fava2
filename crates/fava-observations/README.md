@@ -123,19 +123,20 @@ and whose other predicates still match.
 
 ## Query events
 
-`query(filters, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot read of the cache's
-answer: each filter's limit (500 when it has none), relay admission and expiry are the cache's, so
-the result can be shorter than a limit. Results are ordered by descending `created_at`, then
-ascending event ID on ties.
+`query(filters, admitted_relays) -> Result<Vec<Arc<Event>>, CacheError>` performs a one-shot read
+of the cache's answer: each filter's limit (500 when it has none), relay admission and expiry are
+the cache's, so the result can be shorter than a limit. Results are ordered by descending
+`created_at`, then ascending event ID on ties.
 
 ```rust
-use fava_observations::FavaObservations;
+use fava_observations::{CacheError, FavaObservations};
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
-# fn example(observations: &FavaObservations) {
+# fn example(observations: &FavaObservations) -> Result<(), CacheError> {
 let filters = [FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(20)];
-for event in observations.query(&filters, None) {
+for event in observations.query(&filters, None)? {
     println!("{}: {}", event.id, event.content);
 }
+# Ok(())
 # }
 ```
 

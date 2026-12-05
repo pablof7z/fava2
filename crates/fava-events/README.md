@@ -45,24 +45,27 @@ feeding events; changes resolved earlier are not replayed.
 `stop_callback()` returns the `fava_event_model::EventStopCallback` the publisher calls with the ID
 of a stopped publication's event. It runs on the same worker as the arrivals. An event no relay
 has accepted or shown leaves the cache (`stop`) and observers get `deletes: [id]`; a stopped
-deletion's markers go with it; a stopped current version gives the previous unexpired version
-back. An event any relay has accepted or shown stays.
+deletion's markers go with it; a stopped current version restores any confirmed version it
+displaced during this session (if unexpired and undeleted). An event any relay has accepted or
+shown stays.
 
 `FavaEvents` clones share processing, expiry scheduling, cache and callback.
 
 ## Submit an event
 
-`accept(record)` queues a `fava_event_model::EventWithRelays` without waiting for cache work or
-the output callback. The relays are those that accepted the event (`OK` true) or returned it on a
-REQ; a relay it is merely intended for is not included.
+`accept(record)` queues an untrusted `fava_event_model::EventWithRelays` without waiting for cache
+work or the output callback. The relays are those that accepted the event (`OK` true) or returned it
+on a REQ; a relay it is merely intended for is not included.
 
-For an event shown by a relay, the worker uses the signed copy of that id it already holds
+Every arrival submitted via `accept`, `event_callback`, or `input` is verified (`VerifyTrust::Untrusted`),
+even when `record.relays` is empty: the worker reuses the signed copy of that id it already holds
 (in memory, else in the cache) with the relay added when the arrival's signature equals the held
 one; the relay's body plays no part. An arrival with a different or no signature is skipped: no
-relay is credited and nothing is delivered. With no signed copy held, it checks the id and
-signature. An event with no relay (the app's own) is not checked. A failing
-event is dropped. The policy lives in the private `verify_event(arrival, held)`, which calls
-`fava_primitives::Event::verify`.
+relay is credited and nothing is delivered. With no signed copy held, it verifies the id and
+signature via `fava_event_model::rules::verify_event`. A failing event is dropped.
+
+`accept_local(record)` and `local_event_callback()` opt into `VerifyTrust::TrustedLocal` for local
+publication drafts that may not be signed yet.
 
 ```rust
 use std::sync::Arc;
@@ -138,10 +141,9 @@ processed. Callback delivery proceeds independently of physical persistence.
 
 ## Query events
 
-`query(filters, admitted_relays)` is the cache's query and returns `Vec<EventWithRelays>`. The
-cache owns the result: it never returns a deleted or expired event, and it picks the version. A filter without `ids` gets
-only a coordinate's current version; a filter naming an ID gets that exact stored version, even
-after a newer version replaced it or a coordinate deletion removed the newer version.
+`query(filters, admitted_relays)` is the cache's query and returns `Result<Vec<EventWithRelays>, CacheError>`.
+The cache owns the result: it never returns a deleted or expired event, and replacements are
+hard-deleted while superseded late arrivals are never written to storage.
 Results are ordered by descending `created_at`, then ascending ID. The cache applies each
 filter's limit (500 when a filter has none; an explicit limit wins, even when larger) and
 `admitted_relays` (`Some` returns only events seen on one of those relays), so the answer can
@@ -152,10 +154,11 @@ upgrades an unsigned event. `event(id)` returns `Option<Arc<Event>>` through a w
 the cache or a consumer must retain the event for a later lookup to find it.
 
 ```rust
-# fn example(events: &fava_events::FavaEvents, filters: &[fava_primitives::FilterSnapshot]) {
-for record in events.query(filters, None) {
+# fn example(events: &fava_events::FavaEvents, filters: &[fava_primitives::FilterSnapshot]) -> Result<(), fava_events::CacheError> {
+for record in events.query(filters, None)? {
     println!("{}: {}", record.event.id, record.event.content);
 }
+# Ok(())
 # }
 ```
 

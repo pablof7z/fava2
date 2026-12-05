@@ -411,7 +411,7 @@ fn backend_stops_with_id_and_coord_unmark(
             before: Timestamp::from_secs(cutoff),
         },
     ];
-    w.backend().stop(&stopped, None, &unmark).unwrap();
+    w.backend().stop(&stopped, &unmark).unwrap();
 }
 
 #[when(expr = "the backend stops {word} unmarking {word}'s kind {int} coordinate at cutoff {int}")]
@@ -427,14 +427,13 @@ fn backend_stops_with_coord_unmark(
         coordinate: coordinate_for(&coord_author, kind),
         before: Timestamp::from_secs(cutoff),
     }];
-    w.backend().stop(&stopped, None, &unmark).unwrap();
+    w.backend().stop(&stopped, &unmark).unwrap();
 }
 
-#[when(expr = "the backend stops {word} restoring {word}")]
-fn backend_stops_restoring(w: &mut W, stopped_label: String, restored_label: String) {
+#[when(expr = "the backend stops {word}")]
+fn backend_stops(w: &mut W, stopped_label: String) {
     let stopped = w.event(&stopped_label).event.as_ref().clone();
-    let restored = w.event(&restored_label).clone();
-    w.backend().stop(&stopped, Some(&restored), &[]).unwrap();
+    w.backend().stop(&stopped, &[]).unwrap();
 }
 
 #[then(expr = "reading by ID for {word} returns empty")]
@@ -569,6 +568,15 @@ fn latest_is_with_no_cutoff(w: &mut W, author: String, kind: u16, expected_label
         state.latest,
         Some(EventRank::of(&w.event(&expected_label).event))
     );
+    assert_eq!(state.deleted_before, None);
+}
+
+#[then(
+    expr = "latest for {word}'s kind {int} coordinate has no latest event and no deletion cutoff"
+)]
+fn latest_is_empty_with_no_cutoff(w: &mut W, author: String, kind: u16) {
+    let state = w.backend().latest(&coordinate_for(&author, kind)).unwrap();
+    assert_eq!(state.latest, None);
     assert_eq!(state.deleted_before, None);
 }
 

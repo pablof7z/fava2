@@ -350,6 +350,7 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
         !fava
             .query(Filter::new().ids(admin_post.id))
             .get()
+            .unwrap()
             .is_empty()
     );
 

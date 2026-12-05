@@ -1219,14 +1219,15 @@ impl Engine {
         let outcome = self
             .eval(expr, &mut env, true)
             .await
-            .map(|evaluated| match evaluated {
+            .and_then(|evaluated| match evaluated {
                 Evaluated {
                     value: Value::Native(Native::QueryBuilder(query)),
                     origins,
-                } => Evaluated {
+                } => Ok(Evaluated {
                     value: Value::List(
                         query
                             .get()
+                            .map_err(|error| Failure::call(&error))?
                             .iter()
                             .map(|event| {
                                 Value::Native(Native::Event(Box::new(event.as_ref().clone())))
@@ -1234,8 +1235,8 @@ impl Engine {
                             .collect(),
                     ),
                     origins,
-                },
-                done => done,
+                }),
+                done => Ok(done),
             });
         (outcome, env.by_value_chain)
     }

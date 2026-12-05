@@ -126,7 +126,7 @@ follows `current_pubkey()`.
 fava.log_in(signer);
 let sub = fava.subscribe(&filter).on_relays([relay1, relay2]).skip_cache().start();
 let id = fava.publish(event).only_on_relays([relay1]).start()?;
-let events = fava.query(&filter).only_on_relays([relay1]).get();
+let events = fava.query(&filter).only_on_relays([relay1]).get()?;
 ```
 
 ## Sign an event
@@ -236,14 +236,14 @@ assert!(fava.publication(id).unwrap().snapshot().record.stopped);
 
 ## Query and subscribe
 
-`query(filters).get()` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
+`query(filters).get()` performs a one-shot stored selection and returns `Result<Vec<Arc<Event>>, CacheError>`.
 `subscribe(filters)` describes a live observation combined with its relay demand; nothing
 takes effect until `.start()`. Both select from the event cache; new publications enter that cache
 through the same event-processing path as relay arrivals.
 
 ```rust,ignore
 let filter = Filter::new().kinds(KIND_TEXT_NOTE).limit(20);
-for event in fava.query(&filter).get() {
+for event in fava.query(&filter).get()? {
     println!("{}: {}", event.id, event.content);
 }
 let subscription = fava

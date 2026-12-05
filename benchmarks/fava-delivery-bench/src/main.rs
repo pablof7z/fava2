@@ -4,7 +4,7 @@
 //! usage: fava-delivery-bench <sqlite|memory> <scenario|every|a,b,...> <N,N,...> [paced] [burst]
 use fava_event_builder::EventBuilder;
 use fava_event_model::{DeletionTarget, EventChange, EventWithRelays};
-use fava_event_store::{EventCache, EventStore, StoreBackend};
+use fava_event_store::{CacheError, EventCache, EventStore, StoreBackend};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
@@ -59,31 +59,32 @@ struct Timed {
     query_ns: AtomicU64,
 }
 impl EventCache for Timed {
-    fn query(&self, f: &[FilterSnapshot], a: Option<&BTreeSet<RelayUrl>>) -> Vec<EventWithRelays> {
+    fn query(
+        &self,
+        f: &[FilterSnapshot],
+        a: Option<&BTreeSet<RelayUrl>>,
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         let t = Instant::now();
         let r = self.inner.query(f, a);
         self.query_ns
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         r
     }
-    fn latest(&self, c: &Coordinate) -> Option<fava_event_model::CoordinateState> {
+    fn latest(&self, c: &Coordinate) -> Result<fava_event_model::CoordinateState, CacheError> {
         let t = Instant::now();
         let r = self.inner.latest(c);
         self.latest_ns
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         r
     }
-    fn versions(&self, c: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        self.inner.versions(c)
-    }
-    fn is_deleted(&self, id: &EventId, a: &PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, a: &PublicKey) -> Result<bool, CacheError> {
         let t = Instant::now();
         let r = self.inner.is_deleted(id, a);
         self.deleted_ns
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         r
     }
-    fn count(&self) -> Option<u64> {
+    fn count(&self) -> Result<u64, CacheError> {
         self.inner.count()
     }
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
@@ -98,8 +99,11 @@ impl EventCache for Timed {
         self.write_ns
             .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
-        self.inner.stop(stopped, restored, unmark)
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.inner.stop(stopped, unmark)
+    }
+    fn flush(&self) {
+        self.inner.flush();
     }
 }
 

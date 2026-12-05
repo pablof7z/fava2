@@ -497,7 +497,7 @@ async fn relay_receives_and_accepts(
             .reply(RelayMessage::Ok {
                 event_id: ev.id,
                 accepted: true,
-                message: Some("accepted".into()),
+                message: "accepted".into(),
             })
             .await;
         while !accepted.snapshot().contains(&url) {

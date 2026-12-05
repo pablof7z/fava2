@@ -26,13 +26,13 @@ change).
   author names that were drawn. That test waits for AppKit's rows by looking (AppKit tells nobody
   when it has built them), the one place a test here does.
 
-The relay is the repository's pinned `nostr-rs-relay`, started by the E2E launcher on a free port;
-the launcher puts its address in `{relay}`, which the test reads as `FAVA_RELAY_URL`.
+The relay is the repository's `fava-local-relay` (`//:local-relay`), started by the E2E launcher on
+a free port; the launcher puts its address in `{relay}`, which the test reads as `FAVA_RELAY_URL`.
 
 ```sh
-tools/bazelw build //:nostr-rs-relay
+tools/bazelw build //:local-relay
 tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-fava" --out "$PWD/fixtures/swift-fava/build" --target aarch64-apple-darwin
-relay_bin="$(tools/bazelw cquery --output=files //:nostr-rs-relay)"
+relay_bin="$(tools/bazelw cquery --output=files //:local-relay)"
 python3 fixtures/e2e-support/live/run-supervised.py --relay-bin "$PWD/$relay_bin" \
   -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
 ```

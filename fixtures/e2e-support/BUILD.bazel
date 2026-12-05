@@ -6,12 +6,12 @@ rust_test(
     srcs = ["tests/ordinary_checks.rs"],
     edition = "2024",
     data = [
-        "//:nostr-rs-relay",
+        "//:local-relay",
         "//fixtures/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],
     rustc_env = {
-        "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
+        "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:local-relay)",
     },
     # The fixture-lifetime check permits its supervised failure to take 45s,
     # then requires the launcher's process-group cleanup to complete.

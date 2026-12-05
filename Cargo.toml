@@ -4,7 +4,9 @@ exclude = ["third_party"]
 members = [
     "examples/fava-repl",
     "fixtures/e2e-support",
+    "fixtures/local-relay",
     "crates/fava",
+    "crates/fava-relay-server",
     "crates/fava-signer",
     "crates/fava-event-model",
     "crates/fava-primitives",
@@ -83,7 +85,11 @@ lru = "0.19.0"
 tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
 bytes = "1.12.1"
+http = "1.5.0"
 http-body = "1.1.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 crossterm = "0.29.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "scrolling-regions"] }
 ratatui-textarea = "0.9.3"
@@ -132,6 +138,7 @@ fava-publications = { path = "crates/fava-publications" }
 fava-publications-store-json = { path = "crates/publications-store/json" }
 fava-publications-store-memory = { path = "crates/publications-store/memory" }
 fava-relay = { path = "crates/fava-relay" }
+fava-relay-server = { path = "crates/fava-relay-server" }
 fava-relay-pools = { path = "crates/fava-relay-pools" }
 fava-router-app = { path = "crates/routers/app" }
 fava-router-fallback = { path = "crates/routers/fallback" }

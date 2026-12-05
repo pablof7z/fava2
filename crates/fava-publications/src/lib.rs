@@ -3147,7 +3147,7 @@ mod tests {
             mock.reply(RelayMessage::Ok {
                 event_id: first_event.id,
                 accepted: false,
-                message: Some("auth-required: login to publish".into()),
+                message: "auth-required: login to publish".into(),
             })
             .await;
             mock.reply(RelayMessage::Auth {
@@ -3164,7 +3164,7 @@ mod tests {
             mock.reply(RelayMessage::Ok {
                 event_id: auth_event.id,
                 accepted: true,
-                message: Some(String::new()),
+                message: String::new(),
             })
             .await;
 
@@ -3176,7 +3176,7 @@ mod tests {
             mock.reply(RelayMessage::Ok {
                 event_id: retried_event.id,
                 accepted: true,
-                message: Some("stored".into()),
+                message: "stored".into(),
             })
             .await;
 
@@ -3257,7 +3257,7 @@ mod tests {
         mock.reply(RelayMessage::Ok {
             event_id: sent.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
         mock.reply(RelayMessage::Auth {
@@ -3273,7 +3273,7 @@ mod tests {
         mock.reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
         let ClientMessage::Event(retried) = mock.next_write().await.finish() else {
@@ -3284,7 +3284,7 @@ mod tests {
         mock.reply(RelayMessage::Ok {
             event_id: retried.id,
             accepted: true,
-            message: Some("ok".into()),
+            message: "ok".into(),
         })
         .await;
 
@@ -3352,7 +3352,7 @@ mod tests {
             mock.reply(RelayMessage::Ok {
                 event_id: sent.id,
                 accepted: false,
-                message: Some("auth-required: members only".into()),
+                message: "auth-required: members only".into(),
             })
             .await;
             mock.reply(RelayMessage::Auth {
@@ -3424,7 +3424,7 @@ mod tests {
             mock.reply(RelayMessage::Ok {
                 event_id: sent.id,
                 accepted: false,
-                message: Some("auth-required: members only".into()),
+                message: "auth-required: members only".into(),
             })
             .await;
             mock.reply(RelayMessage::Auth {
@@ -3438,7 +3438,7 @@ mod tests {
             mock.reply(RelayMessage::Ok {
                 event_id: auth_event.id,
                 accepted: false,
-                message: Some("restricted: unknown pubkey".into()),
+                message: "restricted: unknown pubkey".into(),
             })
             .await;
 

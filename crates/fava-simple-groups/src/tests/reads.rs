@@ -478,6 +478,7 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
             fava.query(simple_group_filter("pizza").kinds(9))
                 .only_on_relays([relay_url.clone()])
                 .get()
+                .unwrap()
                 .is_empty()
         );
         let id = group
@@ -493,6 +494,7 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
             fava.query(simple_group_filter("pizza").kinds(9))
                 .only_on_relays([relay_url.clone()])
                 .get()
+                .unwrap()
                 .iter()
                 .map(|event| event.id)
                 .collect::<Vec<_>>(),
@@ -502,6 +504,7 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
             fava.query(simple_group_filter("pizza").kinds(9))
                 .only_on_relays(fork.relays().to_vec())
                 .get()
+                .unwrap()
                 .iter()
                 .map(|event| event.id)
                 .collect::<Vec<_>>(),
@@ -511,7 +514,7 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
             .reply(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
-                message: None,
+                message: String::new(),
             })
             .await;
         let mut publication = fava.publication(id).unwrap();
@@ -531,6 +534,7 @@ async fn group_event_reads_show_intended_publications_only_on_their_relays() {
             fava.query(simple_group_filter("pizza").kinds(9))
                 .only_on_relays([relay_url.clone()])
                 .get()
+                .unwrap()
                 .len(),
             1
         );

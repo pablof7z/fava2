@@ -145,7 +145,7 @@ fn received_body(raw: &str) -> Option<String> {
         } => format!(
             "OK {} {accepted} {}",
             short(event_id),
-            flat(message.as_deref().unwrap_or_default())
+            flat(&message)
         ),
         RelayMessage::Notice { message } => format!("NOTICE {}", flat(&message)),
         RelayMessage::Auth { challenge } => format!("AUTH {}", flat(&challenge)),

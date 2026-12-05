@@ -90,6 +90,26 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - On 2026-10-07 the user asked: "I want fava2 to be possible to be used to also CREATE relays, similar to how khatru and other libraries -- perform some research and jot down notes into a $pad to we can $hash-out".
 - The user clarified the same day: "let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively". This broadens the client-focused direction above.
 - The research is broader than Khatru: "don't only research khatru, research other nostr libraries/frameworks that can be used to create relays" (2026-10-07).
+- On 2026-12-03 (current session; exact UTC time unavailable), answering an agent's relay-building
+  assessment, the user selected Option B: a thin Rust-only relay-serving library
+  (`fava-relay-server`) composed over `fava2`'s shared primitives and `fava-event-store`, targeting
+  personal and custom programmable relays plus in-repo dogfooding in `fava2`'s E2E tests and REPL
+  (replacing `nostr-rs-relay`), covering NIP-01, NIP-11, server-side NIP-42 `AUTH`, and write/read
+  policy hooks. This settles the 2026-10-07 relay-building requirements discussion above.
+- On 2026-12-05 (current session; exact UTC time unavailable), answering an agent's proposal to
+  hand-roll HTTP/1.1 parsing (`httparse`) rather than adding an HTTP server dependency for
+  `fava-relay-server`, the user said:
+
+  > 3. I would rather not hand roll http support; I would rather have a new depedency instead
+
+- On 2026-12-05 (current session; exact UTC time unavailable), answering an agent's proposal to
+  reject unknown non-`#` filter keys when decoding wire filters, the user said:
+
+  > 4. I would prefer to not have to allow/reject any filter -- if there's no reason to have that validation of whether the filter received something known or not, then just dont validate it. If there's something beyond too-eager, validate-things-just-in-case, then I'm ok if for now we can't support unknwon filters. But we'd need to revisit that because supporting unknown filters would be good.
+
+  This applies the validation rule below ("Rather under validate than over validate. Always") to
+  wire filter decoding: unknown non-`#` filter keys are ignored rather than rejected, with
+  supporting unknown/custom filter fields noted to revisit later.
 - Platforms: while rewriting NMP the user said to focus only on Rust and let Swift/Kotlin break, and
   to "even consider completely deleting all ffi/swift/kotlin code" so it can come back in pieces
   (2026-08-19), and on the same day: "I still want all the stuff, cross platform, delta based
@@ -1364,7 +1384,9 @@ In the same session, the user confirmed including the app-triggered wake/online 
 
   Current conversation; exact timestamp/session provenance is unavailable. Cache-read failure supplies
   empty cache data. It does not add an error result or error channel to queries or observers; physical
-  backend failures remain internal to the cache owner except through its cache stats/status.
+  backend failures remain internal to the cache owner except through its cache stats/status. Changed
+  on 2026-12-03 below for storage reads and one-shot queries (`Result`); live `observe`/`subscribe`
+  remain infallible.
 - An agent answered the user's question about NMP storage: no particular engine or schema is needed,
   but an embedded ACID store with transactions and crash durability is, with atomic, crash-safe
   acceptance; the user agreed ("good answer. Yes.", 2026-08-19). On 2026-09-11 the user made
@@ -1479,6 +1501,33 @@ In the same session, the user confirmed including the app-triggered wake/online 
 
   This changes where the 2026-10-21 observation limit is applied (see fava-observations): the limit
   still bounds only the stored backfill, but the cache applies it.
+
+- On 2026-12-03 (current session; exact UTC time unavailable), answering whether `fava-event-store`'s
+  fire-and-forget writes work for `fava-relay-server` (or whether relays need synchronous durable
+  writes) and whether adding a shutdown `flush()` would help, the user said:
+
+  > the fire and forget is fine; it's a small cornerstore -- there are no guarantees in life. that's fine that the relay answers with OK true meaning I accepted this event... whether its persisted or not.. its fine if its not fully guaranteed. Yes, perhaps adding a flush() would be useful for shutdown though.
+
+- On 2026-12-03 (current session; exact UTC time unavailable), answering whether to keep replaced
+  rows in storage for restoring older versions or hard-delete them and drop `EventCache::versions`,
+  the user said:
+
+  > let's just delete them -- we can revisit how to make the restoration of older versions work, but that's very much YAGNI compared to all this stuff youre pointing to
+
+  This aligns with the earlier 2026-08-19 and 2026-09-04 rulings to drop replaced versions
+  immediately, and changes the 2026-10-16 `fava-events` behavior that kept replaced rows in
+  storage: replaced rows are hard-deleted from storage, `EventCache::versions` is dropped, and
+  same-session cancellation of an unconfirmed local replaceable edit uses lightweight in-memory
+  rollback inside `fava-events`.
+
+- On 2026-12-03 (current session; exact UTC time unavailable), answering whether storage read
+  methods and one-shot `query().get()` should return `Result` instead of silently returning empty
+  results on error while keeping live `observe`/`subscribe` infallible, the user said:
+
+  > yeah, a reading error can return a result; sounds better for clients too, right?
+
+  This changes the earlier empty-result read-error ruling above: storage read methods and one-shot
+  `query().get()` return `Result`, while live `observe`/`subscribe` remain infallible.
 
 ## fava-observations
 
@@ -1652,7 +1701,8 @@ filter staying live.
   removes an older tagged version from a tag view when the replacement no longer matches, while
   a kind view follows each replacement. Matching the previous event or tracking actual holders
   were alternatives the user proposed, not a chosen algorithm. This narrows the earlier rule
-  that replaced versions are dropped everywhere; it adds no permanent history requirement.
+  that replaced versions are dropped everywhere; it adds no permanent history requirement. Changed on
+  2026-12-03 (see `fava-event-store`): replaced rows are hard-deleted from storage rather than kept.
 - On 2026-10-17 10:45 UTC, the same session, the user chose synchronous event input:
   "Let's just keep it to sync version for now, if we want to explore mspc will do it later."
   On 2026-10-17 11:26 they proposed fava-events owning deduplication, replacement, deletion and expiry,

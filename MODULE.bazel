@@ -7,7 +7,6 @@ bazel_dep(name = "rules_rust", version = "0.75.0")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "36.2")
 
 # Pinned to the same stable release as rust-toolchain.toml, so `bazel build`
 # and any editor tooling agree on the compiler.
@@ -19,17 +18,6 @@ rust.toolchain(
 use_repo(rust, "rust_toolchains")
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
-crate.annotation(
-    build_script_data = ["@protobuf//:protoc"],
-    build_script_env = {"PROTOC": "$(execpath @protobuf//:protoc)"},
-    crate = "nostr-rs-relay",
-    gen_binaries = ["nostr-rs-relay"],
-    label_injections = {"@protobuf": "@protobuf"},
-    patch_args = ["-p1"],
-    patches = ["//:nostr-rs-relay-post-bind.patch"],
-    repositories = ["nostr_rs_relay_crates"],
-    version = "0.8.12",
-)
 # Signature verification runs on every relay event; unoptimized it costs ~25x release.
 # Optimize only the secp256k1 crates in every compilation mode (Cargo.toml does the same for
 # Cargo dev builds). The C sources are compiled by cc-rs in the build script, which takes its
@@ -49,10 +37,4 @@ crate.from_cargo(
     manifests = ["//:Cargo.toml"],
     supported_platform_triples = ["aarch64-apple-darwin"],
 )
-crate.from_cargo(
-    name = "nostr_rs_relay_crates",
-    cargo_lockfile = "//fixtures/nostr-rs-relay:Cargo.lock",
-    manifests = ["//fixtures/nostr-rs-relay:Cargo.toml"],
-    supported_platform_triples = ["aarch64-apple-darwin"],
-)
-use_repo(crate, "crates", "nostr_rs_relay_crates")
+use_repo(crate, "crates")

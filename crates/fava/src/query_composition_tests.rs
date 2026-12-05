@@ -475,6 +475,7 @@ async fn left_enrichment_keeps_unknown_rows_and_uses_native_newest_child_and_exa
     condition(|| {
         fava.query(Filter::new().kinds(10002))
             .get()
+            .unwrap()
             .iter()
             .all(|event| event.id != old.id)
     })
@@ -897,6 +898,7 @@ async fn closing_a_bound_graph_still_tracks_cache_values_and_future_children_sta
     condition(|| {
         fava.query(Filter::new().kinds(10000))
             .get()
+            .unwrap()
             .iter()
             .any(|event| event.id == stopped.id)
     })

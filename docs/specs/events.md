@@ -1118,7 +1118,58 @@ destinations. This changes A51's confirmation-only read consequence, not confirm
 [plan](../../specs/003-fava-event-deletion-markers/plan.md) for explicit markers under the
 existing “one type, fold it” ruling. A60 records the Rust interface.
 
+### Hard-deleted replacements, shared rules, and fallible queries (2026-12-03)
+
+> let's just delete them -- we can revisit how to make the restoration of older versions work, but that's very much YAGNI compared to all this stuff youre pointing to
+
+2026-12-03, current session (exact UTC time unavailable). *Adjacent*
+([fava-event-store](event-store.md) A56): replaced versions are hard-deleted from storage,
+`EventCache::versions` and `stop`'s `restored` parameter are removed, and same-session cancellation
+of an unconfirmed local replaceable edit uses lightweight in-memory rollback inside `fava-events`
+(A61).
+
+> yeah, a reading error can return a result; sounds better for clients too, right?
+
+2026-12-03, current session (exact UTC time unavailable). *Adjacent*
+([fava-event-store](event-store.md) A56): `FavaEvents::query` returns
+`Result<Vec<EventWithRelays>, CacheError>` and worker operations handle `Err(CacheError)` honestly
+instead of pretending absence (A61).
+
 ## Assumptions
+
+- A61. **Explicit `VerifyTrust`, shared `fava-event-model::rules`, private `Worker.displaced`, and
+  `Result` queries (2026-12-03; updates A48, A49, A51, A52, A54, A60).**
+  - **Explicit verification trust (removing empty-relays bypass)**: `fava-event-model::rules`
+    defines `VerifyTrust::{Untrusted, TrustedLocal}`. `FavaEvents::accept` and
+    `FavaEvents::event_callback()` always verify with `VerifyTrust::Untrusted`, even when
+    `record.relays.is_empty()`. `FavaEvents::accept_local` and `FavaEvents::local_event_callback()`
+    opt into `VerifyTrust::TrustedLocal` for local/unsigned client drafts (`fava` wires
+    `publications.on_event(events.local_event_callback())`, leaving `EventInput` untouched).
+  - **Shared rule and deletion delegation**: `fava-events` delegates verification, NIP-09 deletion
+    target extraction (with replaceable `a`-tag identifier normalization and regular/ephemeral
+    filtering), replacement ranking (`supersedes`), and lifecycle gating (`check_lifecycle_gate`,
+    `AdmissionOutcome`) to `fava-event-model::rules`, and delegates cache deletion target lookup to
+    `fava-event-store::resolve_deletions` (checking the live interner map first for `e` targets).
+    Superseded older arrivals are not written to storage.
+  - **Private same-session V1 rollback (`Worker.displaced`)**: Because `fava-event-store` now
+    hard-deletes `change.replaces` and removed `EventCache::versions` and `stop`'s `restored`
+    parameter ([fava-event-store](event-store.md) A56), `Worker` keeps a private in-memory
+    `displaced: HashMap<Coordinate, EventWithRelays>`:
+    - When an unconfirmed local draft V2 (`relays.is_empty()`) replaces a confirmed V1
+      (`!relays.is_empty()`) and no backup exists for that coordinate, `Worker` stashes V1 before
+      `cache.write` hard-deletes it.
+    - Any subsequent confirmed non-superseded arrival for that coordinate drops the stashed V1
+      immediately.
+    - When `Worker::stop(V2.id)` cancels an unconfirmed current V2 in the same session, it calls
+      `cache.stop(&v2, &unmark)`, pops `displaced.remove(&coordinate)` (skipping if expired or
+      deleted), re-inserts V1 via `cache.write`, and emits one `EventChange { event: Some(V1), deletes: vec![V2.id], .. }`.
+      After process restart the map is empty, so stopping V2 clears the coordinate cleanly for the
+      next relay fetch.
+  - **Fallible `query` and honest `CacheError` handling**:
+    `FavaEvents::query(filters, admitted_relays) -> Result<Vec<EventWithRelays>, CacheError>`
+    forwards `EventCache::query` errors directly. Inside the worker, on `Err(CacheError)`:
+    `accept` drops the arrival and returns `None` without writing or emitting; `stop` aborts
+    without deleting or emitting; and `intended` skips emitting.
 
 - A60. **Resolved deletion markers (2026-11-25, implementation design).** fava-events
   interprets a deletion's tags and uses the same resolved `DeletionTarget` values to choose
@@ -1619,25 +1670,25 @@ callback and expiration schedule.
 
 ### Implemented query and input boundary
 
-`FavaEvents::query(filters, admitted_relays) -> Vec<EventWithRelays>` is the required cache's
-`query(filters, admitted_relays) -> Vec<EventWithRelays>` (A48). The cache combines same-ID records (signatures and
-relays merge), serves a coordinate's current version to filters without `ids` and the
-exact version to filters naming it, never returns a deleted event, sorts by descending creation
-time and ascending ID and applies each filter's limit (500 when it has none), admits only the given relays and leaves
-out and deletes expired events ([fava-event-store](event-store.md) A49). fava-events registers
-deadlines for the events it returns (A46, A51).
+`FavaEvents::query(filters, admitted_relays) -> Result<Vec<EventWithRelays>, CacheError>` is the
+required cache's `query(filters, admitted_relays)` (A48, A61). The cache combines same-ID records
+(signatures and relays merge), hard-deletes replaced and deleted rows, excludes expired events
+before `limit`, sorts by descending creation time and ascending ID with each filter's limit
+applied (`500` when omitted), and admits only the given relays
+([fava-event-store](event-store.md) A49, A56). `fava-events` registers expiry deadlines for the
+events it returns and propagates `Err(CacheError)` to callers (A61).
 
-The cache's targeted metadata lookups return `Some` on success, including absent state, and `None`
-on failure. A failed metadata or event read makes a cache query return nothing for that call and is
-counted as a cache diagnostic.
-
-`accept` queues each ordinary arrival; one worker resolves Nostr relationships, writes its input
-contribution and resolved metadata to the cache, then invokes the supplied callback. It does not premerge with
-stored same-ID event/relay history or suppress a repeated arrival. The cache performs additive
-stored-data merging. The same worker processes due expirations between arrivals. Callbacks execute
-on that worker after cache visibility; producers return without waiting for them. Query remains
-synchronous and reflects currently readable state rather than waiting for queued arrivals.
-`stop_callback()` queues a publication stop on the same worker (A49).
+`FavaEvents::accept` and `event_callback()` always verify incoming events with
+`VerifyTrust::Untrusted` (with signature comparison against an already-held signed copy, A54, A61);
+`FavaEvents::accept_local` and `local_event_callback()` opt into `VerifyTrust::TrustedLocal` for
+local/unsigned client drafts (A61). One worker evaluates Nostr rules through
+`fava-event-model::rules` and `fava-event-store::resolve_deletions`, drops/aborts/skips cleanly on
+`Err(CacheError)`, skips storing superseded arrivals, writes resolved `EventChange`s to the cache,
+and invokes the `on_change` callback. The same worker processes due expirations between arrivals.
+`stop_callback()` queues a publication stop on the same worker, restoring confirmed V1 from its
+private in-memory `displaced` map when an unconfirmed replacement V2 is cancelled in the same
+session (A61). Query remains synchronous and reflects currently readable state rather than waiting
+for queued arrivals.
 
 ### Targeted ingestion and metadata
 
@@ -1666,15 +1717,18 @@ carries only resolved IDs (A47); fava-observations applies them to its holders.
 Only returned, unexpired records register query-derived expiry deadlines, so repeatedly
 querying an expired unfinished publication does not re-enqueue its past deadline.
 
-### Shared values (`fava-event-model`)
+### Shared values and rules (`fava-event-model`)
 
-- `Event` and the filter matching (`matches_filter`, `PreparedEvent`) are `fava-primitives`'
-  ([fava-primitives](primitives.md)); `fava-event-model` builds on them.
+- `Event`, `FilterSnapshot`, `FilterIndex`, and filter matching (`matches_filter`, `PreparedEvent`)
+  are `fava-primitives`' ([fava-primitives](primitives.md)); `fava-event-model` builds on them.
+- `fava-event-model::rules` owns the single authoritative Nostr lifecycle rules shared by
+  `fava-events` and `fava-relay-server`: `VerifyTrust`, `AdmissionOutcome`, `verify_event`,
+  `deletion_targets`, `supersedes`, and `check_lifecycle_gate` (A61).
 - `EventWithRelays` is one event with the relays that accepted it (`OK` true) or showed it
-  (returned it on a REQ). Intended relays are not in it (fava-publications keeps them), and no
+  (returned it on a REQ). Intended relays are not in it (`fava-publications` keeps them), and no
   times are kept (A51). The shared cache's separate current-intention projection is A59.
-  Relay updates use the full event and the relay. There is no separate
-  `intended` bool or id-only form. `merge` unions two copies' relays and keeps a signed copy.
+  Relay updates use the full event and the relay. `merge` unions two copies' relays and keeps a
+  signed copy.
 - `EventRank` contains a winner ID and `created_at`; `CoordinateState` adds its deletion cutoff.
 - `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff.
 

@@ -1,7 +1,7 @@
 use cucumber::{World, given, then, when};
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventChange, EventWithRelays};
-use fava_event_store::{EventCache, EventStore};
+use fava_event_store::{CacheError, EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
 use fava_primitives::{
@@ -26,25 +26,21 @@ impl EventCache for GatedCache {
         &self,
         filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays> {
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         self.cache.query(filters, admitted)
     }
 
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         let _ = self.entered.send(());
         let _ = self.release.lock().unwrap().recv();
         self.cache.latest(coordinate)
     }
 
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        self.cache.versions(coordinate)
-    }
-
-    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
         self.cache.is_deleted(id, author)
     }
 
-    fn count(&self) -> Option<u64> {
+    fn count(&self) -> Result<u64, CacheError> {
         self.cache.count()
     }
 
@@ -60,8 +56,12 @@ impl EventCache for GatedCache {
         self.cache.write(change);
     }
 
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
-        self.cache.stop(stopped, restored, unmark);
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.cache.stop(stopped, unmark);
+    }
+
+    fn flush(&self) {
+        self.cache.flush();
     }
 }
 
@@ -418,7 +418,7 @@ async fn unsigned_local_note_arrives(w: &mut W, who: String, label: String) {
     let signed = acc.sign(unsigned.clone()).await;
     assert_eq!(signed.id, unsigned.id);
     w.named.insert(label, signed);
-    w.owner().accept(with_relays(unsigned));
+    w.owner().accept_local(with_relays(unsigned));
 }
 
 #[when(expr = "relay {string} sends the signed copy of {string}")]
@@ -440,6 +440,7 @@ fn neither_emitted_nor_stored(w: &mut W, label: String) {
     assert!(
         w.owner()
             .query(&[FilterSnapshot::new().id(id)], None)
+            .unwrap()
             .is_empty(),
         "{label} should not have been stored"
     );
@@ -455,7 +456,10 @@ fn emitted_and_queryable_with_relays(w: &mut W, label: String, relays_csv: Strin
             .any(|change| change.event.as_ref().is_some_and(|ev| ev.id() == id)),
         "{label} was not emitted"
     );
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1, "expected 1 stored event for {label}");
     assert_eq!(results[0].relays, expected);
 }
@@ -484,7 +488,10 @@ fn latest_change_carries_content_and_relay(
 fn query_by_id_content_and_relays(w: &mut W, label: String, content: String, relays_csv: String) {
     let id = w.named_event(&label).id;
     let expected = parse_relay_set(&relays_csv);
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1, "expected 1 stored event for {label}");
     assert_eq!(results[0].event.content, content);
     assert_eq!(results[0].relays, expected);
@@ -513,7 +520,10 @@ fn emitted_without_sig(w: &mut W, label: String) {
 #[then(expr = "querying {string} by id returns an unsigned event with no relays")]
 fn query_returns_unsigned_no_relays(w: &mut W, label: String) {
     let id = w.named_event(&label).id;
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert!(results[0].event.sig.is_none());
     assert!(results[0].relays.is_empty());
@@ -536,7 +546,10 @@ fn emitted_with_sig_and_relay(w: &mut W, label: String, relay: String) {
 fn query_returns_signed_with_relays(w: &mut W, label: String, relays_csv: String) {
     let id = w.named_event(&label).id;
     let expected = parse_relay_set(&relays_csv);
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert!(results[0].event.sig.is_some());
     assert_eq!(results[0].relays, expected);
@@ -550,7 +563,10 @@ fn lookup_returns_live_signed(w: &mut W, label: String) {
         .event(&id)
         .expect("live signed event should be interned");
     assert!(live.sig.is_some());
-    let queried = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let queried = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert!(Arc::ptr_eq(&live, &queried[0].event));
 }
 
@@ -602,7 +618,10 @@ fn shared_live_event_instance(w: &mut W, label: String) {
     for copy in &delivered[1..] {
         assert!(Arc::ptr_eq(first, copy), "deliveries did not share Arc");
     }
-    let queried = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let queried = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(queried.len(), 1);
     assert!(
         Arc::ptr_eq(first, &queried[0].event),
@@ -632,6 +651,7 @@ fn query_by_id_returns_nothing(w: &mut W, label: String) {
     assert!(
         w.owner()
             .query(&[FilterSnapshot::new().id(id)], None)
+            .unwrap()
             .is_empty(),
         "expected no query result for {label}"
     );
@@ -650,7 +670,8 @@ fn query_kind_restricted_returns_no_confirmed(
     let admitted = parse_relay_set(&relays_csv);
     let results = w
         .owner()
-        .query(&[FilterSnapshot::new().kind(kind)], Some(&admitted));
+        .query(&[FilterSnapshot::new().kind(kind)], Some(&admitted))
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].id(), id);
     assert!(results[0].relays.is_empty());
@@ -661,7 +682,8 @@ fn query_kind_restricted_returns_nothing(w: &mut W, kind: u16, relays_csv: Strin
     let admitted = parse_relay_set(&relays_csv);
     let results = w
         .owner()
-        .query(&[FilterSnapshot::new().kind(kind)], Some(&admitted));
+        .query(&[FilterSnapshot::new().kind(kind)], Some(&admitted))
+        .unwrap();
     assert!(results.is_empty());
 }
 
@@ -793,7 +815,10 @@ fn neither_replaced_the_other(w: &mut W, first: String, second: String) {
 #[then(expr = "a broad query for kind {int} returns only {string}")]
 fn broad_query_returns_only(w: &mut W, kind: u16, label: String) {
     let id = w.named_event(&label).id;
-    let results = w.owner().query(&[FilterSnapshot::new().kind(kind)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().kind(kind)], None)
+        .unwrap();
     let ids: Vec<EventId> = results.into_iter().map(|r| r.id()).collect();
     assert_eq!(ids, vec![id]);
 }
@@ -801,7 +826,10 @@ fn broad_query_returns_only(w: &mut W, kind: u16, label: String) {
 #[then(expr = "a broad query for kind {int} returns both {string} and {string}")]
 fn broad_query_returns_both(w: &mut W, kind: u16, first: String, second: String) {
     let expected: BTreeSet<EventId> = [w.named_event(&first).id, w.named_event(&second).id].into();
-    let results = w.owner().query(&[FilterSnapshot::new().kind(kind)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().kind(kind)], None)
+        .unwrap();
     let actual: BTreeSet<EventId> = results.into_iter().map(|r| r.id()).collect();
     assert_eq!(actual, expected);
 }
@@ -810,7 +838,10 @@ fn broad_query_returns_both(w: &mut W, kind: u16, first: String, second: String)
 fn query_by_id_returns_event(w: &mut W, label: String, expected: String) {
     let id = w.named_event(&label).id;
     let expected_id = w.named_event(&expected).id;
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].id(), expected_id);
 }
@@ -874,7 +905,10 @@ async fn coord_deletion_arrives(
 #[then(expr = "{string} is queryable by id")]
 fn queryable_by_id(w: &mut W, label: String) {
     let id = w.named_event(&label).id;
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].id(), id);
 }
@@ -902,8 +936,8 @@ fn deletion_change_deletes_and_marks_ids(
         .unwrap_or_else(|| panic!("no change emitted for {del_label}"));
     assert_eq!(change.deletes, vec![deleted_id]);
     assert_eq!(
-        change.mark_deleted,
-        vec![
+        change.mark_deleted.iter().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
             DeletionTarget::Id {
                 id: first_id,
                 author: author_pk,
@@ -912,7 +946,7 @@ fn deletion_change_deletes_and_marks_ids(
                 id: second_id,
                 author: author_pk,
             },
-        ]
+        ])
     );
 }
 
@@ -965,7 +999,10 @@ fn emitted_and_queryable_by_id(w: &mut W, label: String) {
             .any(|change| change.event.as_ref().is_some_and(|ev| ev.id() == id)),
         "{label} was not emitted"
     );
-    let results = w.owner().query(&[FilterSnapshot::new().id(id)], None);
+    let results = w
+        .owner()
+        .query(&[FilterSnapshot::new().id(id)], None)
+        .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].id(), id);
 }

@@ -63,6 +63,7 @@ impl OnRelay {
             .query(filters)
             .only_on_relays([self.relay.clone()])
             .get()
+            .unwrap()
     }
 }
 

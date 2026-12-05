@@ -6,7 +6,7 @@ use std::time::Duration;
 use cucumber::{World, given, then, when};
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventChange, EventWithRelays};
-use fava_event_store::{EventCache, EventStore};
+use fava_event_store::{CacheError, EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
@@ -57,7 +57,7 @@ impl EventCache for SettlingCache {
         &self,
         filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays> {
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         if let [filter] = filters
             && filter
                 .ids
@@ -65,24 +65,20 @@ impl EventCache for SettlingCache {
                 .is_some_and(|ids| ids.contains(&settle_id()))
         {
             self.settled.send(()).unwrap();
-            return Vec::new();
+            return Ok(Vec::new());
         }
         self.store.query(filters, admitted)
     }
 
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         self.store.latest(coordinate)
     }
 
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        self.store.versions(coordinate)
-    }
-
-    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
         self.store.is_deleted(id, author)
     }
 
-    fn count(&self) -> Option<u64> {
+    fn count(&self) -> Result<u64, CacheError> {
         self.store.count()
     }
 
@@ -98,8 +94,12 @@ impl EventCache for SettlingCache {
         self.store.write(change);
     }
 
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
-        self.store.stop(stopped, restored, unmark);
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.store.stop(stopped, unmark);
+    }
+
+    fn flush(&self) {
+        self.store.flush();
     }
 }
 
@@ -634,7 +634,7 @@ async fn expiration_deadline_passes(w: &mut W, label: String) {
 #[when(expr = "I run a one-shot query for kind {int} with limit {int}")]
 fn run_one_shot_query(w: &mut W, kind: u16, limit: usize) {
     let filter = FilterSnapshot::new().kind(kind).limit(limit);
-    w.last_query = w.harness().observations.query(&[filter], None);
+    w.last_query = w.harness().observations.query(&[filter], None).unwrap();
 }
 
 #[when(expr = "{word} publishes kind-{int} event {string} at time {int} with hashtags {string}")]

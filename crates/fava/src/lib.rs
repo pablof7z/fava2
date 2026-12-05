@@ -26,6 +26,7 @@ pub use auth::{AcceptUserRelays, AuthContext, PreparedAuthPolicy};
 use fava_encryption_store::EncryptionStore;
 pub use fava_event_builder::{Encrypted, EventBuilderExt, Publishable};
 use fava_event_builder::{Encryptor, EventBuilder};
+pub use fava_event_store::CacheError;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Input, Live, Value};
@@ -289,7 +290,7 @@ impl FavaBuilder {
         let current_pubkey = Value::new(None);
         let input = events.input();
         let settled = Arc::clone(&input.settled);
-        publications.on_event(events.event_callback());
+        publications.on_event(events.local_event_callback());
         publications.on_stop(events.stop_callback());
         publications.on_intended_relays(events.intention_callback());
         publications.restore_events();
@@ -680,7 +681,7 @@ impl QueryBuilder {
     /// A [`LiveQuery`] field is read the same way: started once with this query's relay setting
     /// and no relay work, whatever the nested query chains, read, and stopped. It needs a Tokio
     /// runtime, because a nested query's observation spawns its refilter task.
-    pub fn get(self) -> Vec<Arc<Event>> {
+    pub fn get(self) -> Result<Vec<Arc<Event>>, CacheError> {
         let nested = NestedQueries::new(Config {
             settings: Settings {
                 use_relays: Some(false),
@@ -1774,10 +1775,23 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(change.added_or_updated.iter().map(|e| e.id).eq([id]));
-        assert!(fava.query(&filter).get().iter().map(|e| e.id).eq([id]));
+        assert!(
+            fava.query(&filter)
+                .get()
+                .unwrap()
+                .iter()
+                .map(|e| e.id)
+                .eq([id])
+        );
         // Nothing was accepted by a relay, so a relay-admitting query holds nothing.
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        assert!(fava.query(&filter).only_on_relays([relay]).get().is_empty());
+        assert!(
+            fava.query(&filter)
+                .only_on_relays([relay])
+                .get()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -1898,8 +1912,8 @@ mod tests {
             );
             assert!(ctx.pool().relays().snapshot().is_empty());
             assert!(ctx.session().snapshot().is_none());
-            assert!(ctx.events().query(&[], None).is_empty());
-            assert!(ctx.observations().query(&[], None).is_empty());
+            assert!(ctx.events().query(&[], None).unwrap().is_empty());
+            assert!(ctx.observations().query(&[], None).unwrap().is_empty());
             HoldingRouter {
                 ctx: ctx.clone(),
                 opened: Arc::clone(&opened_for_router),

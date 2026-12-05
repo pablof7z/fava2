@@ -262,7 +262,7 @@ async fn uniffi_auth_policies_install_shipped_policies_without_mutating_base_bui
         .reply(RelayMessage::Ok {
             event_id: auth_event.id,
             accepted: true,
-            message: Some(String::new()),
+            message: String::new(),
         })
         .await;
     let ClientMessage::Req {
@@ -307,7 +307,7 @@ async fn uniffi_auth_policies_install_shipped_policies_without_mutating_base_bui
         .reply(RelayMessage::Ok {
             event_id: note.id,
             accepted: false,
-            message: Some("auth-required: login".into()),
+            message: "auth-required: login".into(),
         })
         .await;
     let mut pub_state = plain_fava.publication(note_id).unwrap();

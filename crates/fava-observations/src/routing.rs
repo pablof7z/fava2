@@ -4,53 +4,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::selection::Generation;
-use fava_primitives::{
-    Event, EventId, FilterSnapshot, PreparedEvent, PublicKey, RelayUrl, SingleLetterTag,
-};
-
-type FilterKey = (usize, usize);
-type Posting = BTreeSet<FilterKey>;
-
-#[derive(Clone)]
-enum Anchor {
-    Ids(Vec<EventId>),
-    Authors(Vec<PublicKey>),
-    Tag(SingleLetterTag, Vec<String>),
-    Kinds(Vec<u16>),
-    Broad,
-    Empty,
-}
-
-impl Anchor {
-    fn of(filter: &FilterSnapshot) -> Self {
-        if filter.generic_tags.values().any(BTreeSet::is_empty) {
-            return Self::Empty;
-        }
-        if let Some(ids) = &filter.ids
-            && !ids.is_empty()
-        {
-            return Self::Ids(ids.iter().copied().collect());
-        }
-        if let Some(authors) = &filter.authors
-            && !authors.is_empty()
-        {
-            return Self::Authors(authors.iter().copied().collect());
-        }
-        if let Some((tag, values)) = filter
-            .generic_tags
-            .iter()
-            .min_by_key(|(_, values)| values.len())
-        {
-            return Self::Tag(*tag, values.iter().cloned().collect());
-        }
-        if let Some(kinds) = &filter.kinds
-            && !kinds.is_empty()
-        {
-            return Self::Kinds(kinds.iter().copied().collect());
-        }
-        Self::Broad
-    }
-}
+use fava_primitives::{EventId, FilterIndex, FilterSnapshot, PreparedEvent, RelayUrl};
 
 pub(super) struct Routing {
     filters: BTreeMap<usize, Registration>,
@@ -61,11 +15,13 @@ pub(super) struct Routing {
     unscoped: Option<usize>,
     completed: LruCache<(EventId, usize), ()>,
 }
+
 struct Context {
     scope: Option<BTreeSet<RelayUrl>>,
     references: usize,
-    index: Index,
+    index: FilterIndex<usize>,
 }
+
 impl Default for Routing {
     fn default() -> Self {
         Self {
@@ -79,19 +35,10 @@ impl Default for Routing {
         }
     }
 }
-#[derive(Default)]
-struct Index {
-    ids: BTreeMap<EventId, Posting>,
-    authors: BTreeMap<PublicKey, Posting>,
-    kinds: BTreeMap<u16, Posting>,
-    tags: BTreeMap<SingleLetterTag, BTreeMap<String, Posting>>,
-    broad: Posting,
-}
 
 struct Registration {
     generation: Generation,
     context: usize,
-    filters: Vec<(Arc<FilterSnapshot>, Anchor)>,
 }
 
 impl Routing {
@@ -126,25 +73,21 @@ impl Routing {
                 Context {
                     scope,
                     references: 0,
-                    index: Index::default(),
+                    index: FilterIndex::new(),
                 },
             );
             id
         };
         let context_state = self.contexts.get_mut(&context).unwrap();
         context_state.references += 1;
-        let mut entries = Vec::with_capacity(filters.len());
-        for (slot, filter) in filters.iter().enumerate() {
-            let anchor = Anchor::of(filter);
-            context_state.index.edit((view, slot), &anchor, true);
-            entries.push((Arc::clone(filter), anchor));
-        }
+        context_state
+            .index
+            .insert(view, filters.iter().map(|f| (**f).clone()).collect());
         self.filters.insert(
             view,
             Registration {
                 generation,
                 context,
-                filters: entries,
             },
         );
     }
@@ -157,9 +100,7 @@ impl Routing {
         if let Some(entries) = self.filters.remove(&view) {
             self.completed.clear();
             let context = self.contexts.get_mut(&entries.context).unwrap();
-            for (slot, (_, anchor)) in entries.filters.into_iter().enumerate() {
-                context.index.edit((view, slot), &anchor, false);
-            }
+            context.index.remove(&view);
             context.references -= 1;
             if context.references == 0 {
                 let context = self.contexts.remove(&entries.context).unwrap();
@@ -192,6 +133,7 @@ impl Routing {
             .filter(|context| self.completed.get(&(event, *context)).is_none())
             .collect()
     }
+
     /// Drops the routing memo of an event that left the observations, so a later arrival of the
     /// same event (a stopped publication confirmed by a relay, a restored version) is routed again.
     pub fn forget(&mut self, event: EventId) {
@@ -199,95 +141,28 @@ impl Routing {
             self.completed.pop(&(event, *context));
         }
     }
+
     pub fn complete(&mut self, event: EventId, contexts: &[usize]) {
         for context in contexts {
             self.completed.put((event, *context), ());
         }
     }
+
     pub fn matching(
         &self,
-        event: &Event,
         prepared: &PreparedEvent<'_>,
         contexts: &[usize],
         holders: Option<&BTreeSet<usize>>,
     ) -> BTreeMap<usize, Vec<usize>> {
         let mut matching = BTreeMap::<usize, Vec<usize>>::new();
         for context in contexts {
-            let candidates = self.contexts[context].index.candidates(event, prepared);
-            for (view, slot) in candidates {
-                if holders.is_some_and(|holders| holders.contains(&view)) {
-                    continue;
-                }
-                let filter = &self.filters[&view].filters[slot].0;
-                if prepared.matches(filter) {
-                    matching.entry(view).or_default().push(slot);
-                }
-            }
+            let found = self.contexts[context]
+                .index
+                .matching_slots(prepared, |view| {
+                    holders.is_some_and(|holders| holders.contains(view))
+                });
+            matching.extend(found);
         }
         matching
-    }
-}
-
-impl Index {
-    fn edit(&mut self, key: FilterKey, anchor: &Anchor, insert: bool) {
-        match anchor {
-            Anchor::Ids(ids) => edit(&mut self.ids, ids.iter().copied(), key, insert),
-            Anchor::Authors(authors) => {
-                edit(&mut self.authors, authors.iter().copied(), key, insert)
-            }
-            Anchor::Kinds(kinds) => edit(&mut self.kinds, kinds.iter().copied(), key, insert),
-            Anchor::Tag(letter, values) => {
-                let tags = self.tags.entry(*letter).or_default();
-                edit(tags, values.iter().cloned(), key, insert);
-                if tags.is_empty() {
-                    self.tags.remove(letter);
-                }
-            }
-            Anchor::Broad if insert => {
-                self.broad.insert(key);
-            }
-            Anchor::Broad => {
-                self.broad.remove(&key);
-            }
-            Anchor::Empty => {}
-        }
-    }
-
-    fn candidates(&self, event: &Event, prepared: &PreparedEvent<'_>) -> Posting {
-        let mut candidates = self.broad.clone();
-        for posting in [
-            self.ids.get(&event.id),
-            self.authors.get(&event.pubkey),
-            self.kinds.get(&event.kind),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            candidates.extend(posting);
-        }
-        for (tag, value) in prepared.tag_values() {
-            if let Some(posting) = self.tags.get(&tag).and_then(|values| values.get(value)) {
-                candidates.extend(posting);
-            }
-        }
-        candidates
-    }
-}
-
-fn edit<K: Ord>(
-    map: &mut BTreeMap<K, Posting>,
-    keys: impl IntoIterator<Item = K>,
-    entry: FilterKey,
-    insert: bool,
-) {
-    for key in keys {
-        if insert {
-            map.entry(key).or_default().insert(entry);
-        } else if let Some(posting) = map.get_mut(&key) {
-            posting.remove(&entry);
-            if posting.is_empty() {
-                map.remove(&key);
-            }
-        }
     }
 }

@@ -4,7 +4,7 @@ use super::support::{AsInput, plain_selection, read};
 use crate::*;
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays, merge};
-use fava_event_store::{EventCache, EventStore, StoreBackend};
+use fava_event_store::{CacheError, EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
 use fava_primitives::{Coordinate, KIND_EVENT_DELETION, KIND_TEXT_NOTE, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
@@ -115,13 +115,8 @@ impl StoreBackend for Backend {
         }
         Ok(())
     }
-    fn stop(
-        &self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) -> Result<(), Self::Error> {
-        self.sqlite.stop(stopped, restored, unmark)
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
+        self.sqlite.stop(stopped, unmark)
     }
     fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
         self.sqlite.read(filters)
@@ -145,19 +140,16 @@ impl EventCache for Cache {
         &self,
         filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays> {
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         self.store.query(filters, admitted)
     }
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         self.store.latest(coordinate)
     }
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        self.store.versions(coordinate)
-    }
-    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
         self.store.is_deleted(id, author)
     }
-    fn count(&self) -> Option<u64> {
+    fn count(&self) -> Result<u64, CacheError> {
         self.store.count()
     }
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
@@ -171,8 +163,11 @@ impl EventCache for Cache {
         self.progress.accepted.fetch_add(1, Ordering::Relaxed);
         self.progress.sample();
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
-        self.store.stop(stopped, restored, unmark);
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.store.stop(stopped, unmark);
+    }
+    fn flush(&self) {
+        self.store.flush();
     }
 }
 

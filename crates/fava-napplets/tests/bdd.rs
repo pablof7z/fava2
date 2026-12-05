@@ -833,7 +833,13 @@ fn resolve_offline(w: &mut W, identifier: String, author: String) {
 #[then(expr = "a one-shot cache query for that reference returns title {string} and hash {word}")]
 fn one_shot_cache_query(w: &mut W, title: String, hash_name: String) {
     let reference = w.offline_ref.as_ref().unwrap();
-    let events = w.fava.as_ref().unwrap().query(reference.filter()).get();
+    let events = w
+        .fava
+        .as_ref()
+        .unwrap()
+        .query(reference.filter())
+        .get()
+        .unwrap();
     assert_eq!(events.len(), 1);
     let decoded = NappletManifest::from_event(&events[0]).unwrap();
     assert_eq!(decoded.title.as_deref(), Some(title.as_str()));

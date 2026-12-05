@@ -21,7 +21,7 @@ exports_files(
 filegroup(
     name = "fixture_files",
     srcs = [
-        "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
+        "//:local-relay",
         "run-auth-relay.py",
         "run-blossom-server.py",
         "run-local-relay.sh",

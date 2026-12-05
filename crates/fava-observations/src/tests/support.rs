@@ -3,7 +3,7 @@
 
 use crate::*;
 use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays, merge};
-use fava_event_store::{EventCache, EventStore};
+use fava_event_store::{CacheError, EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_primitives::{Coordinate, matches_filter};
 use std::sync::atomic::AtomicUsize;
@@ -66,6 +66,7 @@ fn settle_id() -> EventId {
 pub(super) struct TestCache {
     store: EventStore<SqliteStoreBackend>,
     pub(super) reads: AtomicUsize,
+    worker_thread: std::sync::OnceLock<std::thread::ThreadId>,
     hidden: Mutex<BTreeSet<EventId>>,
     settled: mpsc::Sender<()>,
     settling: Mutex<mpsc::Receiver<()>>,
@@ -76,6 +77,7 @@ impl TestCache {
         Arc::new(Self {
             store: EventStore::new(SqliteStoreBackend::open(":memory:").unwrap()),
             reads: AtomicUsize::new(0),
+            worker_thread: std::sync::OnceLock::new(),
             hidden: Mutex::default(),
             settled,
             settling: Mutex::new(settling),
@@ -99,32 +101,36 @@ impl EventCache for TestCache {
         &self,
         filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays> {
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         if let [filter] = filters
             && filter
                 .ids
                 .as_ref()
                 .is_some_and(|ids| ids.contains(&settle_id()))
         {
+            let _ = self.worker_thread.set(std::thread::current().id());
             self.settled.send(()).unwrap();
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        self.reads.fetch_add(1, Ordering::Relaxed);
+        if self.worker_thread.get() != Some(&std::thread::current().id()) {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+        }
         let hidden = self.hidden.lock().unwrap();
-        let mut records = self.store.query(filters, admitted);
+        let mut records = self.store.query(filters, admitted)?;
         records.retain(|record| !hidden.contains(&record.id()));
-        records
+        Ok(records)
     }
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         self.store.latest(coordinate)
     }
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        self.store.versions(coordinate)
-    }
-    fn is_deleted(&self, id: &EventId, author: &fava_primitives::PublicKey) -> Option<bool> {
+    fn is_deleted(
+        &self,
+        id: &EventId,
+        author: &fava_primitives::PublicKey,
+    ) -> Result<bool, CacheError> {
         self.store.is_deleted(id, author)
     }
-    fn count(&self) -> Option<u64> {
+    fn count(&self) -> Result<u64, CacheError> {
         self.store.count()
     }
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
@@ -136,8 +142,11 @@ impl EventCache for TestCache {
     fn write(&self, change: &EventChange) {
         self.store.write(change);
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
-        self.store.stop(stopped, restored, unmark);
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.store.stop(stopped, unmark);
+    }
+    fn flush(&self) {
+        self.store.flush();
     }
 }
 
@@ -233,7 +242,9 @@ impl Source {
     pub(super) fn new() -> Self {
         let cache = TestCache::new();
         let views = observations(cache.clone());
-        Self { cache, views }
+        let source = Self { cache, views };
+        source.settle();
+        source
     }
 
     pub(super) fn reads(&self) -> usize {
@@ -250,7 +261,11 @@ impl Source {
 
     /// Hides every stored record from later reads, as if the cache had evicted them.
     pub(super) fn evict(&self) {
-        let all = self.cache.store.query(&[FilterSnapshot::new()], None);
+        let all = self
+            .cache
+            .store
+            .query(&[FilterSnapshot::new()], None)
+            .unwrap();
         self.cache
             .hidden
             .lock()
@@ -262,6 +277,12 @@ impl Source {
     /// and returns once the observations have received the resulting change.
     pub(super) fn put(&self, record: EventWithRelays) {
         self.views.events.accept(record);
+        self.settle();
+    }
+
+    /// Hands a trusted local `record` (such as an unsigned draft) to `FavaEvents`.
+    pub(super) fn put_local(&self, record: EventWithRelays) {
+        self.views.events.accept_local(record);
         self.settle();
     }
 
@@ -314,5 +335,5 @@ pub(super) fn read(
     filters: &[FilterSnapshot],
     admitted: Option<&BTreeSet<RelayUrl>>,
 ) -> Vec<Arc<Event>> {
-    views.query(filters, admitted)
+    views.query(filters, admitted).unwrap()
 }

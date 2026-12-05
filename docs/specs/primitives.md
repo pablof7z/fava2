@@ -88,8 +88,38 @@ of named mapping functions passed to `flat_map`, plain numeric kinds, and a type
 `By` order. *Adjacent*: this crate owns the events' values and tag readers (A22). The whole
 exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
 
+> 4. I would prefer to not have to allow/reject any filter -- if there's no reason to have that validation of whether the filter received something known or not, then just dont validate it. If there's something beyond too-eager, validate-things-just-in-case, then I'm ok if for now we can't support unknwon filters. But we'd need to revisit that because supporting unknown filters would be good.
+
+2026-12-05, current session (exact UTC time unavailable). Answering an agent's proposal to reject
+unknown non-`#` filter keys when decoding wire filters for [fava-relay-server](relay-server.md):
+`FilterSnapshot::Deserialize` ignores unknown non-`#` keys rather than rejecting them (matching
+`Event::Deserialize`), with supporting unknown/custom filter fields noted to revisit later (A24).
+
 ## Assumptions
 
+- A26. **Single-owner inverted `FilterIndex<K>` (2026-12-03, agent placement).**
+  `fava-primitives::filter_index` (re-exported at the root as `FilterIndex<K>`) is the single
+  inverted filter index shared by `fava-observations` and `fava-relay-server`. Each filter anchors
+  in selectivity order: `filter.matches_nothing()` maps to `Anchor::Empty` (not indexed, so an
+  empty-set filter never enters the broad bucket), then `Ids`, `Authors`, smallest single-letter
+  `Tag`, `Kinds`, and `Broad`. It matches against one `PreparedEvent` per incoming event and
+  exposes deduplicated key lookup (`matching`, used by `fava-relay-server`) and slot-preserving
+  lookup with a key skip predicate (`matching_slots`, used by `fava-observations`).
+- A25. **Bidirectional NIP-01 wire framing (`fava_primitives::wire`, 2026-12-03).**
+  `ClientMessage`, `RelayMessage`, `WireError`, `encode_client_message`, `decode_client_message`,
+  `encode_relay_message`, and `decode_relay_message` live once in `fava-primitives::wire` (and are
+  re-exported at the crate root) so `fava-relay` and `fava-relay-server` share one NIP-01 codec
+  without either depending on the other. `RelayMessage::Ok.message` is `String` (clean break from
+  `Option<String>`). `fava-relay::wire` re-exports `ClientMessage`, `RelayMessage`, and
+  `WireError` and delegates `encode`/`decode` here ([fava-relay](relays.md) A69).
+- A24. **`FilterSnapshot` wire deserialization (2026-12-05, user ruling above; updates A12).**
+  `FilterSnapshot` implements custom `Deserialize` for NIP-01 wire filters (`ids`, `authors`,
+  `kinds`, `since`, `until`, `limit`, and `#<ASCII letter>` string arrays): rejects duplicate JSON
+  keys, malformed `#` keys, `null` optional values, and negative integers; preserves empty arrays
+  (`Some(BTreeSet::new())`, where `matches_nothing() == true`) and `limit: 0` (`Some(0)`); and
+  ignores unknown non-`#` keys (such as `"search"` or custom extension fields), matching
+  `Event::Deserialize`. **Open to revisit**: preserving and supporting unknown/custom filter
+  fields on `FilterSnapshot` is deferred for a later revisit per the user's 2026-12-05 note.
 - A23. **`Decrypted` (2026-11-06, agent placement).** `Decrypted { pub event: Event, pub
   plaintext: String }` is an event and the plaintext of its encrypted content, the event left as it
   is. `fava.decrypt` returns it and `fava-nip51`'s `List::from(&Decrypted)` reads it
@@ -142,9 +172,10 @@ exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
   `r` tag parsing belongs to `fava-router-outbox`, not to `fava-primitives`: a tag with an unknown
   or empty marker is rejected, not read as unmarked, and an unparsable URL skips the tag.
   `identifier` reads the first `d` tag and is `None` when that tag has no value.
-- A12. **Filters.** `FilterSnapshot` has no `search` field and no `Deserialize`. Matching is the existing
-  rule, moved from `fava-event-model`; A19 proposes changing its empty-set case, and A20 renaming
-  it `FilterSnapshot`.
+- A12. **Filters (updated by A24).** `FilterSnapshot` has no `search` field; A24 adds custom
+  `Deserialize` (ignoring unknown non-`#` keys) for shared wire decoding. Matching is the existing
+  rule, moved from `fava-event-model`; A19 sets its empty-set case, and A20 renames it
+  `FilterSnapshot`.
 - A19. **An empty set matches nothing (proposed 2026-11-02, awaiting the user).** A `FilterSnapshot`
   whose `ids`, `authors` or `kinds` is present and empty matches no event, as an empty tag set
   already does and as NIP-01 reads (the event's pubkey "must be one of these"). Today
@@ -211,9 +242,12 @@ exchange is in [fava](fava.md#a-nicer-surface-for-composed-subscriptions).
 
 ## Design
 
-`fava-primitives` is the single definition of Nostr's values. Every other crate imports them from
-here, so an event read from a relay, held in a store, built by an app and signed by a signer is one
-type, and no crate converts between representations (A1, A2).
+`fava-primitives` is the single definition of Nostr's values, bidirectional NIP-01 wire framing
+(`wire`, A25), and inverted filter indexing (`FilterIndex`, A26). Every other crate imports them
+from here, so an event read from a relay, held in a store, built by an app, served by
+`fava-relay-server`, and signed by a signer is one type, and no crate converts between
+representations (A1, A2, A24–A26). `FilterSnapshot` serializes and deserializes NIP-01 filters,
+preserving empty sets and `limit: 0` while ignoring unknown non-`#` keys (A24).
 
 An app builds an event, finalizes it for an author and asks `Fava` to sign it:
 

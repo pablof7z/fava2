@@ -133,7 +133,7 @@ async fn five_observers_all_match() {
         routing.insert(view, Generation::default(), &filters, None);
     }
     let prepared = PreparedEvent::new(&event);
-    assert_eq!(routing.matching(&event, &prepared, &[0], None).len(), 5);
+    assert_eq!(routing.matching(&prepared, &[0], None).len(), 5);
 }
 
 fn routing_layer(name: &str, sets: &[Vec<FilterSnapshot>], events: &[Arc<Event>]) {
@@ -150,7 +150,7 @@ fn routing_layer(name: &str, sets: &[Vec<FilterSnapshot>], events: &[Arc<Event>]
         let t0 = Instant::now();
         let prepared = PreparedEvent::new(event);
         let t1 = Instant::now();
-        let found = routing.matching(event, &prepared, &[0], None);
+        let found = routing.matching(&prepared, &[0], None);
         let t2 = Instant::now();
         lookups += prepared.tag_values().count();
         hits += found.len();

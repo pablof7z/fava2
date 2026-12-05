@@ -22,14 +22,14 @@ Feature: Accepted events are readable independently of physical writes
     And is_deleted for V1 and alice is true
     And the physical backend still lacks V1 and the deletion marker for V1 and alice
 
-  # FR-001, FR-008: 6f7b4939 /btw L153,162 & 48267/transcript^1231 (2026-10-23), 50905/transcript^493 (2026-11-25)
+  # FR-001, FR-008: 6f7b4939 /btw L153,162 & 48267/transcript^1231 (2026-10-23), 50905/transcript^493 (2026-11-25), updated 2026-12-03
   @FR-001 @FR-008
-  Scenario: Stopping an unconfirmed publication restores the coordinate pointer and clears deletion markers before physical writing finishes
+  Scenario: Stopping an unconfirmed publication clears the coordinate pointer and deletion markers before physical writing finishes
     Given a gated cache with persisted profile V1 at time 1, profile V2 at time 2, and a deletion event D at time 5 marking V1 and alice's kind 0 coordinate at cutoff 5
     When the cache stops deletion D unmarking V1 and alice's kind 0 coordinate at cutoff 5 while writes are blocked
-    And the cache stops profile V2 restoring V1 while writes are blocked
-    Then latest for alice's kind 0 coordinate names V1 with no deletion cutoff
+    And the cache stops profile V2 while writes are blocked
+    Then latest for alice's kind 0 coordinate is empty with no deletion cutoff
+    And querying the cache by ID for V2 returns empty
     And is_deleted for V1 and alice is false
-    And versions for alice's kind 0 coordinate contain only V1
     And the physical backend still names V2 as latest for alice's kind 0 coordinate with deletion cutoff 5
     And the physical backend still marks V1 deleted for alice

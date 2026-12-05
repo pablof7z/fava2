@@ -313,7 +313,7 @@ been removed (2026-10-28, below). *Adjacent* (e2e-apps, signer).
 
 2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
 Adjacent (product, boundaries): discuss the public-facing requirements before selecting changes
-to assembly. The existing constructor is not a settled answer for every kind of consumer (A14).
+to assembly. Resolved on 2026-12-03: `fava` remains the client-only facade (A14).
 
 ### Peeking at totals
 
@@ -707,6 +707,20 @@ the app-triggered wake/online check and exposing `Fava::check_connections(&self)
 ([fava-event-builder](event-builder.md)): the user agreed to rename `Draft` (and `fava::Draft`) to
 `EventBuilderExt` and add inherent forwarding methods on `EventBuilder` so plain `EventBuilder`
 callers need no extra trait import. Updates A28 and A50.
+
+### Client-only facade boundary and fallible one-shot queries (2026-12-03)
+
+- On 2026-12-03 (current session; exact UTC time unavailable), selecting Option B for relay
+  building (`fava-relay-server` directly over `fava-primitives`, `fava-event-model`, and
+  `fava-event-store`; [Product](product.md) A12), the user confirmed that relay builders compose
+  the shared primitives directly without client-only services (`fava`, `fava-publications`,
+  `fava-routing`, `fava-relay-pools`), leaving `fava` as the client-only assembly facade (A14).
+
+> yeah, a reading error can return a result; sounds better for clients too, right?
+
+2026-12-03, current session (exact UTC time unavailable). *Adjacent*
+([fava-event-store](event-store.md)): answering whether storage reads and one-shot `query().get()`
+should return `Result` while live `observe`/`subscribe` stay infallible. Answered by A14.
 
 ## Assumptions
 
@@ -1693,10 +1707,14 @@ callers need no extra trait import. Updates A28 and A50.
   [publications](publications.md) A44), with the trait crate
   `crates/fava-publications` top-level, on "yes, fucking move it" (2026-11-06,
   [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)). Routers: [routing](routing.md) A32.
-- A14. Open: which public operations and assembly a relay builder needs from the composable
-  primitives ([Product](product.md) A12). The current two-store constructor and client-owner
-  assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
-  dependency arrangement or serving API.
+- A14. **Resolved (2026-12-03).** `fava` remains the client-only entry point and assembly facade
+  with zero server dependencies or server boilerplate. Relay builders compose `fava-relay-server`
+  directly over `fava-primitives`, `fava-event-model`, and `fava-event-store` without `fava`
+  ([Product](product.md) A12, [Boundaries](boundaries.md) A12). Following the same 2026-12-03
+  storage-read ruling, `fava` re-exports `CacheError` and `QueryBuilder::get` returns `Result` so
+  one-shot local queries surface read errors instead of silent empty results, while live
+  `subscribe` / `observe` remains infallible (degrading gracefully to empty backfill on cache read
+  error).
 - A15. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** fava-events may
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful without making source handling product-visible. This does not approve r33's two

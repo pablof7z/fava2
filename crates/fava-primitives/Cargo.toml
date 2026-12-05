@@ -10,7 +10,7 @@ autotests = false
 [dependencies]
 serde.workspace = true
 secp256k1.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 url.workspace = true
 fava-uniffi = { workspace = true, optional = true }

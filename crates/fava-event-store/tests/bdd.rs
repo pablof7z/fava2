@@ -37,12 +37,7 @@ impl StoreBackend for FailingBackend {
         Err(FailingError)
     }
 
-    fn stop(
-        &self,
-        _stopped: &Event,
-        _restored: Option<&EventWithRelays>,
-        _unmark: &[DeletionTarget],
-    ) -> Result<(), Self::Error> {
+    fn stop(&self, _stopped: &Event, _unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
         Err(FailingError)
     }
 
@@ -91,6 +86,7 @@ impl GatedFixture {
             .as_ref()
             .is_some_and(|record| !is_ephemeral(record.event.kind))
             || !change.deletes.is_empty()
+            || !change.replaces.is_empty()
             || !change.mark_deleted.is_empty();
         self.cache.write(change);
         if reaches_backend {
@@ -103,13 +99,8 @@ impl GatedFixture {
         }
     }
 
-    fn submit_stop(
-        &mut self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) {
-        self.cache.stop(stopped, restored, unmark);
+    fn submit_stop(&mut self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.cache.stop(stopped, unmark);
         if self.queued == 0 {
             self.started
                 .recv_timeout(TIMEOUT)
@@ -170,16 +161,11 @@ impl CacheHarness {
         }
     }
 
-    fn stop(
-        &mut self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) {
+    fn stop(&mut self, stopped: &Event, unmark: &[DeletionTarget]) {
         match self {
-            Self::Sqlite { cache, .. } => cache.stop(stopped, restored, unmark),
-            Self::Gated(fixture) => fixture.submit_stop(stopped, restored, unmark),
-            Self::Failing(cache) => cache.stop(stopped, restored, unmark),
+            Self::Sqlite { cache, .. } => cache.stop(stopped, unmark),
+            Self::Gated(fixture) => fixture.submit_stop(stopped, unmark),
+            Self::Failing(cache) => cache.stop(stopped, unmark),
         }
     }
 
@@ -483,12 +469,19 @@ async fn accept_profile(w: &mut W, label: String, author: String, at: u64) {
     w.events.insert(label, profile);
 }
 
-#[when(expr = "the cache accepts superseded profile {word} by {word} at time {int}")]
-async fn accept_superseded_profile(w: &mut W, label: String, author: String, at: u64) {
+#[when(expr = "the cache accepts profile {word} by {word} at time {int} replacing {word}")]
+async fn accept_profile_replacing(
+    w: &mut W,
+    label: String,
+    author: String,
+    at: u64,
+    replaced_label: String,
+) {
     let profile = signed_event(&author, KIND_METADATA, &label, at, vec![], BTreeSet::new()).await;
+    let replaced_id = w.event(&replaced_label).id();
     w.harness_mut().write(&EventChange {
         event: Some(profile.clone()),
-        superseded: true,
+        replaces: vec![replaced_id],
         ..Default::default()
     });
     w.events.insert(label, profile);
@@ -548,20 +541,19 @@ fn stop_deletion_blocked(
             before: Timestamp::from_secs(cutoff),
         },
     ];
-    w.harness_mut().stop(&deleter, None, &unmark);
+    w.harness_mut().stop(&deleter, &unmark);
 }
 
-#[when(expr = "the cache stops profile {word} restoring {word} while writes are blocked")]
-fn stop_profile_restoring_blocked(w: &mut W, stopped_label: String, restored_label: String) {
+#[when(expr = "the cache stops profile {word} while writes are blocked")]
+fn stop_profile_blocked(w: &mut W, stopped_label: String) {
     let stopped = w.event(&stopped_label).event.as_ref().clone();
-    let restored = w.event(&restored_label).clone();
-    w.harness_mut().stop(&stopped, Some(&restored), &[]);
+    w.harness_mut().stop(&stopped, &[]);
 }
 
-#[when(expr = "the cache stops profile {word} without restoring a version")]
-fn stop_profile_without_restoring(w: &mut W, stopped_label: String) {
+#[when(expr = "the cache stops profile {word}")]
+fn stop_profile(w: &mut W, stopped_label: String) {
     let stopped = w.event(&stopped_label).event.as_ref().clone();
-    w.harness_mut().stop(&stopped, None, &[]);
+    w.harness_mut().stop(&stopped, &[]);
 }
 
 #[when(
@@ -747,7 +739,8 @@ fn event_a_readable(w: &mut W) {
     assert_eq!(
         w.harness()
             .cache()
-            .query(&[FilterSnapshot::new().id(event.id())], None),
+            .query(&[FilterSnapshot::new().id(event.id())], None)
+            .unwrap(),
         vec![event.clone()]
     );
 }
@@ -770,6 +763,7 @@ fn query_kind_empty(w: &mut W, kind: u16) {
         w.harness()
             .cache()
             .query(&[FilterSnapshot::new().kind(kind)], None)
+            .unwrap()
             .is_empty()
     );
 }
@@ -780,7 +774,8 @@ fn query_kind_returns_only(w: &mut W, kind: u16, label: String) {
     assert_eq!(
         w.harness()
             .cache()
-            .query(&[FilterSnapshot::new().kind(kind)], None),
+            .query(&[FilterSnapshot::new().kind(kind)], None)
+            .unwrap(),
         vec![expected]
     );
 }
@@ -792,6 +787,7 @@ fn query_id_empty(w: &mut W, label: String) {
         w.harness()
             .cache()
             .query(&[FilterSnapshot::new().id(id)], None)
+            .unwrap()
             .is_empty()
     );
 }
@@ -803,7 +799,8 @@ fn query_id_returns_only(w: &mut W, query_label: String, expected_label: String)
     assert_eq!(
         w.harness()
             .cache()
-            .query(&[FilterSnapshot::new().id(id)], None),
+            .query(&[FilterSnapshot::new().id(id)], None)
+            .unwrap(),
         vec![expected]
     );
 }
@@ -818,11 +815,11 @@ fn latest_names(w: &mut W, author: String, kind: u16, label: String) {
     );
 }
 
-#[then(expr = "latest for {word}'s kind {int} coordinate names {word} with no deletion cutoff")]
-fn latest_names_no_cutoff(w: &mut W, author: String, kind: u16, label: String) {
+#[then(expr = "latest for {word}'s kind {int} coordinate is empty with no deletion cutoff")]
+fn latest_empty_no_cutoff(w: &mut W, author: String, kind: u16) {
     let coordinate = coordinate_for(&author, kind);
     let state = w.harness().cache().latest(&coordinate).unwrap();
-    assert_eq!(state.latest, Some(EventRank::of(&w.event(&label).event)));
+    assert_eq!(state.latest, None);
     assert_eq!(state.deleted_before, None);
 }
 
@@ -831,7 +828,7 @@ fn is_deleted_equals(w: &mut W, label: String, author: String, expected: String)
     let expected: bool = expected.parse().expect("boolean true or false");
     let id = w.event(&label).id();
     let author = TestAccount::new(&author).public_key();
-    assert_eq!(w.harness().cache().is_deleted(&id, &author), Some(expected));
+    assert_eq!(w.harness().cache().is_deleted(&id, &author), Ok(expected));
 }
 
 #[then(
@@ -853,15 +850,6 @@ fn backend_lacks_event_and_marker(w: &mut W, label: String, marked_label: String
             .backend()
             .is_deleted(&marked_id, &author)
             .unwrap()
-    );
-}
-
-#[then(expr = "versions for {word}'s kind {int} coordinate contain only {word}")]
-fn versions_are_single(w: &mut W, author: String, kind: u16, label: String) {
-    let coordinate = coordinate_for(&author, kind);
-    assert_eq!(
-        w.harness().cache().versions(&coordinate).unwrap(),
-        vec![w.event(&label).clone()]
     );
 }
 
@@ -902,7 +890,8 @@ fn query_id_merged_signed_event(w: &mut W, label: String, at: u64, relays: Strin
     let found = w
         .harness()
         .cache()
-        .query(&[FilterSnapshot::new().id(expected.id())], None);
+        .query(&[FilterSnapshot::new().id(expected.id())], None)
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert!(found[0].event.sig.is_some());
     assert_eq!(found[0].event.sig, expected.event.sig);
@@ -935,7 +924,10 @@ fn query_author_tag_since_until(
         .since(Timestamp::from_secs(since))
         .until(Timestamp::from_secs(until));
     let expected = w.event(&expected_label).clone();
-    assert_eq!(w.harness().cache().query(&[filter], None), vec![expected]);
+    assert_eq!(
+        w.harness().cache().query(&[filter], None).unwrap(),
+        vec![expected]
+    );
 }
 
 #[then(expr = "querying the cache for tag {string} = {string} returns {word}, {word}")]
@@ -951,7 +943,10 @@ fn query_tag_returns_two(
         w.event(&first_label).clone(),
         w.event(&second_label).clone(),
     ];
-    assert_eq!(w.harness().cache().query(&[filter], None), expected);
+    assert_eq!(
+        w.harness().cache().query(&[filter], None).unwrap(),
+        expected
+    );
 }
 
 #[then(
@@ -975,14 +970,21 @@ fn query_multi_filter_union(
         w.event(&first_label).clone(),
         w.event(&second_label).clone(),
     ];
-    assert_eq!(w.harness().cache().query(&filters, None), expected);
+    assert_eq!(
+        w.harness().cache().query(&filters, None).unwrap(),
+        expected
+    );
 }
 
 #[then(
     expr = "querying the cache with no explicit limit returns {int} events starting at time {int}"
 )]
 fn query_default_limit(w: &mut W, count: usize, newest_at: u64) {
-    let found = w.harness().cache().query(&[FilterSnapshot::new()], None);
+    let found = w
+        .harness()
+        .cache()
+        .query(&[FilterSnapshot::new()], None)
+        .unwrap();
     let times: Vec<u64> = found.iter().map(|r| r.event.created_at.as_secs()).collect();
     let expected: Vec<u64> = (newest_at - count as u64 + 1..=newest_at).rev().collect();
     assert_eq!(times, expected);
@@ -995,38 +997,31 @@ fn query_explicit_limit_count(w: &mut W, limit: usize, count: usize, newest_at: 
     let found = w
         .harness()
         .cache()
-        .query(&[FilterSnapshot::new().limit(limit)], None);
+        .query(&[FilterSnapshot::new().limit(limit)], None)
+        .unwrap();
     let times: Vec<u64> = found.iter().map(|r| r.event.created_at.as_secs()).collect();
     let expected: Vec<u64> = (newest_at - count as u64 + 1..=newest_at).rev().collect();
     assert_eq!(times, expected);
 }
 
-#[then(expr = "querying the cache with explicit limit {int} returns only {word}")]
-fn query_explicit_limit_only(w: &mut W, limit: usize, label: String) {
-    let expected = w.event(&label).clone();
+#[then(expr = "querying the cache with explicit limit {int} returns {word}, {word}")]
+fn query_explicit_limit_two(
+    w: &mut W,
+    limit: usize,
+    first_label: String,
+    second_label: String,
+) {
+    let expected = vec![
+        w.event(&first_label).clone(),
+        w.event(&second_label).clone(),
+    ];
     assert_eq!(
         w.harness()
             .cache()
-            .query(&[FilterSnapshot::new().limit(limit)], None),
-        vec![expected]
+            .query(&[FilterSnapshot::new().limit(limit)], None)
+            .unwrap(),
+        expected
     );
-}
-
-#[then(expr = "the physical backend eventually deletes {word}")]
-fn backend_eventually_deletes(w: &mut W, label: String) {
-    let id = w.event(&label).id();
-    for _ in 0..150 {
-        if w.harness()
-            .backend()
-            .read(&[FilterSnapshot::new().id(id)])
-            .unwrap()
-            .is_empty()
-        {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("expired event {label} remained in the physical backend");
 }
 
 #[then(
@@ -1034,7 +1029,11 @@ fn backend_eventually_deletes(w: &mut W, label: String) {
 )]
 fn query_unrestricted_empty_confirmed(w: &mut W, label: String) {
     let expected = w.event(&label);
-    let found = w.harness().cache().query(&[FilterSnapshot::new()], None);
+    let found = w
+        .harness()
+        .cache()
+        .query(&[FilterSnapshot::new()], None)
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id(), expected.id());
     assert!(found[0].relays.is_empty());
@@ -1047,6 +1046,7 @@ fn query_restricted_no_relays_empty(w: &mut W) {
         w.harness()
             .cache()
             .query(&[FilterSnapshot::new()], Some(&admitted))
+            .unwrap()
             .is_empty()
     );
 }
@@ -1058,6 +1058,7 @@ fn query_restricted_relays_empty(w: &mut W, relays: String) {
         w.harness()
             .cache()
             .query(&[FilterSnapshot::new()], Some(&admitted))
+            .unwrap()
             .is_empty()
     );
 }
@@ -1071,7 +1072,8 @@ fn query_restricted_relays_empty_confirmed(w: &mut W, relays: String, label: Str
     let found = w
         .harness()
         .cache()
-        .query(&[FilterSnapshot::new()], Some(&admitted));
+        .query(&[FilterSnapshot::new()], Some(&admitted))
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id(), expected.id());
     assert!(found[0].relays.is_empty());
@@ -1091,7 +1093,8 @@ fn query_restricted_relays_with_confirmed(
     let found = w
         .harness()
         .cache()
-        .query(&[FilterSnapshot::new()], Some(&admitted));
+        .query(&[FilterSnapshot::new()], Some(&admitted))
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id(), expected.id());
     assert_eq!(found[0].relays, parse_relays(&confirmed_csv));
@@ -1103,33 +1106,37 @@ fn intended_relays_empty(w: &mut W, label: String) {
     assert!(w.harness().cache().intended_relays(&id).is_empty());
 }
 
-#[then(expr = "latest for {word}'s kind {int} coordinate is unavailable")]
-fn latest_unavailable(w: &mut W, author: String, kind: u16) {
-    let coordinate = coordinate_for(&author, kind);
-    assert_eq!(w.harness().cache().latest(&coordinate), None);
+#[then(expr = "querying the cache for kind {int} fails with a cache error")]
+fn query_kind_fails(w: &mut W, kind: u16) {
+    assert!(
+        w.harness()
+            .cache()
+            .query(&[FilterSnapshot::new().kind(kind)], None)
+            .is_err()
+    );
 }
 
-#[then(expr = "versions for {word}'s kind {int} coordinate are unavailable")]
-fn versions_unavailable(w: &mut W, author: String, kind: u16) {
+#[then(expr = "latest for {word}'s kind {int} coordinate fails with a cache error")]
+fn latest_fails(w: &mut W, author: String, kind: u16) {
     let coordinate = coordinate_for(&author, kind);
-    assert_eq!(w.harness().cache().versions(&coordinate), None);
+    assert!(w.harness().cache().latest(&coordinate).is_err());
 }
 
-#[then(expr = "is_deleted for a probe event and {word} is unavailable")]
-fn is_deleted_unavailable(w: &mut W, author: String) {
+#[then(expr = "is_deleted for a probe event and {word} fails with a cache error")]
+fn is_deleted_fails(w: &mut W, author: String) {
     let probe = unsigned_event(&author, KIND_TEXT_NOTE, "probe", 1, vec![], BTreeSet::new());
     let author = TestAccount::new(&author).public_key();
-    assert_eq!(w.harness().cache().is_deleted(&probe.id(), &author), None);
+    assert!(w.harness().cache().is_deleted(&probe.id(), &author).is_err());
 }
 
-#[then("peeking total stored events is unavailable")]
-fn count_unavailable(w: &mut W) {
-    assert_eq!(w.harness().cache().count(), None);
+#[then("peeking total stored events fails with a cache error")]
+fn count_fails(w: &mut W) {
+    assert!(w.harness().cache().count().is_err());
 }
 
 #[then(expr = "peeking total stored events returns {int}")]
 fn count_equals(w: &mut W, expected: u64) {
-    assert_eq!(w.harness().cache().count(), Some(expected));
+    assert_eq!(w.harness().cache().count(), Ok(expected));
 }
 
 #[tokio::main]

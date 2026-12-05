@@ -64,14 +64,14 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
     );
     let contexts = routing.pending(event.id, &BTreeSet::new());
     assert_eq!(
-        routing.matching(&event, &PreparedEvent::new(&event), &contexts, None)[&7],
+        routing.matching(&PreparedEvent::new(&event), &contexts, None)[&7],
         expected
     );
     routing.remove(7);
     let contexts = routing.pending(event.id, &BTreeSet::new());
     assert!(
         routing
-            .matching(&event, &PreparedEvent::new(&event), &contexts, None)
+            .matching(&PreparedEvent::new(&event), &contexts, None)
             .is_empty()
     );
 }

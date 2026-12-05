@@ -30,9 +30,9 @@ Feature: Persisted deletion markers, coordinate latest-version tracking, and sto
     And reading by id "v1" returns 1 event
     And reading by id "v2" returns 1 event
 
-  # FR-005: 50905/transcript^493 (2026-11-25)
+  # FR-005: 50905/transcript^493 (2026-11-25), updated 2026-12-03
   @FR-005
-  Scenario: Stopping an unconfirmed event rolls back its coordinate pointer and matching deletion markers across reopen
+  Scenario: Stopping an unconfirmed event clears its coordinate pointer and matching deletion markers across reopen
     Given an open file-backed SQLite store
     When signed profile "v1" by alice at creation time 100 with content "v1" is written
     And signed profile "v2" by alice at creation time 200 with content "v2" is written
@@ -41,10 +41,10 @@ Feature: Persisted deletion markers, coordinate latest-version tracking, and sto
     Then "v1" is marked deleted for alice
     And the latest state for alice profile has latest event "v2" and deletion cutoff 250
     When stopping "d1" unmarks "v1" for alice and profile deletion cutoff 250 for alice
-    And stopping "v2" restores "v1"
+    And stopping "v2"
     And the SQLite store is reopened
     Then reading by id "d1" returns 0 events
     And reading by id "v2" returns 0 events
     And reading by id "v1" returns 1 event
     And "v1" is not marked deleted for alice
-    And the latest state for alice profile has latest event "v1" and no deletion cutoff
+    And the latest state for alice profile has no latest event and no deletion cutoff

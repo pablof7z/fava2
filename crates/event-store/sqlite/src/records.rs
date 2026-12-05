@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fava_event_model::EventWithRelays;
 use fava_primitives::{
-    Event, EventId, FilterSnapshot, PreparedEvent, PublicKey, RelayUrl, Signature,
+    Event, EventId, FilterSnapshot, PreparedEvent, PublicKey, RelayUrl, Signature, Timestamp,
 };
 use rusqlite::{
     Connection, OptionalExtension, limits::Limit, params, params_from_iter, types::Value,
@@ -13,10 +13,11 @@ use crate::values;
 
 pub fn write(connection: &Connection, record: &EventWithRelays) -> rusqlite::Result<()> {
     let event = &*record.event;
+    let expires_at = event.tags.expiration().map(values::timestamp);
     let inserted = connection
         .prepare_cached(
-            "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, content, sig, tags)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, content, sig, tags, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?
         .execute(params![
             event.id.as_bytes(),
@@ -26,7 +27,8 @@ pub fn write(connection: &Connection, record: &EventWithRelays) -> rusqlite::Res
             event.content,
             event.sig.as_ref().map(Signature::as_bytes),
             serde_json::to_string(&event.tags)
-                .map_err(|error| { rusqlite::Error::ToSqlConversionFailure(Box::new(error)) })?
+                .map_err(|error| { rusqlite::Error::ToSqlConversionFailure(Box::new(error)) })?,
+            expires_at,
         ])?;
     if inserted != 0 {
         let seq = connection.last_insert_rowid();
@@ -57,6 +59,7 @@ pub fn read(
 ) -> rusqlite::Result<Vec<EventWithRelays>> {
     let maximum = usize::try_from(connection.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER)?)
         .expect("SQLite variable limit is nonnegative");
+    let now = Timestamp::now();
     let mut pending = filters.to_vec();
     let mut loaded = BTreeMap::new();
     let mut seqs = BTreeMap::new();
@@ -64,7 +67,7 @@ pub fn read(
         if filter.matches_nothing() {
             continue;
         }
-        let (sql, parameters) = query(&filter);
+        let (sql, parameters) = query(&filter, now);
         if parameters.len() > maximum {
             let (left, right) = split(filter);
             pending.extend([left, right]);
@@ -115,7 +118,7 @@ fn alternatives(
     parameters.extend(values);
 }
 
-fn query(filter: &FilterSnapshot) -> (String, Vec<Value>) {
+fn query(filter: &FilterSnapshot, now: Timestamp) -> (String, Vec<Value>) {
     let mut conditions = Vec::new();
     let mut parameters = Vec::new();
     alternatives(
@@ -168,6 +171,8 @@ fn query(filter: &FilterSnapshot) -> (String, Vec<Value>) {
         parameters.push(Value::Text(letter.to_string()));
         parameters.extend(values.iter().cloned().map(Value::Text));
     }
+    conditions.push("(expires_at IS NULL OR expires_at >= ?)".to_owned());
+    parameters.push(Value::Blob(values::timestamp(now).to_vec()));
     let mut sql = format!("SELECT {EVENT_COLUMNS} FROM events");
     if !conditions.is_empty() {
         sql.push_str(" WHERE ");
@@ -553,7 +558,7 @@ mod tests {
                 "event_tags USING PRIMARY KEY",
             ),
         ] {
-            let (sql, parameters) = query(&filter);
+            let (sql, parameters) = query(&filter, Timestamp::now());
             let plan = connection
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                 .unwrap()
@@ -620,7 +625,7 @@ mod tests {
                 "events_author_kind_time",
             ),
         ] {
-            let (sql, parameters) = query(&filter);
+            let (sql, parameters) = query(&filter, Timestamp::now());
             let plan = connection
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
                 .unwrap()
@@ -844,5 +849,86 @@ mod tests {
             .hashtags(values)
             .kind(KIND_TEXT_NOTE);
         assert_eq!(backend.read(&[by_author, by_tag]).unwrap(), [included]);
+    }
+
+    #[tokio::test]
+    async fn expired_events_are_filtered_before_limit_and_stored_as_blob() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let author = TestAccount::new("author");
+        let expired_newest = event(
+            &author,
+            KIND_TEXT_NOTE,
+            50,
+            vec![Tag::expiration(Timestamp::from_secs(1))],
+        )
+        .await;
+        let expired_second = event(
+            &author,
+            KIND_TEXT_NOTE,
+            40,
+            vec![Tag::expiration(Timestamp::from_secs(2))],
+        )
+        .await;
+        let live_future = event(
+            &author,
+            KIND_TEXT_NOTE,
+            30,
+            vec![Tag::expiration(Timestamp::from_secs(u64::MAX))],
+        )
+        .await;
+        let live_plain = event(&author, KIND_TEXT_NOTE, 20, vec![]).await;
+        let live_oldest = event(&author, KIND_TEXT_NOTE, 10, vec![]).await;
+        put(
+            &backend,
+            [
+                expired_newest.clone(),
+                expired_second.clone(),
+                live_future.clone(),
+                live_plain.clone(),
+                live_oldest.clone(),
+            ],
+        );
+
+        let connection = backend.connection.lock().unwrap();
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT typeof(expires_at) FROM events WHERE id = ?1",
+                    [expired_newest.id().as_bytes().as_slice()],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "blob"
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT typeof(expires_at) FROM events WHERE id = ?1",
+                    [live_plain.id().as_bytes().as_slice()],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+            "null"
+        );
+        drop(connection);
+
+        // Two newest rows are expired, so limit(2) must still return 2 live events.
+        assert_eq!(
+            ids(&backend.read(&[FilterSnapshot::new().limit(2)]).unwrap()),
+            ids(&[live_future.clone(), live_plain.clone()])
+        );
+        // Expired events are also excluded from ID lookups.
+        assert!(
+            backend
+                .read(&[FilterSnapshot::new().id(expired_newest.id())])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            backend
+                .read(&[FilterSnapshot::new().id(live_future.id())])
+                .unwrap(),
+            vec![live_future]
+        );
     }
 }

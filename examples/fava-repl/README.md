@@ -438,12 +438,10 @@ relay's chip. `drop($sub)` closes the REQs and ends the widget with its summary
 
    Overview  [NIP-11]
 
-  name         fava2-e2e-isolated
-  description  Disposable loopback-only Fava2 E2E relay
-  software     https://git.sr.ht/~gheartsfield/nostr-rs-relay
-  version      0.8.12
-  NIPs         1, 2, 9, 11, 12, 15, 16, 20, 22, 33, 40, 42
-  limits       payment_required false
+  name         fava-local-relay
+  software     fava-relay-server
+  version      0.1.0
+  NIPs         1, 9, 11, 40
 ```
 
 A widget belongs to a value type: the type's binding supplies it with

@@ -33,35 +33,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-cat >"$work/config.toml" <<CONFIG
-[info]
-relay_url = "ws://127.0.0.1:$port"
-name = "fava2-e2e-isolated"
-description = "Disposable loopback-only Fava2 E2E relay"
-
-[database]
-in_memory = false
-
-[network]
-address = "127.0.0.1"
-port = $port
-
-[options]
-reject_future_seconds = 1800
-
-[limits]
-messages_per_sec = 20
-subscriptions_per_min = 120
-max_event_bytes = 131072
-max_ws_message_bytes = 131072
-max_ws_frame_bytes = 131072
-CONFIG
-
 echo "RELAY_DATA=$work (deleted at shutdown)"
 mkfifo "$work/ready"
 exec {ready_fd}<>"$work/ready"
-FAVA_E2E_READY_FIFO="$work/ready" RUST_LOG="${RUST_LOG:-info}" \
-  "$relay_binary" -c "$work/config.toml" -d "$work/db" &
+FAVA_E2E_READY_FIFO="$work/ready" \
+  "$relay_binary" --listen "127.0.0.1:${port}" --dir "$work/db" &
 relay_pid=$!
 
 if ! IFS= read -r -t 10 readiness <&"$ready_fd"; then

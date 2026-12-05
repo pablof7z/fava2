@@ -1,8 +1,7 @@
-Feature: Cache query ordering, limits, version selection, deletion cutoffs, and expiry
+Feature: Cache query ordering, limits, hard-deleted replacements, deletion cutoffs, and expiry
   EventCache::query returns newest matches first, enforces per-filter limits with explicit limits
-  winning over the default cap, selects current versions for broad queries and exact versions for
-  ID queries, enforces coordinate deletion cutoffs, and excludes and deletes expired events without
-  re-reading to refill vacated slots.
+  winning over the default cap, hard-deletes replaced versions, enforces coordinate deletion
+  cutoffs on broad queries, and excludes expired events before applying limits.
 
   # FR-004: 794/transcript^8036 (2026-09-11), 48858/transcript^452,488 (2026-10-28)
   @FR-004
@@ -24,20 +23,18 @@ Feature: Cache query ordering, limits, version selection, deletion cutoffs, and 
     And querying the cache with explicit limit 3 returns 3 events starting at time 505
     And querying the cache with explicit limit 505 returns 505 events starting at time 505
 
-  # FR-005: 48267 (2026-10-23), docs/specs/events.md L994-996
+  # FR-005: 48267 (2026-10-23), updated 2026-12-03
   @FR-005
-  Scenario: Broad queries return only the current version while ID queries return exact stored versions
+  Scenario: Replacing a coordinate version hard-deletes the previous version from all queries
     Given a cache
     When the cache accepts profile V1 by alice at time 1
-    And the cache accepts profile V2 by alice at time 2
-    And the cache accepts superseded profile V0 by alice at time 0
+    And the cache accepts profile V2 by alice at time 2 replacing V1
     Then querying the cache for kind 0 returns only V2
-    And querying the cache by ID for V1 returns only V1
-    And querying the cache by ID for V0 returns only V0
+    And querying the cache by ID for V2 returns only V2
+    And querying the cache by ID for V1 returns empty
     When the cache hard-deletes V2
     Then querying the cache for kind 0 returns empty
     And querying the cache by ID for V2 returns empty
-    And querying the cache by ID for V1 returns only V1
 
   # FR-005: 48267 (2026-10-23), 50905/transcript^493 (2026-11-25)
   @FR-005
@@ -47,13 +44,13 @@ Feature: Cache query ordering, limits, version selection, deletion cutoffs, and 
     And the cache accepts profile V2 by alice at time 3
     And the cache accepts a coordinate deletion cutoff at time 4 removing V2 for alice's kind 0 coordinate
     And the cache accepts profile V3 by alice at time 5
-    And the cache stops profile V3 without restoring a version
+    And the cache stops profile V3
     Then querying the cache for kind 0 returns empty
     And querying the cache by ID for V1 returns only V1
 
-  # FR-004, FR-006: 48858/transcript^512 (2026-10-28)
+  # FR-004, FR-006: 48858/transcript^512 (2026-10-28), updated 2026-12-03
   @FR-004 @FR-006
-  Scenario: Expired events are excluded from queries and deleted from storage without refilling the limit
+  Scenario: Expired events are excluded before applying limits
     Given a cache whose backend directly holds expired note L at time 3 expiring at 2, live note M at time 2, and older live note O at time 1
-    Then querying the cache with explicit limit 2 returns only M
-    And the physical backend eventually deletes L
+    Then querying the cache with explicit limit 2 returns M, O
+    And querying the cache by ID for L returns empty

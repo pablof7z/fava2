@@ -1304,7 +1304,8 @@ on the Mac's CPU and says little about a phone.
   `HeldLiveTests` counts the closure runs of `@Held` and `@Live` in hosted views across parent
   re-renders and key changes (including a feed made again when its input changes) and reads back
   what the feed screen of this spec drew (A24); `AppFlowTests`,
-  against the pinned local `nostr-rs-relay`, constructs a `Fava` with a SQLite cache on disk, the
+  against the local `fava-local-relay` (`//:local-relay`, built over `fava-relay-server` and
+  `fava-event-store-sqlite`), constructs a `Fava` with a SQLite cache on disk, the
   WebSocket transport and the outbox router, logs in with a generated key, shows a feed, publishes,
   and is pushed its note into the feed and the relay's `OK` into the publication's state, and a
   second client with a cache of its own is sent the note by the relay (the relay's echo to the
@@ -1321,9 +1322,9 @@ on the Mac's CPU and says little about a phone.
   swift test --package-path fixtures/swift-pipeline
   tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/crates/fava-uniffi-bench" --out "$PWD/crates/fava-uniffi-bench/build" --target aarch64-apple-darwin
   swift run --package-path crates/fava-uniffi-bench -c release crossing-bench
-  tools/bazelw build //:nostr-rs-relay
+  tools/bazelw build //:local-relay
   tools/bazelw run //crates/fava-cli:fava-cli -- swift "$PWD/fixtures/swift-fava" --out "$PWD/fixtures/swift-fava/build" --target aarch64-apple-darwin
-  relay_bin="$(tools/bazelw cquery --output=files //:nostr-rs-relay)"
+  relay_bin="$(tools/bazelw cquery --output=files //:local-relay)"
   python3 fixtures/e2e-support/live/run-supervised.py --relay-bin "$PWD/$relay_bin" \
     -- env FAVA_RELAY_URL={relay} swift test --package-path fixtures/swift-fava
   ```

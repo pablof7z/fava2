@@ -144,7 +144,7 @@ async fn native_session_setter_authors_and_signs_the_group_event_on_the_wire() {
             .reply(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
-                message: Some("accepted".into()),
+                message: "accepted".into(),
             })
             .await;
         let mut state = fava.publication(publication).unwrap();

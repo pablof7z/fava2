@@ -4,7 +4,7 @@ use super::support::{
 use crate::*;
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, DeletionTarget, EventWithRelays};
-use fava_event_store::EventCache;
+use fava_event_store::{CacheError, EventCache};
 use fava_primitives::{
     Coordinate, Event, KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, PublicKey, Tag,
     Timestamp,
@@ -157,12 +157,14 @@ async fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
     assert_eq!(ids(&exact), vec![first.id()]);
     assert_eq!(exact.events().capture().revision(), exact_revision);
     assert_eq!(ids(&mixed), vec![second.id(), first.id()]);
+    // Replaced versions are hard-deleted from storage, so a fresh cache read returns only `second`
+    // while live exact-ID observations continue holding `first` in memory.
     assert_eq!(
         read(&views, &mixed_filters, None)
             .iter()
             .map(|event| event.id)
             .collect::<Vec<_>>(),
-        ids(&mixed)
+        vec![second.id()]
     );
     let third = record(&author, 30000, 3, None).await;
     source.put(third.clone());
@@ -545,12 +547,13 @@ async fn restored_version_returns_to_broad_and_exact_observations() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k18");
-    let old = record(&alice, KIND_METADATA, 1, None).await;
+    let relay = RelayUrl::parse("wss://a.example").unwrap();
+    let old = shown_by(&record(&alice, KIND_METADATA, 1, None).await.event, &relay);
     let new = record(&alice, KIND_METADATA, 2, None).await;
     source.put(old.clone());
     let broad = views.observe(FilterSnapshot::new().kind(KIND_METADATA), None);
     let exact = views.observe(FilterSnapshot::new().id(old.id()), None);
-    source.put(new.clone());
+    source.put_local(new.clone());
     assert_eq!(ids(&broad), vec![new.id()]);
     assert_eq!(ids(&exact), vec![old.id()]);
     // The new version's publication was stopped: it leaves and the old one is current again.
@@ -558,7 +561,7 @@ async fn restored_version_returns_to_broad_and_exact_observations() {
     assert_eq!(ids(&broad), vec![old.id()]);
     assert_eq!(ids(&exact), vec![old.id()]);
     // Replaced again, the old version leaves the broad observation as before.
-    source.put(new.clone());
+    source.put_local(new.clone());
     assert_eq!(ids(&broad), vec![new.id()]);
     assert_eq!(ids(&exact), vec![old.id()]);
 }
@@ -568,7 +571,8 @@ async fn removed_event_is_routed_again_when_it_arrives_again() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = TestAccount::new("k19");
-    let old = record(&alice, KIND_METADATA, 1, None).await;
+    let relay = RelayUrl::parse("wss://a.example").unwrap();
+    let old = shown_by(&record(&alice, KIND_METADATA, 1, None).await.event, &relay);
     let new = record(&alice, KIND_METADATA, 2, None).await;
     let note = record(&alice, KIND_TEXT_NOTE, 3, None).await;
     let view = views.observe(
@@ -576,8 +580,8 @@ async fn removed_event_is_routed_again_when_it_arrives_again() {
         None,
     );
     source.put(old.clone());
-    source.put(new.clone());
-    source.put(note.clone());
+    source.put_local(new.clone());
+    source.put_local(note.clone());
     assert_eq!(ids(&view), vec![note.id(), new.id()]);
     // A stopped publication leaves; the relay confirming it later brings it back.
     source.remove(note.id());
@@ -635,7 +639,7 @@ async fn routed_slots_are_rematched_after_a_concurrent_refilter() {
         (
             registry
                 .routing
-                .matching(&event.event, &prepared, &contexts, None)[&view.inner.id]
+                .matching(&prepared, &contexts, None)[&view.inner.id]
                 .clone(),
             registry.routing.generation(view.inner.id),
         )
@@ -671,22 +675,19 @@ impl EventCache for GatedReads {
         &self,
         filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventWithRelays> {
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
         let records = self.cache.query(filters, admitted);
         self.captured.send(()).unwrap();
         self.resume.lock().unwrap().recv().unwrap();
         records
     }
-    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         self.cache.latest(coordinate)
     }
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
-        self.cache.versions(coordinate)
-    }
-    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
         self.cache.is_deleted(id, author)
     }
-    fn count(&self) -> Option<u64> {
+    fn count(&self) -> Result<u64, CacheError> {
         self.cache.count()
     }
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
@@ -698,8 +699,11 @@ impl EventCache for GatedReads {
     fn write(&self, change: &EventChange) {
         self.cache.write(change);
     }
-    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>, unmark: &[DeletionTarget]) {
-        self.cache.stop(stopped, restored, unmark);
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.cache.stop(stopped, unmark);
+    }
+    fn flush(&self) {
+        self.cache.flush();
     }
 }
 
@@ -726,18 +730,14 @@ async fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
         assert_eq!(
             registry
                 .routing
-                .matching(
-                    &event.event,
-                    &PreparedEvent::new(&event.event),
-                    &contexts,
-                    None
-                )
+                .matching(&PreparedEvent::new(&event.event), &contexts, None)
                 .len(),
             1
         );
     }
     events.accept(event.clone());
-    // One release for the open backfill read, one for the read that settles the worker.
+    // Releases: open backfill read, held-copy lookup in verify_event, and worker settle read.
+    release.send(()).unwrap();
     release.send(()).unwrap();
     release.send(()).unwrap();
     let view = opening.join().unwrap();
@@ -933,7 +933,7 @@ async fn memo_never_suppresses_held_signature_or_removal_delivery() {
     let view = source
         .views
         .observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None);
-    source.put(wrap(unsigned));
+    source.put_local(wrap(unsigned));
     let revision = view.events().revision();
     source.put(signed.clone());
     assert!(view.events().snapshot()[0].sig.is_some());
@@ -1147,4 +1147,53 @@ async fn delivered_is_none_while_a_refilter_delivers_and_names_the_filters_after
         changes.changed().await.unwrap();
     }
     assert!(seen.lock().unwrap().iter().all(Option::is_none));
+}
+
+#[tokio::test]
+async fn query_propagates_cache_error_while_observe_degrades_to_empty_backfill() {
+    struct AlwaysFailCache;
+    impl EventCache for AlwaysFailCache {
+        fn query(
+            &self,
+            _: &[FilterSnapshot],
+            _: Option<&BTreeSet<RelayUrl>>,
+        ) -> Result<Vec<EventWithRelays>, CacheError> {
+            Err(CacheError("storage unavailable".into()))
+        }
+        fn latest(&self, _: &Coordinate) -> Result<CoordinateState, CacheError> {
+            Err(CacheError("storage unavailable".into()))
+        }
+        fn is_deleted(&self, _: &EventId, _: &PublicKey) -> Result<bool, CacheError> {
+            Err(CacheError("storage unavailable".into()))
+        }
+        fn count(&self) -> Result<u64, CacheError> {
+            Err(CacheError("storage unavailable".into()))
+        }
+        fn set_intended_relays(&self, _: EventId, _: BTreeSet<RelayUrl>) {}
+        fn intended_relays(&self, _: &EventId) -> BTreeSet<RelayUrl> {
+            BTreeSet::new()
+        }
+        fn write(&self, _: &EventChange) {}
+        fn stop(&self, _: &Event, _: &[DeletionTarget]) {}
+        fn flush(&self) {}
+    }
+
+    let views = observations(Arc::new(AlwaysFailCache));
+    assert_eq!(
+        views.query(&[FilterSnapshot::new().kind(KIND_TEXT_NOTE)], None),
+        Err(CacheError("storage unavailable".into()))
+    );
+
+    let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+    let view = views.observe(&filters, None);
+    assert!(ids(&view).is_empty());
+
+    // Dynamic refilter also degrades gracefully without panicking.
+    let mut delivered = view.delivered().changes();
+    let next = vec![FilterSnapshot::new().kind(KIND_METADATA)];
+    filters.set(next.clone()).unwrap();
+    while *view.delivered().snapshot() != Some(next.clone()) {
+        delivered.changed().await.unwrap();
+    }
+    assert!(ids(&view).is_empty());
 }

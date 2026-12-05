@@ -25,14 +25,9 @@ impl StoreBackend for Gated {
         self.applied.send(()).unwrap();
         Ok(())
     }
-    fn stop(
-        &self,
-        stopped: &Event,
-        restored: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) -> Result<(), Self::Error> {
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
         self.gate();
-        self.backend.stop(stopped, restored, unmark)?;
+        self.backend.stop(stopped, unmark)?;
         self.applied.send(()).unwrap();
         Ok(())
     }

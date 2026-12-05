@@ -102,12 +102,7 @@ impl StoreBackend for MemoryCache {
         Ok(())
     }
 
-    fn stop(
-        &self,
-        stopped: &Event,
-        _: Option<&EventWithRelays>,
-        unmark: &[DeletionTarget],
-    ) -> Result<(), Self::Error> {
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
         self.0.lock().unwrap().remove(&stopped.id);
         for target in unmark {
             if let DeletionTarget::Id { id, author } = target {
@@ -245,7 +240,11 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
 
     let visible = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let records = fava.query(&filter).only_on_relays([relay.clone()]).get();
+            let records = fava
+                .query(&filter)
+                .only_on_relays([relay.clone()])
+                .get()
+                .unwrap();
             if matches!(
                 records.as_slice(),
                 [event] if event.id == signed.id && event.sig.is_some()
@@ -273,7 +272,7 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     assert_eq!(reopened_publication, accepted);
     let reopened_records = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let records = reopened.query(&filter).get();
+            let records = reopened.query(&filter).get().unwrap();
             if !records.is_empty() {
                 return records;
             }
@@ -284,7 +283,7 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
     .unwrap();
     assert_eq!(reopened_records, visible);
     assert_eq!(
-        reopened.query(&cache_filter).get(),
+        reopened.query(&cache_filter).get().unwrap(),
         vec![Arc::clone(&cached)]
     );
 }
@@ -379,7 +378,10 @@ async fn relay_scoped_optimism_follows_streamed_routes_for_existing_and_new_subs
     wait_for(|| (first.events.snapshot().len() == 1).then_some(())).await;
     assert!(second.events.snapshot().is_empty());
     assert_eq!(
-        fava.query(&filter).only_on_relays([a.clone()]).get(),
+        fava.query(&filter)
+            .only_on_relays([a.clone()])
+            .get()
+            .unwrap(),
         vec![event.clone()]
     );
     let later = collect_events(
@@ -389,13 +391,18 @@ async fn relay_scoped_optimism_follows_streamed_routes_for_existing_and_new_subs
     );
     assert_eq!(&later.events.snapshot()[..], std::slice::from_ref(&event));
     assert!(
-        cache.query(&[FilterSnapshot::new().id(event.id)], None)[0]
+        cache
+            .query(&[FilterSnapshot::new().id(event.id)], None)
+            .unwrap()[0]
             .relays
             .is_empty()
     );
     destinations.set(vec![a.clone(), b.clone()]).unwrap();
     wait_for(|| (second.events.snapshot().len() == 1).then_some(())).await;
-    assert_eq!(fava.query(&filter).only_on_relays([b]).get(), vec![event]);
+    assert_eq!(
+        fava.query(&filter).only_on_relays([b]).get().unwrap(),
+        vec![event]
+    );
     fava.stop_publication(publication).unwrap();
     wait_for(|| {
         (first.events.snapshot().is_empty()
@@ -462,17 +469,23 @@ async fn recovered_intentions_are_readable_before_new_returns_with_either_cache_
         .unwrap();
         let filter = Filter::new().ids(event.id);
         assert_eq!(
-            fava.query(&filter).only_on_relays([a.clone()]).get(),
+            fava.query(&filter)
+                .only_on_relays([a.clone()])
+                .get()
+                .unwrap(),
             vec![event.clone()]
         );
         assert!(
             fava.query(&filter)
                 .only_on_relays([b.clone()])
                 .get()
+                .unwrap()
                 .is_empty()
         );
         assert!(
-            cache.query(&[FilterSnapshot::new().id(event.id)], None)[0]
+            cache
+                .query(&[FilterSnapshot::new().id(event.id)], None)
+                .unwrap()[0]
                 .relays
                 .is_empty()
         );
@@ -660,7 +673,8 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
                     .authors(alice.public_key())
             )
             .only_on_relays([relay.clone()])
-            .get()[0]
+            .get()
+            .unwrap()[0]
                 .id,
             a.id
         );
@@ -1226,6 +1240,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     assert_eq!(
         cache
             .query(&[FilterSnapshot::new().id(later.id)], None)
+            .unwrap()
             .into_iter()
             .map(|record| record.id())
             .collect::<Vec<_>>(),

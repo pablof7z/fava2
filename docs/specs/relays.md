@@ -1169,6 +1169,15 @@ for `Fava::check_connections`). Answered by A67, A68, and [fava](fava.md) A59.
 
 ## Assumptions
 
+- A69. **Shared wire framing in `fava-primitives::wire` and `RelayMessage::Ok.message: String`
+  (2026-12-03; updates A21, A23).** `fava-relay::wire` re-exports `ClientMessage`, `RelayMessage`,
+  and `WireError` from `fava_primitives::wire` ([fava-primitives](primitives.md) A25) and delegates
+  `encode` and `decode` directly to `fava_primitives::wire::encode_client_message` and
+  `fava_primitives::wire::decode_relay_message`, so `fava-relay` and `fava-relay-server` share one
+  authoritative NIP-01 wire codec. `RelayMessage::Ok.message` is `String` (clean break from
+  `Option<String>`), matching NIP-01's required third field on `OK`. `fava-relay` continues to own
+  the client `Transport` contract and outbound single-socket protocol execution.
+
 - A68. **App-triggered wake / connectivity check (2026-12-03; built; Option A confirmed).**
   - `fava-relay::TransportConnection::check_liveness(&self) {}` adds a synchronous, non-blocking
     probe hook with a default no-op implementation. `fava-transport-websocket` implements it to
@@ -2004,9 +2013,11 @@ refusal handling are [Authentication](authentication.md)'s.
 
 ### Wire and transport
 
-`fava-relay` owns `ClientMessage`, `RelayMessage`, `encode`, `decode` and the `Transport`
-contract (A23). Each relay message is decoded once and handed to what it answers (A21). Callers
-use the relay's verbs; nothing outside `fava-relay` builds a `ClientMessage`. `WebSocketTransport`
+`fava-relay` re-exports `ClientMessage`, `RelayMessage` (with `RelayMessage::Ok.message: String`),
+and `WireError` from `fava-primitives::wire` and delegates `encode` and `decode` to it (A69,
+[fava-primitives](primitives.md) A25), while owning the client `Transport` contract (A23). Each relay
+message is decoded once and handed to what it answers (A21). Callers use the relay's verbs; nothing
+outside `fava-relay` builds a `ClientMessage` on the client side. `WebSocketTransport`
 is the production transport. It bounds dialing at `20 s`, monitors every open socket by default
 with `30 s` idle WebSocket `Ping` and `10 s` `Pong`/inbound-activity timeout (excluding control
 frames from `on_traffic` and stopping the session before non-blocking terminal `incoming` delivery,

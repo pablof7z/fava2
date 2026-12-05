@@ -75,13 +75,13 @@ genrule(
     srcs = [
         "launch.sh",
         ":fava-repl-bin",
-        "//:nostr-rs-relay",
+        "//:local-relay",
         "//fixtures/e2e-support/live:run-supervised.py",
     ],
     outs = ["launch-generated.sh"],
     cmd = "sed " +
           "-e 's|@SUPERVISOR@|$(rlocationpath //fixtures/e2e-support/live:run-supervised.py)|g' " +
-          "-e 's|@RELAY@|$(rlocationpath //:nostr-rs-relay)|g' " +
+          "-e 's|@RELAY@|$(rlocationpath //:local-relay)|g' " +
           "-e 's|@REPL@|$(rlocationpath :fava-repl-bin)|g' " +
           "$(location launch.sh) > $@",
     executable = True,
@@ -92,7 +92,7 @@ sh_binary(
     srcs = [":launch"],
     data = [
         ":fava-repl-bin",
-        "//:nostr-rs-relay",
+        "//:local-relay",
         "//fixtures/e2e-support/live:fixture_files",
         "@bazel_tools//tools/bash/runfiles",
     ],
@@ -113,7 +113,7 @@ rust_test(
 
 # What a script run under the shared fixture launcher needs.
 FIXTURE = [
-    "//:nostr-rs-relay",
+    "//:local-relay",
     "//fixtures/e2e-support/live:fixture_files",
 ]
 
@@ -122,7 +122,7 @@ sh_binary(
     srcs = ["with-relay.sh"],
     args = [
         "$(rootpath //fixtures/e2e-support/live:run-supervised.py)",
-        "$(rootpath //:nostr-rs-relay)",
+        "$(rootpath //:local-relay)",
         "$(rootpath :fava-repl)",
     ],
     data = [
@@ -156,7 +156,7 @@ rust_test(
     edition = crate_edition(),
     data = [":fava-repl", "init.fava"] + FIXTURE,
     env_inherit = ["PATH"],
-    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:local-relay)"},
     timeout = "long",
 )
 
@@ -167,7 +167,7 @@ sh_test(
         "$(rootpath :fava-repl)",
         "$(rootpath showcase/simple-groups-chat/simple-groups-chat.fava)",
         "--ordinary-relay",
-        "$(rootpath //:nostr-rs-relay)",
+        "$(rootpath //:local-relay)",
         "--supervisor",
         "$(rootpath //fixtures/e2e-support/live:run-supervised.py)",
     ],
@@ -205,7 +205,7 @@ sh_test(
         "$(rootpath :fava-repl)",
         "$(rootpath showcase/profile/profile.fava)",
         "--ordinary-relay",
-        "$(rootpath //:nostr-rs-relay)",
+        "$(rootpath //:local-relay)",
         "--supervisor",
         "$(rootpath //fixtures/e2e-support/live:run-supervised.py)",
     ],
@@ -286,7 +286,7 @@ rust_test(
     edition = crate_edition(),
     data = [":fava-repl"] + glob(["showcase/account-*/*.fava"]) + FIXTURE,
     env_inherit = ["PATH"],
-    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:local-relay)"},
     timeout = "long",
 )
 
@@ -334,7 +334,7 @@ rust_test(
     edition = crate_edition(),
     data = [":fava-repl"] + glob(["showcase/publication-progress/*.fava"]) + FIXTURE,
     env_inherit = ["PATH"],
-    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:local-relay)"},
     timeout = "long",
 )
 
@@ -349,7 +349,7 @@ rust_test(
     edition = crate_edition(),
     data = [":fava-repl"] + glob(["showcase/simple-groups-*/*", "showcase/simple-groups-*/fixtures/*"]) + FIXTURE,
     env_inherit = ["PATH"],
-    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:local-relay)"},
     timeout = "long",
 )
 
@@ -365,7 +365,7 @@ rust_test(
         edition = crate_edition(),
         data = [":fava-repl"] + glob(["showcase/%s/*.fava" % scripts]) + FIXTURE,
         env_inherit = ["PATH"],
-        rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+        rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:local-relay)"},
         timeout = "long",
     )
     for crate, scripts in {

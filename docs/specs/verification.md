@@ -869,15 +869,15 @@ The launcher was shared by `fava-repl` and the Swift app-flow tests.
   `//crates/fava-relay:tests` target, which is tagged `exclusive` so nothing runs beside it. There is
   no nextest and no leak-timeout check: nextest's stdout-leak failures under load came from a spawn
   race in the runner on macOS, not from a test.
-- A5. Relay fixtures are real relays built before tests, never downloaded or built by a test: pinned
-  `nostr-rs-relay` 0.8.12 (patched to report its bound address, and so that a query aborts only
-  while a checkpoint runs, not when another query briefly holds the checkpoint lock; it kept a
-  REQ's EOSE from ever coming), on a disk database in its disposable directory (its in-memory
-  mode shares one cache whose table locks fail a read that overlaps a write, again with no EOSE),
-  Verse `groups_relay` for NIP-29,
-  and a NIP-01 wire helper behind the NIP-42 AUTH profiles. Every fixture binds `127.0.0.1:0`. The
-  choice of relays is the agent's; the user named Croissant in the predecessor repository, which
-  fava2 does not use because no verified Croissant binary is in the checkout.
+- A5. Relay fixtures are real relays built before tests, never downloaded or built by a test:
+  `fava-local-relay` (`fixtures/local-relay`, Bazel `//:local-relay`), built directly over
+  `fava-relay-server` and `fava-event-store-sqlite` / `fava-event-store-memory` (replacing the
+  retired external patched relay fixture per the 2026-12-03 relay-building dogfooding ruling;
+  [fava-relay-server](relay-server.md) A10), Verse `groups_relay` for NIP-29, and the scripted
+  fault-injection/auth wire fixtures in `fixtures/e2e-support/live/`. Every fixture binds
+  `127.0.0.1:0` and uses `FAVA_E2E_READY_FIFO` to report readiness (`BOUND:<ip>:<port>` /
+  `ERROR:<message>`). The user named Croissant in the predecessor repository, which fava2 does not
+  use because no verified Croissant binary is in the checkout.
 - A6. Relay-fixture processes are owned by one launcher, `fixtures/e2e-support/live/run-supervised.py`, which kills every
   process group it started and records what it launched. Group survival is judged by live members:
   macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
@@ -1022,9 +1022,9 @@ fava2 is verified locally, by agents, with the repository's own tools. There is 
 metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the crates and
 the fixture binaries; its tests are the targets under `//crates/...`, `//examples/...` and `//fixtures/...` (A20).
 The Rust toolchain is the latest stable, 1.99.1 (`rust-toolchain.toml`, repeated in
-`MODULE.bazel`); the ordinary relay fixture builds with the same toolchain. Cargo dependencies are
-semver ranges at their latest releases, not `=` pins, except `nostr-rs-relay`, which stays at the
-version `nostr-rs-relay-post-bind.patch` applies to. Crate Universe uses Cargo internally for
+`MODULE.bazel`); the local relay fixture (`fava-local-relay`) builds as an ordinary workspace
+member with the same toolchain. Cargo dependencies are semver ranges at their latest releases, not
+`=` pins. Crate Universe uses Cargo internally for
 dependency resolution. `tools/bazelw` keeps temporary files under the checkout's `tmp/`, gives each
 checkout its own Bazel output root there and shares the disk cache from `.bazelrc` (A17).
 Repository program runs and optimized diagnostics use the same targets, with `-c opt` for
@@ -1060,7 +1060,8 @@ each test target and keeps its log (A4). These are completion checks over the cu
 
 A crate's tests that need relays it controls, with no network, use `fava-transport-mock` (A30).
 Tests that need a real relay start one on the machine. The ordinary relay is Bazel's
-`//:nostr-rs-relay` (source in `fixtures/nostr-rs-relay`, kept out of the root Cargo workspace) (A5).
+`//:local-relay` (`fava-local-relay` in `fixtures/local-relay`, composed over `fava-relay-server`
+and `fava-event-store-sqlite` / `fava-event-store-memory`) (A5).
 `fixtures/e2e-support/live/run-supervised.py` starts a named profile (`ordinary`,
 `post-handshake-close`, `publication-progress`; NIP-42 is not supported yet, so it has no
 profiles), passes each

@@ -1076,7 +1076,7 @@ the owner of generic event-replacement rules.
 
 2026-10-07, Codex session `01a1155f-577d-7473-b596-d29a6168223a`; exact message UTC time unavailable.
 Adjacent (product, fava): ownership and composition must be discussed beyond client-only uses.
-This selects no new boundary; [Product](product.md) A12 records the unresolved requirements.
+This selected no new boundary at the time; resolved on 2026-12-03 and 2026-12-05 (see below and A12).
 
 > this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
 
@@ -1297,6 +1297,35 @@ fava-publications still owning publishing plans. The full request is in
 updates, fava-observations owns membership, and fava assembles recovery. Confirmed provenance
 and current intentions remain distinct.
 
+### Composable relay-serving boundary (2026-12-03, 2026-12-05)
+
+- On 2026-12-03 (current session; exact UTC time unavailable), answering an agent's relay-building
+  assessment, the user selected Option B: a Rust-only `fava-relay-server` crate over `fava2`'s
+  shared primitives and `fava-event-store`, targeting personal/custom programmable relays plus
+  dogfooding in `fava2`'s tests and REPL (replacing `nostr-rs-relay`), covering NIP-01, NIP-11,
+  server-side NIP-42 `AUTH`, and write/read policy hooks.
+
+> the fire and forget is fine; it's a small cornerstore -- there are no guarantees in life. that's fine that the relay answers with OK true meaning I accepted this event... whether its persisted or not.. its fine if its not fully guaranteed. Yes, perhaps adding a flush() would be useful for shutdown though.
+
+> let's just delete them -- we can revisit how to make the restoration of older versions work, but that's very much YAGNI compared to all this stuff youre pointing to
+
+> yeah, a reading error can return a result; sounds better for clients too, right?
+
+2026-12-03, current session (exact UTC time unavailable). Clients and relays share one storage
+boundary (`fava-event-store`) with fire-and-forget writes plus `flush()`, hard-deleted replaced
+rows (dropping `EventCache::versions`, with lightweight in-memory V1 rollback inside
+`fava-events`), and `Result` on storage reads and one-shot queries while live subscriptions remain
+infallible.
+
+> 3. I would rather not hand roll http support; I would rather have a new depedency instead
+
+> 4. I would prefer to not have to allow/reject any filter -- if there's no reason to have that validation of whether the filter received something known or not, then just dont validate it. If there's something beyond too-eager, validate-things-just-in-case, then I'm ok if for now we can't support unknwon filters. But we'd need to revisit that because supporting unknown filters would be good.
+
+2026-12-05, current session (exact UTC time unavailable). `fava-relay-server` uses a real HTTP
+server dependency rather than hand-rolling HTTP parsing, and `fava-primitives` ignores unknown
+non-`#` filter keys during wire deserialization (revisiting unknown filter support later).
+Answered by A12 and [Product](product.md) A12.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1398,9 +1427,18 @@ and current intentions remain distinct.
   does not re-finalize payloads or re-check those owners' outputs. Verification of external input
   remains with its ingest owner; the exact local/signer source trust boundary is open in
   [fava-signer](signer.md) A6 and [fava-publications](publications.md) A8.
-- A12. Open: how the existing owners' public contracts compose for relay builders as well as
-  clients. The user's 2026-10-07 request does not authorize a separate relay product or choose
-  replacement owners. The owner map below records current code, not a limit on possible consumers.
+- A12. **Resolved (2026-12-03, 2026-12-05).** Shared primitives compose directly for both clients
+  and relays with one owner per concern: `fava-primitives` owns bidirectional NIP-01 wire framing,
+  `FilterSnapshot` deserialization (ignoring unknown non-`#` keys), and `FilterIndex`;
+  `fava-event-model` owns single-owner Nostr event verification and lifecycle rules;
+  `fava-event-store` (`fava-event-store-sqlite`, `fava-event-store-memory`, or custom backends) is
+  the single shared storage boundary (hard-deleting replaced rows, returning `Result` on reads, and
+  exposing `flush()`). `fava-relay-server` is a Rust-only serving crate over `fava-event-store`
+  owning incoming HTTP (via a real HTTP server dependency) + WebSocket NIP-01 sessions, slow-peer
+  isolation, server-side NIP-42 `AUTH`, and write/read policy hooks, with zero dependencies on
+  client-only crates (`fava`, `fava-publications`, `fava-routing`, `fava-relay`,
+  `fava-relay-pools`, `fava-observations`, `fava-signer`) or `rusqlite`. `fava` remains the
+  client-only assembly facade ([fava](fava.md) A14).
 - A13. Open: how the subscription input represents events from different places without a
   publication-specific event category, following the 2026-10-07 correction. The common input
   contract and affected owner boundaries remain to be designed.
@@ -1434,6 +1472,7 @@ entries used only in tests.
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per URL ([Authentication](authentication.md) A11) | `fava-relay` | a relay's transport or protocol |
+| `fava-relay-server` | Rust-only incoming HTTP (NIP-11) + WebSocket NIP-01 relay sessions, slow-peer isolation, server-side NIP-42 `AUTH`, and caller write/read policy hooks (A12) | `fava-primitives`, `fava-event-model`, `fava-event-store` | `fava`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer`, `rusqlite`, client accounts |
 | `fava-routing` | the routing engine and `Route` ([fava-routing](routing.md)) | `fava-live` | any router, fava-subscriptions, fava-publications |
 | `fava-router-app`, `fava-router-fallback` | fixed relay sets | `fava-routing` | discovery |
 | `fava-router-hints` | provided relay hints and referenced cached event provenance | `fava-event-store`, `fava-event-model`, `fava-routing` | relay connections, pending publications |
@@ -1479,6 +1518,9 @@ current Rust; the parsed SQLite representation stays within the adapter (A20).
   no new owner or special facade lookup interface.
 - A read and a write reach a relay only through `fava-relay`; besides it, only the transport
   adapter handles wire frames ([fava-relay and fava-relay-pools](relays.md)).
+- `fava-relay-server` depends only on `fava-primitives`, `fava-event-model`, and `fava-event-store`
+  (never on `fava`, client-only crates, or a specific storage backend), and neither `fava` nor any
+  client crate depends on `fava-relay-server` (A12).
 - Id and signature checks of relay-shown events belong to `fava-events` alone, once per unseen
   event, through its private `verify_event(event, source)` ([fava-events](events.md) A52).
   `fava-relay` does not check; a locally built event is not rechecked.
