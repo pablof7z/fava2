@@ -1375,7 +1375,7 @@ for `Fava::check_connections`). Answered by A67, A68, and [fava](fava.md) A59.
 - A14. Removed on 2026-10-22: a relay has no `count` and sends no NIP-45 `COUNT`.
 - A15. The reply timeout for sends is 30 s from the moment the message is written; it is
   a constant, not settable.
-- A16. `Relay::send(event, auth)` (taking `auth: Option<AuthIdentity>` for NIP-42) resolves only on
+- A16. `Relay::send(event, account)` (taking `account: Option<PublicKey>` for NIP-42) resolves only on
   the relay's `OK`: `Some(SendOutcome::Accepted { message })` or
   `Some(SendOutcome::Refused { message })`, with the relay's message. It gives `None` only when a
   released or otherwise discarded send's answer sender drops without an answer having arrived.
@@ -1388,7 +1388,7 @@ for `Fava::check_connections`). Answered by A67, A68, and [fava](fava.md) A59.
   current connection; it does not keep a connection open. Two sends of
   one event are two sends, including independent progress counts when their wire work is shared.
   `fava-publications` sends on the URL's relay like any other work, passing the publishing
-  session's `Option<AuthIdentity>`; which account answers `AUTH` for a send is
+  session's `Option<PublicKey>`; which account answers `AUTH` for a send is
   [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
@@ -1413,7 +1413,8 @@ for `Fava::check_connections`). Answered by A67, A68, and [fava](fava.md) A59.
   strictly one socket, configured with `RelayBuilder::auth_policies(...)` (empty by default, which
   declines; supplied by `FavaRelayPoolsBuilder::auth_policies(...)` for pooled relays). It starts
   `Unauthenticated` and stays unattributed until it authenticates. Operations attach optional acting
-  identity via `Relay::send(event, auth)` and `ReqOptions::with_auth(auth)`. When a socket receives
+  account via `Relay::send(event, account)` and `ReqOptions::with_account(account)` (never a
+  signer; `AuthenticationPolicy` obtains the signer). When a socket receives
   `RelayMessage::Auth { challenge }` (proactively or alongside `auth-required:` on `CLOSED` / `OK
   false`), `fava-relay` evaluates its ordered policy chain, signs the kind `22242` event through
   `fava-signer` and writes `ClientMessage::Auth(event)` verbatim with no re-verification (the user's
@@ -1920,10 +1921,10 @@ let pools = FavaRelayPools::builder(transport).build(input); // FavaBuilder::bui
 let relay = pools.relay("wss://relay.example".parse()?, Some(alice));
 let req = relay.request(
     vec![FilterSnapshot::new().author(bob)],
-    ReqOptions::default().with_auth(AuthIdentity::with_signer(alice_signer.clone())),
+    ReqOptions::default().with_account(alice),
 );
 let progress = req.progress();                          // Live<ReqProgress>
-let sent = relay.send(signed_event, Some(AuthIdentity::with_signer(alice_signer))).await;
+let sent = relay.send(signed_event, Some(alice)).await;
 let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
 let connection = relay.connection();                    // Live<Connection>
 let auth = relay.authentication();                      // Live<RelayAuthState>
@@ -1987,7 +1988,7 @@ connection do not change it (A13). Subscription ids are the relay's own (A10).
 
 ### Sends
 
-`relay.send(event, auth)` gives the relay's `OK` answer with its message (parking without a timeout
+`relay.send(event, account)` gives the relay's `OK` answer with its message (parking without a timeout
 on `auth-required:` while authentication runs); until then the event is written again after a
 reconnect. `send.progress()` counts real connection attempts while that send is held; what a
 publication does with that count or the answer is [fava-publications](publications.md)'.
@@ -2003,7 +2004,8 @@ NIP-42 authentication is built directly into each single-socket `Relay` (A19, A2
 `RelayBuilder::auth_policies(...)` installs the ordered policy chain on the socket (and
 `FavaRelayPoolsBuilder::auth_policies(...)` provides it immutably to every pooled `Relay` at pool
 build time, A66). Callers pass
-optional acting identity via `Relay::send(event, auth)` and `ReqOptions::with_auth(auth)`. On
+optional acting account via `Relay::send(event, account)` and `ReqOptions::with_account(account)`
+(never a signer). On
 `RelayMessage::Auth { challenge }` and `auth-required:` refusals (`CLOSED` / `OK false`), the socket
 evaluates its policy chain, signs kind `22242` `ClientMessage::Auth(event)` via `fava-signer`,
 publishes its live state through `Relay::authentication() -> Live<RelayAuthState>`, reports account

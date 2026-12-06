@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fava::PreparedAuthPolicy;
+use fava::{PreparedAuthPolicy, Session};
 use fava_live::{Live, Value as LiveValue};
 use fava_primitives::{PublicKey, RelayUrl};
 use fava_relay::{
@@ -20,7 +20,7 @@ struct PendingEntry {
     relay: RelayUrl,
     challenge: String,
     account: Option<PublicKey>,
-    signer: Option<Arc<dyn Signer>>,
+    session: Option<Live<Option<Session>>>,
     reply: oneshot::Sender<Option<AuthenticationDecision>>,
 }
 
@@ -34,6 +34,18 @@ pub(super) struct PendingSnapshot {
     pub(super) has_signer: bool,
 }
 
+fn resolve_signer(
+    account: Option<PublicKey>,
+    session: Option<&Live<Option<Session>>>,
+) -> Option<Arc<dyn Signer>> {
+    let account = account?;
+    let current = session?.snapshot();
+    match current.as_ref() {
+        Some(Session::Signer(signer)) if signer.public_key() == account => Some(Arc::clone(signer)),
+        _ => None,
+    }
+}
+
 impl PendingEntry {
     fn snapshot(&self) -> PendingSnapshot {
         PendingSnapshot {
@@ -41,7 +53,7 @@ impl PendingEntry {
             relay: self.relay.clone(),
             challenge: self.challenge.clone(),
             account: self.account,
-            has_signer: self.signer.is_some(),
+            has_signer: resolve_signer(self.account, self.session.as_ref()).is_some(),
         }
     }
 }
@@ -86,7 +98,22 @@ impl AuthPrompt {
     }
 
     pub(super) fn policy(&self) -> PreparedAuthPolicy {
-        PreparedAuthPolicy::from_arc(Arc::new(self.clone()))
+        let prompt = self.clone();
+        PreparedAuthPolicy::new(move |ctx| BoundAuthPrompt {
+            prompt: prompt.clone(),
+            session: ctx.session(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn bound_policy(
+        &self,
+        session: Live<Option<Session>>,
+    ) -> Arc<dyn AuthenticationPolicy> {
+        Arc::new(BoundAuthPrompt {
+            prompt: self.clone(),
+            session,
+        })
     }
 
     pub(super) fn revision_live(&self) -> Live<u64> {
@@ -142,13 +169,15 @@ impl AuthPrompt {
                 .iter()
                 .position(|entry| entry.id == id)
                 .ok_or_else(|| format!("no pending auth challenge #{id}"))?;
-            if state.pending[index].signer.is_none() {
+            let Some(signer) = resolve_signer(
+                state.pending[index].account,
+                state.pending[index].session.as_ref(),
+            ) else {
                 return Err(format!(
                     "auth challenge #{id} has no signer; use approve_as({id}, signer)"
                 ));
-            }
+            };
             let entry = state.pending.remove(index);
-            let signer = entry.signer.expect("checked signer is Some");
             state.history.push(DecisionRecord {
                 id: entry.id,
                 relay: entry.relay,
@@ -227,10 +256,11 @@ impl AuthPrompt {
         }
         Ok(())
     }
-}
-
-impl AuthenticationPolicy for AuthPrompt {
-    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+    pub(super) fn decide_with_session(
+        &self,
+        challenge: AuthenticationChallenge,
+        session: Option<Live<Option<Session>>>,
+    ) -> AuthenticationDecisionFuture {
         let shared = Arc::clone(&self.0);
         let (tx, rx) = oneshot::channel();
         let (id, notification) = {
@@ -242,7 +272,7 @@ impl AuthenticationPolicy for AuthPrompt {
                 relay: challenge.relay,
                 challenge: challenge.challenge,
                 account: challenge.account,
-                signer: challenge.signer,
+                session,
                 reply: tx,
             });
             let notification = bump_revision(&mut state, &shared.revision);
@@ -262,6 +292,18 @@ impl AuthenticationPolicy for AuthPrompt {
             guard.settled = true;
             decision
         })
+    }
+}
+
+struct BoundAuthPrompt {
+    prompt: AuthPrompt,
+    session: Live<Option<Session>>,
+}
+
+impl AuthenticationPolicy for BoundAuthPrompt {
+    fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
+        self.prompt
+            .decide_with_session(challenge, Some(self.session.clone()))
     }
 }
 
@@ -344,12 +386,11 @@ mod tests {
         url.parse().unwrap()
     }
 
-    fn challenge_with_signer(url: &str, text: &str, account: &TestAccount) -> AuthenticationChallenge {
+    fn challenge_for(url: &str, text: &str, account: &TestAccount) -> AuthenticationChallenge {
         AuthenticationChallenge {
             relay: relay(url),
             challenge: text.to_owned(),
             account: Some(account.public_key()),
-            signer: Some(account.signer()),
         }
     }
 
@@ -358,17 +399,18 @@ mod tests {
             relay: relay(url),
             challenge: text.to_owned(),
             account: None,
-            signer: None,
         }
     }
 
     #[tokio::test]
-    async fn approve_authenticates_when_signer_is_present_and_records_history() {
+    async fn approve_authenticates_when_logged_in_signer_matches_and_records_history() {
         let prompt = AuthPrompt::new();
         let alice = TestAccount::new("auth-prompt-approve");
+        let session = LiveValue::new(Some(Session::from(alice.signer())));
+        let policy = prompt.bound_policy(session.live());
         let mut changes = prompt.revision_live().changes();
 
-        let future = prompt.decide(challenge_with_signer("wss://auth.example", "ch-1", &alice));
+        let future = policy.decide(challenge_for("wss://auth.example", "ch-1", &alice));
         changes.changed().await.unwrap();
         assert_eq!(prompt.pending_count(), 1);
         let pending = prompt.pending();
@@ -400,8 +442,10 @@ mod tests {
     async fn approve_without_signer_errors_and_leaves_entry_pending_for_approve_as() {
         let prompt = AuthPrompt::new();
         let bob = TestAccount::new("auth-prompt-approve-as");
+        let session = LiveValue::new(None);
+        let policy = prompt.bound_policy(session.live());
 
-        let future = prompt.decide(anonymous_challenge("wss://anon.example", "ch-anon"));
+        let future = policy.decide(anonymous_challenge("wss://anon.example", "ch-anon"));
         assert_eq!(prompt.pending_count(), 1);
         assert!(!prompt.pending()[0].has_signer);
 
@@ -427,9 +471,11 @@ mod tests {
     async fn decline_and_pass_deliver_expected_decisions_and_history() {
         let prompt = AuthPrompt::new();
         let alice = TestAccount::new("auth-prompt-decline-pass");
+        let session = LiveValue::new(Some(Session::from(alice.signer())));
+        let policy = prompt.bound_policy(session.live());
 
-        let first = prompt.decide(challenge_with_signer("wss://one.example", "c1", &alice));
-        let second = prompt.decide(anonymous_challenge("wss://two.example", "c2"));
+        let first = policy.decide(challenge_for("wss://one.example", "c1", &alice));
+        let second = policy.decide(anonymous_challenge("wss://two.example", "c2"));
         assert_eq!(prompt.pending_count(), 2);
         assert_eq!(prompt.pending()[0].id, 1);
         assert_eq!(prompt.pending()[1].id, 2);
@@ -457,9 +503,10 @@ mod tests {
     #[tokio::test]
     async fn dropping_decide_future_cleans_up_pending_entry_and_notifies() {
         let prompt = AuthPrompt::new();
+        let policy = prompt.bound_policy(LiveValue::new(None).live());
         let mut changes = prompt.revision_live().changes();
 
-        let future = prompt.decide(anonymous_challenge("wss://drop.example", "c-drop"));
+        let future = policy.decide(anonymous_challenge("wss://drop.example", "c-drop"));
         changes.changed().await.unwrap();
         assert_eq!(prompt.pending_count(), 1);
 
@@ -470,9 +517,55 @@ mod tests {
         assert!(prompt.history().is_empty());
 
         // Subsequent challenges continue with monotonic ids.
-        let next = prompt.decide(anonymous_challenge("wss://next.example", "c-next"));
+        let next = policy.decide(anonymous_challenge("wss://next.example", "c-next"));
         assert_eq!(prompt.pending()[0].id, 2);
         prompt.decline(2).unwrap();
         assert!(matches!(next.await, Some(AuthenticationDecision::Decline)));
+    }
+
+    #[tokio::test]
+    async fn shared_prompt_tracks_each_bound_session_independently_and_reflects_logout() {
+        let prompt = AuthPrompt::new();
+        let alice = TestAccount::new("auth-prompt-shared-alice");
+        let bob = TestAccount::new("auth-prompt-shared-bob");
+
+        let session_a = LiveValue::new(Some(Session::from(alice.signer())));
+        let session_b = LiveValue::new(Some(Session::from(bob.signer())));
+        let policy_a = prompt.bound_policy(session_a.live());
+        let policy_b = prompt.bound_policy(session_b.live());
+
+        let fut_a = policy_a.decide(challenge_for("wss://a.example", "ca", &alice));
+        let fut_b = policy_b.decide(challenge_for("wss://b.example", "cb", &bob));
+        // Non-matching account on policy_a (Bob while Alice is logged in) has no signer.
+        let fut_mismatch = policy_a.decide(challenge_for("wss://c.example", "cc", &bob));
+
+        let pending = prompt.pending();
+        assert_eq!(pending.len(), 3);
+        assert!(pending[0].has_signer);
+        assert!(pending[1].has_signer);
+        assert!(!pending[2].has_signer);
+
+        // Logging out session_a immediately revokes signer availability for challenge #1.
+        session_a.set(None).unwrap();
+        assert!(!prompt.pending()[0].has_signer);
+        assert!(prompt.approve(1).is_err());
+        assert_eq!(prompt.pending_count(), 3);
+
+        // Challenge #2 still resolves from session_b independently.
+        prompt.approve(2).unwrap();
+        match fut_b.await {
+            Some(AuthenticationDecision::Authenticate { signer }) => {
+                assert_eq!(signer.public_key(), bob.public_key());
+            }
+            other => panic!("expected Authenticate as Bob, got {other:?}"),
+        }
+
+        prompt.decline(1).unwrap();
+        prompt.decline(3).unwrap();
+        assert!(matches!(fut_a.await, Some(AuthenticationDecision::Decline)));
+        assert!(matches!(
+            fut_mismatch.await,
+            Some(AuthenticationDecision::Decline)
+        ));
     }
 }

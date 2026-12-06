@@ -13,7 +13,7 @@ use fava_primitives::{
     Signature, Timestamp,
 };
 use fava_relay::{
-    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, ClientMessage, Connection, DEFAULT_REQ_DEBOUNCE, Decline, Relay,
     RelayAccountMatch, RelayAuthState, RelaySubscription, Req, ReqOptions, ReqProgress, ReqState,
     SendOutcome, TransportError,
@@ -714,7 +714,7 @@ fn listening() -> (Heard, ReqOptions) {
             on_closed: Some(Arc::new(move |message| {
                 closed.lock().unwrap().push(format!("closed {message}"));
             })),
-            auth: None,
+            account: None,
         },
     )
 }
@@ -2985,7 +2985,7 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
 
     let req = relay.request(
         vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
-        ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        ReqOptions::default().with_account(alice_pk),
     );
 
     let (mut writes, incoming, session) = dial.session();
@@ -3089,10 +3089,13 @@ async fn nip42_proactive_auth_transitions_state_rewrites_open_reqs_and_never_emi
 #[tokio::test]
 async fn nip42_closed_auth_required_parks_req_and_recovers_after_ok_true() {
     let alice = TestAccount::new("alice");
+    let alice_pk = alice.public_key();
     let alice_signer: Arc<dyn Signer> = alice.signer();
     let (records, mut received) = mpsc::unbounded_channel();
+    let policy_signer = Arc::clone(&alice_signer);
     let policy = fn_policy(move |challenge| {
-        let signer = challenge.signer.expect("request carried alice signer");
+        assert_eq!(challenge.account, Some(alice_pk));
+        let signer = Arc::clone(&policy_signer);
         async move { Some(AuthenticationDecision::Authenticate { signer }) }
     });
     let (relay, mut dial) = stepped_with_policies(record_sink(records), vec![policy]);
@@ -3112,7 +3115,7 @@ async fn nip42_closed_auth_required_parks_req_and_recovers_after_ok_true() {
             })),
             ..ReqOptions::default()
         }
-        .with_auth(AuthIdentity::with_signer(alice_signer)),
+        .with_account(alice_pk),
     );
 
     let (mut writes, incoming, session) = dial.session();
@@ -3213,10 +3216,7 @@ async fn nip42_send_parks_while_policy_pending_and_unrelated_reads_keep_flowing(
     let (relay, mut dial) = stepped_with_policies(record_sink(records), vec![policy]);
 
     let published = alice.note("secret post", 10).await;
-    let mut send = relay.send(
-        published.clone(),
-        Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
-    );
+    let mut send = relay.send(published.clone(), Some(alice.public_key()));
 
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
@@ -3352,13 +3352,10 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
                 })),
                 ..ReqOptions::default()
             }
-            .with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+            .with_account(alice_pk),
         );
         let note = alice.note("declined send", 1).await;
-        let send = relay.send(
-            note.clone(),
-            Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
-        );
+        let send = relay.send(note.clone(), Some(alice_pk));
 
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
@@ -3431,10 +3428,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
     {
         let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![]);
         let note = alice.note("empty chain", 2).await;
-        let send = relay.send(
-            note.clone(),
-            Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
-        );
+        let send = relay.send(note.clone(), Some(alice_pk));
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
         assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
@@ -3480,10 +3474,7 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
             ReqOptions::default(),
         );
         let note = alice.note("signer fail", 3).await;
-        let send = relay.send(
-            note.clone(),
-            Some(AuthIdentity::with_signer(failing_signer)),
-        );
+        let send = relay.send(note.clone(), Some(alice_pk));
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
         for _ in 0..2 {
@@ -3530,13 +3521,10 @@ async fn nip42_decline_empty_chain_signer_error_and_relay_ok_false_end_waiting_w
         let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
         let req = relay.request(
             vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
-            ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+            ReqOptions::default().with_account(alice_pk),
         );
         let note = alice.note("relay rejects auth", 4).await;
-        let send = relay.send(
-            note.clone(),
-            Some(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
-        );
+        let send = relay.send(note.clone(), Some(alice_pk));
 
         let (mut writes, incoming, session) = dial.session();
         assert!(dial.recv().await.unwrap().send(session).is_ok());
@@ -3812,7 +3800,7 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
     let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
     let req = relay.request(
         vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
-        ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+        ReqOptions::default().with_account(alice_pk),
     );
     let (mut writes, incoming, session) = dial.session();
     assert!(dial.recv().await.unwrap().send(session).is_ok());
@@ -3875,7 +3863,7 @@ async fn nip42_already_authenticated_socket_does_not_loop_on_further_auth_requir
     .unwrap();
 
     let note = alice.note("post after auth", 9).await;
-    let send = relay.send(note.clone(), Some(AuthIdentity::with_signer(alice_signer)));
+    let send = relay.send(note.clone(), Some(alice_pk));
     assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
     incoming
         .send(Ok(RelayMessage::Ok {
@@ -3967,7 +3955,7 @@ async fn nip42_reconnect_resets_state_clears_declines_and_cancels_in_flight_poli
         let mut auth = relay.authentication();
         let req = relay.request(
             vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
-            ReqOptions::default().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
+            ReqOptions::default().with_account(alice_pk),
         );
 
         let (mut writes, incoming, session) = dial.session();
@@ -4100,12 +4088,14 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
     let bob_signer: Arc<dyn Signer> = bob.signer();
 
     // Decline anonymous challenges; approve when Bob's account is named.
-    let policy = fn_policy(move |challenge| async move {
-        match (challenge.account, challenge.signer) {
-            (Some(pk), Some(signer)) if pk == bob_pk => {
-                Some(AuthenticationDecision::Authenticate { signer })
+    let policy_signer = Arc::clone(&bob_signer);
+    let policy = fn_policy(move |challenge| {
+        let signer = Arc::clone(&policy_signer);
+        async move {
+            match challenge.account {
+                Some(pk) if pk == bob_pk => Some(AuthenticationDecision::Authenticate { signer }),
+                _ => Some(AuthenticationDecision::Decline),
             }
-            _ => Some(AuthenticationDecision::Decline),
         }
     });
     let (relay, mut dial) = stepped_with_policies(discarded_records(), vec![policy]);
@@ -4143,10 +4133,7 @@ async fn nip42_anonymous_decline_still_allows_account_send_to_authenticate() {
 
     // Bob's send gets auth-required and authenticates the socket as Bob using stored challenge!
     let bob_note = bob.note("bob publishes", 5).await;
-    let send = relay.send(
-        bob_note.clone(),
-        Some(AuthIdentity::with_signer(bob_signer)),
-    );
+    let send = relay.send(bob_note.clone(), Some(bob_pk));
     assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
     incoming
         .send(Ok(RelayMessage::Ok {

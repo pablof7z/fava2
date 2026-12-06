@@ -293,7 +293,7 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
 
     /// Runs the query as `session` instead of the inherited one.
     pub fn with_session(self, session: impl Into<Session>) -> Self {
-        let session = session.into();
+        let session = Session::ReadOnly(session.into().public_key());
         self.with_own(|own| own.settings.session = Some(session))
     }
 
@@ -923,5 +923,81 @@ mod lexical_tests {
                 .url(),
             &b
         );
+    }
+
+    #[tokio::test]
+    async fn live_query_with_session_drops_ephemeral_signer_immediately() {
+        use fava_primitives::{KIND_TEXT_NOTE, authors};
+        use fava_test_support::TestAccount;
+
+        let fava = crate::tests::quiet_fava();
+        let relay = RelayUrl::parse("wss://lq-ephemeral.example").unwrap();
+
+        // 1. LiveQuery::with_session(ephemeral) drops the signer immediately.
+        let s1 = TestAccount::new("lq-ephemeral-1").signer();
+        let w1 = Arc::downgrade(&s1);
+        let q1 = fava
+            .subscribe(crate::Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([relay.clone()])
+            .flat_map(authors)
+            .with_session(s1);
+        assert_eq!(w1.strong_count(), 0);
+        let sub1 = q1.start();
+        assert_eq!(w1.strong_count(), 0);
+
+        // 2. SubscribeBuilder::with_session(ephemeral).flat_map(...) also drops the signer immediately.
+        let s2 = TestAccount::new("lq-ephemeral-2").signer();
+        let w2 = Arc::downgrade(&s2);
+        let q2 = fava
+            .subscribe(crate::Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([relay.clone()])
+            .with_session(s2)
+            .flat_map(authors);
+        assert_eq!(w2.strong_count(), 0);
+        let sub2 = q2.start();
+        assert_eq!(w2.strong_count(), 0);
+
+        // 3. SortedQuery::with_session(ephemeral) drops the signer immediately.
+        let s3 = TestAccount::new("lq-ephemeral-3").signer();
+        let w3 = Arc::downgrade(&s3);
+        let q3 = fava
+            .subscribe(crate::Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([relay.clone()])
+            .flat_map(authors)
+            .sorted(crate::By::Newest)
+            .with_session(s3);
+        assert_eq!(w3.strong_count(), 0);
+        let sub3 = q3.start();
+        assert_eq!(w3.strong_count(), 0);
+
+        // 4. LatestQuery::with_session(ephemeral) and builder.with_session(ephemeral).latest(...)
+        // drop the signer immediately.
+        let s4 = TestAccount::new("lq-ephemeral-4").signer();
+        let w4 = Arc::downgrade(&s4);
+        let q4 = fava
+            .subscribe(crate::Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([relay.clone()])
+            .latest(|event| Some(event.id))
+            .with_session(s4);
+        assert_eq!(w4.strong_count(), 0);
+        let sub4 = q4.start();
+        assert_eq!(w4.strong_count(), 0);
+
+        let s5 = TestAccount::new("lq-ephemeral-5").signer();
+        let w5 = Arc::downgrade(&s5);
+        let q5 = fava
+            .subscribe(crate::Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([relay])
+            .with_session(s5)
+            .latest(|event| Some(event.id));
+        assert_eq!(w5.strong_count(), 0);
+        let sub5 = q5.start();
+        assert_eq!(w5.strong_count(), 0);
+
+        sub1.stop();
+        sub2.stop();
+        sub3.stop();
+        sub4.stop();
+        sub5.stop();
     }
 }

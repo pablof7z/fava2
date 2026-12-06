@@ -21,7 +21,7 @@ Feature: End-to-end NIP-42 relay authentication through Fava
     Then relay "startup-r" challenges and accepts the restored note "restored-secret" after AUTH as alice
 
   Scenario: Multi-account pool splits in place on authentication while keeping existing subscriptions alive
-    Given Fava is assembled with a caller-signer auth policy and stepped relay "shared-r"
+    Given Fava is assembled with a multi-account app auth policy for "alice, bob" and stepped relay "shared-r"
     And alice logs in with a signer
     When alice and bob share an unauthenticated socket on relay "shared-r"
     Then relay "shared-r" has 1 connection and 1 pooled relay
@@ -31,7 +31,7 @@ Feature: End-to-end NIP-42 relay authentication through Fava
     Then relay "shared-r" has 2 concurrent connections and the second pooled relay is unauthenticated
 
   Scenario: Publishing another author's pre-signed event authenticates as the logged-in session
-    Given Fava is assembled with a caller-signer auth policy and stepped relay "repub-r"
+    Given Fava is assembled with a session-backed auth policy and stepped relay "repub-r"
     And alice logs in with a signer
     When alice publishes bob's pre-signed note "bob-note" to challenging relay "repub-r"
     Then relay "repub-r" receives AUTH signed by alice and accepts the publication under alice's session
@@ -39,7 +39,7 @@ Feature: End-to-end NIP-42 relay authentication through Fava
   Scenario: Logged-out AUTH challenge invokes app policy which can sign in and authenticate
     Given Fava is assembled with a logged-out sign-in policy for alice and stepped relay "anon-r"
     When an anonymous subscription starts on challenging relay "anon-r"
-    Then the policy observed no account and no signer, logged alice in, authenticated as alice, and delivered the note
+    Then the policy observed no account, logged alice in, authenticated as alice, and delivered the note
 
   Scenario: Async interactive policy parks publication until approved
     Given Fava is assembled with an interactive oneshot auth policy and stepped relay "prompt-approve-r"

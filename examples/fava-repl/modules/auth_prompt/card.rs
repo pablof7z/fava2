@@ -260,7 +260,9 @@ impl Widget for AuthPromptCard {
 mod tests {
     use std::time::Duration;
 
-    use fava_relay::{AuthenticationChallenge, AuthenticationPolicy};
+    use fava::Session;
+    use fava_live::Value as LiveValue;
+    use fava_relay::AuthenticationChallenge;
     use fava_test_support::TestAccount;
 
     use super::*;
@@ -275,12 +277,14 @@ mod tests {
         let quiet = AuthPromptCard.chip(&object, pulse);
         assert_eq!(quiet, vec![styled("○", DIM), styled(" auth 0", DIM)]);
 
-        let _pending = prompt.decide(AuthenticationChallenge {
-            relay: "wss://relay.example".parse().unwrap(),
-            challenge: "ch".into(),
-            account: None,
-            signer: None,
-        });
+        let _pending = prompt.decide_with_session(
+            AuthenticationChallenge {
+                relay: "wss://relay.example".parse().unwrap(),
+                challenge: "ch".into(),
+                account: None,
+            },
+            None,
+        );
         let active = AuthPromptCard.chip(&object, pulse);
         assert_eq!(
             active,
@@ -293,18 +297,18 @@ mod tests {
         let prompt = AuthPrompt::new();
         let object = AuthPromptObject(prompt.clone());
         let alice = TestAccount::new("auth-card-alice");
+        let session = LiveValue::new(Some(Session::from(alice.signer())));
+        let policy = prompt.bound_policy(session.live());
 
-        let _first = prompt.decide(AuthenticationChallenge {
+        let _first = policy.decide(AuthenticationChallenge {
             relay: "wss://signed.example".parse().unwrap(),
             challenge: "c1".into(),
             account: Some(alice.public_key()),
-            signer: Some(alice.signer()),
         });
-        let _second = prompt.decide(AuthenticationChallenge {
+        let _second = policy.decide(AuthenticationChallenge {
             relay: "wss://anon.example".parse().unwrap(),
             challenge: "c2".into(),
             account: None,
-            signer: None,
         });
 
         let rows = AuthPromptCard.rows(&object, "$my_auth");

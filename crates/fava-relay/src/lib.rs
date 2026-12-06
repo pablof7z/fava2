@@ -11,7 +11,7 @@ mod uniffi;
 mod wire;
 
 pub use auth::{
-    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, Decline,
 };
 pub use relay::{

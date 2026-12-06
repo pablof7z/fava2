@@ -38,7 +38,7 @@ use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
 pub use fava_relay::{
-    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, Connection, Decline, RelayAuthState, ReqState,
 };
 use fava_relay_pools::{FavaRelayPools, FavaRelayPoolsBuilder};
@@ -844,7 +844,7 @@ impl SubscribeBuilder {
 
     /// Runs the subscription as `session` instead of the logged-in one.
     pub fn with_session(mut self, session: impl Into<Session>) -> Self {
-        self.settings.session = Some(session.into());
+        self.settings.session = Some(Session::ReadOnly(session.into().public_key()));
         self
     }
 
@@ -1003,8 +1003,12 @@ impl SubscribeBuilder {
     }
 
     fn start_inner(self, closed: bool) -> Subscription {
-        // Read once: the outer and its nested queries run as the same account.
-        let session = self.settings.session_now(&self.ops.session);
+        // Read once: the outer and its nested queries run as the same account (read-only; read
+        // subscriptions and nested queries never retain a signer).
+        let session = self
+            .settings
+            .session_now(&self.ops.session)
+            .map(|session| Session::ReadOnly(session.public_key()));
         let local_only = self.local_only || closed;
         let scope = if local_only {
             self.settings
@@ -1517,6 +1521,10 @@ mod tests {
         let overridden = subscribe().with_session(bob.signer());
         let scope = overridden.settings.resolve(&overridden.ops.session);
         assert_eq!(key(&scope), Some(bob.public_key()));
+        assert!(scope.signer().is_none());
+        let pub_overridden = fava.publish(event.clone()).with_session(bob.signer());
+        let scope = pub_overridden.settings.resolve(&pub_overridden.ops.session);
+        assert_eq!(key(&scope), Some(bob.public_key()));
         assert!(scope.signer().is_some());
         let read_only = fava.publish(event).with_session(bob.public_key());
         let scope = read_only.settings.resolve(&read_only.ops.session);
@@ -1526,6 +1534,26 @@ mod tests {
         fava.log_out();
         let after = subscribe();
         assert_eq!(key(&after.settings.resolve(&after.ops.session)), None);
+    }
+
+    #[test]
+    fn subscribe_builder_with_session_drops_ephemeral_signer_immediately() {
+        let fava = quiet_fava();
+        let ephemeral = TestAccount::new("builder-ephemeral").signer();
+        let expected_key = ephemeral.public_key();
+        let weak = Arc::downgrade(&ephemeral);
+        let builder = fava
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+            .with_session(ephemeral);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "SubscribeBuilder::with_session must normalize to read-only and drop the signer immediately"
+        );
+        let scope = builder.settings.resolve(&builder.ops.session);
+        assert_eq!(key(&scope), Some(expected_key));
+        assert!(scope.signer().is_none());
+        drop(builder);
     }
 
     #[test]
@@ -2356,5 +2384,75 @@ mod tests {
         assert!(JsonPublicationStore::new(&dir).load().unwrap().is_empty());
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn ephemeral_publish_and_subscribe_drop_signer_while_daemon_stays_logged_in() {
+        let transport = MockTransport::new();
+        let relay_url = RelayUrl::parse("wss://ephemeral-e2e.example").unwrap();
+        let mock = transport.relay(&relay_url);
+        mock.stepped(true);
+
+        let fava = Fava::builder(
+            MemoryStore::default(),
+            cache(),
+            FavaRelayPools::builder(Arc::new(transport.clone())),
+        )
+        .build()
+        .unwrap();
+
+        let daemon = TestAccount::new("daemon").signer();
+        let weak_daemon = Arc::downgrade(&daemon);
+        fava.log_in(daemon);
+        assert!(weak_daemon.strong_count() >= 1);
+
+        // Per-publish ephemeral signer drops immediately after signing even while relay is pending.
+        let ephemeral_pub = TestAccount::new("ephemeral-pub").signer();
+        let weak_pub = Arc::downgrade(&ephemeral_pub);
+        let pub_id = fava
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("ephemeral publish"),
+            )
+            .only_on_relays([relay_url.clone()])
+            .with_session(ephemeral_pub)
+            .start()
+            .unwrap();
+
+        let mut progress = fava.publication(pub_id).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while progress.snapshot().record.event.sig.is_none() {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            weak_pub.strong_count(),
+            0,
+            "ephemeral publish signer must drop immediately after signing"
+        );
+        assert!(progress.snapshot().record.answers.is_empty());
+
+        // Per-subscribe ephemeral signer drops immediately while subscription remains open.
+        let ephemeral_sub = TestAccount::new("ephemeral-sub").signer();
+        let weak_sub = Arc::downgrade(&ephemeral_sub);
+        let sub = fava
+            .subscribe(Filter::new().kinds(KIND_TEXT_NOTE))
+            .only_on_relays([relay_url])
+            .with_session(ephemeral_sub)
+            .start();
+        assert_eq!(
+            weak_sub.strong_count(),
+            0,
+            "ephemeral subscribe signer must drop immediately while subscription stays open"
+        );
+        assert!(
+            weak_daemon.strong_count() >= 1,
+            "daemon signer remains logged in"
+        );
+        sub.stop();
+        mock.disconnect();
     }
 }

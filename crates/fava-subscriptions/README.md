@@ -87,7 +87,10 @@ pub struct SubscribeInput {
 ```
 
 `subscribe(input, routing)` consults and retains `routing` only when `input.scope.uses_routers()`
-is true; fixed-relay scopes never retain `FavaRouting` in their refilter task.
+is true; fixed-relay scopes never retain `FavaRouting` in their refilter task. `subscribe` and
+`subscribe_unrouted` extract only the scope's relay settings and acting account
+(`Option<PublicKey>`) before spawning, dropping any `Arc<dyn Signer>` immediately and forwarding
+only `ReqOptions::with_account(account)` to `fava-relay`.
 `subscribe_unrouted(input)` shares the exact same recent-check memory, hooks, `close_on_eose`, and
 refiltering implementation with `routing: None` (used by routers via `RouterContext::subscribe`).
 

@@ -1415,6 +1415,16 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
   durability work; the user agreed ("yes", 2026-12-03 10:38, Antigravity session
   `bd09f2b9-fa71-49fb-9960-3656d021cba5`). Answered by A45.
 
+### Drop signers immediately after signing
+
+> like I think how ndk and rust-nostr do it would make more sense; a signature is gotten, then, once we have the signature we shouldn't need the signer at all anymore; if there's a need to nip42 auth to the relay that would be a concern of the codepath that deals with nip42
+
+> propdrilling the signer for the auth is fucking insane! the auth policy should take care of that!!!
+
+> ok, let's go this simplified route -- this does mean that an app cannot show why an event hasn't been published yet (i.e. waiting on relay to connect, waiting on authentication, etc) -- but that's an ok trade off until we need it if it simplifies things
+
+2026-12-06, Antigravity conversation (exact UTC time unavailable). Answered by A37, A40, and A41.
+
 ## Assumptions
 
 - A45. **Drop-triggered delivery teardown (2026-12-03; implemented).**
@@ -1486,34 +1496,40 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
   `targets` "to which relays will this publication be sent?"; the shared cache keeps only the
   current intended-relay projection for admission.
 
-- A37. **Who signs (2026-10-28).** An unsigned event is signed by the signer whose key is its
-  author (`event.pubkey`). The signer is asked once, directly (`Signer::signature(&event)`, so id and author stay fixed); the
-  signature attaches to that same author, fields and ID, and the result replaces the retained
-  event. `publish` of an unsigned event takes that signer from the publishing scope: with no
-  scope signer it fails with `PublishError::NoSigner`, and with a scope signer that is not the
-  author it fails with `PublishError::SignerMismatch { signer, author }`, immediately and before
-  anything is saved. A signed event needs no signer. A signer that refuses the event reports through
-  the signing error; one that cannot answer yet leaves its sign request pending, and the
-  publication waits on it with no timeout.
-- A40. **Signers after a restart (2026-10-28; changed and built 2026-11-02 as
-  [fava-scope](scope.md) build step 8).** The signer of an unsigned publication lives in
-  memory beside the record: from `publish`, or after restart from
+- A37. **Who signs and immediate signer release (2026-10-28; reconciled 2026-12-06).** An unsigned
+  event is signed by the signer whose key is its author (`event.pubkey`). The signer is asked once,
+  directly (`Signer::signature(&event)`, so id and author stay fixed); the signature attaches to
+  that same author, fields and ID, and the result replaces the retained event. `publish` of an
+  unsigned event takes that signer from the publishing scope: with no scope signer it fails with
+  `PublishError::NoSigner`, and with a scope signer that is not the author it fails with
+  `PublishError::SignerMismatch { signer, author }`, immediately and before anything is saved.
+  Once `Signer::signature(&event)` resolves (with a signature or a `SignError::Signer` refusal) and
+  the state update is recorded, `fava-publications` drops the per-publication signer immediately —
+  before relay delivery completes — and `stop(id)` also drops any held signer immediately. A signed
+  event needs no signer and never retains one. A signer that cannot answer yet leaves its sign
+  request pending, and the publication waits on it with no timeout.
+- A40. **Signers after a restart (2026-10-28; changed and built 2026-11-02; reconciled 2026-12-06).**
+  The signer of an unsigned publication lives in memory beside its record only while signing is
+  pending or in flight: from `publish`, or after restart from
   `FavaPublications::bind_signer(signer)`, which `Fava::log_in(Session::Signer(..))` calls.
-  `start_delivery` and `Fava::new` take no signers. `bind_signer` binds the signer to every
-  unsigned, unfinished publication by `signer.public_key()` that has no signer of its own and no
+  `start_delivery` and `Fava::new` take no signers, and there is no account-wide bound-signer cache
+  in `fava-publications`. `bind_signer` binds the signer solely to unsigned, unfinished
+  publications by `signer.public_key()` that have no signer of their own and no
   `SignError::Signer(..)` refusal, then resumes each; `resume` returns early when a task is
-  running, so the call is safe to repeat. With no signer bound (nobody logged in) the record stays
-  saved and unsigned and the state shows `SignError::SignerUnavailable(pubkey)`. Nothing is taken
-  back: a publication already bound keeps its signer through `log_out`. A task that has already
-  looked up its signer and found none, but not yet recorded `SignerUnavailable`, is the one case
-  a bind can miss; the next `log_in` covers it.
-- A41. **The publishing session (2026-10-28; renamed from `account`, built 2026-11-02).**
-  `PublicationRecord.session: Option<PublicKey>` is
-  the publishing scope's session key. It is persisted and names the account an AUTH
-  for the send answers as ([Authentication](authentication.md) A12); the relay lookup does not take
-  it, since the pool keeps one relay per URL (2026-11-02). It can differ from the event's author:
-  republishing someone else's signed event is done as your own account. The record stores nothing else of the
-  scope: whether routers run is already `routing_finished` and the destinations are `targets`.
+  running, so the call is safe to repeat. Eligibility checking and insertion run atomically under
+  `records` -> `signers` lock ordering so a concurrent `bind_signer` cannot overwrite an in-flight
+  signer or re-insert a signer for an already-signed or stopped publication. With no signer bound
+  (nobody logged in) the record stays saved and unsigned and the state shows
+  `SignError::SignerUnavailable(pubkey)`. Nothing is taken back: an unsigned publication already
+  bound keeps its signer through `log_out` until signing settles or `stop(id)` runs.
+- A41. **The publishing session (2026-10-28; renamed from `account`, built 2026-11-02; reconciled
+  2026-12-06).** `PublicationRecord.session: Option<PublicKey>` is the publishing scope's session
+  key. It is persisted and forwarded directly to `FavaRelayPools::relay(url, record.session)` and
+  `Relay::send(event, record.session)` as the acting account (`Option<PublicKey>`, never a signer)
+  for NIP-42 AUTH ([Authentication](authentication.md) A4, A12, A19). It can differ from the event's
+  author: republishing someone else's signed event is done as your own account. The record stores
+  nothing else of the scope: whether routers run is already `routing_finished` and the destinations
+  are `targets`.
 
 - A43. **Publish takes a builder or an event (2026-11-05, agent design of the user's ruling).**
   `Fava::publish` and `FavaPublications::publish` take `impl Into<Publishable>`, the
@@ -1831,10 +1847,10 @@ by the scoped API as `stop_publication(id)`.
 
 ### Signing and acceptance
 
-For an unsigned event, fava-publications asks the author's signer to sign it and keeps waiting while that signer cannot answer (A6, A37); with no signer for the author it records `SignerUnavailable` (A40). The returned signature
+For an unsigned event, fava-publications asks the author's signer to sign it and keeps waiting while that signer cannot answer (A6, A37); with no signer for the author it records `SignerUnavailable` (A40). Once signing settles (either producing a signature or returning a signer refusal), fava-publications updates the publication and drops the signer immediately before relay delivery completes (A37). The returned signature
 completes that same event (A7). The
 retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
-that producer independently. An event already signed at admission skips signing (A5). Each
+that producer independently. An event already signed at admission skips signing and retains no signer (A5, A37). Each
 completion advances its own publication (A26).
 
 ### Visibility
@@ -1860,7 +1876,7 @@ fava-routing completion closes the destination set; it does not start delivery. 
 sent to as soon as it is committed and the event is accepted, including while routing remains
 unfinished.
 
-For each destination without a settled result, fava-publications holds `relays.relay(url).send(event)`, which
+For each destination without a settled result, fava-publications holds `relays.relay(url, record.session).send(event, record.session)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
 `SendOutcome::Refused { message }` ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)). An intended

@@ -3515,16 +3515,18 @@ command!("bare", "handler.fava")"#,
 
     #[tokio::test]
     async fn auth_prompt_wait_and_decision_methods_work_in_scripts() {
+        use fava::Session;
+        use fava_live::Value as LiveValue;
         use fava_relay::{AuthenticationChallenge, AuthenticationDecision};
         use fava_test_support::TestAccount;
 
-        let (prompt_value, policy) = crate::bindings::test_auth_prompt();
+        let alice = TestAccount::new("repl-auth-alice");
+        let alice_pk = alice.public_key();
+        let session = LiveValue::new(Some(Session::from(alice.signer())));
+        let (prompt_value, policy) = crate::bindings::test_auth_prompt(session.live());
         let bindings = Bindings::default();
         bindings.bind("auth", prompt_value);
 
-        let alice = TestAccount::new("repl-auth-alice");
-        let alice_pk = alice.public_key();
-        let alice_signer = alice.signer();
         let policy_bg = Arc::clone(&policy);
 
         let challenge_task = tokio::spawn(async move {
@@ -3534,7 +3536,6 @@ command!("bare", "handler.fava")"#,
                     relay: "wss://signed.example".parse().unwrap(),
                     challenge: "ch-1".into(),
                     account: Some(alice_pk),
-                    signer: Some(alice_signer),
                 })
                 .await;
             let second = policy_bg
@@ -3542,7 +3543,6 @@ command!("bare", "handler.fava")"#,
                     relay: "wss://anon.example".parse().unwrap(),
                     challenge: "ch-2".into(),
                     account: None,
-                    signer: None,
                 })
                 .await;
             let third = policy_bg
@@ -3550,7 +3550,6 @@ command!("bare", "handler.fava")"#,
                     relay: "wss://deny.example".parse().unwrap(),
                     challenge: "ch-3".into(),
                     account: None,
-                    signer: None,
                 })
                 .await;
             let fourth = policy_bg
@@ -3558,7 +3557,6 @@ command!("bare", "handler.fava")"#,
                     relay: "wss://pass.example".parse().unwrap(),
                     challenge: "ch-4".into(),
                     account: None,
-                    signer: None,
                 })
                 .await;
             (first, second, third, fourth)

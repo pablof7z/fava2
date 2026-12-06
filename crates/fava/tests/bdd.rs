@@ -260,7 +260,6 @@ struct W {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ObservedChallenge {
     account: Option<PublicKey>,
-    has_signer: bool,
 }
 
 #[derive(Default)]
@@ -1696,14 +1695,58 @@ async fn relay_challenges_and_accepts_restored_note(
     .await;
 }
 
-#[given(expr = "Fava is assembled with a caller-signer auth policy and stepped relay {string}")]
-fn assemble_caller_signer_stepped(w: &mut W, relay: String) {
-    let policy = FnAuthPolicy(|challenge: AuthenticationChallenge| async move {
-        challenge
-            .signer
-            .map(|signer| AuthenticationDecision::Authenticate { signer })
+#[given(
+    expr = "Fava is assembled with a multi-account app auth policy for {string} and stepped relay {string}"
+)]
+fn assemble_multi_account_stepped(w: &mut W, names_csv: String, relay: String) {
+    let signers: Arc<HashMap<PublicKey, Arc<dyn fava_signer::Signer>>> = Arc::new(
+        names_csv
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                let acct = account(name);
+                (
+                    acct.public_key(),
+                    acct.signer() as Arc<dyn fava_signer::Signer>,
+                )
+            })
+            .collect(),
+    );
+    let policy = FnAuthPolicy(move |challenge: AuthenticationChallenge| {
+        let signers = Arc::clone(&signers);
+        async move {
+            challenge.account.and_then(|pk| {
+                signers
+                    .get(&pk)
+                    .cloned()
+                    .map(|signer| AuthenticationDecision::Authenticate { signer })
+            })
+        }
     });
     init_with_auth_policies(w, vec![policy.into()], &[relay]);
+}
+
+#[given(expr = "Fava is assembled with a session-backed auth policy and stepped relay {string}")]
+fn assemble_session_backed_stepped(w: &mut W, relay: String) {
+    let policy = PreparedAuthPolicy::new(|ctx| {
+        let session = ctx.session();
+        FnAuthPolicy(move |challenge: AuthenticationChallenge| {
+            let session = session.clone();
+            async move {
+                let account = challenge.account?;
+                match session.snapshot().as_ref() {
+                    Some(fava::Session::Signer(signer)) if signer.public_key() == account => {
+                        Some(AuthenticationDecision::Authenticate {
+                            signer: Arc::clone(signer),
+                        })
+                    }
+                    _ => None,
+                }
+            }
+        })
+    });
+    init_with_auth_policies(w, vec![policy], &[relay]);
 }
 
 #[when(expr = "{word} and {word} share an unauthenticated socket on relay {string}")]
@@ -2134,7 +2177,6 @@ fn assemble_logged_out_signin_policy(w: &mut W, user_name: String, relay: String
         async move {
             *observed.lock().unwrap() = Some(ObservedChallenge {
                 account: challenge.account,
-                has_signer: challenge.signer.is_some(),
             });
             if let Some(tx) = sign_in_req_tx.lock().unwrap().take() {
                 let _ = tx.send(());
@@ -2205,7 +2247,7 @@ async fn anonymous_subscription_on_challenging_relay(w: &mut W, relay: String) {
 }
 
 #[then(
-    expr = "the policy observed no account and no signer, logged {word} in, authenticated as {word}, and delivered the note"
+    expr = "the policy observed no account, logged {word} in, authenticated as {word}, and delivered the note"
 )]
 async fn check_logged_out_policy_signin_and_delivery(
     w: &mut W,
@@ -2229,10 +2271,7 @@ async fn check_logged_out_policy_signin_and_delivery(
     assert!(auth_event.verify().is_ok());
     assert_eq!(
         *w.auth.logged_out_observed.lock().unwrap(),
-        Some(ObservedChallenge {
-            account: None,
-            has_signer: false,
-        })
+        Some(ObservedChallenge { account: None })
     );
     assert_eq!(*w.fava().current_pubkey().snapshot(), Some(expected_user));
 

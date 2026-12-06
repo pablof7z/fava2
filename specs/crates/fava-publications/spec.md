@@ -171,7 +171,7 @@ Calling `stop(id)` marks the publication stopped, persists that terminal transit
     > "Any type of 'persistence error' is completely fine to just lose the data." / "3. I really dont care about what happens when saving publication progress... whatever is simpler/requires less code..."
     *(2026-08-18 `docs/specs/publications.md` L982; 2026-10-14 `digdig` `2716/transcript^3157`)*
 
-- **FR-005 (Async signing preserves fixed event identity and exposes live failures)**: Unsigned publications MUST keep their fixed `id`, `pubkey`, and `created_at` while awaiting async signing; signing completion attaches the signature, persists, re-emits via `on_event`, and starts relay delivery; signing refusal surfaces as live runtime `signing_error` without mutating the durable record.
+- **FR-005 (Async signing preserves fixed event identity, releases signer immediately, and exposes live failures)**: Unsigned publications MUST keep their fixed `id`, `pubkey`, and `created_at` while awaiting async signing; signing completion attaches the signature, persists, drops the publication's signer immediately before relay delivery completes, re-emits via `on_event`, and starts relay delivery passing only `record.session` (`Option<PublicKey>`) to `Relay::send`; signing refusal surfaces as live runtime `signing_error` without mutating the durable record and drops the signer immediately; pre-signed events and `stop(id)` never retain signers.
   - Verbatim quotes:
     > "the pre-signature value MUST be called Event -- it's fucking literally a fucking event, it just has an empty sig field... when a signature arrives its just sent again with the fucking signature."
     *(2026-09-15 11:43 UTC, `docs/specs/publications.md` L934; `digdig` `1190/transcript^157`)*
@@ -226,7 +226,7 @@ Calling `stop(id)` marks the publication stopped, persists that terminal transit
 
 ### Key Entities
 
-- **`FavaPublications`**: Cloneable handle owning durable publication records, in-memory signers, callbacks (`on_event`, `on_stop`, `on_intended_relays`), and active delivery tasks.
+- **`FavaPublications`**: Cloneable handle owning durable publication records, transient in-memory signers strictly while unsigned publications await or execute signing (no account-wide signer cache), callbacks (`on_event`, `on_stop`, `on_intended_relays`), and active delivery tasks.
 - **`PublicationId`**: Stable 128-bit ID allocated once per `publish`, rendered and serialized as 32 lowercase hex digits.
 - **`PublicationRecord`**: Canonical durable record (`id`, `event`, `session`, `targets`, `answers`, `routing_finished`, `stopped`) persisted via `PublicationStore::save`.
 - **`PublicationState`**: Live view state pairing `record: PublicationRecord` with runtime `signing_error: Option<SignError>`, exposed via `Live<PublicationState>`.

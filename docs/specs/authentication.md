@@ -606,6 +606,22 @@ handle names or else the account logged in then. A held subscription keeps it af
   `FavaRelayPools::install_auth_policies` and `AcceptUserRelays`'s `Weak<Inner>` (*Adjacent*:
   [fava](fava.md) A58, [fava-relay and fava-relay-pools](relays.md) A66). Answered by A1 and A19.
 
+### No signer prop-drilling for NIP-42 AUTH
+
+> like I think how ndk and rust-nostr do it would make more sense; a signature is gotten, then, once we have the signature we shouldn't need the signer at all anymore; if there's a need to nip42 auth to the relay that would be a concern of the codepath that deals with nip42
+
+> option A sounds directionally correct. -- I'm assuming this should simplify things / reduce LOC?
+
+> propdrilling the signer for the auth is fucking insane! the auth policy should take care of that!!!
+
+> ok, let's go this simplified route -- this does mean that an app cannot show why an event hasn't been published yet (i.e. waiting on relay to connect, waiting on authentication, etc) -- but that's an ok trade off until we need it if it simplifies things
+
+2026-12-06, Antigravity conversation (exact UTC time unavailable). An agent presented options to
+stop retaining ephemeral signers in `fava-publications` and asked whether to remove signer
+prop-drilling workspace-wide so operations pass only `Option<PublicKey>` and auth policies obtain
+signers themselves; the user agreed. This supersedes the earlier agent decisions in A4, A5, and A19
+that prop-drilled signers through relay operations and challenges.
+
 ## Assumptions
 
 - A1. An ordered chain of `AuthenticationPolicy` values per `Fava`, supplied via
@@ -634,16 +650,16 @@ handle names or else the account logged in then. A held subscription keeps it af
   currently asking and answer any of them.
   Open: whether the app must be able to list the relays currently asking and answer any of them
   outside the policy call, as agreed on 2026-08-31 12:36; on master it cannot.
-- A4. Built in `fava-relay`. `AuthenticationDecision` is `Authenticate { signer: Arc<dyn Signer> }`
-  or `Decline`, returned as `Option<AuthenticationDecision>` from `AuthenticationPolicy::decide`: the
-  policy returns the signer to authenticate with (2026-10-28 agent decision following
-  [fava-signer](signer.md): signers are told, never looked up), which may be the operation's
-  `challenge.signer` or a signer the user just signed in with. The account is `signer.public_key()`.
-- A5. Built in `fava-relay`. `AuthenticationChallenge` carries `relay` (`RelayUrl`), `challenge`
-  (`String`, the challenge text sent in `["AUTH", "<challenge>"]`), `account` (`Option<PublicKey>`,
-  the acting account of the refused or unanimous active work, if any, A11), and `signer`
-  (`Option<Arc<dyn Signer>>`, the available signer for `account` supplied with the work, if any).
-  There is no `attempt` or `generation` field.
+- A4. Built in `fava-relay` (reconciled 2026-12-06). `AuthenticationDecision` is
+  `Authenticate { signer: Arc<dyn Signer> }` or `Decline`, returned as
+  `Option<AuthenticationDecision>` from `AuthenticationPolicy::decide`: the policy owns obtaining
+  the signer to authenticate with (for example from `AuthContext::session()`, app key storage, or
+  interactive sign-in). Operations never prop-drill a signer into `fava-relay`. The account is
+  `signer.public_key()`.
+- A5. Built in `fava-relay` (reconciled 2026-12-06). `AuthenticationChallenge` carries `relay`
+  (`RelayUrl`), `challenge` (`String`, the challenge text sent in `["AUTH", "<challenge>"]`), and
+  `account` (`Option<PublicKey>`, the acting account of the refused or unanimous active work, if
+  any, A11). It carries no `signer`, `attempt`, or `generation` field.
 - A6. Every challenge a connection receives reaches the policy, whether or not an
   account, a pending send or an open REQ is waiting. The user said "we should always
   be listening for auth challenges and applying the auth policy the app wants for it"
@@ -741,17 +757,19 @@ handle names or else the account logged in then. A held subscription keeps it af
   `FavaRelayPools::relays()` returns `Live<Arc<[Relay]>>`, apps and `examples/fava-repl` inspect
   each socket's connectivity and authentication state directly without multi-socket aggregation. A
   `Req`'s state and a publication's per-relay outcome carry no authentication state
-  (`fava-subscriptions` and `fava-publications` do not inspect `Relay::authentication()`).
-- A19. Built directly in `fava-relay` using `fava-signer` — there is no `AuthenticationSigner`
-  adapter seam in `fava`. `fava-relay` owns wire `AUTH`, `RelayAuthState`, `AuthIdentity`,
+  (`fava-subscriptions` and `fava-publications` do not inspect `Relay::authentication()`, confirmed
+  as an acceptable trade-off on 2026-12-06).
+- A19. Built directly in `fava-relay` using `fava-signer` (reconciled 2026-12-06) — there is no
+  `AuthenticationSigner` adapter seam in `fava`. `fava-relay` owns wire `AUTH`, `RelayAuthState`,
   `AuthenticationChallenge`, `AuthenticationDecision`, `AuthenticationPolicy`, `Decline`, ordered
   policy chain evaluation, and kind `22242` event construction and signing. `fava` ships
   `AuthContext` (`events()`, `observations()`, read-only `session()`), `PreparedAuthPolicy`
   (`PreparedAuthPolicy::new(Fn(&AuthContext) -> P)`), and `AcceptUserRelays` (auto-authenticates to
-  relays in the acting account's NIP-65 kind `10002` list queried through `FavaObservations`,
-  holding `observations` and `session` directly with no `Weak<Inner>`, [fava](fava.md) A58),
-  alongside `Decline` re-exported from `fava-relay`. `fava-subscriptions` and `fava-publications`
-  forward acting identity (`Option<AuthIdentity>`) only and never handle `AUTH`.
+  relays in the logged-in account's NIP-65 kind `10002` list queried through `FavaObservations`,
+  resolving the signer from `AuthContext::session()` and holding `observations` and `session`
+  directly with no `Weak<Inner>`, [fava](fava.md) A58), alongside `Decline` re-exported from
+  `fava-relay`. `fava-subscriptions` and `fava-publications` forward acting account
+  (`Option<PublicKey>`) only, never signers, and never handle `AUTH`.
 - A20. Which account read an event on an authenticated connection is not recorded.
 
 ## Design
@@ -767,7 +785,7 @@ ships `AuthContext`, `PreparedAuthPolicy`, and `AcceptUserRelays` (NIP-65 kind `
 re-exports `Decline` from `fava-relay` (A19). The policy is a trait, not a required closure:
 `decide(AuthenticationChallenge)` returns a future of `Option<AuthenticationDecision>`
 (`Some(Authenticate { signer })`, `Some(Decline)`, or `None` to fall through to the next policy; A3,
-A4). The challenge carries `relay`, `challenge`, `account`, and `signer` (no `attempt` or
+A4). The challenge carries `relay`, `challenge`, and `account` (no `signer`, `attempt`, or
 `generation`, A5). A policy that asks the user completes its future when the user answers; the
 connection keeps reading and writing meanwhile. A policy that never completes leaves what waits
 waiting (A3).
@@ -776,7 +794,8 @@ waiting (A3).
 
 `AUTH` is handled inside the single-socket `Relay` connection in `fava-relay` that received the
 challenge ([fava-relay and fava-relay-pools](relays.md)); `fava-subscriptions` and
-`fava-publications` forward acting identity only and do not handle `AUTH` (A19). A relay's `AUTH`
+`fava-publications` forward acting account (`Option<PublicKey>`) only, never signers, and do not
+handle `AUTH` (A19). A relay's `AUTH`
 frame stores the challenge on its connection. The policy chain is asked at once (A6), without
 waiting for a refusal (A7). A `CLOSED` or `OK false` with an `auth-required:` message makes the
 refused `REQ` or send wait for authentication when the socket can still authenticate for that

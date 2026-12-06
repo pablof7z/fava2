@@ -1489,8 +1489,13 @@ impl Scope {
 
 - The `with_*` methods exist for the owner crates and their tests. The app's door is the builders
   (below).
-- `session`: who reads and publishes run as; a signer also signs and answers relay AUTH, a bare key
-  only reads (A12, A26, A27, A28).
+- `session`: who reads and publishes run as; a signer signs unsigned publications (dropped
+  immediately once signing settles) and a bare key only reads (A12, A26, A27, A28). Neither
+  `SubscribeBuilder`, `fava-subscriptions`, `LiveQuery`, nor post-signing `fava-publications`
+  retains a scope's `Arc<dyn Signer>` (`SubscribeBuilder::with_session` and
+  `LiveQuery::with_session` normalize directly to `Session::ReadOnly`); NIP-42 AUTH receives only
+  the acting account (`Option<PublicKey>`) and obtains signers in `AuthenticationPolicy`
+  ([Authentication](authentication.md) A4, A19).
 - `uses_relays`: whether the operation does relay work at all (A9).
 - `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
 - `exclusive_relays`: the complete relay set: network work, publication destinations and read

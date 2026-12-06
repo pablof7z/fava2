@@ -919,6 +919,18 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   pubkey (2026-09-10, a coarse example, "not to be taken literally").
 - Authenticating is not a state of a REQ (2026-09-10).
 - A subscription scoped to Bob authenticates as Bob if one of its relays requires auth (2026-09-17).
+- No signer prop-drilling for NIP-42 AUTH (2026-12-06): answering an agent's analysis of ephemeral
+  signer retention, the user rejected passing signers through operations for NIP-42 AUTH — "like I
+  think how ndk and rust-nostr do it would make more sense; a signature is gotten, then, once we
+  have the signature we shouldn't need the signer at all anymore; if there's a need to nip42 auth
+  to the relay that would be a concern of the codepath that deals with nip42" and "propdrilling the
+  signer for the auth is fucking insane! the auth policy should take care of that!!!" — and
+  approved removing signer prop-drilling workspace-wide ("option A sounds directionally correct. --
+  I'm assuming this should simplify things / reduce LOC?" and "ok, let's go this simplified route --
+  this does mean that an app cannot show why an event hasn't been published yet (i.e. waiting on
+  relay to connect, waiting on authentication, etc) -- but that's an ok trade off until we need it
+  if it simplifies things"). Operations pass only the acting account; the auth policy owns
+  obtaining the signer.
 
 ## fava-relay and fava-relay-pools
 
@@ -2700,6 +2712,14 @@ fava-scope).
   `bd09f2b9-fa71-49fb-9960-3656d021cba5`): an agent noted that tearing down
   `fava-publications`'s detached delivery tasks when `Fava` drops was still outside the routing
   teardown work and offered to track it; the user agreed ("yes").
+- Release signers once the signature is obtained (2026-12-06): responding to an ephemeral-signer
+  retention report, the user ruled that once a signature is obtained `fava-publications` should not
+  retain the signer anymore ("like I think how ndk and rust-nostr do it would make more sense; a
+  signature is gotten, then, once we have the signature we shouldn't need the signer at all anymore;
+  if there's a need to nip42 auth to the relay that would be a concern of the codepath that deals
+  with nip42") and confirmed accepting the trade-off that publication progress does not report
+  per-relay waiting reasons such as waiting on relay connection or waiting on authentication for
+  now ("that's an ok trade off until we need it if it simplifies things").
 
 ## fava-routing
 

@@ -11,7 +11,7 @@ use fava_event_builder::{BuildError, Publishable};
 use fava_event_model::{EventCallback, EventIntentionCallback, EventStopCallback, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Signature};
-use fava_relay::{AuthIdentity, Relay, SendHandle, SendOutcome, SendReply};
+use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::{Scope, Session};
 use fava_signer::{SignError, Signer};
@@ -425,12 +425,11 @@ struct Inner {
     intended: Mutex<Option<EventIntentionCallback>>,
     delivery: Mutex<Option<Delivery>>,
     running: Mutex<BTreeMap<PublicationId, CancellationToken>>,
-    /// The signer each unsigned publication was published with, in memory only. After a restart
-    /// a publication gets its signer from [`bind_signer`](FavaPublications::bind_signer).
+    /// The signer each unsigned publication uses while signing is pending or in flight, in memory
+    /// only. Removed immediately once signing settles, on `stop`, or on delivery exit/panic.
+    /// After a restart an unsigned publication gets its signer from
+    /// [`bind_signer`](FavaPublications::bind_signer).
     signers: Mutex<BTreeMap<PublicationId, Arc<dyn Signer>>>,
-    /// Known signers keyed by account public key, in memory only, forwarded to `fava-relay`
-    /// alongside a publication's acting session.
-    bound_signers: Mutex<BTreeMap<PublicKey, Arc<dyn Signer>>>,
     shutdown: CancellationToken,
 }
 
@@ -452,18 +451,22 @@ impl Drop for DeliveryGuard {
         };
         let publications = FavaPublications { inner };
         if std::thread::panicking() {
-            publications
-                .inner
-                .running
-                .lock()
-                .expect("publication runners lock poisoned")
-                .remove(&self.id);
-            publications
-                .inner
-                .signers
-                .lock()
-                .expect("publication signers lock poisoned")
-                .remove(&self.id);
+            let dropped_signer = {
+                let mut signers = publications
+                    .inner
+                    .signers
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut running = publications
+                    .inner
+                    .running
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let dropped_signer = signers.remove(&self.id);
+                running.remove(&self.id);
+                dropped_signer
+            };
+            drop(dropped_signer);
         } else {
             publications.finish_delivery(self.id);
         }
@@ -558,7 +561,6 @@ impl FavaPublications {
                 delivery: Mutex::new(None),
                 running: Mutex::new(BTreeMap::new()),
                 signers: Mutex::new(BTreeMap::new()),
-                bound_signers: Mutex::new(BTreeMap::new()),
                 shutdown: CancellationToken::new(),
             }),
         })
@@ -660,45 +662,35 @@ impl FavaPublications {
     /// signer there.
     pub fn bind_signer(&self, signer: Arc<dyn Signer>) {
         let author = signer.public_key();
-        self.inner
-            .bound_signers
-            .lock()
-            .expect("publication bound signers lock poisoned")
-            .insert(author, Arc::clone(&signer));
-        let candidates = self
-            .inner
-            .records
-            .lock()
-            .expect("publication records lock poisoned")
-            .iter()
-            .filter(|(_, state)| {
+        let to_resume = {
+            let records = self
+                .inner
+                .records
+                .lock()
+                .expect("publication records lock poisoned");
+            let mut signers = self
+                .inner
+                .signers
+                .lock()
+                .expect("publication signers lock poisoned");
+            let mut to_resume = Vec::new();
+            for (&id, state) in records.iter() {
                 let state = state.snapshot();
                 let record = &state.record;
-                record.event.sig.is_none()
+                if record.event.sig.is_none()
                     && record.event.pubkey == author
                     && !record.stopped
                     && !matches!(state.signing_error, Some(SignError::Signer(_)))
-            })
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
-        for id in candidates {
-            let bound = {
-                let mut signers = self
-                    .inner
-                    .signers
-                    .lock()
-                    .expect("publication signers lock poisoned");
-                match signers.entry(id) {
-                    std::collections::btree_map::Entry::Occupied(_) => false,
-                    std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(Arc::clone(&signer));
-                        true
-                    }
+                    && let std::collections::btree_map::Entry::Vacant(slot) = signers.entry(id)
+                {
+                    slot.insert(Arc::clone(&signer));
+                    to_resume.push(id);
                 }
-            };
-            if bound {
-                self.resume(id);
             }
+            to_resume
+        };
+        for id in to_resume {
+            self.resume(id);
         }
     }
 
@@ -763,13 +755,6 @@ impl FavaPublications {
             .save(&publication)
             .map_err(PublishError::Store)?;
         let id = publication.id;
-        if let Some(session_signer) = scope.signer() {
-            self.inner
-                .bound_signers
-                .lock()
-                .expect("publication bound signers lock poisoned")
-                .insert(session_signer.public_key(), Arc::clone(session_signer));
-        }
         if let Some(signer) = signer {
             self.inner
                 .signers
@@ -849,8 +834,9 @@ impl FavaPublications {
     /// stopped publication afterward: delivery state and the durable record are separate things.
     /// There is no way to resume delivery for a stopped publication from this crate.
     pub fn stop(&self, id: PublicationId) {
-        self.change(id, |publication| {
-            publication.stopped = true;
+        self.update_inner(id, true, |state| {
+            state.record.stopped = true;
+            let _ = self.inner.store.save(&state.record);
             false
         });
         if let Some(cancellation) = self
@@ -876,7 +862,16 @@ impl FavaPublications {
     }
 
     fn update(&self, id: PublicationId, update: impl FnOnce(&mut PublicationState) -> bool) {
-        let notification = {
+        self.update_inner(id, false, update);
+    }
+
+    fn update_inner(
+        &self,
+        id: PublicationId,
+        clear_signer: bool,
+        update: impl FnOnce(&mut PublicationState) -> bool,
+    ) {
+        let (notification, dropped_signer) = {
             let records = self
                 .inner
                 .records
@@ -892,6 +887,13 @@ impl FavaPublications {
                 value
                     .set_notify_later(state.clone())
                     .expect("retained publication state remains open")
+            });
+            let dropped_signer = clear_signer.then(|| {
+                self.inner
+                    .signers
+                    .lock()
+                    .expect("publication signers lock poisoned")
+                    .remove(&id)
             });
             // Keep event/stop handoffs in transition order under the records lock.
             let publication = &state.record;
@@ -917,8 +919,9 @@ impl FavaPublications {
             {
                 self.emit_intended(publication.event.id, &records);
             }
-            notification
+            (notification, dropped_signer)
         };
+        drop(dropped_signer);
         // Progress wakers may immediately read or mutate this owner.
         if let Some(notification) = notification {
             notification.notify();
@@ -1010,34 +1013,41 @@ impl FavaPublications {
 
     /// Ends a delivery task's run. A signer bound while the task was still running found it
     /// registered and did not start another, so a delivery that ended with
-    /// [`SignError::SignerUnavailable`] after that bind resumes here. The runner is released
-    /// before the signer is looked at, and the look and the drop of the signer happen under the
-    /// signers lock, so a bind landing later starts its own run and none is lost between.
+    /// [`SignError::SignerUnavailable`] after that bind resumes here. Reading the record,
+    /// updating `signers`, and releasing `running` happen together under the `records` -> `signers`
+    /// -> `running` lock order so no `bind_signer` or newly spawned runner can interleave between
+    /// them.
     fn finish_delivery(&self, id: PublicationId) {
-        self.inner
-            .running
-            .lock()
-            .expect("publication runners lock poisoned")
-            .remove(&id);
-        let unavailable = self.publication(id).is_some_and(|progress| {
-            let state = progress.snapshot();
-            state.record.event.sig.is_none()
-                && !state.record.stopped
-                && matches!(state.signing_error, Some(SignError::SignerUnavailable(_)))
-        });
-        let resume = {
+        let (resume, dropped_signer) = {
+            let records = self
+                .inner
+                .records
+                .lock()
+                .expect("publication records lock poisoned");
             let mut signers = self
                 .inner
                 .signers
                 .lock()
                 .expect("publication signers lock poisoned");
+            let mut running = self
+                .inner
+                .running
+                .lock()
+                .expect("publication runners lock poisoned");
+            running.remove(&id);
+            let unavailable = records.get(&id).is_some_and(|value| {
+                let state = value.snapshot();
+                state.record.event.sig.is_none()
+                    && !state.record.stopped
+                    && matches!(state.signing_error, Some(SignError::SignerUnavailable(_)))
+            });
             if unavailable && signers.contains_key(&id) {
-                true
+                (true, None)
             } else {
-                signers.remove(&id);
-                false
+                (false, signers.remove(&id))
             }
         };
+        drop(dropped_signer);
         if resume {
             self.resume(id);
         }
@@ -1120,23 +1130,13 @@ impl FavaPublications {
         if record.stopped {
             return;
         }
-        let auth = record.session.map(|account| {
-            let signer = self
-                .inner
-                .bound_signers
-                .lock()
-                .expect("publication bound signers lock poisoned")
-                .get(&account)
-                .cloned();
-            AuthIdentity { account, signer }
-        });
         for relay in record.unanswered_relays().cloned() {
             if started.contains(&relay) {
                 continue;
             }
             let relay_handle = (delivery.relay_for)(relay.clone(), record.session);
             started.insert(relay.clone());
-            let send = relay_handle.send(event.clone(), auth.clone());
+            let send = relay_handle.send(event.clone(), record.session);
             let accepted_elsewhere = accepted.subscribe();
             sends.spawn(async move {
                 wait_for_send(send, accepted_elsewhere)
@@ -1311,21 +1311,35 @@ async fn signed_event(weak: Weak<Inner>, id: PublicationId, event: Arc<Event>) -
     };
     let error = match signer {
         None => SignError::SignerUnavailable(author),
-        Some(signer) => match signer.signature(&event).await {
-            Ok(signature) => {
-                let mut signed = event.as_ref().clone();
-                signed.sig = Some(signature);
-                let inner = weak.upgrade()?;
-                let publications = FavaPublications { inner };
-                let event = signed.clone();
-                publications.change(id, |publication| {
-                    publication.event = Arc::new(event);
-                    true
-                });
-                return Some(signed);
+        Some(signer) => {
+            let result = signer.signature(&event).await;
+            drop(signer);
+            match result {
+                Ok(signature) => {
+                    let mut signed = event.as_ref().clone();
+                    signed.sig = Some(signature);
+                    let inner = weak.upgrade()?;
+                    let publications = FavaPublications { inner };
+                    let event = signed.clone();
+                    publications.update_inner(id, true, |state| {
+                        state.record.event = Arc::new(event);
+                        let _ = publications.inner.store.save(&state.record);
+                        true
+                    });
+                    return Some(signed);
+                }
+                Err(error) => {
+                    if let Some(inner) = weak.upgrade() {
+                        let publications = FavaPublications { inner };
+                        publications.update_inner(id, true, |state| {
+                            state.signing_error = Some(SignError::Signer(error));
+                            false
+                        });
+                    }
+                    return None;
+                }
             }
-            Err(error) => SignError::Signer(error),
-        },
+        }
     };
     if let Some(inner) = weak.upgrade() {
         let publications = FavaPublications { inner };
@@ -3250,14 +3264,14 @@ mod tests {
             let mock = transport.relay(&relay_url);
             mock.stepped(true);
 
+            let policy_signer: Arc<dyn Signer> = alice.signer();
             let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
-                move |challenge: fava_relay::AuthenticationChallenge| async move {
-                    assert_eq!(challenge.account, Some(alice_pk), "case {case}");
-                    let signer = challenge
-                        .signer
-                        .expect("acting session signer must be forwarded");
-                    assert_eq!(signer.public_key(), alice_pk, "case {case}");
-                    Some(AuthenticationDecision::Authenticate { signer })
+                move |challenge: fava_relay::AuthenticationChallenge| {
+                    let signer = Arc::clone(&policy_signer);
+                    async move {
+                        assert_eq!(challenge.account, Some(alice_pk), "case {case}");
+                        Some(AuthenticationDecision::Authenticate { signer })
+                    }
                 },
             ));
 
@@ -3348,7 +3362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restored_presigned_publication_uses_bound_signer_for_auth() {
+    async fn restored_presigned_publication_forwards_session_account_for_auth() {
         use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
 
         let alice = TestAccount::new("alice");
@@ -3373,13 +3387,14 @@ mod tests {
         let mock = transport.relay(&relay_url);
         mock.stepped(true);
 
+        let policy_signer: Arc<dyn Signer> = alice.signer();
         let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
-            move |challenge: fava_relay::AuthenticationChallenge| async move {
-                assert_eq!(challenge.account, Some(alice_pk));
-                let signer = challenge
-                    .signer
-                    .expect("bound_signer must supply signer for restored presigned record");
-                Some(AuthenticationDecision::Authenticate { signer })
+            move |challenge: fava_relay::AuthenticationChallenge| {
+                let signer = Arc::clone(&policy_signer);
+                async move {
+                    assert_eq!(challenge.account, Some(alice_pk));
+                    Some(AuthenticationDecision::Authenticate { signer })
+                }
             },
         ));
 
@@ -3392,8 +3407,16 @@ mod tests {
         .build();
 
         let reopened = open(store, discarded()).unwrap();
-        // No unsigned records exist, yet bind_signer must still record Alice's signer.
-        reopened.bind_signer(alice.signer());
+        // Calling bind_signer when only pre-signed records exist must retain zero signers.
+        let ephemeral = TestAccount::new("ephemeral-presigned-bind").signer();
+        let ephemeral_weak = Arc::downgrade(&ephemeral);
+        reopened.bind_signer(ephemeral);
+        assert_eq!(
+            ephemeral_weak.strong_count(),
+            0,
+            "bind_signer must not retain a signer when no unsigned publications match"
+        );
+        // Restored pre-signed publications forward record.session to Relay::send without bind_signer.
         reopened.start_delivery(FavaRouting::new(), move |_, _| relay.clone());
 
         mock.next_connect().await.accept();
@@ -3531,10 +3554,11 @@ mod tests {
             let mock = transport.relay(&relay_url);
             mock.stepped(true);
 
+            let policy_signer: Arc<dyn Signer> = alice.signer();
             let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
-                move |challenge: fava_relay::AuthenticationChallenge| async move {
-                    let signer = challenge.signer?;
-                    Some(AuthenticationDecision::Authenticate { signer })
+                move |_challenge: fava_relay::AuthenticationChallenge| {
+                    let signer = Arc::clone(&policy_signer);
+                    async move { Some(AuthenticationDecision::Authenticate { signer }) }
                 },
             ));
 
@@ -4074,5 +4098,324 @@ mod tests {
             assert!(!progress.snapshot().record.stopped);
         }
         drop(keep_gave_up_conn);
+    }
+
+    #[tokio::test]
+    async fn ephemeral_signer_drops_immediately_after_signing_while_relay_delivery_pending() {
+        use fava_relay::{ClientMessage, RelayMessage};
+
+        let relay_url = RelayUrl::parse("wss://ephemeral-drop.example").unwrap();
+        let transport = MockTransport::new();
+        let mock = transport.relay(&relay_url);
+        mock.stepped(true);
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |_, _| relay.clone(),
+            discarded(),
+        )
+        .unwrap();
+
+        let ephemeral = TestAccount::new("ephemeral-unsigned").signer();
+        let weak = Arc::downgrade(&ephemeral);
+        let id = publications
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("drop signer after signing"),
+                Scope::default()
+                    .with_session(ephemeral)
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+
+        // Wait until the publication is signed; relay has not even accepted the connection yet.
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while progress.snapshot().record.event.sig.is_none() {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "ephemeral signer must be dropped immediately once signed, before relay delivery completes"
+        );
+        assert!(progress.snapshot().record.answers.is_empty());
+
+        // Relay delivery still completes cleanly after the signer is gone.
+        mock.next_connect().await.accept();
+        let ClientMessage::Event(sent) = mock.next_write().await.finish() else {
+            panic!("expected EVENT");
+        };
+        assert!(sent.sig.is_some());
+        mock.reply(RelayMessage::Ok {
+            event_id: sent.id,
+            accepted: true,
+            message: "stored".into(),
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !progress.snapshot().record.answers.contains_key(&relay_url) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            progress.snapshot().record.answers.get(&relay_url),
+            Some(&RelayAnswer::Accepted {
+                message: "stored".into()
+            })
+        );
+        mock.disconnect();
+    }
+
+    #[tokio::test]
+    async fn presigned_publish_and_stop_drop_ephemeral_signer_immediately() {
+        let relay_url = RelayUrl::parse("wss://ephemeral-presigned-stop.example").unwrap();
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
+
+        // 1. Pre-signed publish with ephemeral session drops signer immediately on publish() return.
+        let bob = TestAccount::new("bob-presigned-author");
+        let presigned = Arc::new(bob.note("already signed", 10).await);
+        let ephemeral_presigned = TestAccount::new("ephemeral-republisher").signer();
+        let weak_presigned = Arc::downgrade(&ephemeral_presigned);
+        let _presigned_id = publications
+            .publish(
+                presigned,
+                Scope::default()
+                    .with_session(ephemeral_presigned)
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+        assert_eq!(
+            weak_presigned.strong_count(),
+            0,
+            "pre-signed publish must never retain the scope signer"
+        );
+
+        // 2. Unsigned publish without start_delivery() drops signer immediately on stop(id).
+        let ephemeral_unstarted = TestAccount::new("ephemeral-unstarted-stop").signer();
+        let weak_unstarted = Arc::downgrade(&ephemeral_unstarted);
+        let unstarted_id = publications
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("stopped before delivery"),
+                Scope::default()
+                    .with_session(ephemeral_unstarted)
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+        assert_eq!(weak_unstarted.strong_count(), 1);
+        publications.stop(unstarted_id);
+        assert_eq!(
+            weak_unstarted.strong_count(),
+            0,
+            "stop(id) without start_delivery() must release the held signer immediately"
+        );
+
+        // 3. Unsigned publish with deferred async signer under start_delivery() drops signer on stop(id).
+        let transport = MockTransport::new();
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let active = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |_, _| relay.clone(),
+            discarded(),
+        )
+        .unwrap();
+        let (pending_signer, mut pending_requests) =
+            DeferredTestSigner::new("ephemeral-inflight-stop");
+        let weak_pending = Arc::downgrade(&pending_signer);
+        let inflight_id = active
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("stopped mid signing"),
+                Scope::default()
+                    .with_session(pending_signer)
+                    .with_exclusive_relays([relay_url]),
+            )
+            .unwrap();
+        let (_event, _reply) = pending_requests.recv().await.expect("signing started");
+        active.stop(inflight_id);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while weak_pending.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    struct DeferredTestSigner {
+        pubkey: PublicKey,
+        requests: tokio::sync::mpsc::UnboundedSender<(
+            Event,
+            tokio::sync::oneshot::Sender<Result<Signature, SignerError>>,
+        )>,
+    }
+
+    impl DeferredTestSigner {
+        #[allow(clippy::type_complexity)]
+        fn new(
+            name: &str,
+        ) -> (
+            Arc<Self>,
+            tokio::sync::mpsc::UnboundedReceiver<(
+                Event,
+                tokio::sync::oneshot::Sender<Result<Signature, SignerError>>,
+            )>,
+        ) {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let signer = Arc::new(Self {
+                pubkey: TestAccount::new(name).public_key(),
+                requests: tx,
+            });
+            (signer, rx)
+        }
+    }
+
+    impl Signer for DeferredTestSigner {
+        fn public_key(&self) -> PublicKey {
+            self.pubkey
+        }
+
+        fn signature(&self, event: &Event) -> fava_signer::SignerFuture<Signature> {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = self.requests.send((event.clone(), tx));
+            Box::pin(async move {
+                match rx.await {
+                    Ok(result) => result,
+                    Err(_) => Err(SignerError::new("deferred test signer closed")),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_error_and_concurrent_bind_signer_release_ephemeral_signer_cleanly() {
+        let relay_url = RelayUrl::parse("wss://ephemeral-err-race.example").unwrap();
+        let transport = MockTransport::new();
+        let mock = transport.relay(&relay_url);
+        mock.stepped(true);
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |_, _| relay.clone(),
+            discarded(),
+        )
+        .unwrap();
+
+        // 1. SignError::Signer drops signer immediately.
+        let (refusing_signer, mut refusing_requests) = DeferredTestSigner::new("ephemeral-refusing");
+        let weak_refusing = Arc::downgrade(&refusing_signer);
+        let err_id = publications
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("refused signing"),
+                Scope::default()
+                    .with_session(refusing_signer)
+                    .with_exclusive_relays([relay_url.clone()]),
+            )
+            .unwrap();
+        let (_event, reply) = refusing_requests.recv().await.unwrap();
+        let _ = reply.send(Err(SignerError::new("user rejected")));
+        let mut err_progress = publications.publication(err_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !matches!(
+                err_progress.snapshot().signing_error,
+                Some(SignError::Signer(_))
+            ) {
+                err_progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            weak_refusing.strong_count(),
+            0,
+            "SignError::Signer must drop the signer immediately"
+        );
+
+        // 2. Concurrent bind_signer while signing is in flight must neither double-bind nor leak.
+        let (inflight_signer, mut inflight_requests) = DeferredTestSigner::new("ephemeral-race");
+        let author_account = TestAccount::new("ephemeral-race");
+        let weak_inflight = Arc::downgrade(&inflight_signer);
+        let race_id = publications
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("concurrent bind"),
+                Scope::default()
+                    .with_session(inflight_signer)
+                    .with_exclusive_relays([relay_url]),
+            )
+            .unwrap();
+        let (event_to_sign, reply) = inflight_requests.recv().await.unwrap();
+
+        // Calling bind_signer with another signer for the same author while signing is in flight
+        // must see Entry::Occupied and retain zero references to the second signer.
+        let duplicate_signer = TestAccount::new("ephemeral-race").signer();
+        let weak_duplicate = Arc::downgrade(&duplicate_signer);
+        publications.bind_signer(duplicate_signer);
+        assert_eq!(
+            weak_duplicate.strong_count(),
+            0,
+            "bind_signer must not bind over an in-flight signer"
+        );
+
+        let sig = author_account
+            .signer()
+            .signature(&event_to_sign)
+            .await
+            .unwrap();
+        let _ = reply.send(Ok(sig));
+        let mut race_progress = publications.publication(race_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while race_progress.snapshot().record.event.sig.is_none() {
+                race_progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            weak_inflight.strong_count(),
+            0,
+            "in-flight signer must drop immediately after signing completes"
+        );
+
+        // Calling bind_signer again after signing completed must also retain zero references.
+        let post_sign_signer = TestAccount::new("ephemeral-race").signer();
+        let weak_post_sign = Arc::downgrade(&post_sign_signer);
+        publications.bind_signer(post_sign_signer);
+        assert_eq!(
+            weak_post_sign.strong_count(),
+            0,
+            "bind_signer must not bind an already-signed publication"
+        );
     }
 }

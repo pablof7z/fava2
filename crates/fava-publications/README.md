@@ -115,16 +115,20 @@ remain distinct from this durable terminality.
 Publishing requires a relay delivery path in the scope and a successful initial save. An unsigned
 event is signed by the signer whose key is its author. `publish` refuses an unsigned event
 immediately when the scope has no signer (`PublishError::NoSigner`) or its signer is not the
-author (`PublishError::SignerMismatch`). The signer lives in memory beside the record; the record
-stores only `session`. A signer whose remote end is offline leaves the sign request pending in the
-signer. Signing preserves the finalized event's author, fields and ID.
+author (`PublishError::SignerMismatch`). The signer lives in memory beside the record only while
+signing is pending or in flight and is dropped immediately once `Signer::signature` resolves (or on
+`stop(id)`), before relay delivery completes; a pre-signed event never retains a signer. The record
+stores only `session` (`Option<PublicKey>`), which is forwarded directly to `Relay::send` for
+NIP-42 AUTH (policies obtain signers themselves). A signer whose remote end is offline leaves the
+sign request pending in the signer. Signing preserves the finalized event's author, fields and ID.
 
 After a restart, a restored unsigned publication stays saved and unsigned with
 `SignError::SignerUnavailable(pubkey)` as its signing error until `bind_signer(signer)` provides
-the signer whose key is its event's author. `bind_signer` binds that signer to every unsigned,
-unfinished publication by that key that has no signer of its own and was not refused by one
-(`SignError::Signer(..)`), then resumes each. It is safe to repeat, and it takes nothing back: a
-publication already bound keeps its signer.
+the signer whose key is its event's author. `bind_signer` binds that signer solely to unsigned,
+unfinished publications by that key that have no signer of its own and was not refused by one
+(`SignError::Signer(..)`), then resumes each (retaining nothing when no unsigned publication
+matches). It is safe to repeat, and it takes nothing back: an unsigned publication already bound
+keeps its signer until signing settles or `stop(id)` runs.
 
 ## Stop delivery and drop teardown
 

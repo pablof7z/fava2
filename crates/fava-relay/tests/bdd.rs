@@ -6,7 +6,7 @@ use fava_primitives::{
     Event, EventId, FilterSnapshot, KIND_AUTH, PublicKey, RelayUrl, SingleLetterTag,
 };
 use fava_relay::{
-    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, ClientMessage, Connection, Decline, Relay, RelayAuthState, RelayDocument,
     RelayMessage, Req, ReqOptions, ReqProgress, ReqState, SendHandle, SendOutcome, TransportError,
 };
@@ -734,7 +734,7 @@ async fn open_req_with_callbacks(w: &mut W, caller: String, kind: u16, author_na
             on_closed: Some(Arc::new(move |msg| {
                 closed.lock().unwrap().push(msg.to_owned());
             })),
-            auth: None,
+            account: None,
         },
     );
     w.named_reqs.insert(caller, req);
@@ -1001,7 +1001,7 @@ async fn late_join_on_relay1(w: &mut W, caller: String, author_name: String) {
                 eoses.fetch_add(1, Ordering::AcqRel);
             })),
             on_closed: None,
-            auth: None,
+            account: None,
         },
     );
     w.named_reqs.insert(caller, req);
@@ -1467,14 +1467,14 @@ fn stepped_relay_decline_once_then_approve(w: &mut W, url: String, who: String) 
     expr = "{word} opens an authenticated request for kinds [{int}] and authors [{word}] on the relay"
 )]
 async fn open_auth_req(w: &mut W, caller: String, kind: u16, author_name: String) {
-    let signer: Arc<dyn Signer> = account_for(&caller).signer();
+    let caller_pk = account_for(&caller).public_key();
     let req = w.relay().request(
         vec![
             FilterSnapshot::new()
                 .kind(kind)
                 .author(author(&author_name)),
         ],
-        ReqOptions::default().with_auth(AuthIdentity::with_signer(signer)),
+        ReqOptions::default().with_account(caller_pk),
     );
     w.named_reqs.insert(caller, req);
     yield_tasks().await;
@@ -1484,7 +1484,7 @@ async fn open_auth_req(w: &mut W, caller: String, kind: u16, author_name: String
     expr = "{word} opens an authenticated request for kinds [{int}] and authors [{word}] on the relay with callbacks"
 )]
 async fn open_auth_req_with_callbacks(w: &mut W, caller: String, kind: u16, author_name: String) {
-    let signer: Arc<dyn Signer> = account_for(&caller).signer();
+    let caller_pk = account_for(&caller).public_key();
     let closed = Arc::clone(&w.closed_messages);
     let eoses = Arc::clone(&w.eose_count);
     let req = w.relay().request(
@@ -1502,7 +1502,7 @@ async fn open_auth_req_with_callbacks(w: &mut W, caller: String, kind: u16, auth
             on_closed: Some(Arc::new(move |msg| {
                 closed.lock().unwrap().push(msg.to_owned());
             })),
-            auth: Some(AuthIdentity::with_signer(signer)),
+            account: Some(caller_pk),
         },
     );
     w.named_reqs.insert(caller, req);
@@ -1513,10 +1513,7 @@ async fn open_auth_req_with_callbacks(w: &mut W, caller: String, kind: u16, auth
 async fn send_auth_note(w: &mut W, caller: String, content: String) {
     let acct = account_for(&caller);
     let event = acct.note(&content, 1).await;
-    let signer: Arc<dyn Signer> = acct.signer();
-    let handle = w
-        .relay()
-        .send(event.clone(), Some(AuthIdentity::with_signer(signer)));
+    let handle = w.relay().send(event.clone(), Some(acct.public_key()));
     w.last_sent_event = Some(event);
     w.sends.push(handle);
     yield_tasks().await;

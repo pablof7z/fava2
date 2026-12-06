@@ -6,67 +6,15 @@ use std::sync::Arc;
 use fava_primitives::{Event, KIND_AUTH, PublicKey, RelayUrl, Tag, Tags, Timestamp, compute_id};
 use fava_signer::Signer;
 
-/// Acting identity attached to a [`Relay::send`](crate::Relay::send) or
-/// [`ReqOptions`](crate::ReqOptions) operation.
-#[derive(Clone)]
-pub struct AuthIdentity {
-    /// Acting account public key.
-    pub account: PublicKey,
-    /// Optional signer for `account`.
-    pub signer: Option<Arc<dyn Signer>>,
-}
-
-impl AuthIdentity {
-    /// Identity with an account public key and no signer.
-    pub fn read_only(account: PublicKey) -> Self {
-        Self {
-            account,
-            signer: None,
-        }
-    }
-
-    /// Identity carrying a signer; its account is `signer.public_key()`.
-    pub fn with_signer(signer: Arc<dyn Signer>) -> Self {
-        Self {
-            account: signer.public_key(),
-            signer: Some(signer),
-        }
-    }
-}
-
-impl fmt::Debug for AuthIdentity {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AuthIdentity")
-            .field("account", &self.account)
-            .field("has_signer", &self.signer.is_some())
-            .finish()
-    }
-}
-
 /// NIP-42 authentication challenge handed to an [`AuthenticationPolicy`].
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthenticationChallenge {
     /// URL of the challenging relay.
     pub relay: RelayUrl,
     /// Challenge string sent by the relay in `["AUTH", "<challenge>"]`.
     pub challenge: String,
-    /// Acting account of the refused or active work, or `None` if anonymous or mixed.
+    /// Acting account of the refused or unanimous active work, or `None` if anonymous or mixed.
     pub account: Option<PublicKey>,
-    /// Available signer for `account`, when one was supplied with the work.
-    pub signer: Option<Arc<dyn Signer>>,
-}
-
-impl fmt::Debug for AuthenticationChallenge {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("AuthenticationChallenge")
-            .field("relay", &self.relay)
-            .field("challenge", &self.challenge)
-            .field("account", &self.account)
-            .field("has_signer", &self.signer.is_some())
-            .finish()
-    }
 }
 
 /// Outcome returned by an [`AuthenticationPolicy`].
@@ -144,14 +92,7 @@ pub(crate) async fn evaluate_policies(
     challenge: AuthenticationChallenge,
 ) -> Option<AuthenticationDecision> {
     for policy in policies.iter() {
-        let decision = policy
-            .decide(AuthenticationChallenge {
-                relay: challenge.relay.clone(),
-                challenge: challenge.challenge.clone(),
-                account: challenge.account,
-                signer: challenge.signer.clone(),
-            })
-            .await;
+        let decision = policy.decide(challenge.clone()).await;
         if decision.is_some() {
             return decision;
         }

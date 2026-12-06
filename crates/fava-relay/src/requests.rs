@@ -10,7 +10,6 @@ use fava_live::Value;
 use fava_primitives::{FilterSnapshot, PublicKey};
 use tokio::time::Instant;
 
-use crate::auth::AuthIdentity;
 use crate::cover::{Cover, absorb, covers, subtract};
 use crate::relay::{ReqOptions, ReqProgress, ReqState};
 
@@ -88,7 +87,6 @@ pub(crate) struct Demand {
     pub(crate) filters: Vec<FilterSnapshot>,
     pub(crate) progress: Value<ReqProgress>,
     pub(crate) hooks: Arc<ReqOptions>,
-    pub(crate) auth: Option<AuthIdentity>,
     /// The connection on which a join that already had its `EOSE` is still to be told (A46).
     pub(crate) late: Option<u64>,
 }
@@ -386,7 +384,6 @@ impl Requests {
             }
         }
         let tell = hooks.on_eose.is_some();
-        let auth = hooks.auth.clone();
         let late = self.demands.get(&demand).and_then(|held| held.late);
         self.demands.insert(
             demand,
@@ -394,7 +391,6 @@ impl Requests {
                 filters,
                 progress,
                 hooks,
-                auth,
                 late,
             },
         );
@@ -681,27 +677,23 @@ impl Requests {
         self.tidy();
     }
 
-    /// Resolves the acting identity for wire subscription `id`: `Some(identity)` when its
+    /// Resolves the acting account for wire subscription `id`: `Some(account)` when its
     /// holders (or `fold_for` demand) unanimously name one account, else `None`.
-    pub(crate) fn subscription_identity(&self, id: u64) -> Option<AuthIdentity> {
+    pub(crate) fn subscription_account(&self, id: u64) -> Option<PublicKey> {
         let subscription = self.subscriptions.get(&id)?;
-        let mut chosen: Option<AuthIdentity> = None;
+        let mut chosen: Option<PublicKey> = None;
         let demand_ids = subscription
             .holders
             .iter()
             .copied()
             .chain(subscription.fold_for.filter(|_| subscription.holders.is_empty()));
         for demand_id in demand_ids {
-            let Some(identity) = self.demands.get(&demand_id).and_then(|d| d.auth.as_ref()) else {
+            let Some(account) = self.demands.get(&demand_id).and_then(|d| d.hooks.account) else {
                 continue;
             };
-            match &mut chosen {
-                None => chosen = Some(identity.clone()),
-                Some(existing) if existing.account == identity.account => {
-                    if existing.signer.is_none() && identity.signer.is_some() {
-                        existing.signer = identity.signer.clone();
-                    }
-                }
+            match chosen {
+                None => chosen = Some(account),
+                Some(existing) if existing == account => {}
                 Some(_) => return None,
             }
         }
@@ -755,9 +747,7 @@ impl Requests {
                 }
                 match account_filter {
                     None => true,
-                    Some(expected) => {
-                        self.subscription_identity(**id).map(|auth| auth.account) == expected
-                    }
+                    Some(expected) => self.subscription_account(**id) == expected,
                 }
             })
             .map(|(id, _)| *id)
@@ -792,20 +782,20 @@ impl Requests {
         (closed_hooks, folded)
     }
 
-    /// Identities of all currently `waiting_auth` wire subscriptions.
-    pub(crate) fn waiting_auth_identities(&self) -> Vec<Option<AuthIdentity>> {
+    /// Accounts of all currently `waiting_auth` wire subscriptions.
+    pub(crate) fn waiting_auth_accounts(&self) -> Vec<Option<PublicKey>> {
         self.subscriptions
             .iter()
             .filter(|(_, subscription)| subscription.waiting_auth.is_some())
-            .map(|(id, _)| self.subscription_identity(*id))
+            .map(|(id, _)| self.subscription_account(*id))
             .collect()
     }
 
-    /// Acting identities of all currently open demands.
-    pub(crate) fn active_identities(&self) -> Vec<AuthIdentity> {
+    /// Acting accounts of all currently open demands.
+    pub(crate) fn active_accounts(&self) -> Vec<PublicKey> {
         self.demands
             .values()
-            .filter_map(|demand| demand.auth.clone())
+            .filter_map(|demand| demand.hooks.account)
             .collect()
     }
 }

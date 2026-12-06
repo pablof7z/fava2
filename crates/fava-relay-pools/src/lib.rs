@@ -567,17 +567,21 @@ mod tests {
         drop(a1_req);
     }
 
-    struct ApproveCallerSigner;
+    struct ApproveForAccount {
+        account: PublicKey,
+        signer: Arc<dyn fava_signer::Signer>,
+    }
 
-    impl AuthenticationPolicy for ApproveCallerSigner {
+    impl AuthenticationPolicy for ApproveForAccount {
         fn decide(
             &self,
             challenge: fava_relay::AuthenticationChallenge,
         ) -> fava_relay::AuthenticationDecisionFuture {
+            let expected = self.account;
+            let signer = Arc::clone(&self.signer);
             Box::pin(async move {
-                challenge
-                    .signer
-                    .map(|signer| fava_relay::AuthenticationDecision::Authenticate { signer })
+                (challenge.account == Some(expected))
+                    .then_some(fava_relay::AuthenticationDecision::Authenticate { signer })
             })
         }
     }
@@ -601,7 +605,7 @@ mod tests {
     #[tokio::test]
     async fn installed_auth_policy_authenticates_over_nip42_and_splits_pool_for_other_accounts() {
         use fava_primitives::KIND_AUTH;
-        use fava_relay::{AuthIdentity, RelayMessage};
+        use fava_relay::RelayMessage;
         use fava_signer::Signer;
         use fava_test_support::TestAccount;
 
@@ -613,7 +617,10 @@ mod tests {
         let bob_pk = bob.public_key();
         let alice_signer: Arc<dyn Signer> = alice.signer();
 
-        let policy: Arc<dyn AuthenticationPolicy> = Arc::new(ApproveCallerSigner);
+        let policy: Arc<dyn AuthenticationPolicy> = Arc::new(ApproveForAccount {
+            account: alice_pk,
+            signer: Arc::clone(&alice_signer),
+        });
         let pools = FavaRelayPools::builder(Arc::new(transport.clone()))
             .auth_policies(Arc::from([policy]))
             .build(EventInput {
@@ -622,10 +629,7 @@ mod tests {
             });
 
         let relay1 = pools.relay(url.clone(), Some(alice_pk));
-        let alice_req = relay1.request(
-            filters(1),
-            ungrouped().with_auth(AuthIdentity::with_signer(Arc::clone(&alice_signer))),
-        );
+        let alice_req = relay1.request(filters(1), ungrouped().with_account(alice_pk));
         wait_for_connection(&relay1, Connection::Connected).await;
         wait_for_req_active(&alice_req).await;
 

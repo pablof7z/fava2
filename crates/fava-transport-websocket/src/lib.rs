@@ -115,10 +115,9 @@ mod tests {
     use fava_event_model::{EventInput, EventWithRelays};
     use fava_primitives::{Event, FilterSnapshot, KIND_AUTH, KIND_TEXT_NOTE, PublicKey, RelayUrl};
     use fava_relay::{
-        AuthIdentity, AuthenticationChallenge, AuthenticationDecision,
-        AuthenticationDecisionFuture, AuthenticationPolicy, ClientMessage,
-        Connection as RelayState, Relay, RelayAuthState, RelayMessage, ReqOptions, ReqState,
-        SendOutcome,
+        AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+        AuthenticationPolicy, ClientMessage, Connection as RelayState, Relay, RelayAuthState,
+        RelayMessage, ReqOptions, ReqState, SendOutcome,
     };
     use fava_test_support::TestAccount;
     use futures_util::{SinkExt, StreamExt};
@@ -130,20 +129,24 @@ mod tests {
 
     struct GatedApprovePolicy {
         gate: watch::Receiver<bool>,
+        account: TestAccount,
     }
 
     impl AuthenticationPolicy for GatedApprovePolicy {
         fn decide(&self, challenge: AuthenticationChallenge) -> AuthenticationDecisionFuture {
             let mut gate = self.gate.clone();
+            let expected = self.account.public_key();
+            let signer = self.account.signer();
             Box::pin(async move {
                 while !*gate.borrow_and_update() {
                     if gate.changed().await.is_err() {
                         return Some(AuthenticationDecision::Decline);
                     }
                 }
-                Some(match challenge.signer {
-                    Some(signer) => AuthenticationDecision::Authenticate { signer },
-                    None => AuthenticationDecision::Decline,
+                Some(if challenge.account == Some(expected) {
+                    AuthenticationDecision::Authenticate { signer }
+                } else {
+                    AuthenticationDecision::Decline
                 })
             })
         }
@@ -356,8 +359,10 @@ mod tests {
             });
 
             let (recorded_tx, mut recorded_rx) = mpsc::unbounded_channel::<EventWithRelays>();
-            let policy: Arc<dyn AuthenticationPolicy> =
-                Arc::new(GatedApprovePolicy { gate: gate_rx });
+            let policy: Arc<dyn AuthenticationPolicy> = Arc::new(GatedApprovePolicy {
+                gate: gate_rx,
+                account,
+            });
             let relay = Relay::builder(
                 url.clone(),
                 Arc::new(WebSocketTransport::new()),
@@ -375,7 +380,7 @@ mod tests {
             let mut auth_state = relay.authentication();
             let req = relay.request(
                 vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
-                ReqOptions::default().with_auth(AuthIdentity::with_signer(account.signer())),
+                ReqOptions::default().with_account(expected_pubkey),
             );
 
             while *auth_state.snapshot() != RelayAuthState::Authenticated(expected_pubkey) {
@@ -481,8 +486,10 @@ mod tests {
             });
 
             let (recorded_tx, mut recorded_rx) = mpsc::unbounded_channel::<EventWithRelays>();
-            let policy: Arc<dyn AuthenticationPolicy> =
-                Arc::new(GatedApprovePolicy { gate: gate_rx });
+            let policy: Arc<dyn AuthenticationPolicy> = Arc::new(GatedApprovePolicy {
+                gate: gate_rx,
+                account,
+            });
             let relay = Relay::builder(
                 url.clone(),
                 Arc::new(WebSocketTransport::new()),
@@ -497,10 +504,7 @@ mod tests {
             .build();
 
             let mut auth_state = relay.authentication();
-            let send = relay.send(
-                note.clone(),
-                Some(AuthIdentity::with_signer(account.signer())),
-            );
+            let send = relay.send(note.clone(), Some(expected_pubkey));
 
             retry_seen_rx.await.unwrap();
             while *auth_state.snapshot() != RelayAuthState::Authenticated(expected_pubkey) {

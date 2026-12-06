@@ -48,7 +48,9 @@ the value is listed for (the value is `Clone`: a recipe, not a router), in list 
 and unrouted `subscribe(...)` sharing `recent_check_capacity`) before `FavaRouting` is created.
 Similarly, `PreparedAuthPolicy::new(|ctx: &AuthContext| ...)` receives an `AuthContext` (`events()`,
 `observations()`, read-only `session()`) before `FavaRelayPools` is built with its immutable auth
-policy chain.
+policy chain. Auth policies own obtaining the signer to authenticate with (for example
+`AcceptUserRelays` resolves the logged-in signer from `ctx.session()`); operations pass only the
+acting account.
 
 Construction assembles strictly bottom-up with no reference cycles: it opens retained publications
 and restores their events, builds auth policies via `AuthContext`, completes `FavaRelayPools` with
@@ -188,9 +190,10 @@ an editable draft supplied to `publish`.
 
 An event with an absent signature is admitted when the session's signer is its author
 (`PublishError::NoSigner` and `PublishError::SignerMismatch` otherwise); the event is retained and
-signed with that signer before relay delivery. Signing adds the signature; id, author, creation
+signed with that signer before relay delivery, and the signer is dropped immediately once signing
+settles. Signing adds the signature; id, author, creation
 time, kind, tags and content stay as published. A signed event is published as the session
-whoever authored it.
+whoever authored it, retaining no signer.
 
 ```rust,ignore
 fava.log_in(signer);

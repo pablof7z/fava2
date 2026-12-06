@@ -14,7 +14,7 @@ use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
 use crate::auth::{
-    AuthIdentity, AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
+    AuthenticationChallenge, AuthenticationDecision, AuthenticationDecisionFuture,
     AuthenticationPolicy, build_auth_event, evaluate_policies, is_auth_required,
 };
 use crate::requests::{DEFAULT_REQ_DEBOUNCE, Late, Requests, parse_id, wire_id};
@@ -116,8 +116,8 @@ pub struct ReqOptions {
     /// The relay closed a subscription this `Req` references with this `CLOSED` message on the
     /// current connection. Can run again after a reconnect, which rewrites the `REQ`.
     pub on_closed: Option<ClosedHook>,
-    /// Acting identity for NIP-42 authentication if the relay challenges or refuses this request.
-    pub auth: Option<AuthIdentity>,
+    /// Acting account for NIP-42 authentication if the relay challenges or refuses this request.
+    pub account: Option<PublicKey>,
 }
 
 /// Hears a verified event that arrived on a subscription.
@@ -127,9 +127,9 @@ pub type EventSeenHook = Arc<dyn Fn(&Arc<Event>) + Send + Sync>;
 pub type ClosedHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl ReqOptions {
-    /// Attaches an acting identity for NIP-42 authentication.
-    pub fn with_auth(mut self, auth: AuthIdentity) -> Self {
-        self.auth = Some(auth);
+    /// Attaches an acting account for NIP-42 authentication.
+    pub fn with_account(mut self, account: PublicKey) -> Self {
+        self.account = Some(account);
         self
     }
 }
@@ -141,7 +141,7 @@ impl Default for ReqOptions {
             on_event_seen: None,
             on_eose: None,
             on_closed: None,
-            auth: None,
+            account: None,
         }
     }
 }
@@ -459,7 +459,7 @@ struct Pending {
     answers: Vec<PendingAnswer>,
     sent_on: u64,
     cancelled: bool,
-    auth: Option<AuthIdentity>,
+    account: Option<PublicKey>,
     waiting_auth: Option<String>,
 }
 
@@ -733,13 +733,13 @@ impl Relay {
     }
 
     /// Retains a request to publish `event` (already signed), optionally carrying the acting
-    /// `auth` identity for NIP-42 authentication. Returns a [`SendHandle`] at once; two
+    /// `account` for NIP-42 authentication. Returns a [`SendHandle`] at once; two
     /// `send()` calls for the same event share one tracked entry and one wire write, but each
     /// caller's own `SendHandle` keeps an independent [`SendProgress`]. See [`Relay::builder`]'s
     /// example, which sends an event through a real sink and awaits the answer, and
     /// [`SendHandle::release`]'s example, which releases one while another demand keeps the
     /// connection reachable.
-    pub fn send(&self, event: Event, auth: Option<AuthIdentity>) -> SendHandle {
+    pub fn send(&self, event: Event, account: Option<PublicKey>) -> SendHandle {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
@@ -750,22 +750,12 @@ impl Relay {
                 answers: Vec::new(),
                 sent_on: 0,
                 cancelled: false,
-                auth: auth.clone(),
+                account,
                 waiting_auth: None,
             });
             entry.cancelled = false;
-            if let Some(incoming_auth) = auth {
-                match &mut entry.auth {
-                    None => entry.auth = Some(incoming_auth),
-                    Some(existing)
-                        if existing.account == incoming_auth.account
-                            && existing.signer.is_none()
-                            && incoming_auth.signer.is_some() =>
-                    {
-                        existing.signer = incoming_auth.signer;
-                    }
-                    Some(_) => {}
-                }
+            if entry.account.is_none() {
+                entry.account = account;
             }
             entry.answers.retain(|answer| !answer.sender.is_closed());
             let progress = Value::new(SendProgress::default());
@@ -1843,21 +1833,13 @@ fn maybe_start_deciding(inner: &Arc<Inner>, in_flight: &mut Option<InFlightAuth>
     };
 
     // Priority 1: waiting-auth work (sends or requests) whose account is not already declined.
-    let mut waiting_named: Option<AuthIdentity> = None;
+    let mut waiting_named: Option<PublicKey> = None;
     let mut has_waiting_anonymous = false;
 
-    let mut consider_waiting = |identity: Option<AuthIdentity>| match identity {
-        Some(id) if !declined_accounts.contains(&id.account) => match &mut waiting_named {
-            None => waiting_named = Some(id),
-            Some(existing)
-                if existing.account == id.account
-                    && existing.signer.is_none()
-                    && id.signer.is_some() =>
-            {
-                existing.signer = id.signer;
-            }
-            Some(_) => {}
-        },
+    let mut consider_waiting = |account: Option<PublicKey>| match account {
+        Some(pk) if !declined_accounts.contains(&pk) => {
+            waiting_named.get_or_insert(pk);
+        }
         None if !declined_anonymous => {
             has_waiting_anonymous = true;
         }
@@ -1868,49 +1850,45 @@ fn maybe_start_deciding(inner: &Arc<Inner>, in_flight: &mut Option<InFlightAuth>
         let pending = inner.pending.lock().expect("relay pending lock poisoned");
         for entry in pending.values() {
             if !entry.cancelled && entry.waiting_auth.is_some() {
-                consider_waiting(entry.auth.clone());
+                consider_waiting(entry.account);
             }
         }
     }
     {
         let requests = inner.requests.lock().expect("relay requests lock poisoned");
-        for identity in requests.waiting_auth_identities() {
-            consider_waiting(identity);
+        for account in requests.waiting_auth_accounts() {
+            consider_waiting(account);
         }
     }
 
-    let candidate: Option<Option<AuthIdentity>> = if let Some(named) = waiting_named {
+    let candidate: Option<Option<PublicKey>> = if let Some(named) = waiting_named {
         Some(Some(named))
     } else if has_waiting_anonymous {
         Some(None)
     } else if proactive {
-        // Priority 2 (proactive AUTH): single unanimous active identity, else anonymous.
-        let mut active_identities = Vec::new();
+        // Priority 2 (proactive AUTH): single unanimous active account, else anonymous.
+        let mut active_accounts = Vec::new();
         {
             let pending = inner.pending.lock().expect("relay pending lock poisoned");
             for entry in pending.values() {
                 if !entry.cancelled
-                    && let Some(auth) = &entry.auth
+                    && let Some(account) = entry.account
                 {
-                    active_identities.push(auth.clone());
+                    active_accounts.push(account);
                 }
             }
         }
         {
             let requests = inner.requests.lock().expect("relay requests lock poisoned");
-            active_identities.extend(requests.active_identities());
+            active_accounts.extend(requests.active_accounts());
         }
 
-        let mut unanimous: Option<AuthIdentity> = None;
+        let mut unanimous: Option<PublicKey> = None;
         let mut mixed = false;
-        for identity in active_identities {
-            match &mut unanimous {
-                None => unanimous = Some(identity),
-                Some(existing) if existing.account == identity.account => {
-                    if existing.signer.is_none() && identity.signer.is_some() {
-                        existing.signer = identity.signer;
-                    }
-                }
+        for account in active_accounts {
+            match unanimous {
+                None => unanimous = Some(account),
+                Some(existing) if existing == account => {}
                 Some(_) => {
                     mixed = true;
                     break;
@@ -1919,8 +1897,8 @@ fn maybe_start_deciding(inner: &Arc<Inner>, in_flight: &mut Option<InFlightAuth>
         }
         if mixed {
             (!declined_anonymous).then_some(None)
-        } else if let Some(id) = unanimous {
-            (!declined_accounts.contains(&id.account)).then_some(Some(id))
+        } else if let Some(account) = unanimous {
+            (!declined_accounts.contains(&account)).then_some(Some(account))
         } else {
             (!declined_anonymous).then_some(None)
         }
@@ -1928,13 +1906,8 @@ fn maybe_start_deciding(inner: &Arc<Inner>, in_flight: &mut Option<InFlightAuth>
         None
     };
 
-    let Some(chosen) = candidate else {
+    let Some(for_account) = candidate else {
         return;
-    };
-
-    let (for_account, signer) = match chosen {
-        Some(identity) => (Some(identity.account), identity.signer),
-        None => (None, None),
     };
 
     {
@@ -1951,7 +1924,6 @@ fn maybe_start_deciding(inner: &Arc<Inner>, in_flight: &mut Option<InFlightAuth>
         relay: inner.relay.clone(),
         challenge: challenge.clone(),
         account: for_account,
-        signer,
     };
     *in_flight = Some(InFlightAuth::Deciding {
         for_account,
@@ -1977,7 +1949,7 @@ fn fail_waiting_work(
                 }
                 match account_filter {
                     None => true,
-                    Some(expected) => entry.auth.as_ref().map(|a| a.account) == expected,
+                    Some(expected) => entry.account == expected,
                 }
             })
             .map(|(id, _)| *id)
@@ -2154,8 +2126,7 @@ fn receive(
                     .requests
                     .lock()
                     .expect("relay requests lock poisoned")
-                    .subscription_identity(id)
-                    .map(|auth| auth.account);
+                    .subscription_account(id);
                 let can_auth = inner
                     .auth
                     .lock()
@@ -2258,7 +2229,7 @@ fn receive(
                     .lock()
                     .expect("relay pending lock poisoned")
                     .get(&event_id)
-                    .map(|pending| pending.auth.as_ref().map(|auth| auth.account));
+                    .map(|pending| pending.account);
                 if let Some(account) = send_account {
                     let can_auth = inner
                         .auth

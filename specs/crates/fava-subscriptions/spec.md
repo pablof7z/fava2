@@ -14,7 +14,7 @@
 
 - **Owns**:
   - Consulting `fava-routing` for read routes when `Scope::uses_routers()` holds and streaming newly discovered destinations into per-relay `Req` demands without waiting for slower routes.
-  - Honoring `Scope` relay modes: `use_relays(false)` (zero relay work, zero router calls), additive `on_relays` (full filters on explicit relays plus routed destinations), and exclusive `only_on_relays` (`Scope::with_exclusive_relays`, asking only those relays and skipping routers).
+  - Honoring `Scope` relay modes: `use_relays(false)` (zero relay work, zero router calls), additive `on_relays` (full filters on explicit relays plus routed destinations), and exclusive `only_on_relays` (`Scope::with_exclusive_relays`, asking only those relays and skipping routers), extracting only relay settings and acting account (`Option<PublicKey>`) so `fava-subscriptions` never retains any `Arc<dyn Signer>` and forwards only `ReqOptions::with_account(account)` to `fava-relay`.
   - Refiltering held relay `Req`s when live filters change and releasing all relay demand when filters become empty.
   - Exposing per-relay `RelayRequest` (`relay`, `filters`, `progress`) and conversation hooks (`on_event_seen`, `on_eose`, `on_closed`, `on_skipped`).
   - Explicit `RelayRequests::close()` teardown (while handles remain held), drop teardown when the last holder drops, per-relay `close_on_eose`, and `groupable(false)` unshared wire `REQ`s.

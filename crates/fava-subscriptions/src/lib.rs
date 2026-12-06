@@ -6,7 +6,7 @@ use fava_live::{Live, Value};
 use fava_primitives::{
     Event, FilterSnapshot, PublicKey, RelayUrl, SingleLetterTag, is_addressable, is_replaceable,
 };
-use fava_relay::{AuthIdentity, Relay, Req, ReqOptions, ReqProgress};
+use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::{Scope, Session};
 use lru::LruCache;
@@ -468,7 +468,7 @@ impl Callbacks {
                     });
                 }) as _
             }),
-            auth: None,
+            account: None,
         }
     }
 }
@@ -635,6 +635,7 @@ impl FavaSubscriptions {
             close_on_eose,
             hooks,
         } = input;
+        let scope = SubscriptionScope::from_scope(&scope);
         let mut filter_changes = filters.changes();
         let current = sendable(&filters.snapshot());
         let mut route = routing
@@ -672,7 +673,7 @@ impl FavaSubscriptions {
         );
         let relay_for = Arc::clone(&self.relay_for);
         let retained = Arc::clone(&demands);
-        let task = scope.uses_relays().then(|| tokio::spawn(async move {
+        let task = scope.uses_relays.then(|| tokio::spawn(async move {
             loop {
                 let inputs_changed = tokio::select! {
                     result = filter_changes.changed() => if result.is_err() { return; } else { true },
@@ -696,6 +697,25 @@ impl FavaSubscriptions {
     }
 }
 
+/// Signer-free projection of [`Scope`] retained by a live subscription and its refilter task.
+struct SubscriptionScope {
+    uses_relays: bool,
+    uses_routers: bool,
+    work_relays: BTreeSet<RelayUrl>,
+    account: Option<PublicKey>,
+}
+
+impl SubscriptionScope {
+    fn from_scope(scope: &Scope) -> Self {
+        Self {
+            uses_relays: scope.uses_relays(),
+            uses_routers: scope.uses_routers(),
+            work_relays: scope.work_relays().clone(),
+            account: scope.session().map(Session::public_key),
+        }
+    }
+}
+
 /// `filters` less those that match nothing, which are never routed or sent.
 fn sendable(filters: &[FilterSnapshot]) -> Vec<FilterSnapshot> {
     filters
@@ -707,7 +727,7 @@ fn sendable(filters: &[FilterSnapshot]) -> Vec<FilterSnapshot> {
 
 fn refresh(
     filters: &[FilterSnapshot],
-    scope: &Scope,
+    scope: &SubscriptionScope,
     route: Option<&Route>,
     relay_for: &Arc<RelayFor>,
     demand_set: &Requests,
@@ -715,11 +735,11 @@ fn refresh(
 ) {
     let route = route.map(Route::snapshot);
     let mut wanted = BTreeMap::<RelayUrl, Vec<FilterSnapshot>>::new();
-    if scope.uses_relays() && !filters.is_empty() {
-        for relay in scope.work_relays() {
+    if scope.uses_relays && !filters.is_empty() {
+        for relay in &scope.work_relays {
             add_filters(&mut wanted, relay.clone(), filters.to_vec());
         }
-        if scope.uses_routers()
+        if scope.uses_routers
             && let Some(route) = &route
         {
             for destination in route.destinations() {
@@ -836,12 +856,7 @@ fn refresh(
     for (request, filters) in moves {
         request.set_filters(filters);
     }
-    let account = scope.session().map(Session::public_key);
-    let auth = match scope.session() {
-        Some(Session::Signer(signer)) => Some(AuthIdentity::with_signer(Arc::clone(signer))),
-        Some(Session::ReadOnly(pubkey)) => Some(AuthIdentity::read_only(*pubkey)),
-        None => None,
-    };
+    let account = scope.account;
     let opened = opens
         .into_iter()
         .map(|(relay, filters, wanted)| {
@@ -857,8 +872,8 @@ fn refresh(
                     .as_ref()
                     .map(|completion| completion.heard.clone()),
             );
-            if let Some(auth) = auth.clone() {
-                options = options.with_auth(auth);
+            if let Some(account) = account {
+                options = options.with_account(account);
             }
             let request = connection.request(filters.clone(), options);
             (
@@ -2202,9 +2217,10 @@ mod tests {
 
         // Only the scope the refresh is given changes, as a route would: the same filters.
         let refresh_for = |scope: &Scope| {
+            let scope = SubscriptionScope::from_scope(scope);
             refresh(
                 &filters.snapshot(),
-                scope,
+                &scope,
                 None,
                 &mocked.owner.relay_for,
                 &subscription.owner.demands,
@@ -2452,13 +2468,14 @@ mod tests {
         let mock = transport.relay(&relay_url);
         mock.stepped(true);
 
+        let policy_signer = alice.signer();
         let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
-            move |challenge: fava_relay::AuthenticationChallenge| async move {
-                assert_eq!(challenge.account, Some(alice_pk));
-                let signer = challenge
-                    .signer
-                    .expect("signer session must forward signer in AuthIdentity");
-                Some(AuthenticationDecision::Authenticate { signer })
+            move |challenge: fava_relay::AuthenticationChallenge| {
+                let signer = Arc::clone(&policy_signer);
+                async move {
+                    assert_eq!(challenge.account, Some(alice_pk));
+                    Some(AuthenticationDecision::Authenticate { signer })
+                }
             },
         ));
 
@@ -2611,14 +2628,13 @@ mod tests {
             let mock = transport.relay(&relay_url);
             mock.stepped(true);
 
-            let observed = Arc::new(Mutex::new(None::<(Option<PublicKey>, bool)>));
+            let observed = Arc::new(Mutex::new(None::<Option<PublicKey>>));
             let observed_capture = Arc::clone(&observed);
             let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
                 move |challenge: fava_relay::AuthenticationChallenge| {
                     let observed_capture = Arc::clone(&observed_capture);
                     async move {
-                        *observed_capture.lock().unwrap() =
-                            Some((challenge.account, challenge.signer.is_some()));
+                        *observed_capture.lock().unwrap() = Some(challenge.account);
                         Some(AuthenticationDecision::Decline)
                     }
                 },
@@ -2655,11 +2671,7 @@ mod tests {
             .await;
 
             until(|| observed.lock().unwrap().is_some()).await;
-            assert_eq!(
-                *observed.lock().unwrap(),
-                Some((expected_account, false)),
-                "case {name}"
-            );
+            assert_eq!(*observed.lock().unwrap(), Some(expected_account), "case {name}");
             sub.close();
             mock.disconnect();
         }
@@ -2746,5 +2758,78 @@ mod tests {
             subscription.requests().snapshot()[0].filters.as_ref(),
             &[FilterSnapshot::new().kind(KIND_METADATA)]
         );
+    }
+
+    #[tokio::test]
+    async fn subscription_with_ephemeral_signer_drops_signer_immediately_while_open() {
+        use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
+
+        let relay_url = url("ephemeral-sub");
+        let transport = MockTransport::new();
+        let mock = transport.relay(&relay_url);
+        mock.stepped(true);
+
+        let observed = Arc::new(Mutex::new(None::<Option<PublicKey>>));
+        let observed_capture = Arc::clone(&observed);
+        let policy: Arc<dyn fava_relay::AuthenticationPolicy> = Arc::new(FnPolicy(
+            move |challenge: fava_relay::AuthenticationChallenge| {
+                let observed_capture = Arc::clone(&observed_capture);
+                async move {
+                    *observed_capture.lock().unwrap() = Some(challenge.account);
+                    Some(AuthenticationDecision::Decline)
+                }
+            },
+        ));
+
+        let relay = Relay::builder(
+            relay_url.clone(),
+            Arc::new(transport.clone()),
+            fava_event_model::EventInput {
+                record: Arc::new(|_, _| {}),
+                settled: Arc::new(|task| task()),
+            },
+        )
+        .auth_policies(vec![policy])
+        .build();
+
+        let routing = FavaRouting::new();
+        let owner = FavaSubscriptions::builder(
+            Arc::new(move |_, _| relay.clone()),
+            Arc::new(|task| task()),
+        )
+        .build();
+
+        let ephemeral_account = fava_test_support::TestAccount::new("ephemeral-sub-signer");
+        let ephemeral_pk = ephemeral_account.public_key();
+        let ephemeral = ephemeral_account.signer();
+        drop(ephemeral_account);
+        let weak = Arc::downgrade(&ephemeral);
+
+        let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        let scope = Scope::default()
+            .with_session(ephemeral)
+            .with_exclusive_relays([relay_url.clone()]);
+        let sub = owner.subscribe(SubscribeInput::new(filters.live(), scope), &routing);
+
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "fava-subscriptions must drop any signer from Scope immediately while subscription remains open"
+        );
+
+        // Account is still forwarded to fava-relay on NIP-42 AUTH even though signer is dropped.
+        mock.next_connect().await.accept();
+        let ClientMessage::Req { .. } = mock.next_write().await.finish() else {
+            panic!("expected REQ");
+        };
+        mock.reply(RelayMessage::Auth {
+            challenge: "ephemeral-sub-auth".into(),
+        })
+        .await;
+        until(|| observed.lock().unwrap().is_some()).await;
+        assert_eq!(*observed.lock().unwrap(), Some(Some(ephemeral_pk)));
+
+        sub.close();
+        mock.disconnect();
     }
 }

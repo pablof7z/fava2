@@ -96,14 +96,14 @@ impl<P: AuthenticationPolicy> From<P> for PreparedAuthPolicy {
     }
 }
 
-/// Shipped NIP-42 policy that automatically authenticates to relays declared in the acting
+/// Shipped NIP-42 policy that automatically authenticates to relays declared in the logged-in
 /// account's current NIP-65 relay list (kind `10002`).
 ///
 /// Retains only `FavaObservations` and a read-only `Live<Option<Session>>` from [`AuthContext`],
-/// sitting strictly below `FavaRelayPools` with zero reference cycles. Matches any `r` tag that is
-/// unmarked, `read`, or `write` (canonicalized via [`RelayUrl::parse`]) and falls through (`None`)
-/// for unlisted relays, missing relay lists, anonymous challenges, or accounts with no available
-/// signer.
+/// sitting strictly below `FavaRelayPools` with zero reference cycles. Resolves the signer solely
+/// from [`AuthContext::session`], matches any `r` tag that is unmarked, `read`, or `write`
+/// (canonicalized via [`RelayUrl::parse`]), and falls through (`None`) for unlisted relays,
+/// missing relay lists, anonymous challenges, or accounts without a matching logged-in signer.
 pub struct AcceptUserRelays {
     observations: FavaObservations,
     session: Live<Option<Session>>,
@@ -126,15 +126,12 @@ impl AuthenticationPolicy for AcceptUserRelays {
         let session = self.session.clone();
         Box::pin(async move {
             let account = challenge.account?;
-            let signer = challenge.signer.or_else(|| {
-                let current = session.snapshot();
-                match current.as_ref() {
-                    Some(Session::Signer(signer)) if signer.public_key() == account => {
-                        Some(Arc::clone(signer))
-                    }
-                    _ => None,
+            let signer = match session.snapshot().as_ref() {
+                Some(Session::Signer(signer)) if signer.public_key() == account => {
+                    Some(Arc::clone(signer))
                 }
-            })?;
+                _ => None,
+            }?;
             let events = observations
                 .query(
                     &[FilterSnapshot::new()
@@ -326,7 +323,6 @@ mod tests {
             relay: relay.clone(),
             challenge: "c".into(),
             account: Some(alice.public_key()),
-            signer: None,
         };
 
         // Logged out: no signer available -> falls through.
@@ -365,7 +361,6 @@ mod tests {
             relay: RelayUrl::parse("wss://r.example").unwrap(),
             challenge: "x".into(),
             account: None,
-            signer: None,
         };
         assert!(matches!(
             (from_concrete.0)(&ctx).decide(challenge.clone()).await,

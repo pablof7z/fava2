@@ -57,7 +57,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 
 ## Connection and sends
 
-`relay.send(event)` (`event: fava_primitives::Event`, already signed) returns a `SendHandle` at once. `SendHandle`
+`relay.send(event, account)` (`event: fava_primitives::Event`, already signed; `account: Option<PublicKey>`, optional acting account for NIP-42 AUTH) returns a `SendHandle` at once. `SendHandle`
 implements `Future<Output = Option<SendOutcome>>`: it resolves to `Some(SendOutcome::Accepted { message })` or
 `Some(SendOutcome::Refused { message })` only on the relay's own `OK` for that event id. While retained
 (not released) a `SendHandle` has no other way to settle — it is written again on every new connection
@@ -95,7 +95,7 @@ have been delivered or rejected (`Relay::builder` takes `EventInput { record, se
 `FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events.
 `relay.request(filters, options)` takes `ReqOptions`: three optional callbacks, one per kind of frame,
-and `groupable`. `on_event_seen(event)` runs for every `EVENT` frame on any subscription the `Req`
+`groupable`, and an optional acting `account` (`with_account(PublicKey)`) for NIP-42 AUTH. `on_event_seen(event)` runs for every `EVENT` frame on any subscription the `Req`
 references whose event `fava-events` verified and kept or already held, repeats included (the held
 `Arc<Event>`), and never for an invalid, deleted or expired event. A covering subscription carries
 events outside the `Req`'s own filters, and an event can arrive on two subscriptions the `Req`
@@ -160,13 +160,13 @@ or the transport's error text.
 
 ## Scope
 
-- **NIP-42 AUTH, observing `NOTICE`.** These belong to `Relay` — answering AUTH and surfacing
-  `NOTICE` are part of what a relay connection does — but
-  none is built yet: the wire codec and relay runtime carry no `AUTH` frame handling;
-  `RelayMessage::Notice` is decoded by `decode`, but the relay runtime's `receive()`
-  has no match arm for it, so nothing surfaces it publicly yet. Which account authenticates a
-  connection, and what happens when AUTH fails, is [Authentication](../../docs/specs/authentication.md)'s
-  to decide; answering AUTH on the connection itself is still `fava-relay`'s unfinished work.
+- **NIP-42 AUTH and observing `NOTICE`.** Single-socket NIP-42 `AUTH` is built on `Relay`:
+  `RelayBuilder::auth_policies(...)` installs the ordered `AuthenticationPolicy` chain,
+  `Relay::authentication()` exposes `Live<RelayAuthState>`, and `Relay::send(event, account)` /
+  `ReqOptions::with_account(account)` pass only `Option<PublicKey>` (`AuthenticationChallenge`
+  carries `{ relay, challenge, account }`, never a signer — the policy owns obtaining the signer to
+  authenticate with). `RelayMessage::Notice` is decoded by `decode`, while `Relay::notices()` is
+  still unbuilt. See [Authentication](../../docs/specs/authentication.md).
 - **A relay registry.** Callers can reuse `Relay` handles through a registry. Each `Relay` owns
   the connection work requested through its handles.
 - Relay scoring, blocklists, address filtering, NIP-50 `search`, and NIP-77 negentropy are out of

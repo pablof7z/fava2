@@ -21,10 +21,11 @@ use prompt::{AuthPrompt, history_json, pending_json};
 struct AuthPromptObject(AuthPrompt);
 
 #[cfg(test)]
-pub(crate) fn test_prompt() -> (Value, std::sync::Arc<dyn fava_relay::AuthenticationPolicy>) {
+pub(crate) fn test_prompt(
+    session: fava_live::Live<Option<fava::Session>>,
+) -> (Value, std::sync::Arc<dyn fava_relay::AuthenticationPolicy>) {
     let prompt = AuthPrompt::new();
-    let policy: std::sync::Arc<dyn fava_relay::AuthenticationPolicy> =
-        std::sync::Arc::new(prompt.clone());
+    let policy = prompt.bound_policy(session);
     (app(AuthPromptObject(prompt)), policy)
 }
 
@@ -89,7 +90,7 @@ pub fn auth_prompt() -> Module {
                     Some(Receiver::Ref),
                     params![("id", "u64")],
                     "pub fn approve(&self, id: u64) -> Result<(), String>",
-                    "Approves pending auth challenge `id` using the signer attached to the challenge. Fails without removing the entry if no signer is attached; use `.approve_as(id, signer)` instead.",
+                    "Approves pending auth challenge `id` using the matching logged-in session signer. Fails without removing the entry if no matching logged-in signer is available; use `.approve_as(id, signer)` instead.",
                     |call| {
                         let id = call.convert(0, convert::unsigned)?;
                         call.app::<AuthPromptObject>()?

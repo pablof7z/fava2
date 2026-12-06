@@ -1656,10 +1656,11 @@ should return `Result` while live `observe`/`subscribe` stay infallible. Answere
   routers, `FavaRouting`, and `publications.start_delivery()` are created (removing
   `FavaRelayPools::install_auth_policies` and `AcceptUserRelays`'s `Weak<Inner>`, A58, relays
   A66). `fava` ships `AuthContext`, `PreparedAuthPolicy`, and `AcceptUserRelays` (auto-authenticating
-  to relays listed in the acting account's NIP-65 kind `10002` list queried via `FavaObservations`,
-  holding `observations` and `session` directly with no reference cycle) and re-exports `Decline`
+  to relays listed in the logged-in account's NIP-65 kind `10002` list queried via `FavaObservations`,
+  resolving the signer solely from `AuthContext::session()` and holding `observations` and `session`
+  directly with no reference cycle) and re-exports `Decline`
   and `fava-relay`'s authentication types (`AuthenticationPolicy`, `AuthenticationChallenge`,
-  `AuthenticationDecision`, `AuthenticationDecisionFuture`, `AuthIdentity`, `RelayAuthState`). There
+  `AuthenticationDecision`, `AuthenticationDecisionFuture`, `RelayAuthState`). There
   is no `AuthenticationSigner` adapter in `fava`: `fava-relay` signs kind `22242` `AUTH` events
   directly through `fava-signer` ([Authentication](authentication.md) A19).
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `Fava` has no
@@ -1843,7 +1844,7 @@ The app lists its routers in `FavaBuilder::routers` (A56, A58). Each `PreparedRo
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`), the router and NIP-42 authentication
 assembly types (`RouterContext`, `PreparedRouter`, `AuthContext`, `PreparedAuthPolicy`,
 `AcceptUserRelays`, `Decline`, `AuthenticationPolicy`, `AuthenticationChallenge`,
-`AuthenticationDecision`, `AuthenticationDecisionFuture`, `AuthIdentity`, `RelayAuthState`), and the
+`AuthenticationDecision`, `AuthenticationDecisionFuture`, `RelayAuthState`), and the
 subscription types (`Subscription`, `SubscribeBuilder`, `Filter` and `Values`, which `fava`
 defines (A32; the handle's behaviour is in A32; no other
 filter type, A30), `LiveQuery`, `ValueSubscription`, `RelayRequest`, and

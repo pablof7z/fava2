@@ -187,16 +187,16 @@ def exercise_interactive_cards(binary: str) -> None:
             terminal.expect(("1 PENDING", "needs signer"), offset)
             terminal.expect("AUTH REQUESTED", offset)
 
-            # Pass the anonymous mixed-identity challenge via keyboard `p`, then approve Bob's challenge #3 via keyboard `a`!
+            # Pass the anonymous mixed-identity challenge via keyboard `p`, then approve non-logged-in Bob's challenge #3 via approve_as!
             offset = terminal.send(ALT_DOWN)
             terminal.expect(("collapse", "rows"), offset)
             offset = terminal.send(KEY_UP)
             terminal.expect(("d decline", "p pass"), offset)
             offset = terminal.send("p")
             terminal.expect(("$auth.pass(2)", ALICE_PROMPT), offset)
-            terminal.expect(("1 PENDING", "signer ready"), offset)
+            terminal.expect(("1 PENDING", "needs signer"), offset)
 
-            bob_offset = approve_top_challenge_via_card(terminal, 3)
+            bob_offset = terminal.send("$auth.approve_as(3, $bob_signer)\r")
             terminal.expect(ALICE_PROMPT, bob_offset)
             terminal.expect(f"AUTH {BOB_PREFIX}", bob_offset)
 
