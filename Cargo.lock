@@ -1634,9 +1634,11 @@ dependencies = [
  "fava-scope",
  "fava-test-support",
  "fava-transport-mock",
+ "fava-uniffi",
  "lru 0.19.0",
  "serde_json",
  "tokio",
+ "uniffi",
 ]
 
 [[package]]
@@ -3799,6 +3801,7 @@ dependencies = [
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-signer-local",
+ "fava-simple-groups",
  "fava-transport-websocket",
  "fava-uniffi",
  "uniffi",

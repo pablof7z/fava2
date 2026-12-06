@@ -7,7 +7,7 @@ mod relay;
 mod requests;
 mod transport;
 #[cfg(feature = "uniffi")]
-mod uniffi;
+pub mod uniffi;
 mod wire;
 
 pub use auth::{

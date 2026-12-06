@@ -1,2 +1,9 @@
 [bindings.swift]
 omit_argument_labels = true
+# The functions behind `SimpleGroup{Metadata,Admins,Members}.fromEvent(_:)`
+# (swift/LiveSimpleGroupState.swift) are visible to the package's `Fava` target and to no app.
+package_functions = [
+    "packageSimpleGroupMetadataFromEvent",
+    "packageSimpleGroupAdminsFromEvent",
+    "packageSimpleGroupMembersFromEvent",
+]

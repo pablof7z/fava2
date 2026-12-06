@@ -35,8 +35,10 @@ uniffi = [
     "fava-event-store/uniffi",
     "fava-primitives/uniffi",
     "fava-publications/uniffi",
+    "fava-relay/uniffi",
     "fava-relay-pools/uniffi",
     "fava-scope/uniffi",
+    "fava-subscriptions/uniffi",
 ]
 
 [dev-dependencies]

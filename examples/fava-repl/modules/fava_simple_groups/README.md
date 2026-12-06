@@ -47,7 +47,7 @@ read-only public keys for `_@f7z.io` and `_@fiatjaf.com`.
 ```text
 $group = SimpleGroup::new("goostublargh", [$relay])
 $messages = $group.content_subscribe($fava, { kinds: [9, 11], limit: 50 }).start()
-$metadata = $group.metadata($fava).start().live()
+$metadata = $group.metadata($fava).0.query.start().live()
 $published = $group.publish($fava, $post).start()
 $messages
 $metadata
@@ -57,30 +57,38 @@ The configuration record stands in for the Rust callback. Its fields are applied
 filter the group supplies, preserving that filter's group id and the ordinary live/nested input
 bindings. Content reads return the normal subscription builder, with its settings, collector
 and widget. Publishing returns the normal publication builder; `start()` returns its id,
-which identifies the resulting publication and its progress. Metadata is the native live
-optional value, null until state is available. Displaying `$metadata` follows updates, selected
-by the ordinary query's newest `created_at` ordering.
+which identifies the resulting publication and its progress. Metadata, administrator, and member
+reads all return one `{ relay, query }` entry per selected relay in supplied order; each `query`
+is a lazy `LatestQuery` tracking the single newest state event on that relay by `(created_at, id)`.
 
 The [content showcase](../../showcase/simple-groups-content/) replays signed public records
 without changing their authors, ids, signatures or tags, then writes as a newly generated user.
 
-Read relay-published administrator/member entries or discover hosted groups through the ordinary
-typed query adapters:
+Read per-relay metadata, administrator, and member snapshots or discover hosted groups:
 
 ```text
+$metadata_reads = $group.metadata($fava)
+$metadata = $metadata_reads.0.query.start()
 $admin_reads = $group.admins($fava)
 $admins = $admin_reads.0.query.start()
 $member_reads = $group.members($fava)
 $members = $member_reads.0.query.start()
 $hosted = simple_groups_on($fava, $relay).start()
+$metadata.live
 $admins.live
 $members.live
 $hosted.live
 ```
 
-Each direct read keeps its relay URL alongside the query. The `relay_pubkey` field comes from the
-group state event's `pubkey`. Administrator rows also have `pubkey` and `roles`, member rows have
-`member`, and discovery rows have decoded `metadata`.
+Each per-relay `query` accepts ordinary `LatestQuery` options (`skip_cache()`, `close_on_eose()`,
+`with_session(...)`, `use_relays(...)`) before `.start()`, and each started read exposes `.live`,
+`.requests()`, `.backfill()`, `.close()`, and `.stop()`. Every decoded snapshot stays `null` until
+a state event arrives and retains `event_id` and `relay_pubkey` alongside its decoded state:
+`SimpleGroupMetadata` fields, `{ event_id, relay_pubkey, admins: [{ pubkey, roles }] }`, or
+`{ event_id, relay_pubkey, members }`. `SimpleGroupMetadata::from_event($event)`,
+`SimpleGroupAdmins::from_event($event)`, and `SimpleGroupMembers::from_event($event)` decode
+individual state events directly. Discovery rows from `simple_groups_on` pair `relay_pubkey` with
+decoded `metadata`.
 
 ## Publish one event into several groups
 

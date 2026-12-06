@@ -226,6 +226,7 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
         20,
     )
     .await;
+    let saved_metadata_id = saved_metadata.id;
     transport
         .relay(&red_host)
         .store([shared_post.clone(), overlap_post.clone(), saved_metadata]);
@@ -287,8 +288,11 @@ async fn follows_composes_or_lists_and_feeds_with_attribution_unknown_metadata_a
             && rows.iter().any(|(person, group, metadata)| {
                 *person == alice.public_key()
                     && group == &saved
-                    && metadata.as_ref().and_then(|value| value.name.as_deref())
-                        == Some("Saved room")
+                    && metadata.as_ref().is_some_and(|value| {
+                        value.event_id == saved_metadata_id
+                            && value.relay_pubkey == host.public_key()
+                            && value.name.as_deref() == Some("Saved room")
+                    })
             })
             && rows
                 .iter()

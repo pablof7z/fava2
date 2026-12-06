@@ -313,6 +313,17 @@ Cargo native package, or preserve the consumer packaging behavior while cleaning
 workflow; the user chose preservation. `fava-cli swift` keeps its Cargo-package input and Cargo
 compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
 
+> decisions 1: yes, make all three per-relay (no group-wide metadata)
+> 2. yes, keep event id
+> 3. yes, one event per relay/group
+> 4. include
+
+2026-12-06, current conversation; exact session identifier and UTC message time unavailable. Question
+4 asked whether to include Swift/UniFFI bindings for `fava-simple-groups`'s per-relay state reads
+(`metadata`, `admins`, `members`) and reactive subscription lifecycle/progress visibility so Apple
+apps can distinguish populated, present empty, confirmed absent, refused (`CLOSED`), and
+disconnected/reconnecting state with zero polling. The user agreed ("4. include"; A34).
+
 ## Assumptions
 
 - A1. **One projection per crate, behind its `uniffi` feature** (the user's choice, 2026-11-06).
@@ -352,11 +363,12 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   would be a second door for a Rust app with the feature on. UniFFI's generated glue is written
   in the same module and reaches private items. A projection type that exists only for Swift
   (`LiveProfile`) lives in that module and is not re-exported. With the feature off the module
-  does not exist, and with it on a Rust app still sees one door, with one exception (A19): the
-  three Swift-only types that another crate's projection must name (`PublicKeyValues`,
-  `PublicKeyQuery`, `LiveCurrentPubkey`) are `pub` in `fava`'s `uniffi` module, which is `pub mod`
-  with the feature on (a module named for what it is, where they had been `#[doc(hidden)]`
-  re-exports at the crate root). Every other item of the module stays private.
+  does not exist, and with it on a Rust app still sees one door, with one exception (A19, A34): the
+  Swift-only types that another crate's projection must name (`PublicKeyValues`, `PublicKeyQuery`,
+  `LiveCurrentPubkey`, `LiveBackfill`, and `LiveRelayRequests` in `fava::uniffi`; `LiveConnection`,
+  `LiveConnectError`, and `LiveReqProgress` in `fava_relay::uniffi`; `LiveBackfill` and
+  `LiveRelayRequests` in `fava_subscriptions::uniffi`) are `pub` in their crate's `pub mod uniffi`
+  with the feature on. Every other item of each `uniffi` module stays private.
 - A3. **No payload format.** Events, profiles, lists and live values cross as UniFFI objects:
   a handle to the Rust value, whose fields Swift reads one call at a time. Nothing is serialized
   ahead of being read, so FlatBuffers, JSON and UniFFI records of events are all unused. Numbers
@@ -609,9 +621,12 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `LiveSource` conformance of its live value in `swift/`), `fixtures/swift-fava` (the macOS
   `swift test` of an app's flow against a local relay, step 3) and `crates/fava-uniffi-bench` (the
   crossing bench, A3). None is an app; all are what `fava-cli swift` is run on. `fava`'s own
-  `swift/` holds the `LiveSource` conformances of its two live values and the `@Held` and `@Live`
+  `swift/` holds the `LiveSource` conformances of its live values and the `@Held` and `@Live`
   wrappers; `fava-feed`'s holds `FeedRows` and the conformance of its list; `fava-profile`'s the
-  conformance of its live profile.
+  conformance of its live profile; `fava-relay`'s (`LiveRelay.swift`), `fava-subscriptions`'s
+  (`LiveRelayRequests.swift`), and `fava-simple-groups`'s (`LiveSimpleGroupState.swift`) hold the
+  `LiveSource` conformances for relay status, subscription lifecycle, and per-relay group state
+  reads (A34).
 - A12. **Decided: deltas** (2026-11-06). A5 is the design.
 - A13. **Rust API changes the bindings need**, each in its owning crate, specified and tested there:
   - Done: `fava-profile`'s `fava.profile(key) -> Live<Option<Profile>>` (master `ee34447e` as a
@@ -756,11 +771,13 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   back kept the REQ open. A subscription's events reach Swift through `fava-feed`'s `Feed` (A5),
   which takes the unstarted `SubscribeBuilder` and applies the list's own steps on the main
   actor. A subscription's per-relay progress reaches Swift as a live projection of
-  `Subscription::requests()`: each `RelayRequest`'s `progress` is a `Live<ReqProgress>` whose
-  `state` is `ReqState::Pending`, `Active` or `Closed(String)`, the `CLOSED` message, and whose
-  `eose` is whether the relay has answered the stored events. It is read as A4 reads a live value
-  and is built when an app needs a relay's progress (none does yet; the showcase shows a feed and
-  names, A19). A wake with a snapshot (A4) and a feed's steps (A5) are the only two ways Rust pushes into
+  `requests()` and `backfill()` owned by `fava-subscriptions` (`Backfill`, `RelayRequest`,
+  `LiveBackfill`, `LiveRelayRequests`) over `fava-relay`'s projections (`Relay`, `Connection`,
+  `ReqState`, `ReqProgress`, `TransportError`, `LiveConnection`, `LiveConnectError`,
+  `LiveReqProgress`), built in A34 for `fava-simple-groups`'s per-relay state subscriptions. Each
+  `RelayRequest`'s `progress()` is a `LiveReqProgress` whose `state` is `ReqState.pending`,
+  `.active`, or `.closed(String)` (the `CLOSED` message) and whose `eose` is whether the relay has
+  answered the stored events, read as A4 reads a live value. A wake with a snapshot (A4) and a feed's steps (A5) are the only two ways Rust pushes into
   Swift. Each is started by Swift, ended by dropping a `Listening`, and received by hand-written
   Swift of the packages (`Observed`, `FeedRows`) that hops to the main actor; the app implements
   no listener.
@@ -798,7 +815,9 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   remote signer, so like `sign` it returns as a live value when an app reads private content, and
   the store is the app's port, A17), `Fava.relays`, `Fava.router::<R>()` and the routers'
   `add`/`remove`/`set`, `with_recent_check_capacity`, `Filter.custom_tags` and `snapshot`,
-  `Subscription.requests` (A18), `Values` forms with no projected live value (a live kind list),
+  bare `Subscription` (A18; `RelayRequest`, `Backfill`, `LiveRelayRequests`, and `LiveBackfill`
+  are projected in `fava-subscriptions` and re-exported in `fava::uniffi` for `LatestSubscription`
+  projections, A34), `Values` forms with no projected live value (a live kind list),
   the `content!` mentions and the tag, `id`, `pubkey` and `sig` setters of `EventBuilder`, which
   need `Tag` arguments. `fava-profile` projects `fava.profile(_:)`, a live `Profile?` with the
   readers `nameToShow`, `name`, `displayName`, `about`, `picture`, `banner`, `website`, `nip05`
@@ -955,7 +974,8 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   `answers()` or `signingError()`. `fava`: `can_sign() -> Live<bool>` and, from `fava-relay-pools`,
   `open_requests() -> Live<usize>` (`Fava.openRequests()` in Swift), the sum of every relay's
   `subscriptions()`; the Relays tab is the one reader, and it is how a test outside the app's
-  process reads the REQs. `live!` has a `copy` form for plain values. `fava-event-builder` omits
+  process reads the REQs. `live!` has `copy` and `clone` forms for plain `Copy` values and `Clone`
+  UniFFI records/enums (A34). `fava-event-builder` omits
   argument labels (`EventBuilder().kind(1).setContent(text)`).
 - A30. **Signposts.** The package times, on the main actor, `Observed.init`, `Observed.reread`
   and `FeedRows.apply` (with the batch's changed rows, k) as `os_signpost` intervals of subsystem
@@ -991,6 +1011,45 @@ compilation. Repository builds, checks and invocation of `fava-cli` use Bazel.
   with `.build() -> PreparedRouter`. `fallbackRouter(relays:)` forwards directly to Rust's
   `FallbackRouter::build(relays)`.
 
+- A34. **Relay/subscription lifecycle and per-relay `fava-simple-groups` state reads (2026-12-06,
+  decision 4).** Every type is projected inside its owning crate behind its `uniffi` feature with
+  push-based `LiveSource`/`Observed` reactivity and zero polling:
+  - `fava-uniffi`: `fava_uniffi::live!` gains a `clone` arm (`($name, clone $value)`) for `Clone`
+    UniFFI value types (records and enums such as `ReqProgress`) that cross by value rather than
+    behind `Arc`.
+  - `fava-relay`: adds `uniffi.toml` (`omit_argument_labels = true`), derives UniFFI directly on
+    `Relay`, `Connection`, `ReqState`, `ReqProgress`, and `TransportError`, exposes
+    `pub mod uniffi` with `Relay::{url, connection, connectError}`, `TransportError::description`,
+    `LiveConnection`, `LiveConnectError`, and `LiveReqProgress`, and adds
+    `crates/fava-relay/swift/LiveRelay.swift` (`LiveSource` conformances for those three live
+    types).
+  - `fava-subscriptions`: adds its own `uniffi` feature, `uniffi.toml` (`omit_argument_labels =
+    true`), UniFFI derives on `Backfill` and `RelayRequest`, and `pub mod uniffi` exporting
+    `RelayRequest::{relay, progress}` (keeping `filters` internal to Rust), `LiveBackfill`, and a
+    dedicated `LiveRelayRequests` wrapper (returning `Vec<Arc<RelayRequest>>` on `snapshot()`,
+    without adding a general list arm to `fava_uniffi::live!`), plus
+    `crates/fava-subscriptions/swift/LiveRelayRequests.swift` (`LiveSource` conformances for
+    `LiveBackfill` and `LiveRelayRequests`).
+  - `fava`: enables `fava-relay/uniffi` and `fava-subscriptions/uniffi` under its `uniffi` feature
+    and re-exports `LiveBackfill` and `LiveRelayRequests` in `fava::uniffi` so downstream crates
+    projecting `LatestSubscription` need not depend on `fava-subscriptions` directly.
+  - `fava-simple-groups`: removes eager group-wide `SimpleGroup.metadata(_:)`. Projects
+    `SimpleGroup.relays()` and lazy per-relay `SimpleGroup.{metadata, admins, members}(_:)`
+    returning `[SimpleGroup{Metadata,Admins,Members}Query]` in supplied relay order. Each query
+    carries `relay()`, copy-builder option setters (`skipCache`, `closeOnEose`, `useRelays`,
+    `withSession`, `acceptedStaleness`, `withoutAcceptedStaleness`, `groupable`), and `start() ->
+    SimpleGroup{Metadata,Admins,Members}Subscription`. Each started subscription exposes
+    `relay()`, `live() -> LiveSimpleGroup{Metadata,Admins,Members}`, `requests() ->
+    LiveRelayRequests`, `backfill() -> LiveBackfill`, `close()`, and `stop()`. Snapshot objects
+    (`SimpleGroupMetadata`, `SimpleGroupAdmins`, `SimpleGroupMembers`) expose `fromEvent(_:)`,
+    `eventId()`, `relayPubkey()`, and their full decoded fields/entries (`SimpleGroupAdmin` record
+    for admins; boolean getters `isPrivate`, `isRestricted`, `isHidden`, `isClosed`, `isLivekit`
+    and raw `tags()` on metadata). `crates/fava-simple-groups/swift/LiveSimpleGroupState.swift`
+    replaces `LiveSimpleGroupMetadata.swift` with `LiveSource` conformances for all three live
+    snapshot types. `examples/fava-groups/ios/Sources/GroupScreen.swift` uses
+    `group.metadata(fava)[0].start().live()`, and `fixtures/swift-fava` tests all three per-relay
+    state reads and reactive lifecycle outcomes with zero polling.
+
 ## Design
 
 ### What crosses, and how
@@ -1011,6 +1070,8 @@ Rust surface (A2):
 | `fava.profile(key) -> Live<Option<Profile>>`, `profile.name_to_show()` | `fava.profile(key)`, a live object whose snapshot is a `Profile` or `nil`; `profile.nameToShow()` (A20, A22) |
 | `fava.publish(builder).start()?` | `try fava.publish(.builder(builder)).start()` |
 | `fava.publication(id) -> Option<Live<PublicationState>>` | `fava.publication(id)`, a live object |
+| `group.{metadata,admins,members}(&fava) -> Vec<(RelayUrl, LatestQuery<T>)>` | `group.{metadata,admins,members}(fava)` -> `[SimpleGroup{Metadata,Admins,Members}Query]`, each `.start()` returning a subscription with `live()`, `requests()`, `backfill()`, `close()`, `stop()` (A34) |
+| `RelayRequest::{relay, progress}`, `Relay::{url, connection, connect_error}`, `Backfill` | `RelayRequest` (`relay()`, `progress()`), `Relay` (`url()`, `connection()`, `connectError()`), `LiveRelayRequests`, `LiveBackfill`, `LiveReqProgress`, `LiveConnection`, `LiveConnectError` (A34) |
 | `PublishError`, `fava_nip19::Error` | thrown Swift errors (A8) |
 | `SignError` in `PublicationState` | `SignError`, an object with `description()` (A19) |
 

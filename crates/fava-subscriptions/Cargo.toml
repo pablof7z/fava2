@@ -15,6 +15,12 @@ fava-scope.workspace = true
 fava-primitives.workspace = true
 lru.workspace = true
 tokio.workspace = true
+fava-uniffi = { workspace = true, optional = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Projects this crate's API for Swift. See docs/specs/swift-bindings.md.
+uniffi = ["dep:fava-uniffi", "dep:uniffi", "fava-primitives/uniffi", "fava-relay/uniffi"]
 
 [dev-dependencies]
 cucumber.workspace = true

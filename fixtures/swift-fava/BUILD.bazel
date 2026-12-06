@@ -14,6 +14,7 @@ _DEPS = [
     "//crates/publications-store/json:lib",
     "//crates/fava-relay-pools:lib",
     "//crates/fava-signer-local:lib",
+    "//crates/fava-simple-groups:lib",
     "//crates/fava-transport-websocket:lib",
     "//crates/fava-uniffi:lib",
     "//crates/routers/app:lib",

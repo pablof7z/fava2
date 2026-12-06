@@ -17,6 +17,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::time::Instant;
 
+#[cfg(feature = "uniffi")]
+pub mod uniffi;
+
+#[cfg(feature = "uniffi")]
+::uniffi::setup_scaffolding!();
+
 /// How many recent relay checks `FavaSubscriptions` remembers unless told otherwise.
 pub const DEFAULT_RECENT_CHECK_CAPACITY: NonZeroUsize = NonZeroUsize::new(100_000).unwrap();
 
@@ -248,6 +254,7 @@ impl Checks {
 /// See [`FavaSubscriptions::subscribe`]'s example, which reads a `RelayRequest` out of the
 /// `RelayRequests` it returns.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct RelayRequest {
     /// The relay connection this REQ was opened on.
     pub relay: Relay,
@@ -261,6 +268,7 @@ pub struct RelayRequest {
 
 /// Initial relay-read completion for a subscription started with `close_on_eose`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum Backfill {
     /// Routing is unresolved or an initial relay response is still outstanding.
     #[default]

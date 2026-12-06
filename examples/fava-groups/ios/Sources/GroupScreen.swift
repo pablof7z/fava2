@@ -17,7 +17,7 @@ struct GroupScreen: View {
         _rows = Held(source) { fava in
             FeedRows(Feed(subscriptions: [group.contentSubscribe(fava, [9], 50)]))
         }
-        _metadata = Live(source) { fava in group.metadata(fava) }
+        _metadata = Live(source) { fava in group.metadata(fava)[0].start().live() }
     }
 
     var body: some View {

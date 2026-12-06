@@ -21,7 +21,7 @@ mod uniffi;
 pub use composition::{SimpleGroupQueries, simple_groups_admined_by, simple_groups_membered_by};
 pub use list::List;
 pub use metadata::{SimpleGroupMetadata, SimpleGroupMetadataEdit};
-pub use reads::{SimpleGroupAdmin, simple_groups_on};
+pub use reads::{SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, simple_groups_on};
 
 /// Adds or updates a simple group's user and roles.
 pub const KIND_SIMPLE_GROUP_PUT_USER: u16 = 9000;

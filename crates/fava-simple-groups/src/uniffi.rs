@@ -1,35 +1,230 @@
 //! The Swift projection of relay-bound group reads, posts and join requests.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use fava::{Fava, PublishBuilder, SubscribeBuilder};
+use fava::uniffi::{LiveBackfill, LiveRelayRequests};
+use fava::{Fava, LatestQuery, LatestSubscription, PublishBuilder, Session, SubscribeBuilder};
 use fava_event_builder::EventBuilder;
-use fava_primitives::ParseError;
+use fava_primitives::{Event, EventId, ParseError, PublicKey, RelayUrl};
 
-use crate::{SimpleGroup, SimpleGroupMetadata, SimpleGroupPublish};
+use crate::{
+    SimpleGroup, SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetadata,
+    SimpleGroupPublish,
+};
 
 fava_uniffi::live!(
-    /// A group's metadata, `nil` until matching metadata is known.
-    LiveSimpleGroupMetadata, Option<SimpleGroupMetadata>
+    /// A group's metadata on one relay, `nil` until matching metadata is known.
+    pub(crate) LiveSimpleGroupMetadata, Option<SimpleGroupMetadata>
+);
+
+fava_uniffi::live!(
+    /// A group's administrators on one relay, `nil` until a matching event is known.
+    pub(crate) LiveSimpleGroupAdmins, Option<SimpleGroupAdmins>
+);
+
+fava_uniffi::live!(
+    /// A group's members on one relay, `nil` until a matching event is known.
+    pub(crate) LiveSimpleGroupMembers, Option<SimpleGroupMembers>
+);
+
+/// Projects a per-relay lazy state query (`LatestQuery<T>`) and its started handle
+/// (`LatestSubscription<T>`).
+macro_rules! state_read {
+    (
+        $query:ident,
+        $subscription:ident,
+        $live:ident,
+        $snapshot:ty,
+        $query_doc:literal,
+        $sub_doc:literal
+    ) => {
+        #[doc = $query_doc]
+        #[derive(::uniffi::Object)]
+        pub(crate) struct $query {
+            relay: RelayUrl,
+            query: LatestQuery<$snapshot>,
+        }
+
+        impl $query {
+            pub(crate) fn new(relay: RelayUrl, query: LatestQuery<$snapshot>) -> Arc<Self> {
+                Arc::new(Self { relay, query })
+            }
+
+            fn with_query(&self, query: LatestQuery<$snapshot>) -> Arc<Self> {
+                Arc::new(Self {
+                    relay: self.relay.clone(),
+                    query,
+                })
+            }
+        }
+
+        #[fava_uniffi::export]
+        impl $query {
+            #[uniffi::method(name = "relay")]
+            pub(crate) fn uniffi_relay(&self) -> RelayUrl {
+                self.relay.clone()
+            }
+
+            #[uniffi::method(name = "skipCache")]
+            pub(crate) fn uniffi_skip_cache(&self) -> Arc<Self> {
+                self.with_query(self.query.clone().skip_cache())
+            }
+
+            #[uniffi::method(name = "closeOnEose")]
+            pub(crate) fn uniffi_close_on_eose(&self) -> Arc<Self> {
+                self.with_query(self.query.clone().close_on_eose())
+            }
+
+            #[uniffi::method(name = "useRelays")]
+            pub(crate) fn uniffi_use_relays(&self, use_relays: bool) -> Arc<Self> {
+                self.with_query(self.query.clone().use_relays(use_relays))
+            }
+
+            #[uniffi::method(name = "withSession")]
+            pub(crate) fn uniffi_with_session(&self, session: &Arc<Session>) -> Arc<Self> {
+                self.with_query(self.query.clone().with_session(Session::clone(session)))
+            }
+
+            #[uniffi::method(name = "acceptedStaleness")]
+            pub(crate) fn uniffi_accepted_staleness(&self, staleness: Duration) -> Arc<Self> {
+                self.with_query(self.query.clone().accepted_staleness(staleness))
+            }
+
+            #[uniffi::method(name = "withoutAcceptedStaleness")]
+            pub(crate) fn uniffi_without_accepted_staleness(&self) -> Arc<Self> {
+                self.with_query(self.query.clone().without_accepted_staleness())
+            }
+
+            #[uniffi::method(name = "groupable")]
+            pub(crate) fn uniffi_groupable(&self, groupable: bool) -> Arc<Self> {
+                self.with_query(self.query.clone().groupable(groupable))
+            }
+
+            #[uniffi::method(name = "start")]
+            pub(crate) fn uniffi_start(&self) -> Arc<$subscription> {
+                Arc::new($subscription {
+                    relay: self.relay.clone(),
+                    subscription: self.query.clone().start(),
+                })
+            }
+        }
+
+        #[doc = $sub_doc]
+        #[derive(::uniffi::Object)]
+        pub(crate) struct $subscription {
+            relay: RelayUrl,
+            subscription: LatestSubscription<$snapshot>,
+        }
+
+        #[fava_uniffi::export]
+        impl $subscription {
+            #[uniffi::method(name = "relay")]
+            pub(crate) fn uniffi_relay(&self) -> RelayUrl {
+                self.relay.clone()
+            }
+
+            #[uniffi::method(name = "live")]
+            pub(crate) fn uniffi_live(&self) -> Arc<$live> {
+                $live::new(self.subscription.live())
+            }
+
+            #[uniffi::method(name = "requests")]
+            pub(crate) fn uniffi_requests(&self) -> Arc<LiveRelayRequests> {
+                LiveRelayRequests::new(self.subscription.requests())
+            }
+
+            #[uniffi::method(name = "backfill")]
+            pub(crate) fn uniffi_backfill(&self) -> Arc<LiveBackfill> {
+                LiveBackfill::new(self.subscription.backfill())
+            }
+
+            #[uniffi::method(name = "close")]
+            pub(crate) fn uniffi_close(&self) {
+                self.subscription.close();
+            }
+
+            #[uniffi::method(name = "stop")]
+            pub(crate) fn uniffi_stop(&self) {
+                self.subscription.stop();
+            }
+        }
+    };
+}
+
+state_read!(
+    SimpleGroupMetadataQuery,
+    SimpleGroupMetadataSubscription,
+    LiveSimpleGroupMetadata,
+    SimpleGroupMetadata,
+    "A lazy per-relay group metadata read (`kind: 39000`). Nothing starts until `start()`.",
+    "A started per-relay group metadata read (`kind: 39000`)."
+);
+
+state_read!(
+    SimpleGroupAdminsQuery,
+    SimpleGroupAdminsSubscription,
+    LiveSimpleGroupAdmins,
+    SimpleGroupAdmins,
+    "A lazy per-relay group administrators read (`kind: 39001`). Nothing starts until `start()`.",
+    "A started per-relay group administrators read (`kind: 39001`)."
+);
+
+state_read!(
+    SimpleGroupMembersQuery,
+    SimpleGroupMembersSubscription,
+    LiveSimpleGroupMembers,
+    SimpleGroupMembers,
+    "A lazy per-relay group members read (`kind: 39002`). Nothing starts until `start()`.",
+    "A started per-relay group members read (`kind: 39002`)."
 );
 
 #[fava_uniffi::export]
 impl SimpleGroup {
     /// A nonempty group id and its relay URLs.
     #[uniffi::constructor(name = "new")]
-    fn uniffi_new(id: String, relays: Vec<String>) -> Result<Arc<Self>, Arc<ParseError>> {
+    pub(crate) fn uniffi_new(
+        id: String,
+        relays: Vec<String>,
+    ) -> Result<Arc<Self>, Arc<ParseError>> {
         Self::new(id, relays).map(Arc::new).map_err(Arc::new)
     }
 
     #[uniffi::method(name = "id")]
-    fn uniffi_id(&self) -> String {
+    pub(crate) fn uniffi_id(&self) -> String {
         self.id().to_owned()
     }
 
-    /// Holding this live value keeps the metadata read open.
+    #[uniffi::method(name = "relays")]
+    pub(crate) fn uniffi_relays(&self) -> Vec<RelayUrl> {
+        self.relays().to_vec()
+    }
+
+    /// Lazy per-relay metadata reads (`kind: 39000`) in the group's supplied relay order.
     #[uniffi::method(name = "metadata")]
-    fn uniffi_metadata(&self, fava: &Arc<Fava>) -> Arc<LiveSimpleGroupMetadata> {
-        LiveSimpleGroupMetadata::new(self.metadata(fava).start().live())
+    pub(crate) fn uniffi_metadata(&self, fava: &Arc<Fava>) -> Vec<Arc<SimpleGroupMetadataQuery>> {
+        self.metadata(fava)
+            .into_iter()
+            .map(|(relay, query)| SimpleGroupMetadataQuery::new(relay, query))
+            .collect()
+    }
+
+    /// Lazy per-relay administrator reads (`kind: 39001`) in the group's supplied relay order.
+    #[uniffi::method(name = "admins")]
+    pub(crate) fn uniffi_admins(&self, fava: &Arc<Fava>) -> Vec<Arc<SimpleGroupAdminsQuery>> {
+        self.admins(fava)
+            .into_iter()
+            .map(|(relay, query)| SimpleGroupAdminsQuery::new(relay, query))
+            .collect()
+    }
+
+    /// Lazy per-relay member reads (`kind: 39002`) in the group's supplied relay order.
+    #[uniffi::method(name = "members")]
+    pub(crate) fn uniffi_members(&self, fava: &Arc<Fava>) -> Vec<Arc<SimpleGroupMembersQuery>> {
+        self.members(fava)
+            .into_iter()
+            .map(|(relay, query)| SimpleGroupMembersQuery::new(relay, query))
+            .collect()
     }
 
     /// Describes group content for a `Feed`. The limit bounds stored backfill.
@@ -56,15 +251,139 @@ impl SimpleGroup {
     }
 }
 
+#[fava_uniffi::export(name = "packageSimpleGroupMetadataFromEvent")]
+pub(crate) fn uniffi_metadata_from_event(event: &Arc<Event>) -> Option<Arc<SimpleGroupMetadata>> {
+    SimpleGroupMetadata::from_event(event).map(Arc::new)
+}
+
+#[fava_uniffi::export(name = "packageSimpleGroupAdminsFromEvent")]
+pub(crate) fn uniffi_admins_from_event(event: &Arc<Event>) -> Option<Arc<SimpleGroupAdmins>> {
+    SimpleGroupAdmins::from_event(event).map(Arc::new)
+}
+
+#[fava_uniffi::export(name = "packageSimpleGroupMembersFromEvent")]
+pub(crate) fn uniffi_members_from_event(event: &Arc<Event>) -> Option<Arc<SimpleGroupMembers>> {
+    SimpleGroupMembers::from_event(event).map(Arc::new)
+}
+
 #[fava_uniffi::export]
 impl SimpleGroupMetadata {
+    #[uniffi::method(name = "eventId")]
+    pub(crate) fn uniffi_event_id(&self) -> EventId {
+        self.event_id
+    }
+
+    #[uniffi::method(name = "relayPubkey")]
+    pub(crate) fn uniffi_relay_pubkey(&self) -> PublicKey {
+        self.relay_pubkey
+    }
+
+    #[uniffi::method(name = "id")]
+    pub(crate) fn uniffi_id(&self) -> String {
+        self.id.clone()
+    }
+
     #[uniffi::method(name = "name")]
-    fn uniffi_name(&self) -> Option<String> {
+    pub(crate) fn uniffi_name(&self) -> Option<String> {
         self.name.clone()
     }
 
+    #[uniffi::method(name = "picture")]
+    pub(crate) fn uniffi_picture(&self) -> Option<String> {
+        self.picture.clone()
+    }
+
+    #[uniffi::method(name = "banner")]
+    pub(crate) fn uniffi_banner(&self) -> Option<String> {
+        self.banner.clone()
+    }
+
     #[uniffi::method(name = "about")]
-    fn uniffi_about(&self) -> Option<String> {
+    pub(crate) fn uniffi_about(&self) -> Option<String> {
         self.about.clone()
+    }
+
+    #[uniffi::method(name = "isPrivate")]
+    pub(crate) fn uniffi_is_private(&self) -> bool {
+        self.private
+    }
+
+    #[uniffi::method(name = "isRestricted")]
+    pub(crate) fn uniffi_is_restricted(&self) -> bool {
+        self.restricted
+    }
+
+    #[uniffi::method(name = "isHidden")]
+    pub(crate) fn uniffi_is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    #[uniffi::method(name = "isClosed")]
+    pub(crate) fn uniffi_is_closed(&self) -> bool {
+        self.closed
+    }
+
+    #[uniffi::method(name = "isLivekit")]
+    pub(crate) fn uniffi_is_livekit(&self) -> bool {
+        self.livekit
+    }
+
+    #[uniffi::method(name = "supportedKinds")]
+    pub(crate) fn uniffi_supported_kinds(&self) -> Option<Vec<u16>> {
+        self.supported_kinds.clone()
+    }
+
+    #[uniffi::method(name = "parent")]
+    pub(crate) fn uniffi_parent(&self) -> Option<String> {
+        self.parent.clone()
+    }
+
+    #[uniffi::method(name = "children")]
+    pub(crate) fn uniffi_children(&self) -> Vec<String> {
+        self.children.clone()
+    }
+
+    #[uniffi::method(name = "tags")]
+    pub(crate) fn uniffi_tags(&self) -> Vec<Vec<String>> {
+        self.tags
+            .iter()
+            .map(|tag| tag.as_slice().to_vec())
+            .collect()
+    }
+}
+
+#[fava_uniffi::export]
+impl SimpleGroupAdmins {
+    #[uniffi::method(name = "eventId")]
+    pub(crate) fn uniffi_event_id(&self) -> EventId {
+        self.event_id
+    }
+
+    #[uniffi::method(name = "relayPubkey")]
+    pub(crate) fn uniffi_relay_pubkey(&self) -> PublicKey {
+        self.relay_pubkey
+    }
+
+    #[uniffi::method(name = "admins")]
+    pub(crate) fn uniffi_admins(&self) -> Vec<SimpleGroupAdmin> {
+        self.admins.clone()
+    }
+}
+
+#[fava_uniffi::export]
+impl SimpleGroupMembers {
+    #[uniffi::method(name = "eventId")]
+    pub(crate) fn uniffi_event_id(&self) -> EventId {
+        self.event_id
+    }
+
+    #[uniffi::method(name = "relayPubkey")]
+    pub(crate) fn uniffi_relay_pubkey(&self) -> PublicKey {
+        self.relay_pubkey
+    }
+
+    #[uniffi::method(name = "members")]
+    pub(crate) fn uniffi_members(&self) -> Vec<PublicKey> {
+        self.members.clone()
     }
 }

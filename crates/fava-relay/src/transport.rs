@@ -31,6 +31,7 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 /// assert_eq!(error.to_string(), "connection refused");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct TransportError(String);
 
 impl TransportError {

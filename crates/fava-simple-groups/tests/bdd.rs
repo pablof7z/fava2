@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava::{Fava, Filter, Subscription, ValueSubscription};
+use fava::{Fava, Filter, LatestSubscription, Subscription, ValueSubscription};
 use fava_event_builder::{BuildError, EventBuilder, EventBuilderExt};
 use fava_feed::Feed;
 use fava_follows::{FavaFollows, FollowList};
@@ -15,19 +15,18 @@ use fava_primitives::{
     Timestamp,
 };
 use fava_publications_store_memory::MemoryPublicationStore;
-use fava_relay::{ClientMessage, RelayMessage};
+use fava_relay::{ClientMessage, Connection, RelayMessage, ReqProgress, ReqState};
 use fava_simple_groups::{
     KIND_SIMPLE_GROUP_ADMINS, KIND_SIMPLE_GROUP_LIST, KIND_SIMPLE_GROUP_MEMBERS,
-    KIND_SIMPLE_GROUP_METADATA, List, SimpleGroup, SimpleGroupAdmin, SimpleGroupMetadata,
-    SimpleGroupPublish, SimpleGroupQueries, saved_simple_groups, simple_groups_admined_by,
-    simple_groups_membered_by, simple_groups_saved_by,
+    KIND_SIMPLE_GROUP_METADATA, List, SimpleGroup, SimpleGroupAdmin, SimpleGroupAdmins,
+    SimpleGroupMembers, SimpleGroupMetadata, SimpleGroupPublish, SimpleGroupQueries,
+    saved_simple_groups, simple_groups_admined_by, simple_groups_membered_by,
+    simple_groups_saved_by,
 };
 use fava_test_support::TestAccount;
-use fava_transport_mock::MockTransport;
+use fava_transport_mock::{MockSession, MockTransport};
 use tokio::sync::mpsc;
 
-type AdminRelayResult = (RelayUrl, BTreeSet<(PublicKey, SimpleGroupAdmin)>);
-type MemberRelayResult = (RelayUrl, BTreeSet<(PublicKey, PublicKey)>);
 type EnrichedGroupRow = (PublicKey, SimpleGroup, Option<SimpleGroupMetadata>);
 
 #[derive(Default, World)]
@@ -50,9 +49,16 @@ struct W {
     // State decoding & reads
     metadata_event: Option<Event>,
     decoded_metadata: Option<SimpleGroupMetadata>,
-    live_metadata: Option<Live<Option<SimpleGroupMetadata>>>,
-    admin_results: Vec<AdminRelayResult>,
-    member_results: Vec<MemberRelayResult>,
+    live_metadata_by_relay: BTreeMap<RelayUrl, Live<Option<SimpleGroupMetadata>>>,
+    live_admins_by_relay: BTreeMap<RelayUrl, Live<Option<SimpleGroupAdmins>>>,
+    live_members_by_relay: BTreeMap<RelayUrl, Live<Option<SimpleGroupMembers>>>,
+    expected_event_ids: BTreeMap<(RelayUrl, u16), EventId>,
+
+    // Ongoing stepped live state read (US3)
+    stepped_members_sub: Option<LatestSubscription<SimpleGroupMembers>>,
+    stepped_session: Option<MockSession>,
+    stepped_sub_id: Option<String>,
+    last_known_members_event_id: Option<EventId>,
 
     // Saved list state
     saved_list: List,
@@ -527,6 +533,14 @@ fn decode_metadata_event(w: &mut W) {
     w.decoded_metadata = SimpleGroupMetadata::from_event(w.metadata_event.as_ref().unwrap());
 }
 
+#[then(expr = "the decoded metadata keeps the event identity and signer {word}")]
+fn assert_decoded_identity(w: &mut W, signer_name: String) {
+    let ev = w.metadata_event.as_ref().expect("metadata event");
+    let m = w.decoded_metadata.as_ref().expect("decoded metadata");
+    assert_eq!(m.event_id, ev.id);
+    assert_eq!(m.relay_pubkey, key(&signer_name));
+}
+
 #[then(expr = "the decoded metadata has id {string}, name {string}, and about {string}")]
 fn assert_decoded_text(w: &mut W, id: String, name: String, about: String) {
     let m = w.decoded_metadata.as_ref().expect("decoded metadata");
@@ -592,21 +606,38 @@ async fn relay_serves_metadata(
         time,
     )
     .await;
+    w.expected_event_ids
+        .insert((url.clone(), KIND_SIMPLE_GROUP_METADATA), ev.id);
     w.transport.as_ref().unwrap().relay(&url).store([ev]);
 }
 
-#[when(expr = "I observe live metadata for simple group {word}")]
-fn observe_live_metadata(w: &mut W, id: String) {
+#[when(expr = "I observe per-relay live metadata for simple group {word}")]
+fn observe_per_relay_live_metadata(w: &mut W, id: String) {
     let fava = w.fava.as_ref().unwrap();
     let group = &w.groups[&id];
-    w.live_metadata = Some(group.metadata(fava).start().live());
+    w.live_metadata_by_relay.clear();
+    for (relay, query) in group.metadata(fava) {
+        w.live_metadata_by_relay.insert(relay, query.start().live());
+    }
 }
 
-#[then(expr = "live metadata becomes {string}")]
-async fn wait_live_metadata(w: &mut W, name: String) {
-    let live = w.live_metadata.as_ref().unwrap().clone();
-    until(live, |current| {
-        current.as_ref().and_then(|m| m.name.as_deref()) == Some(name.as_str())
+#[then(expr = "relay {string} live metadata becomes {string} signed by {word}")]
+async fn wait_per_relay_live_metadata(
+    w: &mut W,
+    relay_str: String,
+    name: String,
+    signer_name: String,
+) {
+    let url = RelayUrl::parse(&relay_str).unwrap();
+    let expected_id = w.expected_event_ids[&(url.clone(), KIND_SIMPLE_GROUP_METADATA)];
+    let expected_signer = key(&signer_name);
+    let live = w.live_metadata_by_relay[&url].clone();
+    until(live, move |current| {
+        current.as_ref().is_some_and(|m| {
+            m.event_id == expected_id
+                && m.relay_pubkey == expected_signer
+                && m.name.as_deref() == Some(name.as_str())
+        })
     })
     .await;
 }
@@ -630,13 +661,16 @@ async fn relay_pushes_metadata(
     )
     .await;
     let ev_id = ev.id;
+    w.expected_event_ids
+        .insert((url.clone(), KIND_SIMPLE_GROUP_METADATA), ev_id);
     w.transport.as_ref().unwrap().relay(&url).push(ev).await;
     processed(w.fava.as_ref().unwrap(), url, ev_id).await;
 }
 
-#[then(expr = "live metadata stays {string}")]
-fn live_metadata_stays(w: &mut W, name: String) {
-    let current = w.live_metadata.as_ref().unwrap().snapshot();
+#[then(expr = "relay {string} live metadata stays {string}")]
+fn per_relay_live_metadata_stays(w: &mut W, relay_str: String, name: String) {
+    let url = RelayUrl::parse(&relay_str).unwrap();
+    let current = w.live_metadata_by_relay[&url].snapshot();
     assert_eq!(
         current.as_ref().as_ref().and_then(|m| m.name.as_deref()),
         Some(name.as_str())
@@ -679,6 +713,10 @@ async fn relay_serves_admins_and_members(
         1,
     )
     .await;
+    w.expected_event_ids
+        .insert((url.clone(), KIND_SIMPLE_GROUP_ADMINS), admins_ev.id);
+    w.expected_event_ids
+        .insert((url.clone(), KIND_SIMPLE_GROUP_MEMBERS), members_ev.id);
     w.transport
         .as_ref()
         .unwrap()
@@ -690,30 +728,108 @@ async fn relay_serves_admins_and_members(
 async fn read_per_relay_admins_and_members(w: &mut W, id: String) {
     let fava = w.fava.as_ref().unwrap();
     let group = &w.groups[&id];
-    w.admin_results.clear();
-    w.member_results.clear();
+    w.live_admins_by_relay.clear();
+    w.live_members_by_relay.clear();
 
     for (relay, query) in group.admins(fava) {
-        let sub = query.start();
-        until(sub.live(), |set| !set.is_empty()).await;
-        w.admin_results
-            .push((relay, (*sub.live().snapshot()).clone()));
-        sub.stop();
+        let live = query.start().live();
+        until(live.clone(), |snap| snap.is_some()).await;
+        w.live_admins_by_relay.insert(relay, live);
     }
     for (relay, query) in group.members(fava) {
-        let sub = query.start();
-        until(sub.live(), |set| !set.is_empty()).await;
-        w.member_results
-            .push((relay, (*sub.live().snapshot()).clone()));
-        sub.stop();
+        let live = query.start().live();
+        until(live.clone(), |snap| snap.is_some()).await;
+        w.live_members_by_relay.insert(relay, live);
     }
+}
+
+#[when(
+    expr = "relay {string} pushes admin {word} with role {string} and member {word} for {word} signed by {word} at time {int}"
+)]
+async fn relay_pushes_admins_and_members(
+    w: &mut W,
+    relay_str: String,
+    admin_user: String,
+    role: String,
+    member_user: String,
+    group_id: String,
+    signer_name: String,
+    time: u64,
+) {
+    let url = RelayUrl::parse(&relay_str).unwrap();
+    let signer = account(&signer_name);
+    let admins_ev = signed_state(
+        &signer,
+        KIND_SIMPLE_GROUP_ADMINS,
+        &group_id,
+        [Tag::custom("p", [key(&admin_user).to_hex(), role])],
+        time,
+    )
+    .await;
+    let members_ev = signed_state(
+        &signer,
+        KIND_SIMPLE_GROUP_MEMBERS,
+        &group_id,
+        [Tag::public_key(key(&member_user))],
+        time,
+    )
+    .await;
+    let admins_id = admins_ev.id;
+    let members_id = members_ev.id;
+    w.expected_event_ids
+        .insert((url.clone(), KIND_SIMPLE_GROUP_ADMINS), admins_id);
+    w.expected_event_ids
+        .insert((url.clone(), KIND_SIMPLE_GROUP_MEMBERS), members_id);
+    let relay = w.transport.as_ref().unwrap().relay(&url);
+    relay.push(admins_ev).await;
+    relay.push(members_ev).await;
+    processed(w.fava.as_ref().unwrap(), url, members_id).await;
 }
 
 #[then(
     expr = "relay {string} reports admin {word} with role {string} and member {word} signed by {word}"
 )]
-fn assert_relay_admins_and_members(
+async fn assert_relay_admins_and_members(
     w: &mut W,
+    relay_str: String,
+    admin_user: String,
+    role: String,
+    member_user: String,
+    signer_name: String,
+) {
+    assert_relay_admins_and_members_snapshot(w, relay_str, admin_user, role, member_user, signer_name).await;
+}
+
+#[then(
+    expr = "relay {string} reports only admin {word} with role {string} and only member {word} signed by {word}"
+)]
+async fn assert_relay_only_admins_and_members(
+    w: &mut W,
+    relay_str: String,
+    admin_user: String,
+    role: String,
+    member_user: String,
+    signer_name: String,
+) {
+    assert_relay_admins_and_members_snapshot(w, relay_str, admin_user, role, member_user, signer_name).await;
+}
+
+#[then(
+    expr = "relay {string} still reports admin {word} with role {string} and member {word} signed by {word}"
+)]
+async fn assert_relay_still_admins_and_members(
+    w: &mut W,
+    relay_str: String,
+    admin_user: String,
+    role: String,
+    member_user: String,
+    signer_name: String,
+) {
+    assert_relay_admins_and_members_snapshot(w, relay_str, admin_user, role, member_user, signer_name).await;
+}
+
+async fn assert_relay_admins_and_members_snapshot(
+    w: &W,
     relay_str: String,
     admin_user: String,
     role: String,
@@ -722,27 +838,272 @@ fn assert_relay_admins_and_members(
 ) {
     let url = RelayUrl::parse(&relay_str).unwrap();
     let signer = key(&signer_name);
-    let (_, admins) = w
-        .admin_results
-        .iter()
-        .find(|(r, _)| *r == url)
-        .expect("admin result for relay");
+    let expected_admins = Some(SimpleGroupAdmins {
+        event_id: w.expected_event_ids[&(url.clone(), KIND_SIMPLE_GROUP_ADMINS)],
+        relay_pubkey: signer,
+        admins: vec![SimpleGroupAdmin {
+            pubkey: key(&admin_user),
+            roles: vec![role],
+        }],
+    });
+    let expected_members = Some(SimpleGroupMembers {
+        event_id: w.expected_event_ids[&(url.clone(), KIND_SIMPLE_GROUP_MEMBERS)],
+        relay_pubkey: signer,
+        members: vec![key(&member_user)],
+    });
+    until(w.live_admins_by_relay[&url].clone(), move |snap| {
+        *snap == expected_admins
+    })
+    .await;
+    until(w.live_members_by_relay[&url].clone(), move |snap| {
+        *snap == expected_members
+    })
+    .await;
+}
+
+// Ongoing live state monitoring BDD steps (US3)
+
+#[when(expr = "I start an ongoing live members read for simple group {word} on {string}")]
+async fn start_ongoing_stepped_members(w: &mut W, id: String, relay_str: String) {
+    let fava = w.fava.as_ref().unwrap();
+    let group = &w.groups[&id];
+    let url = RelayUrl::parse(&relay_str).unwrap();
+    let (_, query) = group
+        .members(fava)
+        .into_iter()
+        .find(|(relay, _)| *relay == url)
+        .expect("relay on group");
+    let sub = query.groupable(false).start();
+    let relay = w.transport.as_ref().unwrap().relay(&url);
+    let (session, sub_id) = tokio::time::timeout(Duration::from_secs(5), async {
+        let session = relay.next_connect().await.accept();
+        let ClientMessage::Req {
+            subscription_id, ..
+        } = relay.next_write().await.finish()
+        else {
+            panic!("expected ongoing members REQ");
+        };
+        (session, subscription_id)
+    })
+    .await
+    .unwrap();
+    w.stepped_members_sub = Some(sub);
+    w.stepped_session = Some(session);
+    w.stepped_sub_id = Some(sub_id);
+}
+
+#[then("the live members read is catching up before EOSE with no snapshot")]
+async fn assert_catching_up_before_eose(w: &mut W) {
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let req = sub.requests().snapshot()[0].clone();
+    until(req.progress.clone(), |p| {
+        *p == ReqProgress {
+            state: ReqState::Active,
+            eose: false,
+        }
+    })
+    .await;
+    assert!(sub.live().snapshot().is_none());
+}
+
+#[when(
+    expr = "stepped relay {string} delivers member {word} signed by {word} at time {int} and EOSE"
+)]
+async fn stepped_delivers_member_and_eose(
+    w: &mut W,
+    _relay_str: String,
+    member_name: String,
+    signer_name: String,
+    time: u64,
+) {
+    let session = w.stepped_session.as_ref().unwrap();
+    let sub_id = w.stepped_sub_id.as_ref().unwrap().clone();
+    let ev = signed_state(
+        &account(&signer_name),
+        KIND_SIMPLE_GROUP_MEMBERS,
+        "pizza",
+        [Tag::public_key(key(&member_name))],
+        time,
+    )
+    .await;
+    w.last_known_members_event_id = Some(ev.id);
+    session
+        .reply(RelayMessage::Event {
+            subscription_id: sub_id.clone(),
+            event: ev,
+        })
+        .await;
+    session
+        .reply(RelayMessage::Eose {
+            subscription_id: sub_id,
+        })
+        .await;
+}
+
+#[then(expr = "the live members snapshot contains {word} signed by {word} and EOSE is complete")]
+async fn assert_live_members_populated_eose(w: &mut W, member_name: String, signer_name: String) {
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let expected = Some(SimpleGroupMembers {
+        event_id: w.last_known_members_event_id.unwrap(),
+        relay_pubkey: key(&signer_name),
+        members: vec![key(&member_name)],
+    });
+    until(sub.live(), move |snap| *snap == expected).await;
+    let req = sub.requests().snapshot()[0].clone();
+    until(req.progress.clone(), |p| {
+        *p == ReqProgress {
+            state: ReqState::Active,
+            eose: true,
+        }
+    })
+    .await;
+}
+
+#[when(expr = "stepped relay {string} delivers an empty members event signed by {word} at time {int}")]
+async fn stepped_delivers_empty_members(
+    w: &mut W,
+    _relay_str: String,
+    signer_name: String,
+    time: u64,
+) {
+    let session = w.stepped_session.as_ref().unwrap();
+    let sub_id = w.stepped_sub_id.as_ref().unwrap().clone();
+    let ev = signed_state(
+        &account(&signer_name),
+        KIND_SIMPLE_GROUP_MEMBERS,
+        "pizza",
+        [],
+        time,
+    )
+    .await;
+    w.last_known_members_event_id = Some(ev.id);
+    session
+        .reply(RelayMessage::Event {
+            subscription_id: sub_id,
+            event: ev,
+        })
+        .await;
+}
+
+#[then(expr = "the live members snapshot is present and empty signed by {word}")]
+async fn assert_live_members_present_empty(w: &mut W, signer_name: String) {
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let expected = Some(SimpleGroupMembers {
+        event_id: w.last_known_members_event_id.unwrap(),
+        relay_pubkey: key(&signer_name),
+        members: vec![],
+    });
+    until(sub.live(), move |snap| *snap == expected).await;
+}
+
+#[when(expr = "stepped relay {string} sends CLOSED with reason {string}")]
+async fn stepped_sends_closed(w: &mut W, _relay_str: String, reason: String) {
+    let session = w.stepped_session.as_ref().unwrap();
+    let sub_id = w.stepped_sub_id.as_ref().unwrap().clone();
+    session
+        .reply(RelayMessage::Closed {
+            subscription_id: sub_id,
+            message: reason,
+        })
+        .await;
+}
+
+#[then(
+    expr = "the live members progress is closed with reason {string} while keeping the last-known snapshot"
+)]
+async fn assert_live_members_closed_last_known(w: &mut W, reason: String) {
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let req = sub.requests().snapshot()[0].clone();
+    let expected_progress = ReqProgress {
+        state: ReqState::Closed(reason),
+        eose: false,
+    };
+    until(req.progress.clone(), move |p| *p == expected_progress).await;
     assert_eq!(
-        *admins,
-        BTreeSet::from([(
-            signer,
-            SimpleGroupAdmin {
-                pubkey: key(&admin_user),
-                roles: vec![role],
-            }
-        )])
+        sub.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        w.last_known_members_event_id.unwrap()
     );
-    let (_, members) = w
-        .member_results
-        .iter()
-        .find(|(r, _)| *r == url)
-        .expect("member result for relay");
-    assert_eq!(*members, BTreeSet::from([(signer, key(&member_user))]));
+}
+
+#[when(expr = "stepped relay {string} disconnects and reconnects without EOSE yet")]
+async fn stepped_disconnects_and_reconnects(w: &mut W, relay_str: String) {
+    let url = RelayUrl::parse(&relay_str).unwrap();
+    let relay = w.transport.as_ref().unwrap().relay(&url);
+    w.stepped_session.take().unwrap().disconnect();
+
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let req = sub.requests().snapshot()[0].clone();
+    until(req.progress.clone(), |p| {
+        *p == ReqProgress {
+            state: ReqState::Pending,
+            eose: false,
+        }
+    })
+    .await;
+
+    let (session2, sub_id_2) = tokio::time::timeout(Duration::from_secs(5), async {
+        let session = relay.next_connect().await.accept();
+        let ClientMessage::Req {
+            subscription_id, ..
+        } = relay.next_write().await.finish()
+        else {
+            panic!("expected rewritten REQ after reconnect");
+        };
+        (session, subscription_id)
+    })
+    .await
+    .unwrap();
+    until(req.relay.connection(), |c| *c == Connection::Connected).await;
+    w.stepped_session = Some(session2);
+    w.stepped_sub_id = Some(sub_id_2);
+}
+
+#[then("the live members progress has EOSE incomplete while keeping the last-known snapshot")]
+async fn assert_live_members_eose_incomplete_last_known(w: &mut W) {
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let req = sub.requests().snapshot()[0].clone();
+    until(req.progress.clone(), |p| {
+        *p == ReqProgress {
+            state: ReqState::Active,
+            eose: false,
+        }
+    })
+    .await;
+    assert_eq!(
+        sub.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        w.last_known_members_event_id.unwrap()
+    );
+}
+
+#[when(expr = "stepped relay {string} sends EOSE on the reconnected session")]
+async fn stepped_sends_eose_on_reconnected(w: &mut W, _relay_str: String) {
+    let session = w.stepped_session.as_ref().unwrap();
+    let sub_id = w.stepped_sub_id.as_ref().unwrap().clone();
+    session
+        .reply(RelayMessage::Eose {
+            subscription_id: sub_id,
+        })
+        .await;
+}
+
+#[then("the live members progress has EOSE complete while keeping the last-known snapshot")]
+async fn assert_live_members_eose_complete_last_known(w: &mut W) {
+    let sub = w.stepped_members_sub.as_ref().unwrap();
+    let req = sub.requests().snapshot()[0].clone();
+    until(req.progress.clone(), |p| {
+        *p == ReqProgress {
+            state: ReqState::Active,
+            eose: true,
+        }
+    })
+    .await;
+    assert_eq!(
+        sub.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        w.last_known_members_event_id.unwrap()
+    );
+    if let Some(sub) = w.stepped_members_sub.take() {
+        sub.stop();
+    }
 }
 
 #[when(

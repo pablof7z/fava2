@@ -10,9 +10,16 @@ use crate::{LiveListener, PrivateKeyBytes, UniFfiTag};
 #[derive(Clone, uniffi::Object)]
 struct Counter(u64);
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+struct Status {
+    label: String,
+    ready: bool,
+}
+
 live!(LiveCounter, Counter);
 live!(LiveMaybeCounter, Option<Counter>);
 live!(LiveFlag, copy bool);
+live!(LiveStatus, clone Status);
 
 #[crate::export]
 fn spawn_and_wait() -> u64 {
@@ -117,6 +124,27 @@ async fn a_plain_live_value_snapshots_as_the_value_itself() {
     value.set(true).unwrap();
     wakes.woken.notified().await;
     assert!(live.snapshot());
+}
+
+#[tokio::test]
+async fn a_clone_live_value_snapshots_by_value_and_wakes_on_change() {
+    let initial = Status {
+        label: "pending".into(),
+        ready: false,
+    };
+    let updated = Status {
+        label: "active".into(),
+        ready: true,
+    };
+    let value = Value::new(initial.clone());
+    let live = LiveStatus::new(value.live());
+    assert_eq!(live.snapshot(), initial);
+
+    let wakes = Wakes::new(Duration::ZERO);
+    let _listening = live.listen(wakes.clone());
+    value.set(updated.clone()).unwrap();
+    wakes.woken.notified().await;
+    assert_eq!(live.snapshot(), updated);
 }
 
 #[tokio::test]

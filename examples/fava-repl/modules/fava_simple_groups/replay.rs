@@ -10,7 +10,9 @@ use fava_primitives::{Event, PublicKey, RelayUrl};
 use fava_publications_store_memory::MemoryPublicationStore;
 use fava_relay_pools::FavaRelayPools;
 use fava_router_app::AppRouter;
-use fava_simple_groups::KIND_SIMPLE_GROUP_METADATA;
+use fava_simple_groups::{
+    KIND_SIMPLE_GROUP_ADMINS, KIND_SIMPLE_GROUP_MEMBERS, KIND_SIMPLE_GROUP_METADATA,
+};
 use fava_transport_mock::{MockTransport, Sent};
 
 use crate::bindings::Repl;
@@ -58,12 +60,25 @@ fn captures() -> Vec<(&'static str, Event)> {
 async fn replay(view_as: &str, person: &str, id: &str, host: &str, post: &str) {
     let transport = MockTransport::new();
     let captured = captures();
-    let relay_pubkey = captured
+    let metadata_event = captured
         .iter()
         .find(|(relay, event)| *relay == host && event.kind == KIND_SIMPLE_GROUP_METADATA)
         .unwrap()
         .1
-        .pubkey;
+        .clone();
+    let admins_event = captured
+        .iter()
+        .find(|(relay, event)| *relay == host && event.kind == KIND_SIMPLE_GROUP_ADMINS)
+        .unwrap()
+        .1
+        .clone();
+    let members_event = captured
+        .iter()
+        .find(|(relay, event)| *relay == host && event.kind == KIND_SIMPLE_GROUP_MEMBERS)
+        .unwrap()
+        .1
+        .clone();
+    let relay_pubkey = metadata_event.pubkey;
     for (host, event) in captured {
         // Ingest is the signature-validation owner; fixtures retain the original signatures.
         transport
@@ -89,6 +104,18 @@ async fn replay(view_as: &str, person: &str, id: &str, host: &str, post: &str) {
         Value::Native(Native::PublicKey(relay_pubkey)),
     );
     bindings.bind(
+        "metadata_event",
+        Value::Native(Native::Event(Box::new(metadata_event))),
+    );
+    bindings.bind(
+        "admins_event",
+        Value::Native(Native::Event(Box::new(admins_event))),
+    );
+    bindings.bind(
+        "members_event",
+        Value::Native(Native::Event(Box::new(members_event))),
+    );
+    bindings.bind(
         "view_as",
         Value::Native(Native::PublicKey(PublicKey::from_hex(view_as).unwrap())),
     );
@@ -102,18 +129,30 @@ run!("simple-groups-followed")
 wait!($list.live.count != 0)
 wait!($feed.events().count != 0)
 $handle = SimpleGroup::new("{id}", ["{host}"])
-$metadata = $handle.metadata($fava).start().live()
+$metadata_queries = $handle.metadata($fava)
+assert_eq!($metadata_queries.0.relay, "{host}")
+$metadata = $metadata_queries.0.query.start().live()
 wait!($metadata != null)
+assert_eq!($metadata.event_id, $metadata_event.id)
+assert_eq!($metadata.relay_pubkey, $relay_pubkey)
 $admin_queries = $handle.admins($fava)
+assert_eq!($admin_queries.0.relay, "{host}")
 $admins = $admin_queries.0.query.start()
 $member_queries = $handle.members($fava)
+assert_eq!($member_queries.0.relay, "{host}")
 $members = $member_queries.0.query.start()
 $discovered = simple_groups_on($fava, "{host}").start()
-wait!($admins.live.count != 0)
-wait!($members.live.count != 0)
+wait!($admins.live != null)
+wait!($members.live != null)
 wait!($discovered.live.count != 0)
-assert_eq!($admins.live.0.relay_pubkey, $relay_pubkey)
-assert_eq!($members.live.0.relay_pubkey, $relay_pubkey)
+assert_eq!($admins.live.event_id, $admins_event.id)
+assert_eq!($admins.live.relay_pubkey, $relay_pubkey)
+assert_ne!($admins.live.admins.count, 0)
+assert_eq!($members.live.event_id, $members_event.id)
+assert_eq!($members.live.relay_pubkey, $relay_pubkey)
+assert_ne!($members.live.members.count, 0)
+assert_eq!($admins.live, SimpleGroupAdmins::from_event($admins_event))
+assert_eq!($members.live, SimpleGroupMembers::from_event($members_event))
 assert_eq!($discovered.live.0.relay_pubkey, $relay_pubkey)
 $list.live // output=true
 $feed.events() // output=true

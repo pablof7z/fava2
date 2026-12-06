@@ -25,10 +25,11 @@ fn generated_swift_hides_the_package_functions() {
     std::fs::write(
         &config,
         format!(
-            "[crate-roots]\n\"fava_blossom\" = \"{}\"\n\"fava_profile\" = \"{}\"\n\"fava_follows\" = \"{}\"\n",
+            "[crate-roots]\n\"fava_blossom\" = \"{}\"\n\"fava_profile\" = \"{}\"\n\"fava_follows\" = \"{}\"\n\"fava_simple_groups\" = \"{}\"\n",
             crate_root(&env_path("FAVA_BLOSSOM_TOML")),
             crate_root(&env_path("FAVA_PROFILE_TOML")),
             crate_root(&env_path("FAVA_FOLLOWS_TOML")),
+            crate_root(&env_path("FAVA_SIMPLE_GROUPS_TOML")),
         ),
     )
     .unwrap();
@@ -62,6 +63,17 @@ fn generated_swift_hides_the_package_functions() {
     }
     assert!(swift("fava_profile").contains("package func packageProfile("));
     assert!(swift("fava_follows").contains("package func packageFollows("));
+    let simple_groups = swift("fava_simple_groups");
+    for function in [
+        "packageSimpleGroupMetadataFromEvent",
+        "packageSimpleGroupAdminsFromEvent",
+        "packageSimpleGroupMembersFromEvent",
+    ] {
+        assert!(
+            simple_groups.contains(&format!("package func {function}(")),
+            "fava_simple_groups.swift must declare `package func {function}(`"
+        );
+    }
 
     for entry in std::fs::read_dir(out.path()).unwrap() {
         let path = entry.unwrap().path();

@@ -7,7 +7,7 @@ use fava_simple_groups::{SimpleGroup, SimpleGroupMetadata, SimpleGroupQueries};
 use super::super::fava_feed::Sources;
 use super::super::objects::app;
 use super::super::{native, params};
-use super::{Group, Metadata, group, metadata};
+use super::{Group, Metadata, admins, group, members, metadata, per_relay_latest, record};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::Query;
@@ -101,28 +101,36 @@ pub(super) fn register(module: Module) -> Module {
 }
 
 pub(super) fn handle_functions() -> Vec<Function> {
-    [false, true].into_iter().map(|member| Function::sync(
-        if member { "members" } else { "admins" }, Some(Receiver::Ref), params![("fava", "&Fava")],
-        if member { "pub fn members(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, PublicKey)>)>" }
-        else { "pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, SimpleGroupAdmin)>)>" },
-        "One native query per selected relay, with the state event's relay pubkey and each published entry.",
-        move |call| {
-            let fava = call.convert(0, convert::fava)?;
-            let handle = &call.app::<Group>()?.0;
-            let rows = if member {
-                handle.members(fava).into_iter().map(|(host, query)| (host, Query::new(query,
-                    |(relay_pubkey, member_pubkey)| record([("relay_pubkey", key(*relay_pubkey)), ("member", key(*member_pubkey))]),
-                    |v| { let f = fields(v)?; Ok((convert::public_key(field(f,"relay_pubkey")?)?, convert::public_key(field(f,"member")?)?)) },
-                ))).collect::<Vec<_>>()
-            } else {
-                handle.admins(fava).into_iter().map(|(host, query)| (host, Query::new(query,
-                    |(relay_pubkey, admin)| record([("relay_pubkey", key(*relay_pubkey)), ("pubkey", key(admin.pubkey)), ("roles", Value::List(admin.roles.iter().cloned().map(Value::Text).collect()))]),
-                    |v| { let f = fields(v)?; Ok((convert::public_key(field(f,"relay_pubkey")?)?, fava_simple_groups::SimpleGroupAdmin { pubkey: convert::public_key(field(f,"pubkey")?)?, roles: convert::list(field(f,"roles")?, convert::text)? })) },
-                ))).collect()
-            };
-            Ok(Value::List(rows.into_iter().map(|(relay, query)| record([("relay", Value::Text(relay.to_string())), ("query", native!(LiveQuery, query))])).collect()))
-        },
-    )).collect()
+    vec![
+        Function::sync(
+            "admins",
+            Some(Receiver::Ref),
+            params![("fava", "&Fava")],
+            "pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupAdmins>)>",
+            "One lazy administrator read per selected relay, tracking the newest kind-39001 snapshot by `(created_at, id)`.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                Ok(per_relay_latest(
+                    call.app::<Group>()?.0.admins(fava),
+                    |value| admins(value.clone()),
+                ))
+            },
+        ),
+        Function::sync(
+            "members",
+            Some(Receiver::Ref),
+            params![("fava", "&Fava")],
+            "pub fn members(&self, fava: &Fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMembers>)>",
+            "One lazy member read per selected relay, tracking the newest kind-39002 snapshot by `(created_at, id)`.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                Ok(per_relay_latest(
+                    call.app::<Group>()?.0.members(fava),
+                    |value| members(value.clone()),
+                ))
+            },
+        ),
+    ]
 }
 
 fn attributed(query: LiveQuery<Attributed>) -> Value {
@@ -178,12 +186,4 @@ fn field<'a>(
 }
 fn key(value: PublicKey) -> Value {
     Value::Native(Native::PublicKey(value))
-}
-fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
-    Value::Object(
-        fields
-            .into_iter()
-            .map(|(name, v)| (name.to_owned(), v))
-            .collect(),
-    )
 }

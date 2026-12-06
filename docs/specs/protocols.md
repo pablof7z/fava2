@@ -955,6 +955,26 @@ proposed tightening it to drafts only (`impl EventBuilderExt + Into<EventBuilder
 user agreed: `group.publish` accepts drafts only, and publishing an already-signed event uses
 `fava.publish(event).only_on_relays(...)`.
 
+> decisions 1: yes, make all three per-relay (no group-wide metadata)
+> 2. yes, keep event id
+> 3. yes, one event per relay/group
+> 4. include
+
+> it's ok; we dont need to defend from the relay sending different events for the same group id with different pubkeys; this is a yagni defense -- nip29 already trusts the relay so this is useless
+
+2026-12-06, current conversation; exact session identifier and UTC message times unavailable. An
+agent asked four design questions for `fava-simple-groups` NIP-29 state reads: (1) whether
+`metadata`, `admins`, and `members` should all be per-relay with no group-wide `metadata` read;
+(2) whether all three state snapshots should keep `event_id` alongside `relay_pubkey`; (3) whether
+each per-relay read should track one newest state event per `(relay, group)` per state kind rather
+than unioning entries across multiple signers on one relay; and (4) whether to include Swift/UniFFI
+bindings for all three per-relay state reads and their subscription lifecycle/progress visibility.
+The user approved all four and explicitly rejected multi-signer unioning on one relay as YAGNI.
+This changes the 2026-11-09 temporary group-wide single-metadata read: all three state reads are
+now per-relay `LatestQuery` snapshots carrying `event_id` and `relay_pubkey`. Per-relay retention
+of divergent replaceable events signed by the same key across different relays remains deferred in
+`fava-events` (A17).
+
 ### Optimistic reads restricted to relays
 
 > sounds good; let's do it at the event store shared cache in memory
@@ -1004,10 +1024,10 @@ This explicitly selects OR across the requested relationships, rather than requi
 - A2. The current account reaches a protocol crate as an ordinary live set of keys that the app
   derives from accounts. No crate offers its own "current account" input.
 - A3. Simple-group event and state reads ask only the selected fixed relays with
-  `only_on_relays`. Unstarted helpers return ordinary operation builders or `LiveQuery`
-  values, so their session and nested-query settings retain existing behavior. The metadata
-  endpoint starts immediately and returns a native `Live` value (A17). The crate adds no
-  methods or extension trait on `Fava`.
+  `only_on_relays`. Unstarted helpers return ordinary operation builders, `LiveQuery`, or per-relay
+  `LatestQuery` values (A17), so their cache, EOSE, session, and nested-query settings retain
+  existing behavior and nothing starts until `.start()`. `fava-simple-groups` adds no methods or
+  extension trait on `Fava`.
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys. A `p` row whose second value is not lowercase hex of a key is skipped (A5a).
 - A5. `FollowList` is the typed kind-3 list on `fava_nip51::List` ([fava-nip51](nip51.md) A11,
   A12; the free `follow` and `unfollow` that returned an `EventBuilder` are deleted).
@@ -1035,11 +1055,13 @@ This explicitly selects OR across the requested relationships, rather than requi
   skipped. `simple_groups_saved_by(&Fava, authors)` is the kind-10009 subscription mapped by
   that function, returning `LiveQuery<(PublicKey, SimpleGroup)>`. `simple_group_list(authors)`
   builds its filter, and `authors` accepts ordinary `Values<PublicKey>`, including nested queries.
-- A9. A group context selects one group ID across a fixed relay array. The temporary
-  2026-11-09 rule exposes one selected metadata value; preserving divergent per-relay metadata
-  is deferred (A17).
+- A9. A group context selects one group ID across a fixed relay array. All three state reads
+  (`metadata`, `admins`, and `members`) are per-relay `LatestQuery` reads in the handle's supplied
+  relay order, with no group-wide `metadata` read (2026-12-06 decision 1); preserving divergent
+  versions signed by the same key across different relays remains deferred in `fava-events` (A17).
 - A10. Types use simple-group vocabulary: `SimpleGroup`, `SimpleGroupMetadata`,
-  `SimpleGroupMetadataEdit`, `SimpleGroupAdmin`, `SimpleGroupPin`, and `SimpleGroupPublish`.
+  `SimpleGroupMetadataEdit`, `SimpleGroupAdmin`, `SimpleGroupAdmins`, `SimpleGroupMembers`,
+  `SimpleGroupPin`, and `SimpleGroupPublish` (never `"Evidence"` in any type name).
   The kind-10009 wrapper is `fava_simple_groups::List`, the name the user supplied on 2026-11-02.
 - A11. `SimpleGroup` is the handle for a group ID and selected relays. A group ID is an
   ordinary non-empty string, retained exactly. The constructor takes
@@ -1077,39 +1099,57 @@ This explicitly selects OR across the requested relationships, rather than requi
   uses the native builder's settings, callbacks and `start()`.
   Native query composition and handle subscriptions replace the removed `events_in` batch
   workflow. `simple_group_filter(ids)` remains an ordinary filter helper.
-- A17. **State reads and deferred relay-specific versions.** State reads trust events
-  returned by selected relays, with no NIP-11 wait or author restriction (2026-11-09 Q2).
-  `group.admins(&fava)` and `group.members(&fava)` return per-relay
-  `(RelayUrl, LiveQuery<(PublicKey, T)>)` collections; the inner key is the event signer and
-  `T` is an admin or member key. Admin decoding strips empty `""` role cells from `p` rows while
-  preserving non-empty role order. The relay URL remains explicit even if relays
-  share a signer. Ordinary query lifetime, replacement, deletion and expiry stay with the
-  existing owners.
+- A17. **Per-relay state reads and deferred same-signer versions (updated 2026-12-06).** State
+  reads trust events returned by selected relays, with no NIP-11 wait or author restriction
+  (2026-11-09 Q2). All three NIP-29 state reads share one uniform lazy per-relay snapshot surface
+  on `SimpleGroup`, returning one `(RelayUrl, LatestQuery<T>)` per entry in `group.relays()` in
+  the handle's supplied relay order (with no group-wide `metadata` read and no flattened item-set
+  `admins`/`members` reads):
+  - `group.metadata(&fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMetadata>)>` (kind `39000`,
+    `SimpleGroupMetadata::from_event`),
+  - `group.admins(&fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupAdmins>)>` (kind `39001`,
+    `SimpleGroupAdmins::from_event`),
+  - `group.members(&fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMembers>)>` (kind `39002`,
+    `SimpleGroupMembers::from_event`).
+
+  Each per-relay query filters by its state kind and `#d: [group.id()]`, restricts both wire
+  requests and event admission exclusively to its paired relay via `only_on_relays([relay])`
+  (consulting no routers), and tracks the single newest matching event for `(relay, group)` per
+  state kind by `(created_at, id)` using `SubscribeBuilder::latest`. Per the user's 2026-12-06
+  YAGNI ruling, entries from multiple signing keys on the same relay are never unioned: a newer
+  event from any signer on that relay replaces the prior snapshot completely, and deleting the
+  current event falls back to the next-newest remaining admitted event or transitions to `None`.
+
+  Every decoded snapshot (`SimpleGroupMetadata`, `SimpleGroupAdmins`, `SimpleGroupMembers`) keeps
+  `event_id: EventId` and `relay_pubkey: PublicKey` alongside its decoded NIP-29 state.
+  `SimpleGroupAdmins::from_event` and `SimpleGroupMembers::from_event` require matching kind
+  (`39001`/`39002`) and a nonempty `d` tag, skip malformed `p` rows, strip empty `""` role cells
+  from admin `p` rows while preserving non-empty role order, and return `Some` with an empty list
+  when a valid state event carries zero valid `p` rows. Started reads (`LatestSubscription<T>`)
+  expose `live() -> Live<Option<T>>` alongside native lifecycle and relay progress (`requests()`,
+  `backfill()`, `close()`, `stop()`), letting callers distinguish populated state, present empty
+  state (`Some` with empty list), confirmed absent state (`None` at EOSE), relay refusal (`CLOSED`
+  with reason), and disconnected/reconnecting state (with retained last-known snapshot) in both
+  fresh one-shot (`skip_cache().close_on_eose()`) and ongoing live modes without custom state
+  machines in `fava-simple-groups`.
+
   `simple_groups_admined_by` and `simple_groups_membered_by` take
   `people: impl Values<PublicKey> + Clone`, push `#p` down to each supplied group host via
   `Filter::new().kinds(kind).pubkeys(people)`, and keep `.intersect_by(people, ...)` as the outer
   semijoin so `people` stays bound in the outer discovery context and unrelated `p` entries in
-  returned roster events are excluded.
+  returned roster events are excluded. The internal
+  `pub(crate) metadata_query(&self, fava: &Fava) -> SortedQuery<SimpleGroupMetadata>` remains for
+  `SimpleGroupQueries::with_metadata` (`LiveQuery::bind_first`).
 
-  `group.metadata(&fava) -> fava::LatestQuery<SimpleGroupMetadata>` (updated 2026-12-02,
-  [fava](fava.md) A57) describes a lazy read of one metadata value across the group's chosen
-  relays using `SubscribeBuilder::latest(SimpleGroupMetadata::from_event)` with
-  `only_on_relays(group.relays().iter().cloned())`. Nothing starts until `.start()`. Calling
-  `.start().live()` returns `Live<Option<SimpleGroupMetadata>>` (`None` until metadata is known)
-  and keeps the read open while any clone is held; dropping the last clone releases it. The
-  internal `pub(crate) metadata_query(&self, fava: &Fava) -> SortedQuery<SimpleGroupMetadata>`
-  remains for `SimpleGroupQueries::with_metadata` (`LiveQuery::bind_first`), and UniFFI calls
-  `self.metadata(fava).start().live()` so Swift `SimpleGroup.metadata(_:)` is unchanged. The
-  crate owns no new subscription wrapper or ranking rule. The user's clarification chooses latest `created_at`,
-  not last relay arrival. The generic per-relay-current proposal remains deferred in
-  [Deferred relay-specific current versions](../notes/relay-specific-current-versions.md).
-  The unchanged core selects a global winner per `(kind, author, d)` by `created_at`, then
-  lower event ID on a tie, not by relay arrival order. Relay-scoped reads then apply source
-  admission; they cannot recover an older same-coordinate winner belonging to another relay.
-  Different signing keys remain different coordinates. The simple-group crate adds no event
-  history, replacement, deletion or expiry engine to change those facts.
-- A18. Metadata decoding exposes id, name, picture, banner, about, private, restricted, hidden,
-  closed, livekit, supported kinds, parent, and ordered children, plus every raw tag. Scalar
+  Generic per-relay retention of divergent replaceable events signed by the *same* key across
+  different relays remains deferred in `fava-events`
+  ([Deferred relay-specific current versions](../notes/relay-specific-current-versions.md)):
+  `fava-events` selects a global winner per `(kind, author, d)` by `created_at` then lower event
+  ID, and distinct relay signing keys remain distinct coordinates. `fava-simple-groups` adds no
+  event history, replacement, deletion, or expiry engine to override `fava-events`.
+- A18. Metadata decoding exposes `event_id`, `relay_pubkey`, `id`, `name`, `picture`, `banner`,
+  `about`, `private`, `restricted`, `hidden`, `closed`, `livekit`, `supported_kinds`, `parent`,
+  and ordered `children`, plus every raw tag. Scalar
   fields use the first readable row; flags are presence; malformed typed rows are skipped.
   The raw tags preserve information for edits. `edit_metadata(Some(&current))` keeps every
   row, replaces `d` with the group's `h`, and changes only fields selected by setters.
@@ -1295,14 +1335,19 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
   query and feed contracts (A30), rather than a batch subscription API.
   Matching events currently intended for a selected relay appear optimistically through the
   shared cache, and confirmed events remain eligible (scope A6).
-- `group.metadata(&fava)` returns a lazy `LatestQuery<SimpleGroupMetadata>` restricted to the
-  group's relays (A17). Call `.start().live()` for `Live<Option<SimpleGroupMetadata>>`; holding
-  the live value or a clone keeps the read open, and dropping the last releases the read through
-  the existing primitives.
-  `group.admins(&fava)` and `group.members(&fava)` give separate ordinary `LiveQuery`
-  descriptions paired with each relay URL. These use the existing global coordinate
-  replacement and source admission; no per-relay version retention is promised. The event
-  signer stays paired with each typed result. NIP-11 and author filtering do not gate reads.
+- `group.metadata(&fava)`, `group.admins(&fava)`, and `group.members(&fava)` each return
+  `Vec<(RelayUrl, LatestQuery<T>)>` in the handle's supplied relay order for kinds `39000`
+  (`SimpleGroupMetadata`), `39001` (`SimpleGroupAdmins`), and `39002` (`SimpleGroupMembers`)
+  (A17). Each query asks and admits only its paired relay without consulting routers or checking
+  NIP-11 relay keys, tracks the single newest matching event by `(created_at, id)` without
+  unioning multiple signers on one relay, and opens nothing until `.start()`. Every decoded
+  snapshot retains `event_id` and `relay_pubkey`; `live() -> Live<Option<T>>` separates a present
+  empty state event (`Some` with an empty list) from an absent state event (`None`), while
+  `LatestSubscription`'s native `requests()`, `backfill()`, `close()`, and `stop()` surface EOSE,
+  `CLOSED` refusals, and connection state in both one-shot (`skip_cache().close_on_eose()`) and
+  ongoing live modes. Holding `.live()` or a clone keeps the read open until the last clone drops.
+  Per-relay retention of divergent versions signed by the same key across relays remains deferred
+  in `fava-events`.
 - `simple_groups_on(&fava, relay)` reads typed metadata on one specified relay.
 
 **Publishing to groups.** `SimpleGroupPublish::publish` is the same operation on a single group

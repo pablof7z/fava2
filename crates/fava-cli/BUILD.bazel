@@ -50,6 +50,7 @@ rust_test(
         "//crates/fava-blossom:uniffi.toml",
         "//crates/fava-follows:uniffi.toml",
         "//crates/fava-profile:uniffi.toml",
+        "//crates/fava-simple-groups:uniffi.toml",
         "//fixtures/swift-fava:staticlib",
     ],
     env = {
@@ -57,6 +58,7 @@ rust_test(
         "FAVA_BLOSSOM_TOML": "$(rootpath //crates/fava-blossom:uniffi.toml)",
         "FAVA_FOLLOWS_TOML": "$(rootpath //crates/fava-follows:uniffi.toml)",
         "FAVA_PROFILE_TOML": "$(rootpath //crates/fava-profile:uniffi.toml)",
+        "FAVA_SIMPLE_GROUPS_TOML": "$(rootpath //crates/fava-simple-groups:uniffi.toml)",
     },
     target_compatible_with = select({
         "//:uniffi_enabled": [],

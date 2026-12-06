@@ -2,7 +2,9 @@
 
 use std::any::Any;
 
-use fava_simple_groups::{SimpleGroup, SimpleGroupMetadata, SimpleGroupPublish};
+use fava_simple_groups::{
+    SimpleGroup, SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetadata, SimpleGroupPublish,
+};
 use serde_json::json;
 
 use super::objects::app;
@@ -11,7 +13,7 @@ use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::query::Latest;
-use crate::value::{AppObject, LiveView, Value};
+use crate::value::{AppObject, LiveView, Native, Value};
 
 mod drafts;
 mod group_list;
@@ -57,8 +59,30 @@ pub fn fava_simple_groups() -> Module {
                 None,
                 params![("event", "&Event")],
                 "pub fn from_event(event: &Event) -> Option<Self>",
-                "Decodes a selected metadata event and retains every original row.",
+                "Decodes a kind-39000 metadata event with a nonempty `d` tag and retains every original row.",
                 |call| Ok(metadata(SimpleGroupMetadata::from_event(call.event(0)?))),
+            )],
+        ))
+        .with_type(TypeBinding::new(
+            "SimpleGroupAdmins",
+            vec![Function::sync(
+                "from_event",
+                None,
+                params![("event", "&Event")],
+                "pub fn from_event(event: &Event) -> Option<Self>",
+                "Decodes a kind-39001 administrator event with a nonempty `d` tag into an ordered snapshot.",
+                |call| Ok(admins(SimpleGroupAdmins::from_event(call.event(0)?))),
+            )],
+        ))
+        .with_type(TypeBinding::new(
+            "SimpleGroupMembers",
+            vec![Function::sync(
+                "from_event",
+                None,
+                params![("event", "&Event")],
+                "pub fn from_event(event: &Event) -> Option<Self>",
+                "Decodes a kind-39002 member event with a nonempty `d` tag into an ordered snapshot.",
+                |call| Ok(members(SimpleGroupMembers::from_event(call.event(0)?))),
             )],
         ))
 }
@@ -151,16 +175,13 @@ fn group_type() -> TypeBinding {
             "metadata",
             Some(Receiver::Ref),
             params![("fava", "&Fava")],
-            "pub fn metadata(&self, fava: &Fava) -> LatestQuery<SimpleGroupMetadata>",
-            "A lazy read of this group's newest metadata by `(created_at, id)`. Chain options and call `.start()` (or `.start().live()`).",
+            "pub fn metadata(&self, fava: &Fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMetadata>)>",
+            "One lazy metadata read per selected relay, tracking the newest kind-39000 event by `(created_at, id)`. Chain options and call `.start()` (or `.start().live()`).",
             |call| {
                 let fava = call.convert(0, convert::fava)?;
-                let query = call.app::<Group>()?.0.metadata(fava);
-                Ok(native!(
-                    LatestQuery,
-                    Latest::new(query, |live| {
-                        LiveView::new(live, |value| metadata(value.clone()))
-                    })
+                Ok(per_relay_latest(
+                    call.app::<Group>()?.0.metadata(fava),
+                    |value| metadata(value.clone()),
                 ))
             },
         ),
@@ -203,6 +224,8 @@ impl AppObject for Metadata {
 
     fn render(&self) -> serde_json::Value {
         json!({
+            "event_id": self.0.event_id.to_hex(),
+            "relay_pubkey": self.0.relay_pubkey.to_hex(),
             "id": self.0.id,
             "name": self.0.name,
             "picture": self.0.picture,
@@ -220,7 +243,95 @@ impl AppObject for Metadata {
         })
     }
 
+    fn field(&self, name: &str) -> Option<Value> {
+        (name == "relay_pubkey").then(|| Value::Native(Native::PublicKey(self.0.relay_pubkey)))
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+pub(super) fn admins(value: Option<SimpleGroupAdmins>) -> Value {
+    value.map_or(Value::Null, |snapshot| {
+        record([
+            ("event_id", Value::Text(snapshot.event_id.to_hex())),
+            (
+                "relay_pubkey",
+                Value::Native(Native::PublicKey(snapshot.relay_pubkey)),
+            ),
+            (
+                "admins",
+                Value::List(
+                    snapshot
+                        .admins
+                        .into_iter()
+                        .map(|admin| {
+                            record([
+                                ("pubkey", Value::Native(Native::PublicKey(admin.pubkey))),
+                                (
+                                    "roles",
+                                    Value::List(admin.roles.into_iter().map(Value::Text).collect()),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ])
+    })
+}
+
+pub(super) fn members(value: Option<SimpleGroupMembers>) -> Value {
+    value.map_or(Value::Null, |snapshot| {
+        record([
+            ("event_id", Value::Text(snapshot.event_id.to_hex())),
+            (
+                "relay_pubkey",
+                Value::Native(Native::PublicKey(snapshot.relay_pubkey)),
+            ),
+            (
+                "members",
+                Value::List(
+                    snapshot
+                        .members
+                        .into_iter()
+                        .map(|member| Value::Native(Native::PublicKey(member)))
+                        .collect(),
+                ),
+            ),
+        ])
+    })
+}
+
+pub(super) fn per_relay_latest<T: Send + Sync + 'static>(
+    queries: Vec<(fava_primitives::RelayUrl, fava::LatestQuery<T>)>,
+    render: fn(&Option<T>) -> Value,
+) -> Value {
+    Value::List(
+        queries
+            .into_iter()
+            .map(|(relay, query)| {
+                record([
+                    ("relay", Value::Text(relay.to_string())),
+                    (
+                        "query",
+                        native!(
+                            LatestQuery,
+                            Latest::new(query, move |live| LiveView::new(live, render))
+                        ),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn record<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
 }

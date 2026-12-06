@@ -5,6 +5,7 @@ load("//tools:uniffi.bzl", "uniffi_deps", "uniffi_features", "without_uniffi")
 rust_test(
     name = "tests",
     crate = ":lib",
+    crate_features = uniffi_features(),
     deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
 )
 

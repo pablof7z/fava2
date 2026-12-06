@@ -5,9 +5,9 @@
 //! events reach Swift through `fava-feed`'s `Feed`, which takes it unstarted, and there is no
 //! callback on it.
 //!
-//! The module is public for the three types another crate's projection must name
-//! ([`PublicKeyValues`], [`PublicKeyQuery`], [`LiveCurrentPubkey`]); the exported items stay
-//! private to it.
+//! The module is public for the shared types another crate's projection must name
+//! ([`PublicKeyValues`], [`PublicKeyQuery`], [`LiveCurrentPubkey`], [`LiveBackfill`],
+//! [`LiveRelayRequests`]); the exported items stay private to it.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use fava_publications::{
 };
 use fava_relay_pools::FavaRelayPoolsBuilder;
 use fava_scope::Session;
+pub use fava_subscriptions::uniffi::{LiveBackfill, LiveRelayRequests};
 
 use crate::filter::FieldValue;
 use crate::{

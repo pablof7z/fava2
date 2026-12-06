@@ -128,63 +128,77 @@ The builder accepts ordinary subscription settings and callbacks. An event publi
 the handle joins its matching content read while publishing to a selected relay is pending,
 and remains eligible once a selected relay accepts or returns it.
 
-## Read current metadata
+## Read group state (metadata, administrators, and members)
 
-`pizza.metadata(&fava)` returns a lazy `LatestQuery<SimpleGroupMetadata>` (`#[must_use]`): nothing
-starts until `.start()`. It supplies the group's metadata-kind and id filter restricted to the
-group's relays and tracks the newest event by `(created_at, id)`. The live value from
-`.start().live()` is `None` until matching metadata is known. Dropping the started subscription
-keeps the read open while any clone of `.live()` is held; dropping the last one releases the read.
+`pizza.metadata(&fava)`, `pizza.admins(&fava)`, and `pizza.members(&fava)` each return
+`Vec<(RelayUrl, LatestQuery<T>)>` — one lazy query per selected relay in the handle's supplied
+order (`SimpleGroupMetadata` for kind `39000`, `SimpleGroupAdmins` for kind `39001`, and
+`SimpleGroupMembers` for kind `39002`). Nothing starts until `.start()`. Each query asks and
+admits only its paired relay and tracks the single newest matching event by `(created_at, id)`.
+
+Every decoded snapshot carries `event_id` and `relay_pubkey` alongside its decoded NIP-29 state:
+
+- `SimpleGroupMetadata`: `event_id`, `relay_pubkey`, `id`, `name`, `picture`, `banner`, `about`,
+  access flags (`private`, `restricted`, `hidden`, `closed`, `livekit`), `supported_kinds`,
+  `parent`, ordered `children`, and every original row in `tags`.
+- `SimpleGroupAdmins`: `event_id`, `relay_pubkey`, and ordered `admins: Vec<SimpleGroupAdmin>`
+  (each with `pubkey` and ordered non-empty `roles`).
+- `SimpleGroupMembers`: `event_id`, `relay_pubkey`, and ordered `members: Vec<PublicKey>`.
+
+Started reads (`LatestSubscription<T>`) expose `live() -> Live<Option<T>>`: `None` represents an
+absent state event, while `Some(snapshot)` with an empty `admins` or `members` list represents a
+present state event carrying zero entries. Dropping the subscription keeps the read open while any
+clone of `.live()` is held; dropping the last one releases the read.
+
+Ongoing live observation on the first selected relay:
 
 ```rust,ignore
-let mut metadata = pizza.metadata(&fava).start().live();
+let (relay, query) = pizza.metadata(&fava).into_iter().next().unwrap();
+let mut metadata = query.start().live();
 loop {
     if let Some(current) = metadata.snapshot().as_ref() {
-        println!("{:?}", current.name);
+        println!("{relay} ({}): {:?}", current.event_id, current.name);
     }
     metadata.changed().await?;
 }
 ```
 
-Metadata exposes the name, picture, banner, description, access flags, supported kinds, parent
-and ordered children. Its `tags` retains every original row. `SimpleGroupMetadata::from_event`
-decodes a metadata event selected by your app; unreadable optional values are skipped.
-
-## Read members and administrators
-
-`pizza.members(&fava)` and `pizza.admins(&fava)` return `(relay, query)` pairs, one for each
-selected relay. Start the query for the relay whose result you want to display. Member rows are
-`(relay_pubkey, member_pubkey)`. Administrator rows are `(relay_pubkey, admin)`, where `admin`
-contains `pubkey` and `roles`. In both queries, `relay_pubkey` is the group state event's
-`pubkey`.
-
-For the first selected relay:
+Inspecting administrators and members with relay availability kept separate from the snapshot:
 
 ```rust,ignore
-let queries = pizza.members(&fava);
-let (relay, query) = &queries[0];
-let mut members = query.clone().start().live();
-loop {
-    for (relay_pubkey, member_pubkey) in members.snapshot().iter() {
-        println!("{relay} ({relay_pubkey}): {member_pubkey}");
+let (_, admins_query) = pizza.admins(&fava).into_iter().next().unwrap();
+let sub = admins_query.start();
+let progress = sub.requests().snapshot()[0].progress.clone();
+if let Some(current) = sub.live().snapshot().as_ref() {
+    for admin in &current.admins {
+        println!("{}: {}: {:?}", current.relay_pubkey, admin.pubkey, admin.roles);
     }
-    members.changed().await?;
 }
 ```
 
-Administrator values expose their role labels:
+Fresh one-shot check (skipping local cache and closing at EOSE) using native subscription
+progress (`backfill()`, `requests()`, and `live()`) to distinguish populated, present empty,
+confirmed absent, refused (`CLOSED`), and unreachable states:
 
 ```rust,ignore
-let queries = pizza.admins(&fava);
-let (_, query) = &queries[0];
-let admins = query.clone().start();
-for (relay_pubkey, admin) in admins.live().snapshot().iter() {
-    println!("{relay_pubkey}: {}: {:?}", admin.pubkey, admin.roles);
-}
+let (_, members_query) = pizza.members(&fava).into_iter().next().unwrap();
+let sub = members_query.skip_cache().close_on_eose().start();
+let req = sub.requests().snapshot()[0].clone();
+let backfill = sub.backfill();
+let progress = req.progress;
+let connect_error = req.relay.connect_error();
+// When backfill reaches Backfill::Complete:
+//   Some(snapshot) -> present state (populated or empty), with snapshot.event_id & snapshot.relay_pubkey
+//   None           -> confirmed absent on this relay
+// When progress reports ReqState::Closed(reason) or connect_error is Some:
+//   refused or unreachable
+sub.stop();
 ```
 
-The values follow state updates. An absent member event and an empty member list both give an
-empty set. A relay may disclose only part of its member list.
+`SimpleGroupMetadata::from_event`, `SimpleGroupAdmins::from_event`, and
+`SimpleGroupMembers::from_event` decode individual state events directly; unreadable optional
+values and malformed `p` rows are skipped, and empty admin role cells are stripped while
+preserving non-empty role order. A relay may disclose only part of its member list.
 
 ## Manage a simple group
 

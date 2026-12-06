@@ -161,10 +161,11 @@ pub fn listen(mut changes: Changes, listener: Arc<dyn LiveListener>) -> Arc<List
 }
 
 /// Declares the UniFFI object that projects one live value, `Live<$value>`, `Live<Option<$value>>`
-/// or, written `copy $value`, a `Live` of a plain `Copy` value such as a `bool` or a `u64`.
+/// or, written `copy $value` / `clone $value`, a `Live` of a plain `Copy` or `Clone` value (such as
+/// a `bool`, `u64`, or UniFFI record/enum) that crosses by value.
 ///
 /// `snapshot()` is the current value, a handle (`nil` in Swift when the value is `None`; the
-/// value itself in the `copy` form);
+/// value itself in the `copy` and `clone` forms);
 /// `listen(listener)` pushes a wake after each change (`LiveListener`). A list has no form: its
 /// snapshot would cross every element per change, so a list reaches Swift as its own steps
 /// (`fava-feed`'s `FeedChange`) through [`listening`]. `$value` is a UniFFI
@@ -210,6 +211,14 @@ macro_rules! live {
             $value,
             $value,
             live => *live.snapshot()
+        );
+    };
+    ($(#[$meta:meta])* $vis:vis $name:ident, clone $value:ty) => {
+        $crate::live!(
+            @declare [$(#[$meta])*] $vis $name,
+            $value,
+            $value,
+            live => (*live.snapshot()).clone()
         );
     };
     ($(#[$meta:meta])* $vis:vis $name:ident, Option<$value:ty>) => {

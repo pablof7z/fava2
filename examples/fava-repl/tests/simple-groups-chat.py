@@ -183,7 +183,8 @@ def exercise(binary, showcase, relay, enforcing):
         if enforcing:
             membership = (
                 '$members = $group.members($fava).0.query.start()\n'
-                'wait!($members.live.count == 3)\n'
+                'wait!($members.live != null)\n'
+                'wait!($members.live.members.count == 3)\n'
             )
         else:
             membership = (

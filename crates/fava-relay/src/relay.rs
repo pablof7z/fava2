@@ -76,6 +76,7 @@ pub struct SendProgress {
 ///
 /// See [`Relay::request`]'s example, which reads one through [`Req::progress`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Record))]
 pub struct ReqProgress {
     /// Whether this subscription is currently on the relay connection.
     pub state: ReqState,
@@ -148,6 +149,7 @@ impl Default for ReqOptions {
 
 /// Where a [`Relay`] is in its connection life: [`Relay::connection`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum Connection {
     /// No session and no attempt in flight: nothing wants the relay, or it has not been needed yet.
     #[default]
@@ -196,6 +198,7 @@ pub enum RelayAccountMatch {
 /// `Closed` included. See [`Relay::request`]'s example, which observes
 /// `Pending` and `Active`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum ReqState {
     /// Not yet written on the current connection.
     #[default]
@@ -578,6 +581,7 @@ impl Drop for Inner {
 ///
 /// See [`Relay::builder`]'s example, which constructs one.
 #[derive(Clone)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct Relay(Arc<Inner>);
 
 /// Configuration for a [`Relay`], completed by [`build`](Self::build).

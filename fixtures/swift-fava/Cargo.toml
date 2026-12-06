@@ -26,6 +26,7 @@ fava-router-app = { workspace = true, features = ["uniffi"] }
 fava-router-fallback = { workspace = true, features = ["uniffi"] }
 fava-router-outbox = { workspace = true, features = ["uniffi"] }
 fava-signer-local = { workspace = true, features = ["uniffi"] }
+fava-simple-groups = { workspace = true, features = ["uniffi"] }
 fava-transport-websocket = { workspace = true, features = ["uniffi"] }
 fava-uniffi.workspace = true
 uniffi.workspace = true

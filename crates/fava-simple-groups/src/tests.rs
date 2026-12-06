@@ -179,6 +179,8 @@ fn metadata_edit_keeps_unknown_malformed_and_ordered_children_rows() {
             .add_tags(tags.clone()),
     );
     let metadata = SimpleGroupMetadata::from_event(&current).unwrap();
+    assert_eq!(metadata.event_id, current.id);
+    assert_eq!(metadata.relay_pubkey, current.pubkey);
     assert_eq!(metadata.name.as_deref(), Some("Old name"));
     assert_eq!(metadata.children, ["second", "first"]);
     assert_eq!(metadata.supported_kinds, Some(vec![9, 65535]));

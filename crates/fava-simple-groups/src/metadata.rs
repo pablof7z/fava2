@@ -1,5 +1,5 @@
 use fava_event_builder::{EventBuilder, EventBuilderExt};
-use fava_primitives::{Event, Tag};
+use fava_primitives::{Event, EventId, PublicKey, Tag};
 
 use crate::{KIND_SIMPLE_GROUP_EDIT_METADATA, KIND_SIMPLE_GROUP_METADATA, SimpleGroup};
 
@@ -7,6 +7,8 @@ use crate::{KIND_SIMPLE_GROUP_EDIT_METADATA, KIND_SIMPLE_GROUP_METADATA, SimpleG
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct SimpleGroupMetadata {
+    pub event_id: EventId,
+    pub relay_pubkey: PublicKey,
     pub id: String,
     pub name: Option<String>,
     pub picture: Option<String>,
@@ -24,7 +26,7 @@ pub struct SimpleGroupMetadata {
 }
 
 impl SimpleGroupMetadata {
-    /// Decodes kind-39000 metadata with a nonempty group id. Unreadable optional values are
+    /// Decodes kind-39000 metadata with a nonempty `d` tag. Unreadable optional values are
     /// skipped; every original row is retained in `tags`.
     pub fn from_event(event: &Event) -> Option<Self> {
         if event.kind != KIND_SIMPLE_GROUP_METADATA {
@@ -41,6 +43,8 @@ impl SimpleGroupMetadata {
         let flag = |name: &str| event.tags.iter().any(|tag| tag.kind() == name);
         let id = text("d").filter(|id| !id.is_empty())?;
         Some(Self {
+            event_id: event.id,
+            relay_pubkey: event.pubkey,
             id,
             name: text("name"),
             picture: text("picture"),

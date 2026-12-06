@@ -3895,6 +3895,29 @@ fava-scope).
   > I kinda like option 2 as a way to not accidentally publish someone else's event with the user keys -- but not sure if there's a lot of machinery involved in supporting that. I don't care about group.publish() supporting publishing someone else's event. doing fava.publish(signed_event).only_on_relays.... would be totally fine
 
   Current conversation (2026-12-06); exact session identifier and UTC message time unavailable.
+- On 2026-12-06, an agent asked four design questions for `fava-simple-groups` NIP-29 group state
+  reads: (1) whether `metadata`, `admins`, and `members` should all be per-relay with no
+  group-wide `metadata` read; (2) whether all three state snapshots should keep `event_id`
+  alongside `relay_pubkey`; (3) whether to track one newest state event per `(relay, group)` per
+  state kind instead of unioning entries across multiple signers on one relay; and (4) whether to
+  include Swift/UniFFI bindings for all three per-relay state reads and their subscription
+  lifecycle/progress visibility. The user answered:
+
+  > decisions 1: yes, make all three per-relay (no group-wide metadata)
+  > 2. yes, keep event id
+  > 3. yes, one event per relay/group
+  > 4. include
+
+  On question 3, the user ruled against defending against multiple signers on one relay:
+
+  > it's ok; we dont need to defend from the relay sending different events for the same group id with different pubkeys; this is a yagni defense -- nip29 already trusts the relay so this is useless
+
+  Current conversation (2026-12-06); exact session identifier and UTC message times unavailable.
+  This changes the 2026-11-09 temporary group-wide single-metadata read: all three state reads
+  (`metadata`, `admins`, `members`) are per-relay, retain `event_id` and `relay_pubkey`, and track
+  one newest state event per `(relay, group)` per state kind. Per-relay retention of divergent
+  replaceable events signed by the same key across different relays remains deferred in
+  `fava-events`.
 
 ## End-to-end apps
 
@@ -4936,6 +4959,13 @@ because the 2026-11-06 request asks for them to be read and followed.
   - Where each crate's Swift projection lives (always compiled in the crate, a Cargo feature per
     crate, or one crate projecting all): "Cargo feature per crate".
   - Feed lists to Swift as snapshots or deltas: "Deltas now".
+- On 2026-12-06, an agent asked whether to include Swift/UniFFI bindings for
+  `fava-simple-groups`'s per-relay state reads (`metadata`, `admins`, `members`) and reactive
+  subscription lifecycle/progress visibility (decision 4 under Protocols); the user agreed:
+
+  > 4. include
+
+  Current conversation (2026-12-06); exact session identifier and UTC message time unavailable.
 
 ## Miscellaneous
 

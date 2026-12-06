@@ -16,7 +16,7 @@
   - `SimpleGroup`: handle holding a non-empty group id (retained as supplied) and a non-empty fixed array of relay URLs (parsing delegated to `fava-primitives::RelayUrl::parse`).
   - Kind-blind group publishing (`SimpleGroupPublish::publish(&fava, draft)`): accepts drafts only (`impl EventBuilderExt + Into<EventBuilder>`, rejecting finalized `Event` and `&Event` at compile time), appends absent `h` tag(s) for one group or a collection of groups, and delegates to `fava.publish(draft).only_on_relays(...)` without altering `fava` or introducing a group publisher wrapper.
   - NIP-29 management drafts (kinds `9000`, `9001`, `9002`, `9005`, `9007`, `9008`, `9009`, `9010`, `9021`, `9022`), returning ordinary `EventBuilder` (or `SimpleGroupMetadataEdit` implementing `EventBuilderExt`), without pinning an author or over-validating inputs.
-  - NIP-29 group state decoding and reads: kind-`39000` metadata (`SimpleGroupMetadata::from_event`, lazy `group.metadata(&fava) -> LatestQuery<SimpleGroupMetadata>` using newest `(created_at, id)` ordering, and `simple_groups_on`), per-relay kind-`39001` administrators (`group.admins(&fava)`) and kind-`39002` members (`group.members(&fava)`), plus handle-owned `group.content_subscribe(&fava, configure)` and `simple_group_filter`.
+  - NIP-29 group state decoding and reads: per-relay lazy `LatestQuery` reads in the handle's supplied relay order for kind-`39000` metadata (`group.metadata(&fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMetadata>)>`), kind-`39001` administrators (`group.admins(&fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupAdmins>)>`), and kind-`39002` members (`group.members(&fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMembers>)>`), with pure decoders (`SimpleGroupMetadata::from_event`, `SimpleGroupAdmins::from_event`, `SimpleGroupMembers::from_event`) preserving `event_id` and `relay_pubkey` and tracking one newest state event per `(relay, group)` per state kind by `(created_at, id)`, plus `simple_groups_on`, `group.content_subscribe(&fava, configure)`, and `simple_group_filter`.
   - Kind-`10009` saved simple-groups list (`fava_simple_groups::List` built on `fava-nip51::List`) for public and encrypted `group` and `r` rows, plus `saved_simple_groups`, `simple_group_list`, and `simple_groups_saved_by` preserving saver attribution.
   - Reactive attributed group composition (`simple_groups_saved_by`, `simple_groups_admined_by`, `simple_groups_membered_by`, and `SimpleGroupQueries::{with_metadata, content_subscriptions}`) supporting OR (`union`) over live people queries such as follows of the current account.
 - **Does NOT own**:
@@ -50,6 +50,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-11-09 | `digdig` `49113/transcript^517` (`2d8c4ab5`) | `fava-new` | **Supersedes EventBuilder `.simple_group(...)` extension**: `group.publish(&fava, event_builder).start()` adds `h` if absent and publishes to group relays; trust what group relays return (no NIP-11 `self` gate). |
 | 2026-11-09 | `digdig` `50739/transcript^428`, `^805`, `^825`, `^1263`, `^1331`, `^1358`, `^1668`, `^1926`, `^3808` (`01a1bf4c`) | `fava-new` | Defer per-relay metadata versions for now (latest `created_at` wins via ordinary `fava-events` filter); replace `events_in` with `group.content_subscribe` where caller owns limit; reactive composition for list `{bookmarked, admined}` (OR) and feed `{bookmarked, admined, membered}` (OR) of follows of current pubkey. |
 | 2026-12-06 | `docs/specs/protocols.md` (current conversation) | `fava2` | Tighten `SimpleGroupPublish::publish` to drafts only (`impl EventBuilderExt + Into<EventBuilder>`) so finalized `Event`/`&Event` cannot be re-authored by mistake; publish already-signed events via `fava.publish(signed_event).only_on_relays(...)`. |
+| 2026-12-06 | `docs/EXPLICIT_REQUIREMENTS.md` & `docs/specs/protocols.md` (current conversation) | `fava2` | Make all three NIP-29 state reads (`metadata`, `admins`, `members`) per-relay `LatestQuery` snapshots (no group-wide `metadata` read), keep `event_id` and `relay_pubkey` on all three snapshots, track one newest state event per `(relay, group)` per state kind (rejecting multi-signer unioning on one relay as YAGNI), and include Swift/UniFFI bindings for all three reads and reactive subscription lifecycle/progress visibility. |
 
 ---
 
@@ -100,20 +101,21 @@ A caller constructs a `SimpleGroup` from a non-empty string id and a non-empty a
 
 ---
 
-### User Story 3 - Decode and read group metadata, admins, members, and content from selected relays (Priority: P1)
+### User Story 3 - Decode and read per-relay group metadata, admins, members, and content from selected relays (Priority: P1)
 
-A caller decodes kind-`39000` group metadata events, observes live group metadata (selecting the newest `created_at` across selected relays without NIP-11 waits), reads per-relay kind-`39001` administrators and kind-`39002` members with their signer pubkeys, and subscribes to caller-chosen group content kinds restricted to the group's relays.
+A caller decodes kind-`39000` metadata, kind-`39001` administrator, and kind-`39002` member events (preserving `event_id` and `relay_pubkey`), reads per-relay `LatestQuery` state snapshots for `metadata`, `admins`, and `members` in supplied relay order (tracking the single newest event per `(relay, group)` per state kind without NIP-11 waits, distinguishing present empty state from confirmed absent state, and surfacing native subscription lifecycle/progress separately from retained last-known snapshots), and subscribes to caller-chosen group content kinds restricted to the group's relays.
 
-**Why this priority**: Reading typed group metadata, rosters, and arbitrary content kinds through ordinary `fava` queries is the read half of NIP-29.
+**Why this priority**: Reading typed per-relay group state snapshots with authorizing event identity and honest relay availability alongside arbitrary content kinds through ordinary `fava` queries is the read half of NIP-29.
 
-**Independent Test**: Feed signed kind-`39000`/`39001`/`39002` events into `MockTransport` relays and verify `SimpleGroupMetadata::from_event`, `group.metadata(&fava)`, `group.admins(&fava)`, `group.members(&fava)`, and `group.content_subscribe(&fava, ...)`.
+**Independent Test**: Feed signed kind-`39000`/`39001`/`39002` events into `MockTransport` relays and verify `SimpleGroupMetadata::from_event`, `SimpleGroupAdmins::from_event`, `SimpleGroupMembers::from_event`, per-relay `group.metadata(&fava)`, `group.admins(&fava)`, `group.members(&fava)` (both one-shot and ongoing live with `CLOSED`/disconnect/reconnect), and `group.content_subscribe(&fava, ...)`.
 
 **Acceptance Scenarios** (`crates/fava-simple-groups/tests/features/state_and_content.feature`):
 
-1. **Given** a kind-`39000` event for `pizza` with name, about, flags (`private`, `closed`), `supported_kinds` including an unreadable token, ordered `child` rows, and an unknown row, **When** decoded via `SimpleGroupMetadata::from_event`, **Then** typed fields decode while skipping malformed optional entries and all original rows remain in `tags`. *(Maps to `FR-005`)*
-2. **Given** a simple group `pizza` spanning `wss://one.example` (serving metadata `"A100"` at time `100`) and `wss://two.example` (serving metadata `"B200"` at time `200`) signed by different keys, **When** observing `group.metadata(&fava)`, **Then** the live metadata selects `"B200"`, ignores a late arrival `"A150"` at time `150`, and updates to `"A300"` when time `300` arrives. *(Maps to `FR-006`)*
-3. **Given** a simple group `pizza` spanning `wss://one.example` and `wss://two.example` where each relay publishes its own kind-`39001` admins and kind-`39002` members events (including a malformed `p` tag), **When** reading `group.admins(&fava)` and `group.members(&fava)`, **Then** each relay's query returns its own `(relay_pubkey, admin)` / `(relay_pubkey, member)` entries without waiting on NIP-11 and skips malformed `p` tags. *(Maps to `FR-007`)*
-4. **Given** a simple group `pizza` on `wss://one.example`, **When** subscribing via `group.content_subscribe(&fava, |f| f.kinds([1, 42]).limit(25))`, **Then** the `REQ` sent to `wss://one.example` carries `#h: ["pizza"]`, `kinds: [1, 42]`, and `limit: 25`, and no other relay is queried. *(Maps to `FR-008`)*
+1. **Given** a kind-`39000` event for `pizza` with name, about, flags (`private`, `closed`), `supported_kinds` including an unreadable token, ordered `child` rows, and an unknown row, **When** decoded via `SimpleGroupMetadata::from_event`, **Then** typed fields plus `event_id` and `relay_pubkey` decode while skipping malformed optional entries and all original rows remain in `tags`. *(Maps to `FR-005`)*
+2. **Given** a simple group `pizza` spanning `wss://one.example` and `wss://two.example` serving distinct kind-`39000` metadata events (including a newer replacement signed by a different key on one relay), **When** observing per-relay `group.metadata(&fava)`, **Then** each relay's `LatestQuery<SimpleGroupMetadata>` stays isolated to its own relay in supplied order, retains `event_id` and `relay_pubkey`, ignores older arrivals, and switches completely to the single newest event on that relay. *(Maps to `FR-006`)*
+3. **Given** a simple group `pizza` spanning `wss://one.example` and `wss://two.example` where each relay publishes its own kind-`39001` admins and kind-`39002` members events (including malformed `p` tags, empty admin roles, zero-`p`-tag present empty events, and a newer event from another signer), **When** reading per-relay `group.admins(&fava)` and `group.members(&fava)`, **Then** each relay's `LatestQuery<SimpleGroupAdmins>` / `LatestQuery<SimpleGroupMembers>` returns `Some(snapshot)` carrying `event_id`, `relay_pubkey`, and ordered decoded entries (never unioning across signers, skipping malformed `p` tags, stripping empty roles, and distinguishing present empty `Some` from absent `None`) without waiting on NIP-11. *(Maps to `FR-007`)*
+4. **Given** an ongoing live per-relay state read that has reached EOSE with a snapshot, **When** the relay sends `CLOSED` or disconnects and reconnects, **Then** native request progress and relay connection status surface the refusal or reconnect catch-up (`eose == false`) separately from the retained last-known snapshot. *(Maps to `FR-006`, `FR-007`)*
+5. **Given** a simple group `pizza` on `wss://one.example`, **When** subscribing via `group.content_subscribe(&fava, |f| f.kinds([1, 42]).limit(25))`, **Then** the `REQ` sent to `wss://one.example` carries `#h: ["pizza"]`, `kinds: [1, 42]`, and `limit: 25`, and no other relay is queried. *(Maps to `FR-008`)*
 
 ---
 
@@ -191,28 +193,36 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
     > "this violates the \"don't over-validate things\" -- if the developer calls it like that just send it to the relay like that --- minimum validation"
     *(2026-08-28 04:23 & 12:57 UTC, `digdig` `1937/transcript^476`, `^731`)*
 
-- **FR-005 (Kind-`39000` metadata decoding and lossless editing)**: `SimpleGroupMetadata::from_event` MUST decode kind-`39000` metadata fields (`id`, `name`, `picture`, `banner`, `about`, access flags, `supported_kinds`, `parent`, ordered `children`) while skipping unreadable optional values, never verifying signatures/ids/generic bounds, and retaining every original row in `tags` so `edit_metadata(Some(&current))` preserves unknown rows and child order.
+- **FR-005 (Lenient state-event decoding with `event_id`, `relay_pubkey`, and lossless metadata editing)**: `SimpleGroupMetadata::from_event`, `SimpleGroupAdmins::from_event`, and `SimpleGroupMembers::from_event` MUST decode kinds `39000`, `39001`, and `39002` with a nonempty `d` tag, preserve `event_id` and `relay_pubkey` on every snapshot, skip malformed optional values and `p` tags without verifying signatures/ids/generic bounds, strip empty `""` admin role cells while preserving non-empty role order, decode valid zero-`p`-tag kind-`39001`/`39002` events as `Some` with an empty list, and retain every original kind-`39000` row in `SimpleGroupMetadata.tags` so `edit_metadata(Some(&current))` preserves unknown rows and child order.
   - Verbatim quotes:
     > "and simple groups would be able to provide some form of wrapper so that the events can be mapped like I think fava v1 had some way of mapping a kind 39000 (nip29 metadata event) so that the app can do on the resulting metadata stuff like print(metadata.name)"
     *(2026-09-03 22:04 UTC, `digdig` `1153/transcript^806`)*
     > "the whole point of composition is that these higher level crates compose on the primitives and are SIMPLE! they dont need to reinvent the fucking wheel!!! if an even comes to them that's fucking it, it should be decoded, we are not going to check in this crate \"is this signature fucking valid?\""
     *(2026-08-24 13:37 UTC, `digdig` `1911/transcript^1529`)*
+    > "2. yes, keep event id"
+    *(2026-12-06, `docs/EXPLICIT_REQUIREMENTS.md`)*
 
-- **FR-006 (Live group metadata via ordinary filter and newest `created_at`, trusting selected relays)**: `group.metadata(&fava)` MUST return a lazy `LatestQuery<SimpleGroupMetadata>` querying kind `39000` for the group's `d` id on the group's selected relays, trusting what those relays return without NIP-11 `self` author checks, and exposing the newest event by `(created_at, id)` when started via `.start().live()`.
+- **FR-006 (Per-relay lazy kind-`39000` metadata reads trusting selected relays)**: `group.metadata(&fava)` MUST return `Vec<(RelayUrl, LatestQuery<SimpleGroupMetadata>)>` in the handle's supplied relay order (with no group-wide `metadata` read), each query filtering kind `39000` and `#d: [group.id()]` exclusively on its paired relay without consulting routers or checking NIP-11 `self` keys, tracking the single newest matching event per `(relay, group)` by `(created_at, id)`, remaining lazy until `.start()`, and exposing native `LatestSubscription` lifecycle (`live()`, `requests()`, `backfill()`, `close()`, `stop()`).
   - Verbatim quotes:
     > "Q2. A, trust what the group's relays return."
     *(2026-11-09, `digdig` `49113/transcript^517`)*
-    > "lets make a note of all this and for now, move on without the ability to keep different versions of the metadata; latest relay to give us a metadata wins. For now."
-    > "latest created_at wins; which is what fava-events serves us anyway, right? it shouldnt be up to the fava simple groups crate to choose since we are just asking for the coordinate of the metadata events, right?"
-    > "not the coordinate itself... the filter..."
-    *(2026-11-09, `digdig` `50739/transcript^428`, `^805`, `^825`)*
+    > "decisions 1: yes, make all three per-relay (no group-wide metadata)"
+    > "3. yes, one event per relay/group"
+    > "it's ok; we dont need to defend from the relay sending different events for the same group id with different pubkeys; this is a yagni defense -- nip29 already trusts the relay so this is useless"
+    *(2026-12-06, `docs/EXPLICIT_REQUIREMENTS.md`; changes the 2026-11-09 temporary group-wide metadata read)*
 
-- **FR-007 (Per-relay kind-`39001` admins and kind-`39002` members reads)**: `group.admins(&fava)` and `group.members(&fava)` MUST return ordinary per-relay `LiveQuery` values for each selected relay, surfacing `(relay_pubkey, SimpleGroupAdmin)` / `(relay_pubkey, PublicKey)` without NIP-11 gates and skipping malformed `p` tags.
+- **FR-007 (Per-relay lazy kind-`39001` admins and kind-`39002` members snapshot reads with lifecycle visibility)**: `group.admins(&fava)` and `group.members(&fava)` MUST return `Vec<(RelayUrl, LatestQuery<SimpleGroupAdmins>)>` and `Vec<(RelayUrl, LatestQuery<SimpleGroupMembers>)>` in the handle's supplied relay order, each query restricted exclusively to its paired relay without NIP-11 gates, selecting the single newest matching event per `(relay, group)` by `(created_at, id)` without unioning multiple signers on one relay, distinguishing present empty state (`Some` with empty `admins`/`members`) from absent state (`None`), exposing native `LatestSubscription` lifecycle/progress visibility (`live()`, `requests()`, `backfill()`, `close()`, `stop()`), and projecting all three per-relay state reads and their reactive lifecycle/progress visibility to Swift via UniFFI with zero polling.
   - Verbatim quotes:
     > "nip29 has special mechanics here though because the 39000 metadata event, for example, is \"replaceable\" but would be signed by different pubkeys, so the app would receive both; I think we can just let it up to apps to navigate divergences here on this stuff; we just surface the different versions each relay provides and let the app navigate it."
     *(2026-07-29 11:10 UTC, `digdig` `11308/transcript^93`)*
     > "Q2. A, trust what the group's relays return."
     *(2026-11-09, `digdig` `49113/transcript^517`)*
+    > "decisions 1: yes, make all three per-relay (no group-wide metadata)"
+    > "2. yes, keep event id"
+    > "3. yes, one event per relay/group"
+    > "4. include"
+    > "it's ok; we dont need to defend from the relay sending different events for the same group id with different pubkeys; this is a yagni defense -- nip29 already trusts the relay so this is useless"
+    *(2026-12-06, `docs/EXPLICIT_REQUIREMENTS.md`)*
 
 - **FR-008 (Handle-owned content subscription with caller-controlled kinds and limit)**: `group.content_subscribe(&fava, configure)` MUST supply a fresh `#h` filter for the group id, delegate kinds, limits, and other filter fields to the caller, restrict the subscription to the group's relays, and return `fava`'s ordinary `SubscribeBuilder`.
   - Verbatim quotes:
@@ -252,8 +262,8 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
 
 - **`SimpleGroup`**: Immutable group handle pairing a non-empty `String` id with a non-empty fixed `Vec<RelayUrl>`.
 - **`SimpleGroupPublish`**: Trait implemented for `SimpleGroup` and collections of `&SimpleGroup`, taking `impl EventBuilderExt + Into<EventBuilder>` (drafts only), appending missing `h` tags, and returning `fava::PublishBuilder` pinned to those relays.
-- **`SimpleGroupMetadata` & `SimpleGroupMetadataEdit`**: Typed kind-`39000` decoder retaining all raw `tags` and its kind-`9002` `EventBuilderExt` editor.
-- **`SimpleGroupAdmin`**: Decoded kind-`39001` entry pairing `pubkey: PublicKey` with `roles: Vec<String>`.
+- **`SimpleGroupMetadata` & `SimpleGroupMetadataEdit`**: Typed kind-`39000` snapshot carrying `event_id`, `relay_pubkey`, decoded metadata fields, and all raw `tags`, plus its kind-`9002` `EventBuilderExt` editor.
+- **`SimpleGroupAdmin`, `SimpleGroupAdmins`, & `SimpleGroupMembers`**: Decoded kind-`39001` administrator entry (`pubkey: PublicKey`, ordered non-empty `roles: Vec<String>`), kind-`39001` snapshot (`event_id`, `relay_pubkey`, `admins: Vec<SimpleGroupAdmin>`), and kind-`39002` snapshot (`event_id`, `relay_pubkey`, `members: Vec<PublicKey>`).
 - **`SimpleGroupPin`**: Kind-`9010` pin entry (`Event(EventId)` or `Coordinate(Coordinate)`).
 - **`List`**: Kind-`10009` `EventBuilderExt` wrapping `fava_nip51::List` for public and encrypted `group` and `r` rows.
 - **`SimpleGroupQueries`**: Extension trait on `LiveQuery<(PublicKey, SimpleGroup)>` providing `with_metadata` and `content_subscriptions`.
@@ -271,7 +281,8 @@ These items MUST NOT be implemented in `fava-simple-groups` or encoded in its BD
 - **NIP-29 `previous` tags**: Explicitly skipped for now 2026-09-07 (`docs/specs/protocols.md` L773).
 - **NIP-11 `self` author gate for group state events**: Explicitly declined 2026-11-09 (`49113/transcript^517` Q2: "A, trust what the group's relays return").
 - **Signature/id verification, tag-count/byte-size limits, query caps, or empty-input refusals**: Rejected as SRP violations and over-validation (`1911/transcript^1517`–`^1558`, `^6933`–`^6936`, `1937/transcript^731`).
-- **Bare `Group` symbol naming**: Replaced cleanly with `SimpleGroup*` (`1630/transcript^15`, `^1956`).
+- **Group-wide `SimpleGroup::metadata`, flattened item-set `admins`/`members` reads, and single-relay multi-signer unioning**: Removed cleanly on 2026-12-06 (`docs/EXPLICIT_REQUIREMENTS.md`); all three state reads are per-relay `LatestQuery` snapshots selecting the single newest event per `(relay, group)` per state kind.
+- **Bare `Group` or `"Evidence"` symbol naming**: Replaced cleanly with `SimpleGroup*` (`1630/transcript^15`, `^1956`, `docs/EXPLICIT_REQUIREMENTS.md`).
 - **Coupling `fava` core to `fava-simple-groups`**: Rejected 2026-08-29 (`docs/specs/boundaries.md` L263) and reaffirmed 2026-11-09 (`49113/transcript^517`: "no need to change fava.* with simple groups functions").
 
 ---

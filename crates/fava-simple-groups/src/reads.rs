@@ -1,5 +1,5 @@
 use fava::{By, Fava, Filter, LatestQuery, LiveQuery, SortedQuery, SubscribeBuilder};
-use fava_primitives::{Event, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Tag};
 
 use crate::{
     KIND_SIMPLE_GROUP_ADMINS, KIND_SIMPLE_GROUP_MEMBERS, KIND_SIMPLE_GROUP_METADATA, SimpleGroup,
@@ -8,9 +8,92 @@ use crate::{
 
 /// An administrator and their relay-defined role labels.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Record))]
 pub struct SimpleGroupAdmin {
     pub pubkey: PublicKey,
     pub roles: Vec<String>,
+}
+
+/// A simple group's administrator roster from one kind-39001 state event.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
+pub struct SimpleGroupAdmins {
+    pub event_id: EventId,
+    pub relay_pubkey: PublicKey,
+    pub admins: Vec<SimpleGroupAdmin>,
+}
+
+impl SimpleGroupAdmins {
+    /// Decodes a kind-39001 administrator event with a nonempty `d` tag.
+    /// Malformed `p` rows are skipped and empty `""` role cells are stripped while preserving
+    /// non-empty role order. A valid event with zero valid `p` rows decodes as `Some` with an
+    /// empty `admins` list.
+    pub fn from_event(event: &Event) -> Option<Self> {
+        if event.kind != KIND_SIMPLE_GROUP_ADMINS || !has_nonempty_group_id(event) {
+            return None;
+        }
+        let admins = event
+            .tags
+            .iter()
+            .filter(|tag| tag.kind() == "p")
+            .filter_map(|tag| {
+                let pubkey = PublicKey::from_hex(tag.content()?).ok()?;
+                Some(SimpleGroupAdmin {
+                    pubkey,
+                    roles: tag.as_slice()[2..]
+                        .iter()
+                        .filter(|role| !role.is_empty())
+                        .cloned()
+                        .collect(),
+                })
+            })
+            .collect();
+        Some(Self {
+            event_id: event.id,
+            relay_pubkey: event.pubkey,
+            admins,
+        })
+    }
+}
+
+/// A simple group's member roster from one kind-39002 state event.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
+pub struct SimpleGroupMembers {
+    pub event_id: EventId,
+    pub relay_pubkey: PublicKey,
+    pub members: Vec<PublicKey>,
+}
+
+impl SimpleGroupMembers {
+    /// Decodes a kind-39002 member event with a nonempty `d` tag.
+    /// Malformed `p` rows are skipped. A valid event with zero valid `p` rows decodes as `Some`
+    /// with an empty `members` list.
+    pub fn from_event(event: &Event) -> Option<Self> {
+        if event.kind != KIND_SIMPLE_GROUP_MEMBERS || !has_nonempty_group_id(event) {
+            return None;
+        }
+        let members = event
+            .tags
+            .iter()
+            .filter(|tag| tag.kind() == "p")
+            .filter_map(|tag| PublicKey::from_hex(tag.content()?).ok())
+            .collect();
+        Some(Self {
+            event_id: event.id,
+            relay_pubkey: event.pubkey,
+            members,
+        })
+    }
+}
+
+fn has_nonempty_group_id(event: &Event) -> bool {
+    event
+        .tags
+        .iter()
+        .filter(|tag| tag.kind() == "d")
+        .find_map(Tag::content)
+        .is_some_and(|id| !id.is_empty())
 }
 
 impl SimpleGroup {
@@ -26,18 +109,16 @@ impl SimpleGroup {
             .only_on_relays(self.relays().iter().cloned())
     }
 
-    /// Describes a lazy read of the newest metadata by `(created_at, id)` from the selected
-    /// relays. Nothing starts until [`LatestQuery::start`]; the live value is `None` until
-    /// metadata is known. Dropping the started handle keeps the read open while any clone of
-    /// `.live()` is held.
-    pub fn metadata(&self, fava: &Fava) -> LatestQuery<SimpleGroupMetadata> {
-        fava.subscribe(
-            Filter::new()
-                .kinds(KIND_SIMPLE_GROUP_METADATA)
-                .identifier(self.id()),
+    /// Per-relay lazy metadata reads (`kind: 39000`, `#d: [self.id()]`) in the handle's supplied
+    /// relay order. Each query asks and admits only its paired relay without consulting routers
+    /// or checking NIP-11 relay keys, and tracks the single newest matching event by
+    /// `(created_at, id)`. Nothing starts until [`LatestQuery::start`].
+    pub fn metadata(&self, fava: &Fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMetadata>)> {
+        self.per_relay_state(
+            fava,
+            KIND_SIMPLE_GROUP_METADATA,
+            SimpleGroupMetadata::from_event,
         )
-        .only_on_relays(self.relays().iter().cloned())
-        .latest(SimpleGroupMetadata::from_event)
     }
 
     pub(crate) fn metadata_query(&self, fava: &Fava) -> SortedQuery<SimpleGroupMetadata> {
@@ -51,41 +132,41 @@ impl SimpleGroup {
         .sorted(By::Newest)
     }
 
-    /// Administrator queries for each selected relay. Each value is
-    /// `(relay_pubkey, admin)`, with the relay pubkey taken from the administrator event.
-    /// The returned relay URL identifies which relay the query asks and admits.
-    pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, SimpleGroupAdmin)>)> {
-        self.relays()
-            .iter()
-            .map(|relay| {
-                let query = fava
-                    .subscribe(
-                        Filter::new()
-                            .kinds(KIND_SIMPLE_GROUP_ADMINS)
-                            .identifier(self.id()),
-                    )
-                    .only_on_relays([relay.clone()])
-                    .flat_map(admins);
-                (relay.clone(), query)
-            })
-            .collect()
+    /// Per-relay lazy administrator reads (`kind: 39001`, `#d: [self.id()]`) in the handle's
+    /// supplied relay order. Same relay-isolation, laziness, and newest-event semantics as
+    /// [`metadata`](Self::metadata).
+    pub fn admins(&self, fava: &Fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupAdmins>)> {
+        self.per_relay_state(
+            fava,
+            KIND_SIMPLE_GROUP_ADMINS,
+            SimpleGroupAdmins::from_event,
+        )
     }
 
-    /// Member queries for each selected relay. Each value is `(relay_pubkey, member_pubkey)`.
-    /// The first key is the roster event's `pubkey`. An absent event or an empty member list
-    /// gives an empty set.
-    pub fn members(&self, fava: &Fava) -> Vec<(RelayUrl, LiveQuery<(PublicKey, PublicKey)>)> {
+    /// Per-relay lazy member reads (`kind: 39002`, `#d: [self.id()]`) in the handle's supplied
+    /// relay order. Same relay-isolation, laziness, and newest-event semantics as
+    /// [`metadata`](Self::metadata).
+    pub fn members(&self, fava: &Fava) -> Vec<(RelayUrl, LatestQuery<SimpleGroupMembers>)> {
+        self.per_relay_state(
+            fava,
+            KIND_SIMPLE_GROUP_MEMBERS,
+            SimpleGroupMembers::from_event,
+        )
+    }
+
+    fn per_relay_state<T: Send + Sync + 'static>(
+        &self,
+        fava: &Fava,
+        kind: u16,
+        decode: fn(&Event) -> Option<T>,
+    ) -> Vec<(RelayUrl, LatestQuery<T>)> {
         self.relays()
             .iter()
             .map(|relay| {
                 let query = fava
-                    .subscribe(
-                        Filter::new()
-                            .kinds(KIND_SIMPLE_GROUP_MEMBERS)
-                            .identifier(self.id()),
-                    )
+                    .subscribe(Filter::new().kinds(kind).identifier(self.id()))
                     .only_on_relays([relay.clone()])
-                    .flat_map(members);
+                    .latest(decode);
                 (relay.clone(), query)
             })
             .collect()
@@ -103,36 +184,4 @@ pub fn simple_groups_on(
         .flat_map(|event| {
             SimpleGroupMetadata::from_event(event).map(|metadata| (event.pubkey, metadata))
         })
-}
-
-fn admins(event: &Event) -> Vec<(PublicKey, SimpleGroupAdmin)> {
-    event
-        .tags
-        .iter()
-        .filter(|tag| tag.kind() == "p")
-        .filter_map(|tag| {
-            let key = PublicKey::from_hex(tag.content()?).ok()?;
-            Some((
-                event.pubkey,
-                SimpleGroupAdmin {
-                    pubkey: key,
-                    roles: tag.as_slice()[2..]
-                        .iter()
-                        .filter(|role| !role.is_empty())
-                        .cloned()
-                        .collect(),
-                },
-            ))
-        })
-        .collect()
-}
-
-fn members(event: &Event) -> Vec<(PublicKey, PublicKey)> {
-    event
-        .tags
-        .iter()
-        .filter(|tag| tag.kind() == "p")
-        .filter_map(|tag| PublicKey::from_hex(tag.content()?).ok())
-        .map(|key| (event.pubkey, key))
-        .collect()
 }
