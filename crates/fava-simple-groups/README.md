@@ -80,9 +80,12 @@ relationships; matching any one requested relationship is sufficient.
 
 ## Publish an event
 
-Pass a draft with the kind and content your app chose. `publish` appends the group's `h` row
-unless that id is already present, keeps the draft's other fields and rows, and returns the
-ordinary publication builder restricted to the handle's relays. Publishing begins at `start()`.
+Pass a draft (`EventBuilder` or a typed builder wrapper implementing `EventBuilderExt`) with the
+kind and content your app chose. `publish` appends the group's `h` row unless that id is already
+present, keeps the draft's other fields and rows, and returns the ordinary publication builder
+restricted to the handle's relays. Finalized `Event` and `&Event` values are rejected at compile
+time so they cannot be re-authored under your keys by mistake; publish an already-signed event
+directly with `fava.publish(event).only_on_relays(...)`. Publishing begins at `start()`.
 
 ```rust,ignore
 pizza.publish(&fava, post).start()?;

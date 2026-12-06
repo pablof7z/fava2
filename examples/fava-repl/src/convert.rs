@@ -153,25 +153,33 @@ pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
     }
 }
 
+/// An `EventBuilder` or a protocol draft (a type implementing `EventBuilderExt` and converting
+/// into `EventBuilder`), excluding finalized `Event`s.
+pub(crate) fn builder(value: &Value) -> Converted<EventBuilder> {
+    match value {
+        Value::Native(Native::Builder(builder)) => Ok((**builder).clone()),
+        Value::Native(Native::App(object)) => object
+            .builder()
+            .map_or_else(|| expected("EventBuilder or protocol draft", value), Ok),
+        other => expected("EventBuilder or protocol draft", other),
+    }
+}
+
 /// An `EventBuilder`, a value whose type converts into one (a `FollowList`), or an `Event`, which
 /// converts as `&Event` does: a fresh draft with its author, time, id and signature unset.
 pub(crate) fn draft(value: &Value) -> Converted<EventBuilder> {
     match value {
-        Value::Native(Native::Builder(builder)) => Ok((**builder).clone()),
         Value::Native(Native::Event(event)) => Ok(EventBuilder::from(&**event)),
-        Value::Native(Native::App(object)) => object
-            .builder()
-            .map_or_else(|| expected("EventBuilder or Event", value), Ok),
-        other => expected("EventBuilder or Event", other),
+        other => builder(other).or_else(|_| expected("EventBuilder or Event", other)),
     }
 }
 
-/// What `Fava::publish` takes: an `Event`, published as it is, or anything [`draft`] converts,
+/// What `Fava::publish` takes: an `Event`, published as it is, or anything [`builder`] converts,
 /// finalized when it is published.
 pub(crate) fn publishable(value: &Value) -> Converted<fava::Publishable> {
     match value {
         Value::Native(Native::Event(event)) => Ok(fava::Publishable::from((**event).clone())),
-        other => draft(other)
+        other => builder(other)
             .map(fava::Publishable::from)
             .or_else(|_| expected("an EventBuilder, an Event or a protocol draft", other)),
     }

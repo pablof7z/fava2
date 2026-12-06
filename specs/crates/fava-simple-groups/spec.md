@@ -14,7 +14,7 @@
 
 - **Owns**:
   - `SimpleGroup`: handle holding a non-empty group id (retained as supplied) and a non-empty fixed array of relay URLs (parsing delegated to `fava-primitives::RelayUrl::parse`).
-  - Kind-blind group publishing (`SimpleGroupPublish::publish(&fava, draft)`): appends absent `h` tag(s) for one group or a collection of groups and delegates to `fava.publish(draft).only_on_relays(...)` without altering `fava` or introducing a group publisher wrapper.
+  - Kind-blind group publishing (`SimpleGroupPublish::publish(&fava, draft)`): accepts drafts only (`impl EventBuilderExt + Into<EventBuilder>`, rejecting finalized `Event` and `&Event` at compile time), appends absent `h` tag(s) for one group or a collection of groups, and delegates to `fava.publish(draft).only_on_relays(...)` without altering `fava` or introducing a group publisher wrapper.
   - NIP-29 management drafts (kinds `9000`, `9001`, `9002`, `9005`, `9007`, `9008`, `9009`, `9010`, `9021`, `9022`), returning ordinary `EventBuilder` (or `SimpleGroupMetadataEdit` implementing `EventBuilderExt`), without pinning an author or over-validating inputs.
   - NIP-29 group state decoding and reads: kind-`39000` metadata (`SimpleGroupMetadata::from_event`, lazy `group.metadata(&fava) -> LatestQuery<SimpleGroupMetadata>` using newest `(created_at, id)` ordering, and `simple_groups_on`), per-relay kind-`39001` administrators (`group.admins(&fava)`) and kind-`39002` members (`group.members(&fava)`), plus handle-owned `group.content_subscribe(&fava, configure)` and `simple_group_filter`.
   - Kind-`10009` saved simple-groups list (`fava_simple_groups::List` built on `fava-nip51::List`) for public and encrypted `group` and `r` rows, plus `saved_simple_groups`, `simple_group_list`, and `simple_groups_saved_by` preserving saver attribution.
@@ -49,6 +49,7 @@ All quotes below were verified directly against `author: "person"` turns:
 | 2026-11-02 11:56 | `digdig` `48997/transcript^572` (`7d04c8c2`) | `fava-new` | `fava_simple_groups::List` built on `fava-nip51` for kind `10009` (`add_group`, `add_relay`, public and encrypted rows). |
 | 2026-11-09 | `digdig` `49113/transcript^517` (`2d8c4ab5`) | `fava-new` | **Supersedes EventBuilder `.simple_group(...)` extension**: `group.publish(&fava, event_builder).start()` adds `h` if absent and publishes to group relays; trust what group relays return (no NIP-11 `self` gate). |
 | 2026-11-09 | `digdig` `50739/transcript^428`, `^805`, `^825`, `^1263`, `^1331`, `^1358`, `^1668`, `^1926`, `^3808` (`01a1bf4c`) | `fava-new` | Defer per-relay metadata versions for now (latest `created_at` wins via ordinary `fava-events` filter); replace `events_in` with `group.content_subscribe` where caller owns limit; reactive composition for list `{bookmarked, admined}` (OR) and feed `{bookmarked, admined, membered}` (OR) of follows of current pubkey. |
+| 2026-12-06 | `docs/specs/protocols.md` (current conversation) | `fava2` | Tighten `SimpleGroupPublish::publish` to drafts only (`impl EventBuilderExt + Into<EventBuilder>`) so finalized `Event`/`&Event` cannot be re-authored by mistake; publish already-signed events via `fava.publish(signed_event).only_on_relays(...)`. |
 
 ---
 
@@ -162,7 +163,7 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
     > "2. its kinda yagni tbh" *(on deduplicating relays)* / "A2. B1, C2" *(refusing empty group id)*
     *(2026-08-25 16:53 & 18:38 UTC, `digdig` `1911/transcript^4916`, `^5060`)*
 
-- **FR-002 (Kind-blind group publishing with automatic `h` tag and relay pinning)**: `group.publish(&fava, draft)` MUST accept any event kind (no "foreign" kinds, no special content kind), append `["h", group.id()]` if absent while preserving existing rows and fields, pin publishing to the group's relays (`only_on_relays`), and return `fava`'s ordinary `PublishBuilder` so signing and session overrides work through `fava`.
+- **FR-002 (Kind-blind group publishing with automatic `h` tag, drafts-only input, and relay pinning)**: `group.publish(&fava, draft)` MUST accept drafts only (`impl EventBuilderExt + Into<EventBuilder>`, rejecting finalized `Event` and `&Event` at compile time), accept any event kind (no "foreign" kinds, no special content kind), append `["h", group.id()]` if absent while preserving existing rows and fields, pin publishing to the group's relays (`only_on_relays`), and return `fava`'s ordinary `PublishBuilder` so signing and session overrides work through `fava`.
   - Verbatim quotes:
     > "nmp.nip29 MUST have a SINGLE function to publish ANY event! it doesn't know ANYTHING about how other kinds' replies are published, it doesn't know ANYTHING about concerns of other crates -- all nip29 crate understands is concerns of nip29 -- group creation, group mgmt, group discovery, and all group* things"
     *(2026-06-28 08:14 UTC, `digdig` `10991/transcript^4`)*
@@ -171,6 +172,8 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
     > "Q1. group.publish(&fava, event_builder).start() -> instead of an .simple_group(...) in the event builder. It sets the h tag (if it wasnt set), and calls with the appropriate relays function so it publishes to the correct relays
     > no need to change fava.* with simple groups functions"
     *(2026-11-09, `digdig` `49113/transcript^517`)*
+    > "I kinda like option 2 as a way to not accidentally publish someone else's event with the user keys -- but not sure if there's a lot of machinery involved in supporting that. I don't care about group.publish() supporting publishing someone else's event. doing fava.publish(signed_event).only_on_relays.... would be totally fine"
+    *(2026-12-06, `docs/specs/protocols.md`)*
 
 - **FR-003 (Multi-group event publishing)**: Publishing one event to several simple groups MUST append each absent group's `h` tag and deliver the single signed event to the union of their selected relays.
   - Verbatim quotes:
@@ -248,7 +251,7 @@ A caller composes `simple_groups_saved_by`, `simple_groups_admined_by`, and `sim
 ### Key Entities
 
 - **`SimpleGroup`**: Immutable group handle pairing a non-empty `String` id with a non-empty fixed `Vec<RelayUrl>`.
-- **`SimpleGroupPublish`**: Trait implemented for `SimpleGroup` and collections of `&SimpleGroup`, appending missing `h` tags and returning `fava::PublishBuilder` pinned to those relays.
+- **`SimpleGroupPublish`**: Trait implemented for `SimpleGroup` and collections of `&SimpleGroup`, taking `impl EventBuilderExt + Into<EventBuilder>` (drafts only), appending missing `h` tags, and returning `fava::PublishBuilder` pinned to those relays.
 - **`SimpleGroupMetadata` & `SimpleGroupMetadataEdit`**: Typed kind-`39000` decoder retaining all raw `tags` and its kind-`9002` `EventBuilderExt` editor.
 - **`SimpleGroupAdmin`**: Decoded kind-`39001` entry pairing `pubkey: PublicKey` with `roles: Vec<String>`.
 - **`SimpleGroupPin`**: Kind-`9010` pin entry (`Event(EventId)` or `Coordinate(Coordinate)`).

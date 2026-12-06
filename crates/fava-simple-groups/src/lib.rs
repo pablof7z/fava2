@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use fava::{Fava, Filter, LiveQuery, PublishBuilder, Values};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_primitives::{
     Coordinate, Event, EventId, ParseError, PublicKey, RelayUrl, SingleLetterTag, Tag,
 };
@@ -176,29 +176,95 @@ impl SimpleGroup {
 /// returned native publication builder targets only the selected groups' relays; the caller
 /// starts it and may choose another session with its ordinary setters.
 pub trait SimpleGroupPublish {
-    fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder;
+    /// Prepares a draft for the selected group(s) and returns a [`PublishBuilder`] restricted to
+    /// their relays.
+    ///
+    /// Only drafts ([`EventBuilder`] or typed wrappers implementing [`EventBuilderExt`] and
+    /// converting into [`EventBuilder`]) are accepted. A finalized [`Event`] or `&Event` is
+    /// rejected at compile time so it cannot be re-authored under the publishing session's keys by
+    /// mistake; publish an already-signed event directly with
+    /// `fava.publish(event).only_on_relays(...)`.
+    ///
+    /// ```
+    /// # use fava::Fava;
+    /// # use fava_event_builder::EventBuilder;
+    /// # use fava_simple_groups::{SimpleGroup, SimpleGroupPublish};
+    /// fn accept(fava: &Fava, group: &SimpleGroup) {
+    ///     let _ = group.publish(fava, EventBuilder::new().kind(9).set_content("hello"));
+    ///     let _ = group.publish(fava, group.edit_metadata(None).name(Some("Pizza".into())));
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # use fava::Fava;
+    /// # use fava_event_builder::EventBuilder;
+    /// # use fava_primitives::PublicKey;
+    /// # use fava_simple_groups::{SimpleGroup, SimpleGroupPublish};
+    /// fn reject_owned(fava: &Fava, group: &SimpleGroup) {
+    ///     let event = EventBuilder::new()
+    ///         .kind(9)
+    ///         .finalize(PublicKey::from_byte_array([1; 32]))
+    ///         .unwrap();
+    ///     let _ = group.publish(fava, event);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # use fava::Fava;
+    /// # use fava_event_builder::EventBuilder;
+    /// # use fava_primitives::PublicKey;
+    /// # use fava_simple_groups::{SimpleGroup, SimpleGroupPublish};
+    /// fn reject_borrowed(fava: &Fava, group: &SimpleGroup) {
+    ///     let event = EventBuilder::new()
+    ///         .kind(9)
+    ///         .finalize(PublicKey::from_byte_array([1; 32]))
+    ///         .unwrap();
+    ///     let _ = group.publish(fava, &event);
+    /// }
+    /// ```
+    fn publish(
+        &self,
+        fava: &Fava,
+        draft: impl EventBuilderExt + Into<EventBuilder>,
+    ) -> PublishBuilder;
 }
 
 impl SimpleGroupPublish for SimpleGroup {
-    fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder {
+    fn publish(
+        &self,
+        fava: &Fava,
+        draft: impl EventBuilderExt + Into<EventBuilder>,
+    ) -> PublishBuilder {
         publish_groups(std::iter::once(self), fava, draft.into())
     }
 }
 
 impl SimpleGroupPublish for [&SimpleGroup] {
-    fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder {
+    fn publish(
+        &self,
+        fava: &Fava,
+        draft: impl EventBuilderExt + Into<EventBuilder>,
+    ) -> PublishBuilder {
         publish_groups(self.iter().copied(), fava, draft.into())
     }
 }
 
 impl<const N: usize> SimpleGroupPublish for [&SimpleGroup; N] {
-    fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder {
+    fn publish(
+        &self,
+        fava: &Fava,
+        draft: impl EventBuilderExt + Into<EventBuilder>,
+    ) -> PublishBuilder {
         self.as_slice().publish(fava, draft)
     }
 }
 
 impl SimpleGroupPublish for Vec<&SimpleGroup> {
-    fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder {
+    fn publish(
+        &self,
+        fava: &Fava,
+        draft: impl EventBuilderExt + Into<EventBuilder>,
+    ) -> PublishBuilder {
         self.as_slice().publish(fava, draft)
     }
 }

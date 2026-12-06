@@ -32,12 +32,15 @@ pub fn fava_simple_groups() -> Module {
         .with_extension(TypeBinding::new("Vec", vec![Function::sync(
             "publish",
             Some(Receiver::Ref),
-            params![("fava", "&Fava"), ("draft", "impl Into<EventBuilder>")],
-            "fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder",
-            "Publishes one event into the simple-group handles in this collection, through their native relay union.",
+            params![
+                ("fava", "&Fava"),
+                ("draft", "impl EventBuilderExt + Into<EventBuilder>")
+            ],
+            "fn publish(&self, fava: &Fava, draft: impl EventBuilderExt + Into<EventBuilder>) -> PublishBuilder",
+            "Publishes one draft into the simple-group handles in this collection, through their native relay union.",
             |call| {
                 let fava = call.convert(0, convert::fava)?;
-                let draft = call.convert(1, convert::draft)?;
+                let draft = call.convert(1, convert::builder)?;
                 let Some(Value::List(values)) = &call.this else {
                     return Err(Failure::repl("expected a list of SimpleGroup handles"));
                 };
@@ -107,12 +110,15 @@ fn group_type() -> TypeBinding {
         Function::sync(
             "publish",
             Some(Receiver::Ref),
-            params![("fava", "&Fava"), ("draft", "impl Into<EventBuilder>")],
-            "fn publish(&self, fava: &Fava, draft: impl Into<EventBuilder>) -> PublishBuilder",
-            "Adds the group's h row and returns the native publication builder for its relays.",
+            params![
+                ("fava", "&Fava"),
+                ("draft", "impl EventBuilderExt + Into<EventBuilder>")
+            ],
+            "fn publish(&self, fava: &Fava, draft: impl EventBuilderExt + Into<EventBuilder>) -> PublishBuilder",
+            "Adds the group's h row to a draft and returns the native publication builder for its relays.",
             |call| {
                 let fava = call.convert(0, convert::fava)?;
-                let draft = call.convert(1, convert::draft)?;
+                let draft = call.convert(1, convert::builder)?;
                 Ok(native!(
                     PublishBuilder,
                     Box::new(call.app::<Group>()?.0.publish(fava, draft))

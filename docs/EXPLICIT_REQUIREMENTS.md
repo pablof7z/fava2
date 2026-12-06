@@ -3865,6 +3865,16 @@ fava-scope).
 
   Current conversation (2026-11-30); exact session identifier and UTC message times unavailable.
   Recorded in [fava-napplets](specs/napplets.md).
+- On 2026-12-06, an agent noted that `SimpleGroupPublish::publish` in `fava-simple-groups` took
+  `impl Into<EventBuilder>`, so passing a finalized `Event` or `&Event` compiled and silently
+  stripped its `id`, `pubkey`, `created_at`, and `sig`, re-authoring it under the publishing
+  session's keys, and proposed tightening it to drafts only (`impl EventBuilderExt +
+  Into<EventBuilder>`, option 2). The user agreed, saying already-signed events can go through
+  `fava.publish(signed_event).only_on_relays(...)`:
+
+  > I kinda like option 2 as a way to not accidentally publish someone else's event with the user keys -- but not sure if there's a lot of machinery involved in supporting that. I don't care about group.publish() supporting publishing someone else's event. doing fava.publish(signed_event).only_on_relays.... would be totally fine
+
+  Current conversation (2026-12-06); exact session identifier and UTC message time unavailable.
 
 ## End-to-end apps
 

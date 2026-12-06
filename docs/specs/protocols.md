@@ -945,6 +945,16 @@ proposal, not to treat an implemented batching helper as the required primary in
 This documentation request originally left the handle-owned content-read entry point as a
 proposal. The subsequent explicit composition execution request below authorizes implementation.
 
+> I kinda like option 2 as a way to not accidentally publish someone else's event with the user keys -- but not sure if there's a lot of machinery involved in supporting that. I don't care about group.publish() supporting publishing someone else's event. doing fava.publish(signed_event).only_on_relays.... would be totally fine
+
+2026-12-06, current conversation; exact session identifier and UTC message time unavailable. An
+agent noted that `SimpleGroupPublish::publish` in `fava-simple-groups` taking
+`impl Into<EventBuilder>` let a finalized `Event` or `&Event` compile and silently stripped its
+`id`, `pubkey`, `created_at`, and `sig`, re-authoring it under the publishing session's keys, and
+proposed tightening it to drafts only (`impl EventBuilderExt + Into<EventBuilder>`, option 2). The
+user agreed: `group.publish` accepts drafts only, and publishing an already-signed event uses
+`fava.publish(event).only_on_relays(...)`.
+
 ### Optimistic reads restricted to relays
 
 > sounds good; let's do it at the event store shared cache in memory
@@ -1044,11 +1054,15 @@ This explicitly selects OR across the requested relationships, rather than requi
   empty id at construction.
 - A12. Shareable NIP-19 group references remain outside this implementation. The old reference
   codec was an agent proposal, not an additional user requirement.
-- A13. `SimpleGroupPublish::publish(&self, &Fava, impl Into<EventBuilder>) -> PublishBuilder`
-  is the publishing operation on a `SimpleGroup` and on a collection of group references. The
-  collection receiver preserves the requested multi-group event through the same operation,
-  without a separate publishing function or a new publication builder. This receiver form is
-  an agent choice; the user supplied only the single-group example.
+- A13. `SimpleGroupPublish::publish(&self, &Fava, impl EventBuilderExt + Into<EventBuilder>) -> PublishBuilder`
+  is the publishing operation on a `SimpleGroup` and on a collection of group references (updated
+  2026-12-06). The `EventBuilderExt` bound restricts input to drafts (`EventBuilder` and typed
+  builder wrappers) and rejects finalized `Event` and `&Event` at compile time, matching
+  `fava-event-builder`'s `Publishable` builder bound; already-signed events publish directly
+  through `fava.publish(event).only_on_relays(...)`. The collection receiver preserves the
+  requested multi-group event through the same operation, without a separate publishing function
+  or a new publication builder. This receiver form is an agent choice; the user supplied only the
+  single-group example.
 - A14. `publish` adds each missing group `h` row, then calls
   `fava.publish(draft).only_on_relays(all_selected_relays)`. The ordinary publication builder
   owns further settings and `start()`. Empty collections reach the ordinary no-delivery-path
@@ -1292,8 +1306,11 @@ selection; IDs from unrelated rows are not merged (A7). The `simple_group_list` 
 - `simple_groups_on(&fava, relay)` reads typed metadata on one specified relay.
 
 **Publishing to groups.** `SimpleGroupPublish::publish` is the same operation on a single group
-and a collection of group references. It adds the missing `h` rows and returns an ordinary
-publication builder restricted to their relay union (A13–A15).
+and a collection of group references. It takes a draft (`impl EventBuilderExt +
+Into<EventBuilder>`), rejecting finalized `Event` and `&Event` at compile time, adds the missing
+`h` rows, and returns an ordinary publication builder restricted to their relay union (A13–A15).
+To publish an already-signed event to a group's relays, call
+`fava.publish(event).only_on_relays(...)` directly.
 
 ```rust,ignore
 let pizza = SimpleGroup::new("pizza", ["wss://groups.example.com"])?;
