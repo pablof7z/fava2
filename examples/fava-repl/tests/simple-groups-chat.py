@@ -16,6 +16,7 @@ GROUP = "terminal-chat"
 OWNER = f"{1:064x}"
 PEER = f"{2:064x}"
 INVITEE = f"{3:064x}"
+OWNER_PUBKEY = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 OWNER_KEY = "79be667ef9dc…"
 PEER_KEY = "c6047f9441ed…"
 OWNER_SHORT = "79be667e…16f81798"
@@ -125,11 +126,11 @@ def exercise(binary, showcase, relay, enforcing):
                     '$sent = $fava.publish($metadata).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.is_terminal() == true)\n'
                     'assert_eq!($fava.publication($sent).record.accepted_relays().count, 1)\n'
-                    '$closed = EventBuilder::new().kind(39000).tag(["d", "closed-room"]).tag(["name", "Closed Room"]).tag(["closed"])\n'
+                    '$closed = EventBuilder::new().kind(39000).tag(["d", "closed-room"]).tag(["name", "Closed Room"]).tag(["parent", $group_id]).tag(["closed"])\n'
                     '$sent = $fava.publish($closed).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.is_terminal() == true)\n'
                     'assert_eq!($fava.publication($sent).record.accepted_relays().count, 1)\n'
-                    '$admins = EventBuilder::new().kind(39001).tag(["d", $group_id]).tag(["p", $fava.current_pubkey().snapshot(), "moderator"])\n'
+                    f'$admins = EventBuilder::new().kind(39001).tag(["d", $group_id]).tag(["p", "{OWNER_PUBKEY}", "moderator"])\n'
                     '$sent = $fava.publish($admins).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n'
                     '$members = EventBuilder::new().kind(39002).tag(["d", $group_id])\n'
