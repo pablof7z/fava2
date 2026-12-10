@@ -26,7 +26,7 @@ pub(super) fn function() -> Function {
         )],
         "REPL only: fn hosted_groups_card(hosted: &ValueSubscription<(PublicKey, SimpleGroupMetadata)>) -> PresentationWidget",
         "Formats a snapshot of an existing relay discovery query as a card.",
-        |call| Ok(presentation::snapshot(card(&rows(&call)?))),
+        |call| Ok(presentation::snapshot(card(rows(&call)?.as_ref()))),
     )
 }
 
@@ -64,7 +64,8 @@ pub(super) fn select() -> Function {
                 return Ok(call.arg(3).clone());
             };
             let relay = call.convert(1, convert::text)?;
-            let id = group_id(&*rows(&call)?, &channel)?;
+            let discovered = rows(&call)?;
+            let id = group_id(&discovered, &channel)?;
             SimpleGroup::new(id, [relay])
                 .map(super::group)
                 .map_err(|error| Failure::call(&error))
