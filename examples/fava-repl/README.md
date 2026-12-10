@@ -559,6 +559,9 @@ With an empty query, Space toggles a command. Added commands appear above the qu
 order they were added. Enter runs that list in order or loads the highlighted command for
 editing when the list is empty. Esc and Ctrl-C return to your draft.
 
+The history picker shows the session beside each command. A session label contains its UTC
+start time and an identifier. Older entries without a session label show `unknown session`.
+
 History is saved in `$XDG_STATE_HOME/fava-repl/history.jsonl` or
 `~/.local/state/fava-repl/history.jsonl`. Only normal prompt commands are saved. Valid
 statements marked `// input=false` stay in the current session. Echoed commands,

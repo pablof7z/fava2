@@ -65,7 +65,7 @@ use crate::complete::LanguageCompleter;
 use crate::console::{Ask, Console, Printed};
 use crate::entry::{Entry, Kind, Step, style_command_line};
 use crate::form::{Form, FormStep};
-use crate::history::History;
+use crate::history::{History, HistoryEntry};
 use crate::render;
 use crate::value::{LiveView, Value};
 use crate::widget::{Action, Drawing, Presentation, Pulse, Row, SWITCH_TAB, Shown};
@@ -741,7 +741,7 @@ impl Question {
         }
     }
 
-    fn paste(&mut self, text: &str, history: &[String]) {
+    fn paste(&mut self, text: &str, history: &[HistoryEntry]) {
         match self {
             Self::Entry(entry) => entry.paste(text, history),
             Self::Form(form) => form.paste(text),
@@ -2924,7 +2924,23 @@ mod tests {
         let row = |y| (1..39).map(|x| buffer[(x, y)].symbol()).collect::<String>();
         assert_eq!(row(1).trim_end(), "Added commands (2)");
         assert_eq!(row(2).trim_end(), "History regex:");
-        assert_eq!(row(3).trim_end(), "> first");
+        assert!(row(3).starts_with("> ☐ first  "));
+        assert!(buffer[(12, 3)].modifier.contains(Modifier::DIM));
+        assert!(!buffer[(12, 3)].modifier.contains(Modifier::REVERSED));
+
+        pane.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), false);
+        pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);
+        for character in "first".chars() {
+            pane.key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE), false);
+        }
+        pane.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), false);
+        let mut terminal = Terminal::new(TestBackend::new(32, 5)).unwrap();
+        terminal
+            .draw(|frame| pane.draw_fullscreen(frame, Rect::new(0, 0, 32, 5), true, false))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let prompt: String = (1..31).map(|x| buffer[(x, 1)].symbol()).collect();
+        assert_eq!(prompt.trim_end(), "‹ first Regex:");
     }
 
     #[tokio::test]

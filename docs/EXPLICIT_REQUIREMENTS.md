@@ -3921,6 +3921,12 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-12-10, Pablo asked for visual cues in the `fava-repl` history picker:
+  “all the stuff you did has literally zero visual indication thart I can do any of this toggling, left/right navigation; it's very unclear; I don't want a bunch of legends indicating the possible keys; I want proper visual cues that make the flow obvious. Show dont tell.” He added “including, but not limited to, using colors”.
+
+- On 2026-12-10, Pablo asked for `fava-repl` history to identify the session for each entry:
+  “I want the history to show next to each line, in muted color, the session the item belongs to”.
+
 On 2026-12-10, Pablo asked for history jumps and ordered command replay.
 
 > on fava-repl, on the regexp allow me to select multiple commands and use right to jump-to a match.

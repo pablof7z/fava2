@@ -1,9 +1,10 @@
-//! Interactive command history, oldest first. Disk records use JSON strings so newlines remain
-//! part of an entry rather than starting another one.
+//! Interactive command history, oldest first.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::UNIX_EPOCH;
 
 pub(crate) fn default_path() -> Option<PathBuf> {
     let root = std::env::var_os("XDG_STATE_HOME")
@@ -18,10 +19,21 @@ pub(crate) fn default_path() -> Option<PathBuf> {
     Some(root.join("fava-repl/history.jsonl"))
 }
 
-#[derive(Default)]
+pub(crate) struct HistoryEntry {
+    pub(crate) command: String,
+    pub(crate) session: Option<String>,
+}
+
 pub(crate) struct History {
-    entries: Vec<String>,
+    entries: Vec<HistoryEntry>,
+    session: String,
     path: Option<PathBuf>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::load(None)
+    }
 }
 
 impl History {
@@ -30,23 +42,34 @@ impl History {
             .as_deref()
             .and_then(|path| read(path).ok())
             .unwrap_or_default();
-        Self { entries, path }
+        Self {
+            entries,
+            session: session_label(),
+            path,
+        }
     }
 
-    pub(crate) fn entries(&self) -> &[String] {
+    pub(crate) fn entries(&self) -> &[HistoryEntry] {
         &self.entries
     }
 
     /// Keep the entry in session history even if the disk is unavailable. Report the first write
     /// failure so the terminal can tell the user, then stay in memory for the session.
     pub(crate) fn push(&mut self, text: &str, persist: bool) -> io::Result<()> {
-        if text.trim().is_empty() || self.entries.last().is_some_and(|last| last == text) {
+        if text.trim().is_empty()
+            || self.entries.last().is_some_and(|last| {
+                last.command == text && last.session.as_ref() == Some(&self.session)
+            })
+        {
             return Ok(());
         }
-        self.entries.push(text.to_owned());
+        self.entries.push(HistoryEntry {
+            command: text.to_owned(),
+            session: Some(self.session.clone()),
+        });
         if persist
             && let Some(path) = &self.path
-            && let Err(error) = append(path, text)
+            && let Err(error) = append(path, text, &self.session)
         {
             self.path = None;
             return Err(error);
@@ -55,20 +78,56 @@ impl History {
     }
 }
 
-fn read(path: &Path) -> io::Result<Vec<String>> {
+fn session_label() -> String {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let seconds = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+    let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
+    let seconds = seconds as libc::time_t;
+    // gmtime_r initializes the supplied tm only when it returns a non-null pointer.
+    let formatted = unsafe { libc::gmtime_r(&seconds, time.as_mut_ptr()).as_ref() }
+        .map(|time| {
+            format!(
+                "{:02}-{:02} {:02}:{:02}:{:02}Z",
+                time.tm_mon + 1,
+                time.tm_mday,
+                time.tm_hour,
+                time.tm_min,
+                time.tm_sec,
+            )
+        })
+        .unwrap_or_else(|| seconds.to_string());
+    format!("{formatted} · {pid:x}.{number:x}")
+}
+
+fn read(path: &Path) -> io::Result<Vec<HistoryEntry>> {
     let file = File::open(path)?;
     file.lock_shared()?;
     let entries = BufReader::new(file)
         .split(b'\n')
         .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_slice::<String>(&line).ok())
-        .filter(|entry| !entry.trim().is_empty())
+        .filter_map(|line| {
+            let value: serde_json::Value = serde_json::from_slice(&line).ok()?;
+            if let Some(command) = value.as_str() {
+                return Some(HistoryEntry {
+                    command: command.to_owned(),
+                    session: None,
+                });
+            }
+            Some(HistoryEntry {
+                command: value.get("command")?.as_str()?.to_owned(),
+                session: Some(value.get("session")?.as_str()?.to_owned()),
+            })
+        })
+        .filter(|entry| !entry.command.trim().is_empty())
         .collect();
     Ok(entries)
 }
 
-fn append(path: &Path, text: &str) -> io::Result<()> {
-    let mut record = serde_json::to_vec(text)?;
+fn append(path: &Path, command: &str, session: &str) -> io::Result<()> {
+    let mut record =
+        serde_json::to_vec(&serde_json::json!({ "command": command, "session": session }))?;
     record.push(b'\n');
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -121,6 +180,14 @@ mod tests {
         }
     }
 
+    fn commands(history: &History) -> Vec<&str> {
+        history
+            .entries()
+            .iter()
+            .map(|entry| entry.command.as_str())
+            .collect()
+    }
+
     #[test]
     fn round_trips_multiline_commands_and_keeps_private_input_in_memory() {
         let directory = Directory::new();
@@ -131,8 +198,13 @@ mod tests {
         history.push(multiline, true).unwrap();
         history.push(" ", true).unwrap();
         history.push("private input", false).unwrap();
-        assert_eq!(history.entries(), [multiline, "private input"]);
-        assert_eq!(History::load(Some(path.clone())).entries(), [multiline]);
+        assert_eq!(commands(&history), [multiline, "private input"]);
+        let reopened = History::load(Some(path.clone()));
+        assert_eq!(commands(&reopened), [multiline]);
+        assert_eq!(
+            reopened.entries()[0].session.as_deref(),
+            Some(history.session.as_str())
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -160,13 +232,23 @@ mod tests {
             let records: Vec<_> = history
                 .entries()
                 .iter()
-                .filter(|entry| entry.starts_with(label))
+                .filter(|entry| entry.command.starts_with(label))
                 .collect();
             assert_eq!(records.len(), 32);
+            let session = &records[0].session;
+            assert!(session.is_some());
             for (index, entry) in records.into_iter().enumerate() {
-                assert_eq!(entry, &format!("{label}\n{index}"));
+                assert_eq!(entry.command, format!("{label}\n{index}"));
+                assert_eq!(&entry.session, session);
             }
         }
+        let first = &history.entries()[0].session;
+        assert!(
+            history
+                .entries()
+                .iter()
+                .any(|entry| &entry.session != first)
+        );
     }
 
     #[test]
@@ -175,9 +257,15 @@ mod tests {
         let path = directory.0.join("history.jsonl");
         fs::write(&path, b"\"prior\"\n\"truncated").unwrap();
         let mut history = History::load(Some(path.clone()));
-        assert_eq!(history.entries(), ["prior"]);
-        history.push("next", true).unwrap();
-        assert_eq!(History::load(Some(path)).entries(), ["prior", "next"]);
+        assert_eq!(commands(&history), ["prior"]);
+        assert!(history.entries()[0].session.is_none());
+        history.push("prior", true).unwrap();
+        let mut reopened = History::load(Some(path.clone()));
+        reopened.push("prior", true).unwrap();
+        let reopened = History::load(Some(path));
+        assert_eq!(commands(&reopened), ["prior", "prior", "prior"]);
+        assert!(reopened.entries()[0].session.is_none());
+        assert_ne!(reopened.entries()[1].session, reopened.entries()[2].session);
     }
 
     #[test]
@@ -186,6 +274,6 @@ mod tests {
         let mut history = History::load(Some(directory.0.clone()));
         assert!(history.push("first", true).is_err());
         assert!(history.push("second", true).is_ok());
-        assert_eq!(history.entries(), ["first", "second"]);
+        assert_eq!(commands(&history), ["first", "second"]);
     }
 }

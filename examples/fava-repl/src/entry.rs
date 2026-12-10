@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::complete::LanguageCompleter;
+use crate::history::HistoryEntry;
 use crate::syntax;
 
 /// Rows of text an entry shows before it scrolls.
@@ -81,7 +82,7 @@ struct Search {
 }
 
 impl Search {
-    fn new(history: &[String]) -> Self {
+    fn new(history: &[HistoryEntry]) -> Self {
         let mut search = Self {
             query: edit_area(vec![String::new()]),
             matches: Vec::new(),
@@ -94,7 +95,7 @@ impl Search {
         search
     }
 
-    fn refresh(&mut self, history: &[String]) {
+    fn refresh(&mut self, history: &[HistoryEntry]) {
         self.highlight = 0;
         self.matches.clear();
         self.error = None;
@@ -104,7 +105,7 @@ impl Search {
                     .iter()
                     .enumerate()
                     .rev()
-                    .filter_map(|(at, command)| pattern.is_match(command).then_some(at)),
+                    .filter_map(|(at, command)| pattern.is_match(&command.command).then_some(at)),
             ),
             Err(error) => {
                 let error = error.to_string();
@@ -124,7 +125,7 @@ impl Search {
         self.matches.len().clamp(1, MAX_MENU) as u16
     }
 
-    fn lines(&self, history: &[String], rows: u16) -> Vec<Line<'static>> {
+    fn lines(&self, history: &[HistoryEntry], rows: u16, width: u16) -> Vec<Line<'static>> {
         if rows == 0 {
             return Vec::new();
         }
@@ -136,6 +137,7 @@ impl Search {
             )];
         }
         let rows = usize::from(rows);
+        let filtered = !self.query.lines()[0].is_empty();
         let top = (self.highlight + 1).saturating_sub(rows);
         self.matches
             .iter()
@@ -143,16 +145,19 @@ impl Search {
             .skip(top)
             .take(rows)
             .map(|(index, &at)| {
-                let (cursor, style) = if index == self.highlight {
+                let focused = index == self.highlight;
+                let (cursor, style) = if focused {
                     ("> ", Style::new().add_modifier(Modifier::REVERSED))
                 } else {
                     ("  ", Style::new())
                 };
-                let mark = if self.added.contains(&at) { "✓ " } else { "" };
-                Line::styled(
-                    format!("{cursor}{mark}{}", history[at].replace('\n', " ⏎ ")),
-                    style,
-                )
+                let mut prefix = vec![Span::styled(cursor, style)];
+                if self.added.contains(&at) {
+                    prefix.push(Span::styled("☑ ", history_action()));
+                } else if !filtered {
+                    prefix.push(Span::styled("☐ ", Style::new().add_modifier(Modifier::DIM)));
+                }
+                history_line(prefix, &history[at], style, focused && filtered, width)
             })
             .collect()
     }
@@ -165,20 +170,20 @@ impl Search {
         self.matches.get(self.highlight).copied()
     }
 
-    fn refresh_at(&mut self, history: &[String], at: usize) {
+    fn refresh_at(&mut self, history: &[HistoryEntry], at: usize) {
         self.refresh(history);
         if let Some(highlight) = self.matches.iter().position(|&index| index == at) {
             self.highlight = highlight;
         }
     }
 
-    fn jump(&mut self, history: &[String], at: usize) {
+    fn jump(&mut self, history: &[HistoryEntry], at: usize) {
         let query = std::mem::replace(&mut self.query, edit_area(vec![String::new()]));
         self.origin = Some(SearchOrigin { query, at });
         self.refresh_at(history, at);
     }
 
-    fn return_to_match(&mut self, history: &[String]) {
+    fn return_to_match(&mut self, history: &[HistoryEntry]) {
         if let Some(origin) = self.origin.take() {
             self.query = origin.query;
             self.refresh_at(history, origin.at);
@@ -200,7 +205,7 @@ impl Search {
         (self.added.len() + 1).min(MAX_ROWS - 1) as u16
     }
 
-    fn preview(&self, history: &[String], rows: u16) -> Vec<Line<'static>> {
+    fn preview(&self, history: &[HistoryEntry], rows: u16, width: u16) -> Vec<Line<'static>> {
         let rows = usize::from(rows);
         let shown = rows.saturating_sub(1);
         let title = if self.added.len() > shown {
@@ -208,12 +213,79 @@ impl Search {
         } else {
             "Added commands".to_owned()
         };
+        let rows = self.added.iter().take(shown).enumerate().map(|(index, &at)| {
+            history_line(
+                vec![Span::raw(format!("{}. ", index + 1))],
+                &history[at],
+                Style::new(),
+                false,
+                width,
+            )
+        });
         std::iter::once(Line::styled(title, Style::new().add_modifier(Modifier::BOLD)))
-            .chain(self.added.iter().take(shown).enumerate().map(|(index, &at)| {
-                Line::from(format!("{}. {}", index + 1, history[at].replace('\n', " ⏎ ")))
-            }))
+            .chain(rows)
             .collect()
     }
+}
+
+fn history_action() -> Style {
+    Style::new().fg(SLASH_COMMAND).add_modifier(Modifier::BOLD)
+}
+
+fn history_line(
+    mut prefix: Vec<Span<'static>>,
+    entry: &HistoryEntry,
+    command_style: Style,
+    jump: bool,
+    width: u16,
+) -> Line<'static> {
+    let prefix_width: usize = prefix.iter().map(Span::width).sum();
+    let command = entry.command.replace('\n', " ⏎ ");
+    let mut room = usize::from(width).saturating_sub(prefix_width + if jump { 2 } else { 0 });
+    let session = entry.session.as_deref().unwrap_or("unknown session");
+    let compact = session.rsplit_once(" · ").map_or("?", |(_, id)| id);
+    let session = if room >= session.width() + command.width().min(8) + 2 {
+        session
+    } else {
+        compact
+    };
+    let show_session = room >= session.width() + command.width().min(8) + 2;
+    if show_session {
+        room -= session.width() + 2;
+    }
+    prefix.push(Span::styled(
+        fit_history_text(&command, room),
+        command_style,
+    ));
+    if jump {
+        prefix.push(Span::styled(" ›", history_action()));
+    }
+    if show_session {
+        prefix.push(Span::styled(
+            format!("  {session}"),
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+    }
+    Line::from(prefix)
+}
+
+fn fit_history_text(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut used = 0;
+    let mut fitted: String = text
+        .chars()
+        .take_while(|character| {
+            used += character.width().unwrap_or(0);
+            used < width
+        })
+        .collect();
+    fitted.push('…');
+    fitted
 }
 
 /// Soft periwinkle/indigo accent for leading `/command` tokens in live input and echoed history.
@@ -444,7 +516,7 @@ impl Entry {
         self.reply?.send(answer).err().flatten()
     }
 
-    pub(crate) fn paste(&mut self, text: &str, history: &[String]) {
+    pub(crate) fn paste(&mut self, text: &str, history: &[HistoryEntry]) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if let Some(search) = &mut self.search {
             search.query.insert_str(text.replace('\n', "\\n"));
@@ -499,7 +571,7 @@ impl Entry {
     pub(crate) fn key(
         &mut self,
         key: KeyEvent,
-        history: &[String],
+        history: &[HistoryEntry],
         completer: &LanguageCompleter,
     ) -> Step {
         if key.kind == KeyEventKind::Release {
@@ -570,7 +642,7 @@ impl Entry {
         Step::Stay
     }
 
-    fn search_key(&mut self, key: KeyEvent, history: &[String]) -> Step {
+    fn search_key(&mut self, key: KeyEvent, history: &[HistoryEntry]) -> Step {
         let search = self.search.as_mut().expect("history picker is open");
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.is_empty();
@@ -591,7 +663,11 @@ impl Entry {
                 }
             }
             KeyCode::Enter if !search.added.is_empty() => {
-                let commands = search.added.iter().map(|&at| history[at].clone()).collect();
+                let commands = search
+                    .added
+                    .iter()
+                    .map(|&at| history[at].command.clone())
+                    .collect();
                 self.search = None;
                 self.menu = None;
                 return Step::Replay(commands);
@@ -603,7 +679,7 @@ impl Entry {
                         .take()
                         .map_or_else(|| self.text(), |recall| recall.draft);
                     self.recall = Some(Recall { at, draft });
-                    self.set_text(&history[at]);
+                    self.set_text(&history[at].command);
                     self.search = None;
                     self.menu = None;
                 }
@@ -637,7 +713,7 @@ impl Entry {
         Step::Submit(text)
     }
 
-    fn recall_previous(&mut self, history: &[String]) {
+    fn recall_previous(&mut self, history: &[HistoryEntry]) {
         let at = match &self.recall {
             None if history.is_empty() => return,
             None => {
@@ -653,18 +729,18 @@ impl Entry {
         if let Some(recall) = &mut self.recall {
             recall.at = at;
         }
-        self.set_text(&history[at]);
+        self.set_text(&history[at].command);
         self.menu = None;
     }
 
-    fn recall_next(&mut self, history: &[String]) {
+    fn recall_next(&mut self, history: &[HistoryEntry]) {
         let Some(recall) = &mut self.recall else {
             return;
         };
         let at = recall.at + 1;
         if at < history.len() {
             recall.at = at;
-            self.set_text(&history[at]);
+            self.set_text(&history[at].command);
         } else {
             let draft = std::mem::take(&mut recall.draft);
             self.recall = None;
@@ -749,7 +825,7 @@ impl Entry {
         frame: &mut Frame,
         editor: Rect,
         menu: Rect,
-        history: &[String],
+        history: &[HistoryEntry],
     ) -> Position {
         if editor.width == 0 || editor.height == 0 {
             return Position::new(editor.x, editor.y);
@@ -760,13 +836,33 @@ impl Entry {
                 let rows = search.preview_rows().min(editor.height - 1);
                 if rows > 0 {
                     frame.render_widget(
-                        Paragraph::new(search.preview(history, rows)),
+                        Paragraph::new(search.preview(history, rows, editor.width)),
                         Rect::new(editor.x, editor.y, editor.width, rows),
                     );
                     editor.y += rows;
                     editor.height -= rows;
                 }
-                ("History regex: ", &search.query, search.lines(history, menu.height))
+                if search.query.lines()[0].is_empty()
+                    && let Some(origin) = &search.origin
+                    && editor.width >= 6
+                {
+                    let crumb = fit_history_text(
+                        &format!("‹ {}", origin.query.lines()[0]),
+                        usize::from(editor.width / 3),
+                    );
+                    let width = crumb.width() as u16 + 1;
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(crumb, history_action())),
+                        Rect::new(editor.x, editor.y, width, 1),
+                    );
+                    editor.x += width;
+                    editor.width -= width;
+                }
+                (
+                    "History regex: ",
+                    &search.query,
+                    search.lines(history, menu.height, menu.width),
+                )
             }
             None => (self.prompt.as_str(), &self.area, self.menu_lines()),
         };
@@ -774,6 +870,15 @@ impl Entry {
             .max(12)
             .min(editor.width.saturating_sub(2));
         let max_prompt = usize::from(editor.width.saturating_sub(min_input));
+        let short_regex_prompt = "Regex: ";
+        let prompt = if self.search.is_some()
+            && prompt.width() > max_prompt
+            && short_regex_prompt.width() <= max_prompt
+        {
+            short_regex_prompt
+        } else {
+            prompt
+        };
         let fitted;
         let prompt = if prompt.width() > max_prompt {
             fitted = fit_prompt(prompt, max_prompt);
@@ -846,11 +951,21 @@ mod tests {
 
     fn press(
         entry: &mut Entry,
-        history: &[String],
+        history: &[HistoryEntry],
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> Step {
         entry.key(KeyEvent::new(code, modifiers), history, &completer())
+    }
+
+    fn history(commands: &[&str]) -> Vec<HistoryEntry> {
+        commands
+            .iter()
+            .map(|&command| HistoryEntry {
+                command: command.to_owned(),
+                session: None,
+            })
+            .collect()
     }
 
     fn type_text(entry: &mut Entry, text: &str) {
@@ -868,7 +983,7 @@ mod tests {
         let (mut entry, _) = entry(Kind::Literal);
         let message = "  print!(\"# $alice";
         type_text(&mut entry, message);
-        let history = vec!["$fava = null".to_owned()];
+        let history = history(&["$fava = null"]);
         press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);
         press(&mut entry, &history, KeyCode::Tab, KeyModifiers::NONE);
         press(
@@ -977,7 +1092,7 @@ mod tests {
 
     #[test]
     fn up_and_down_walk_the_history_and_return_to_the_draft() {
-        let history = vec!["$one".to_owned(), "$two".to_owned()];
+        let history = history(&["$one", "$two"]);
         let (mut entry, _) = entry(Kind::Line);
         type_text(&mut entry, "$dra");
         press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);
@@ -993,11 +1108,7 @@ mod tests {
 
     #[test]
     fn search_filters_history_and_recalls_the_selected_multiline_command_for_editing() {
-        let history = vec![
-            "$a = f({\n\"k\": 1})".to_owned(),
-            "$other".to_owned(),
-            "$a = f({\"k\": 2})".to_owned(),
-        ];
+        let history = history(&["$a = f({\n\"k\": 1})", "$other", "$a = f({\"k\": 2})"]);
         let (mut entry, mut answer) = entry(Kind::Line);
         type_text(&mut entry, "$draft");
         press(
@@ -1011,16 +1122,19 @@ mod tests {
         assert_eq!(search.matches, [2, 0]);
         assert_eq!(
             search
-                .lines(&history, 2)
+                .lines(&history, 2, 80)
                 .iter()
                 .map(Line::to_string)
                 .collect::<Vec<_>>(),
-            ["> $a = f({\"k\": 2})", "  $a = f({ ⏎ \"k\": 1})"],
+            [
+                "> $a = f({\"k\": 2}) ›  unknown session",
+                "  $a = f({ ⏎ \"k\": 1})  unknown session",
+            ],
         );
         press(&mut entry, &history, KeyCode::Down, KeyModifiers::NONE);
         assert_eq!(
-            entry.search.as_ref().unwrap().lines(&history, 1)[0].to_string(),
-            "> $a = f({ ⏎ \"k\": 1})",
+            entry.search.as_ref().unwrap().lines(&history, 1, 80)[0].to_string(),
+            "> $a = f({ ⏎ \"k\": 1}) ›  unknown session",
         );
         assert!(matches!(
             press(&mut entry, &history, KeyCode::Enter, KeyModifiers::NONE),
@@ -1030,14 +1144,14 @@ mod tests {
             answer.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        assert_eq!(entry.text(), history[0]);
+        assert_eq!(entry.text(), history[0].command);
         press(&mut entry, &history, KeyCode::Down, KeyModifiers::NONE);
-        assert_eq!(entry.text(), history[1]);
+        assert_eq!(entry.text(), history[1].command);
     }
 
     #[test]
     fn search_recovers_from_an_invalid_regex_and_cancel_keeps_the_draft_and_cursor() {
-        let history = vec!["$one".to_owned()];
+        let history = history(&["$one"]);
         let (mut entry, _) = entry(Kind::Line);
         type_text(&mut entry, "abc");
         press(&mut entry, &history, KeyCode::Left, KeyModifiers::NONE);
@@ -1054,7 +1168,7 @@ mod tests {
         assert_eq!(entry.search.as_ref().unwrap().matches, [0]);
         entry.paste("^no-match", &history);
         let search = entry.search.as_ref().unwrap();
-        assert_eq!(search.lines(&history, 1)[0].to_string(), "No matches");
+        assert_eq!(search.lines(&history, 1, 80)[0].to_string(), "No matches");
         press(
             &mut entry,
             &history,
@@ -1069,7 +1183,7 @@ mod tests {
 
     #[test]
     fn up_inside_a_multi_line_edit_moves_the_cursor() {
-        let history = vec!["$one".to_owned()];
+        let history = history(&["$one"]);
         let (mut entry, _) = entry(Kind::Line);
         entry.paste("$a\n$b", &[]);
         press(&mut entry, &history, KeyCode::Up, KeyModifiers::NONE);

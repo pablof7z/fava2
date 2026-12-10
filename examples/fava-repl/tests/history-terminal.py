@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -44,11 +45,15 @@ def jump(binary, directory, state_dir):
     seed_history(state_dir, older, neighbor, newer)
     with start_session(binary, directory, state_dir) as terminal:
         terminal.expect(PROMPT)
+        opened = terminal.send("\x12")
+        terminal.expect((SEARCH, "> ☐ " + newer, "unknown session", "☐ " + neighbor), opened)
+        assert "›".encode() not in terminal.rendered(opened)
+        terminal.expect(PROMPT, terminal.send(ESC))
         terminal.expect("nsec", search(terminal, "nsec"))
-        terminal.expect("> " + older, terminal.send(HOME + DOWN))
-        terminal.expect("> " + neighbor, terminal.send(RIGHT + UP))
-        terminal.expect((SEARCH + "nsec", "> " + older), terminal.send(LEFT))
-        terminal.expect(("journal-nsec", "> " + newer), terminal.send("journal-"))
+        terminal.expect("> " + older + " ›", terminal.send(HOME + DOWN))
+        terminal.expect(("‹ nsec", SEARCH, "> ☐ " + neighbor), terminal.send(RIGHT + UP))
+        terminal.expect((SEARCH + "nsec", "> " + older + " ›"), terminal.send(LEFT))
+        terminal.expect(("journal-nsec", "> " + newer + " ›"), terminal.send("journal-"))
         terminal.expect(PROMPT, terminal.send(DOWN + "\r"))
         terminal.expect(("journal-nsec-older", PROMPT), terminal.send("\r"))
         terminal.exit_normally()
@@ -63,15 +68,15 @@ def replay(binary, directory, state_dir):
     with start_session(binary, directory, state_dir) as terminal:
         terminal.expect(PROMPT)
         terminal.expect(SEARCH, terminal.send("\x12"))
-        terminal.expect(("Added commands", "1. " + ask, SEARCH, "✓"), terminal.send(" "))
+        terminal.expect(("Added commands", "1. " + ask, SEARCH, "☑"), terminal.send(" "))
 
         terminal.expect("> " + skip, terminal.send(DOWN + DOWN))
-        terminal.expect(("2. " + skip, SEARCH, "✓"), terminal.send(" "))
+        terminal.expect(("2. " + skip, SEARCH, "☑"), terminal.send(" "))
         terminal.expect("> " + preview, terminal.send(UP))
         terminal.expect(
             ("1. " + ask, "2. " + skip, "3. " + preview, SEARCH), terminal.send(" ")
         )
-        terminal.expect("✓ " + skip, terminal.send(DOWN))
+        terminal.expect("> " + skip, terminal.send(DOWN))
         terminal.expect(("1. " + ask, "2. " + preview, SEARCH), terminal.send(" "))
 
         submitted = terminal.send("\r")
@@ -115,12 +120,16 @@ def record(binary, directory, state_dir):
 
 
 def recall(binary, directory, state_dir):
+    history = state_dir / "fava-repl" / "history.jsonl"
+    first_session = json.loads(history.read_text().splitlines()[-1])["session"]
     with start_session(binary, directory, state_dir) as terminal:
         terminal.expect(PROMPT)
         # Assert executed results instead of full redrawn lines: the terminal sends only the
         # changed cells when swapping two commands on the same row.
         terminal.expect(("journal-blue-ran", PROMPT), terminal.send(UP + "\r"))
-        terminal.expect(("journal-red-ran", PROMPT), terminal.send(UP + UP + "\r"))
+        second_session = json.loads(history.read_text().splitlines()[-1])["session"]
+        assert first_session != second_session
+        terminal.expect(("journal-red-ran", PROMPT), terminal.send(UP + UP + UP + "\r"))
         terminal.expect(("journal-red-ran", PROMPT), terminal.send(UP + UP + DOWN + "\r"))
         terminal.expect("draft-", terminal.send('print!("draft-", "restored")'))
         terminal.expect(("draft-restored", PROMPT), terminal.send(UP + DOWN + "\r"))
@@ -129,7 +138,9 @@ def recall(binary, directory, state_dir):
         # must load the command into the editor. Editing it before submission proves which
         # entry was selected and that the first Enter did not run it.
         offset = terminal.send("\x12")
-        terminal.expect((SEARCH, "journal-red", "journal-blue"), offset)
+        terminal.expect((SEARCH, "journal-red", second_session, "journal-blue", first_session), offset)
+        for session in (first_session, second_session):
+            assert re.search(rb"\x1b\[2m *" + re.escape(session.encode()), terminal.output[offset:])
         pattern = r'^print!\("journal-(blue|red)"'
         terminal.expect("blue|red", terminal.send(pattern))
         selected = terminal.send(DOWN + "\r")

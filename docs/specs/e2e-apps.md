@@ -1448,7 +1448,34 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-12-10 09:41, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
 
+### Session labels in prompt history
+
+> I want the history to show next to each line, in muted color, the session the item belongs to
+
+2026-12-10 10:12, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
+
+### Visual cues in the history picker
+
+> all the stuff you did has literally zero visual indication thart I can do any of this toggling, left/right navigation; it's very unclear; I don't want a bunch of legends indicating the possible keys; I want proper visual cues that make the flow obvious. Show dont tell.
+
+2026-12-10 10:13, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
+
+> including, but not limited to, using colors
+
+2026-12-10 10:14, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
+
 ## Assumptions
+
+- A152. **Visual cues for history navigation and selection (2026-12-10, agent design, extends A150).**
+  In full history, empty and checked boxes distinguish commands that can be added from commands
+  already added. The highlighted regex match has a right chevron. After the jump, a left chevron
+  and the saved query mark the return path. Color reinforces the visible states.
+
+- A151. **Prompt history session labels (2026-12-10, agent design, extends A140 and A150).**
+  Each pane's history uses a distinct session label based on its UTC start time and a short
+  identifier. The coordinator saves the label with each persisted command. The picker shows
+  a muted session label beside each command. Entries saved before session recording show an
+  unknown session. Regex matching and replay use the command text.
 
 - A150. **History navigation and ordered replay (2026-12-10, agent design, extends A140).**
   Right on a highlighted match saves the query and its cursor and reveals the full history at
@@ -3885,7 +3912,9 @@ Ctrl+R opens prompt history with the newest command first (A140). With a regex m
 highlighted, Right clears the query and jumps to that entry in the complete history.
 Left restores the query and highlight. With the query empty, Space toggles the highlighted
 entry. Added commands appear above the query in the order they were added. Enter runs
-that list in order through the ordinary prompt (A150).
+that list in order through the ordinary prompt (A150). Each history row shows the command's
+session in muted text (A151). Checkboxes show which commands are added. Chevrons mark the jump
+on the highlighted match and the return to the saved query (A152).
 
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as
