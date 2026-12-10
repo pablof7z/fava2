@@ -79,13 +79,14 @@ pub(crate) fn text(spans: Vec<Span<'static>>) -> Text<'static> {
 
 /// An aligned list of names and their optional, script-authored descriptions.
 pub(crate) fn command_help<'a>(
+    heading: &str,
     commands: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
 ) -> Option<Text<'static>> {
     // Aliases are ASCII. Count the indent, slash and two-column gap as well.
     let description_column = commands.clone().map(|(alias, _)| alias.len()).max()? + 5;
     let name_style = Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD);
     let description_style = Style::new().fg(crate::bindings::card::DIM);
-    let mut lines = vec![Line::raw("Client commands:")];
+    let mut lines = vec![Line::raw(heading.to_owned())];
     for (alias, description) in commands {
         let mut row = vec![
             Span::raw("  "),
@@ -212,8 +213,11 @@ mod tests {
 
     #[test]
     fn command_help_wraps_descriptions_and_keeps_names_bright() {
-        let help =
-            command_help([("chat", Some("Open the room")), ("list", None)].into_iter()).unwrap();
+        let help = command_help(
+            "Client commands:",
+            [("chat", Some("Open the room")), ("list", None)].into_iter(),
+        )
+        .unwrap();
         let name = &help.lines[1].spans[1];
         let description = &help.lines[1].spans[3];
         assert_eq!(name.content, "/chat");

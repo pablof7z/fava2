@@ -343,7 +343,11 @@ async fn handle_control(
         } => {
             if attached_to_screen {
                 let (kind, prompt, echo) = match engine.mode_prompt() {
-                    Some(prompt) => (Kind::Literal, prompt.to_owned(), engine.is_mode_exit(&line)),
+                    Some(prompt) => (
+                        Kind::Literal,
+                        prompt.to_owned(),
+                        engine.is_mode_exit(&line) || crate::engine::dump_arguments(&line).is_some(),
+                    ),
                     None => (
                         Kind::Line,
                         format!("{}> ", engine.prompt_text()),

@@ -275,6 +275,21 @@ sh_test(
     env_inherit = ["PATH"],
 )
 
+sh_test(
+    name = "dump_terminal",
+    srcs = ["tests/dump-terminal.py"],
+    args = [
+        "$(rootpath :fava-repl)",
+        "$(rootpath showcase/nip19-decode/nip19-decode.fava)",
+    ],
+    data = [
+        ":fava-repl",
+        "showcase/nip19-decode/nip19-decode.fava",
+        "tests/terminal_pty.py",
+    ],
+    env_inherit = ["PATH"],
+)
+
 rust_test(
     name = "fava_signer_local_scripts",
     crate_name = "fava_repl_fava_signer_local_scripts",

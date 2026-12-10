@@ -510,7 +510,7 @@ hexadecimal public key) or `fava`.
 A startup showcase can register its own slash commands. Put
 `command!("join", "join.fava", "Join a group and select it for chat.")` in the startup
 script. The handler path is relative to the declaring file. The description is optional.
-At the normal prompt, `/help` shows the loaded client's commands and descriptions.
+At the normal prompt, `/help` shows the loaded client's commands and the shared `/dump` command.
 Tab completes the command names. Shared names remain reserved.
 
 The [showcase preset](commands/README.md) registers `/profile` at interactive startup.
@@ -538,6 +538,15 @@ coordinator driving Alice and Bob side by side via `pane!()`. In split-screen mo
 `Alt+Left`/`Alt+Right` switches focus between the coordinator and child panes, `Alt+Down` enters
 the focused pane's status bar, and leading `/command` tokens highlight in a distinct accent color
 in both live input and echoed lines.
+
+## Saving a transcript
+
+Use `/dump` to save this run's displayed inputs and outputs to `fava-repl-dump.txt` in the
+working directory. Use `/dump "session notes.txt"` to choose another path. Saving replaces any
+existing file at that path. The file preserves the text and line breaks before terminal wrapping.
+It includes echoed startup statements and printed output from every pane, with the same echo and
+output settings as the console. The command works at ordinary and custom command prompts, in
+showcases, and in scripts.
 
 ## Running
 

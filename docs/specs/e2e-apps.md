@@ -1423,7 +1423,26 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-12-02 22:48, Antigravity session `26028064-7502-40c7-93c1-d8b3c1eb3f83`. Answering an agent's suggestion to keep profile publication in separate `profiles/alice.fava` and `profiles/bob.fava` commands. Extends the 2026-11-09 request for `alice`, `bob`, and `carol` to log in through `$fava`.
 
+### Dumping the current REPL transcript
+
+> add a fava-repl command /dump [file]
+>
+> that dumps the current command inputs and outputs (as-is) into the optionally provided file. Should always be available in all showcases and everything else
+
+2026-12-10, Codex session `01a25f42-85f4-72b2-ad7f-62bbe842115d`; exact UTC message time unavailable.
+
 ## Assumptions
+
+- A148. **Transcript export (2026-12-10, agent design).** `/dump [file]` is a reserved
+  command in all `fava-repl` sessions, including custom modes and scripts. It writes plain
+  text to the given path, replacing an existing file. Double quotes allow spaces in the path.
+  With no path it writes `fava-repl-dump.txt` in the working directory. It captures the current
+  run's echoed inputs and printed outputs in display order, across all panes on the terminal.
+  It preserves the logical lines before width-dependent wrapping and the session's usual
+  echo and output rules, including masked password echoes. It includes printed card headings,
+  labels and text. Active widgets remain on screen, and their printed summaries become part of
+  the transcript. The terminal confirms the path after the file is written. `/help` lists
+  `/dump [file]` under Shared commands, after the client command list (A135).
 
 - A147. **Bundled `alice`/`bob`/`carol` publish kind 0 directly, and `Transcript` resolves
   authors reactively via `fava-profile` and `fava-live` (2026-12-02, agent design; extends A125).**
@@ -3828,6 +3847,7 @@ bindings of fava's crates forward each call to fava (A72). Every module is mount
 Scripts are quiet by default. A trailing `// input=true output=true` selects a statement's
 source echo and output independently; omitted flags keep the script's quiet defaults. The
 same statement-local rule governs text, values and widgets (A130).
+`/dump [file]` saves the current run's displayed transcript (A148).
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as
 `$fava` (A100). A coordinator session can also spawn independent child sessions with `pane!()`,

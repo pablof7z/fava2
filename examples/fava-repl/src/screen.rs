@@ -38,6 +38,7 @@
 //! land inside the viewport and its drawing would go out of step with the screen.
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::io::{self, Stdout, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -779,6 +780,8 @@ struct PaneState {
     /// What a person typed for a question the engine had stopped waiting for: it is the next
     /// line.
     stranded: Option<String>,
+    /// Displayed text in arrival order, shared by every pane on this screen.
+    transcript: Arc<Mutex<String>>,
     /// Blocks of lines waiting to go above the inline viewport (coordinator in inline mode only).
     scrollback: Vec<Vec<Line<'static>>>,
     /// Tail-clipped output entries for fullscreen rendering.
@@ -814,6 +817,7 @@ impl PaneState {
             focus: None,
             draft: None,
             stranded: None,
+            transcript: Arc::default(),
             scrollback: Vec::new(),
             recent: VecDeque::new(),
             ends_blank: false,
@@ -899,6 +903,9 @@ impl PaneState {
                 self.question = Some(Question::Entry(Box::new(entry)));
             }
             Ask::Print(printed) => self.print(printed, width, inline),
+            Ask::Transcript { reply } => {
+                let _ = reply.send(self.transcript.lock().unwrap().clone());
+            }
             Ask::Show(shown) => self.show(shown, inline),
             Ask::Forget { id } => {
                 self.remove_chip(id);
@@ -925,6 +932,7 @@ impl PaneState {
     fn print(&mut self, printed: Printed, width: u16, inline: bool) {
         match printed {
             Printed::Card(card) => {
+                let _ = writeln!(self.transcript.lock().unwrap(), "{}", card.plain());
                 if inline {
                     let lines = card.lines(width);
                     if let Some(last) = lines.last() {
@@ -982,6 +990,12 @@ impl PaneState {
     /// Queues `lines` for scrollback (inline mode) or tail-clipped output (fullscreen mode)
     /// without cloning between the two.
     fn push_lines(&mut self, lines: Vec<Line<'static>>, inline: bool) {
+        {
+            let mut transcript = self.transcript.lock().unwrap();
+            for line in &lines {
+                let _ = writeln!(transcript, "{line}");
+            }
+        }
         if let Some(last) = lines.last() {
             self.ends_blank = last.width() == 0;
         }
@@ -1342,7 +1356,7 @@ impl PaneState {
         };
         let kind = entry.kind();
         let input = match kind {
-            Kind::Literal => false,
+            Kind::Literal => crate::engine::dump_arguments(text).is_some(),
             Kind::Line => !matches!(
                 crate::syntax::parse(text),
                 Ok(crate::syntax::Parsed::Statement(statement)) if statement.input == Some(false)
@@ -1911,14 +1925,17 @@ impl Screen {
         input: &Input,
     ) -> io::Result<()> {
         self.enter_fullscreen(input)?;
-        let pane = PaneState::new(
-            id,
-            title,
-            color,
-            completer,
-            self.wakes.clone(),
-            History::default(),
-        );
+        let pane = PaneState {
+            transcript: self.coordinator.transcript.clone(),
+            ..PaneState::new(
+                id,
+                title,
+                color,
+                completer,
+                self.wakes.clone(),
+                History::default(),
+            )
+        };
         self.panes.push(pane);
         Ok(())
     }

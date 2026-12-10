@@ -29,6 +29,15 @@ use crate::widget::{Drawing, Presentation, Shown};
 /// No statement runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
 pub(crate) const HELP_COMMAND: &str = "help";
+pub(crate) const DUMP_COMMAND: &str = "dump";
+const DEFAULT_DUMP_FILE: &str = "fava-repl-dump.txt";
+
+/// A built-in command that also works in literal input modes.
+pub(crate) fn dump_arguments(text: &str) -> Option<&str> {
+    let text = text.trim_start().strip_prefix('/')?;
+    let (command, arguments) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (command == DUMP_COMMAND).then_some(arguments)
+}
 
 /// What a name holds: a value, or the place it was moved: `line N`, or `<file> line N` inside a
 /// command.
@@ -1064,7 +1073,8 @@ impl Engine {
   command!(\"name\", \"handler.fava\", {description, arguments: \"fields\"})
                                          passes key=value arguments to the handler as one object
   $patch = form!(fields, supplied)       uses a supplied patch or edits fields in the terminal
-  /help                                  lists the loaded client's commands and descriptions
+  /help                                  lists the available client and shared commands
+  /dump [file]                           saves the displayed inputs and outputs of this run
   mode!({prompt, on_line, args, view, exit})
                                          takes literal lines in a custom prompt until its exit line
   $p = pane!(\"Alice\" [, startup | {startup, init, vars, color}])
@@ -1095,6 +1105,7 @@ impl Engine {
 
     fn client_help(&self) -> Option<Text<'static>> {
         crate::render::command_help(
+            "Client commands:",
             self.aliases
                 .iter()
                 .map(|(alias, command)| (alias.as_str(), command.description.as_deref())),
@@ -1557,7 +1568,9 @@ impl Engine {
                 "a command alias uses letters, digits, `-` and `_`",
             ));
         }
-        if alias == HELP_COMMAND || alias == "event" || screen_presentation(&alias).is_some() {
+        if matches!(alias.as_str(), HELP_COMMAND | DUMP_COMMAND | "event")
+            || screen_presentation(&alias).is_some()
+        {
             return Err(CommandError::new(format!(
                 "`/{alias}` is a reserved command"
             )));
@@ -1637,6 +1650,9 @@ impl Engine {
                 "a mode's exit must be a slash command on one line",
             ));
         }
+        if dump_arguments(exit).is_some() {
+            return Err(CommandError::new("`/dump` is a reserved command"));
+        }
         if !args.iter().all(Value::is_clone) {
             return Err(CommandError::new(
                 "a mode's line handler arguments must be cloneable",
@@ -1677,7 +1693,7 @@ impl Engine {
         }
     }
 
-    /// A line from the editor. A mode takes literal text before ordinary slash or language parsing.
+    /// A line from the editor. A mode takes literal text, with `/dump` still available.
     pub(crate) async fn terminal_line(
         &mut self,
         text: &str,
@@ -1686,6 +1702,9 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         self.last_value = Value::Null;
         if let Some(mode) = &self.mode {
+            if dump_arguments(text).is_some() {
+                return self.screen_instruction(text, reader).await;
+            }
             if text == mode.exit {
                 self.leave_mode(reader).await;
             } else if !text.is_empty() {
@@ -1758,6 +1777,25 @@ impl Engine {
         text: &str,
         reader: &Console,
     ) -> Result<Reply, CommandError> {
+        if let Some(arguments) = dump_arguments(text) {
+            let path = syntax::dump_path(arguments)?.unwrap_or_else(|| DEFAULT_DUMP_FILE.to_owned());
+            let transcript = reader
+                .transcript()
+                .await
+                .ok_or_else(|| CommandError::new("/dump: console closed"))?;
+            let saved = tokio::task::spawn_blocking(move || {
+                std::fs::write(&path, transcript)
+                    .map_err(|error| CommandError::new(format!("/dump: {path}: {error}")))?;
+                Ok::<_, CommandError>(path)
+            })
+            .await
+            .map_err(|error| CommandError::new(format!("/dump: {error}")))??;
+            return Ok(if reader.interactive() {
+                Reply::Help(Text::from(format!("Wrote transcript to {saved}")))
+            } else {
+                Reply::Silent
+            });
+        }
         let words: Vec<&str> = text.split_whitespace().collect();
         let instruction = words.first().copied().unwrap_or("/");
         let alias = instruction.strip_prefix('/');
@@ -1772,14 +1810,23 @@ impl Engine {
                     "`{instruction}` takes no arguments"
                 )));
             }
-            return Ok(Reply::Help(
-                self.client_help()
-                    .unwrap_or_else(|| Text::from("No client commands registered.")),
-            ));
+            let mut help = self
+                .client_help()
+                .unwrap_or_else(|| Text::from("No client commands registered."));
+            let usage = format!("{DUMP_COMMAND} [file]");
+            let description = format!("Save this run's transcript (default {DEFAULT_DUMP_FILE})");
+            let shared = crate::render::command_help(
+                "Shared commands:",
+                [(usage.as_str(), Some(description.as_str()))].into_iter(),
+            )
+            .unwrap();
+            help.lines.push(Line::default());
+            help.lines.extend(shared.lines);
+            return Ok(Reply::Help(help));
         }
         let presentation = alias.and_then(screen_presentation)
             .ok_or_else(|| CommandError::new(format!(
-                "`{instruction}` is not a terminal instruction; the terminal has `/{HELP_COMMAND}`, `/hide $x`, `/collapse $x` and `/expand $x`"
+                "`{instruction}` is not a terminal instruction; the terminal has `/{HELP_COMMAND}`, `/{DUMP_COMMAND} [file]`, `/hide $x`, `/collapse $x` and `/expand $x`"
             )))?;
         if !reader.interactive() && presentation != Presentation::Hidden {
             return Err(CommandError::new(format!(
@@ -2207,6 +2254,10 @@ impl Engine {
         last: bool,
         reader: &Console,
     ) -> Result<Option<(Value, Vec<String>)>, CommandError> {
+        if dump_arguments(text).is_some() {
+            self.screen_instruction(text, reader).await?.print(reader);
+            return Ok(Some((Value::Null, Vec::new())));
+        }
         let Some(statement) = read(text)? else {
             return Ok(Some((Value::Null, Vec::new())));
         };

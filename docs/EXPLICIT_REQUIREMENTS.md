@@ -4755,6 +4755,13 @@ commands (extending the 2026-11-09 `alice`, `bob`, `carol` entry above):
 
 > alice.fava and bob.fava SHOULD publish their kind:0 -- there shouldnt be a profiles/alice.fava and profiles/bob.fava
 
+On 2026-12-10, the user asked for a shared REPL command that dumps the current command inputs
+and outputs as-is, with an optional file path, available in every showcase:
+
+> add a fava-repl command /dump [file]
+>
+> that dumps the current command inputs and outputs (as-is) into the optionally provided file. Should always be available in all showcases and everything else
+
 ## Verification
 
 - Judge performance at a realistic cache size: "assume 1M events in the cache or some stuff like

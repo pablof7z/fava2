@@ -128,6 +128,8 @@ pub(crate) enum Ask {
     },
     /// Output.
     Print(Printed),
+    /// A snapshot of the displayed input and output of the current run.
+    Transcript { reply: oneshot::Sender<String> },
     /// A live value to draw with its widget, at a terminal (A85).
     Show(Shown),
     /// The variable that held widget `id`'s value holds another: its chip goes, with no summary.
@@ -342,6 +344,12 @@ impl Console {
         }
     }
 
+    pub(crate) async fn transcript(&self) -> Option<String> {
+        let (reply, transcript) = oneshot::channel();
+        self.asks.send(Ask::Transcript { reply }).ok()?;
+        transcript.await.ok()
+    }
+
     pub(crate) fn show(&self, shown: Shown) {
         if self.output {
             let _ = self.asks.send(Ask::Show(shown));
@@ -527,6 +535,7 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
     // What a person typed for a request the engine had stopped waiting for (the command
     // deadline ended it): it is the next line, so it is not swallowed.
     let mut stranded: Option<String> = None;
+    let mut transcript = String::new();
     while let Some(ask) = asks.blocking_recv() {
         match ask {
             Ask::Line { reply, .. } | Ask::ModeLine { reply, .. } => {
@@ -548,12 +557,17 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
             }
             Ask::Print(printed) => {
                 let (stream, text) = printed.plain(interactive);
+                transcript.push_str(&text);
+                transcript.push('\n');
                 let _ = match stream {
                     Stream::Out => writeln!(out, "{text}"),
                     Stream::Err => writeln!(err, "{text}"),
                 };
                 let _ = out.flush();
                 let _ = err.flush();
+            }
+            Ask::Transcript { reply } => {
+                let _ = reply.send(transcript.clone());
             }
             // Without a screen nothing is drawn; the engine asks neither here (A85).
             Ask::Show(_) | Ask::ShowMode(_) | Ask::Forget { .. } | Ask::Commands(_) => {}

@@ -2673,7 +2673,7 @@ $published = $patch.name"#,
     }
 
     #[tokio::test]
-    async fn slash_help_lists_only_the_startup_client_aliases_in_order() {
+    async fn slash_help_lists_the_startup_client_aliases_in_order_and_dump() {
         let directory = commands_dir(&[
             (
                 "startup",
@@ -2689,7 +2689,8 @@ command!("bare", "handler.fava")"#,
         assert!(outcome.passed && outcome.err.is_empty(), "{}", outcome.err);
         let commands =
             "Client commands:\n  /add-item  Add one item\n  /bare\n  /zebra     Show items\n";
-        assert_eq!(outcome.out, commands);
+        let shared = "\nShared commands:\n  /dump [file]  Save this run's transcript (default fava-repl-dump.txt)\n";
+        assert_eq!(outcome.out, format!("{commands}{shared}"));
 
         let overview = play_startup(&startup, true, &["help!()"]).await;
         assert!(
@@ -2710,7 +2711,10 @@ command!("bare", "handler.fava")"#,
             "{}",
             terminal.err
         );
-        assert_eq!(terminal.out, "No client commands registered.\n");
+        assert_eq!(
+            terminal.out,
+            "No client commands registered.\n\nShared commands:\n  /dump [file]  Save this run's transcript (default fava-repl-dump.txt)\n"
+        );
         let script = play_startup(&startup, false, &["/help"]).await;
         assert!(!script.passed);
         assert!(

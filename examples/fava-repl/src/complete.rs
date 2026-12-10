@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::engine::{Bindings, HELP_COMMAND, Slot};
+use crate::engine::{Bindings, DUMP_COMMAND, HELP_COMMAND, Slot};
 use crate::module::{Function, Registry};
 use crate::value::Value;
 
@@ -55,8 +55,9 @@ impl LanguageCompleter {
         let before = line.get(..pos).unwrap_or(line);
         let command = before.trim_start();
         if command.starts_with('/') && !command.contains(char::is_whitespace) {
-            let help = format!("/{HELP_COMMAND}");
-            let choices = std::iter::once(&help)
+            let builtins = [format!("/{HELP_COMMAND}"), format!("/{DUMP_COMMAND}")];
+            let choices = builtins
+                .iter()
                 .chain(&self.commands)
                 .filter(|name| name.starts_with(command))
                 .map(|name| (name.clone(), true))

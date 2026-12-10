@@ -345,6 +345,19 @@ pub(crate) fn slash_fields(mut text: &str) -> Result<BTreeMap<String, String>, C
     Ok(fields)
 }
 
+/// An optional file name using the same quoting as the client's commands.
+pub(crate) fn dump_path(text: &str) -> Result<Option<String>, CommandError> {
+    let mut text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let path = slash_word(&mut text)?;
+    if path.is_empty() || !text.trim().is_empty() {
+        return Err(CommandError::new("expected /dump [file]"));
+    }
+    Ok(Some(path))
+}
+
 fn slash_word(text: &mut Input<'_>) -> Result<String, CommandError> {
     if let Some(rest) = text.strip_prefix('"') {
         *text = rest;
