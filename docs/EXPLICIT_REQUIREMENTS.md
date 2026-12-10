@@ -3921,6 +3921,9 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-12-10, Pablo renamed the selected commands list in the `fava-repl` history picker:
+  “rename to "Commands" (no "added")”.
+
 On 2026-12-10, Pablo asked for showcase names in `fava-repl` history and moved the selected
 commands below the history list.
 
@@ -3940,7 +3943,7 @@ commands below the history list.
   “I want the history to show next to each line, in muted color, the session the item belongs to”.
 
 On 2026-12-10, Pablo asked for history jumps and ordered command replay. His later request
-above changes the position of the selected commands.
+above changes the position and heading of the selected commands list.
 
 > on fava-repl, on the regexp allow me to select multiple commands and use right to jump-to a match.
 >

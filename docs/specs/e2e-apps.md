@@ -1479,6 +1479,11 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 2026-12-10 10:36, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`. This updates the
 placement requested in [Jumping through and replaying prompt history](#jumping-through-and-replaying-prompt-history).
 
+> rename to "Commands" (no "added")
+
+2026-12-10 10:43, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`. This updates the
+heading requested in [Jumping through and replaying prompt history](#jumping-through-and-replaying-prompt-history).
+
 ## Assumptions
 
 - A154. **Showcase in prompt history (2026-12-10, agent design, extends A151).** The history
@@ -1508,7 +1513,7 @@ placement requested in [Jumping through and replaying prompt history](#jumping-t
   the match. Left from that unfiltered view restores the saved query and highlight. The
   example's `nse` refers to its `nsec` query. Space toggles a row when the query is empty.
   Selection follows the history entry, so two occurrences of the same text can be selected
-  independently and selections survive a search change. The `Added commands` area below the
+  independently and selections survive a search change. The `Commands` area below the
   history list shows the execution order. Removing the middle of A, B, C leaves A, C with C
   displayed second.
   Adding B again places it last. This interprets the example's “the third one becomes the third”
@@ -3938,8 +3943,8 @@ same statement-local rule governs text, values and widgets (A130).
 Ctrl+R opens prompt history with the newest command first (A140). With a regex match
 highlighted, Right clears the query and jumps to that entry in the complete history.
 Left restores the query and highlight. With the query empty, Space toggles the highlighted
-entry. Added commands appear below the history list in the order they were added. Enter runs
-that list in order through the ordinary prompt (A150). Known session labels appear in muted text
+entry. The `Commands` list below history shows selected commands in the order they were added.
+Enter runs that list in order through the ordinary prompt (A150). Known session labels appear in muted text
 by default (A151). The label includes the showcase file stem when available and uses an accent
 color when the originating showcase matches the current showcase (A154). Checkboxes show which
 commands are added. Chevrons mark the jump on the highlighted match and the return to the saved

@@ -69,7 +69,7 @@ def replay(binary, directory, state_dir):
     with start_session(binary, directory, state_dir) as terminal:
         terminal.expect(PROMPT)
         terminal.expect(SEARCH, terminal.send("\x12"))
-        terminal.expect((SEARCH, "☑", "Added commands", "1. " + ask), terminal.send(" "))
+        terminal.expect((SEARCH, "☑", "Commands", "1. " + ask), terminal.send(" "))
 
         terminal.expect("> " + skip, terminal.send(DOWN + DOWN))
         terminal.expect((SEARCH, "☑", "2. " + skip), terminal.send(" "))
@@ -90,7 +90,7 @@ def replay(binary, directory, state_dir):
 
         terminal.expect("draft-", terminal.send('print!("draft-", "kept")'))
         terminal.expect(SEARCH, terminal.send("\x12"))
-        terminal.expect("Added commands", terminal.send(" "))
+        terminal.expect("Commands", terminal.send(" "))
         terminal.expect(PROMPT, terminal.send(ESC))
         terminal.expect(("draft-kept", PROMPT), terminal.send("\r"))
         terminal.exit_normally()

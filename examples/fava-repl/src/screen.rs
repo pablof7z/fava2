@@ -2927,7 +2927,7 @@ mod tests {
         assert!(row(2).starts_with("> ☐ first  "));
         assert!(buffer[(13, 2)].modifier.contains(Modifier::DIM));
         assert!(!buffer[(13, 2)].modifier.contains(Modifier::REVERSED));
-        assert_eq!(row(3).trim_end(), "Added commands (2)");
+        assert_eq!(row(3).trim_end(), "Commands (2)");
 
         pane.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), false);
         pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);

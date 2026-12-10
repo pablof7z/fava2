@@ -232,9 +232,9 @@ impl Search {
         let rows = usize::from(rows);
         let shown = rows.saturating_sub(1);
         let title = if self.added.len() > shown {
-            format!("Added commands ({})", self.added.len())
+            format!("Commands ({})", self.added.len())
         } else {
-            "Added commands".to_owned()
+            "Commands".to_owned()
         };
         let rows = self
             .added

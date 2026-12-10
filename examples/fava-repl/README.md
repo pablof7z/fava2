@@ -555,8 +555,8 @@ emacs-style line editing (`ratatui-textarea`), multi-line statements, bracketed 
 which completes and cycles a list of choices. Up/Down walk prompt history across sessions.
 Ctrl+R opens regex search. Up and Down choose a match. Right clears the query and jumps to
 the match in the full history. Left restores the query and the original highlight.
-With an empty query, Space toggles a command. Added commands appear below the history in the
-order they were added. Enter runs that list in order or loads the highlighted command for
+With an empty query, Space toggles a command. The `Commands` list below history shows selected
+commands in the order they were added. Enter runs that list in order or loads the highlighted command for
 editing when the list is empty. Esc and Ctrl-C return to your draft.
 
 The history picker shows the session beside each command when it has a recorded session. A

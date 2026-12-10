@@ -16,7 +16,7 @@ At the ordinary prompt, press Ctrl+R and type a regex. Up and Down move across m
 
 ## Run selected commands in the order added
 
-With an empty query, Space toggles the highlighted history entry. Selected rows carry a visible mark. The `Added commands` area above `History regex:` shows the commands in execution order. Enter runs the selected commands in the current session, in that order.
+With an empty query, Space toggles the highlighted history entry. Selected rows carry a visible mark. The `Commands` area below the history list shows the commands in execution order. Enter runs the selected commands in the current session, in that order.
 
 **Acceptance scenario.** Toggle A, B and C in a different order from their history positions. Untoggle B. The list shows A followed by C, then Enter runs A followed by C. Use a command for C that reads a binding set by A to verify that the two run in the same session and in the shown order.
 
@@ -24,7 +24,7 @@ With an empty query, Space toggles the highlighted history entry. Selected rows 
 
 - **FR-001** Ctrl+R opens the history picker. Up and Down navigate the current results.
 - **FR-002** Right on a highlighted regex result clears the filter and highlights that exact entry in the complete history. Left from the resulting unfiltered view restores the prior query and highlight.
-- **FR-003** Space with an empty query adds or removes the highlighted entry. The picker marks selected rows and shows the ordered `Added commands` above the query.
+- **FR-003** Space with an empty query adds or removes the highlighted entry. The picker marks selected rows and shows the ordered `Commands` below the history list.
 - **FR-004** Enter with a selection submits every remaining selected command in the order shown, as individual interactive commands.
 - **FR-005** Keep single-entry recall with Enter when the selection is empty and preserve the draft on picker cancellation, as specified by [A140](../../docs/specs/e2e-apps.md#assumptions).
 
