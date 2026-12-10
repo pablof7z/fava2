@@ -21,15 +21,15 @@ Use the existing prompt, history storage, and PTY test target. The two stories r
 
 **Independent check.** Open unfiltered history and select A, B, and C in an order different from their stored positions. Remove B. Check the marks and the preview, then prove C reads a binding set by A and B never runs. Also prove a running command can receive its own input before the next selected command runs.
 
-- [ ] T004 [US2] Add the ordered-selection and replay scenario to `examples/fava-repl/tests/history-terminal.py`. Exercise full multiline command text, cancellation, and a command-owned input prompt before replay resumes.
-- [ ] T005 [US2] Implement toggling, marks, and the ordered preview in `examples/fava-repl/src/entry.rs`. Use the [data model](data-model.md) for `Open picker.ordered selected history indices` and `History.index`. Preserve regex spaces while the query is nonempty and discard selections on picker cancellation.
-- [ ] T006 [US2] Implement Enter's ordered replay handoff in `examples/fava-repl/src/entry.rs` and `examples/fava-repl/src/screen.rs`. Use the [data model](data-model.md) for `History.full command text` and `Pending replay.ordered complete command texts`. Submit through the originating pane one ordinary prompt at a time, before ordinary typeahead. Keep command-owned input independent and retain single-entry recall when the selection is empty.
-- [ ] T007 [US2] Fit the preview above the query in the inline and split-pane layouts in `examples/fava-repl/src/entry.rs` and `examples/fava-repl/src/screen.rs`. Keep the highlighted row visible when the menu has room and summarize preview overflow without dropping selections. Verify US2 with `//examples/fava-repl:history_terminal`.
+- [X] T004 [US2] Add the ordered-selection and replay scenario to `examples/fava-repl/tests/history-terminal.py`. Exercise full multiline command text, cancellation, and a command-owned input prompt before replay resumes.
+- [X] T005 [US2] Implement toggling, marks, and the ordered preview in `examples/fava-repl/src/entry.rs`. Use the [data model](data-model.md) for `Open picker.ordered selected history indices` and `History.index`. Preserve regex spaces while the query is nonempty and discard selections on picker cancellation.
+- [X] T006 [US2] Implement Enter's ordered replay handoff in `examples/fava-repl/src/entry.rs` and `examples/fava-repl/src/screen.rs`. Use the [data model](data-model.md) for `History.full command text` and `Pending replay.ordered complete command texts`. Submit through the originating pane one ordinary prompt at a time, before ordinary typeahead. Keep command-owned input independent and retain single-entry recall when the selection is empty.
+- [X] T007 [US2] Fit the preview above the query in the inline and split-pane layouts in `examples/fava-repl/src/entry.rs` and `examples/fava-repl/src/screen.rs`. Keep the highlighted row visible when the menu has room and summarize preview overflow without dropping selections. Verify US2 with `//examples/fava-repl:history_terminal`.
 
 ## Phase 5. Documentation and verification
 
-- [ ] T008 Update the history controls in `examples/fava-repl/README.md` and mark the delivered behavior in `docs/specs/e2e-apps.md`.
-- [ ] T009 Run the Rust and terminal checks in `specs/023-fava-repl-history-replay/quickstart.md` and verify the full keyboard flow.
+- [X] T008 Update the history controls in `examples/fava-repl/README.md` and mark the delivered behavior in `docs/specs/e2e-apps.md`.
+- [X] T009 Run the Rust and terminal checks in `specs/023-fava-repl-history-replay/quickstart.md` and verify the full keyboard flow.
 
 ## Dependencies and delivery
 

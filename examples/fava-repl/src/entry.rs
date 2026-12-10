@@ -3,6 +3,8 @@
 //! An entry owns its text, completion menu, and history navigation. The screen feeds it keys
 //! and draws it.
 
+use std::collections::VecDeque;
+
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -42,6 +44,8 @@ pub(crate) enum Step {
     Stay,
     /// The text is final.
     Submit(String),
+    /// Submit these history commands in order at the ordinary prompt.
+    Replay(VecDeque<String>),
     /// The person gave up on this question.
     Cancel,
     /// The person ended the input.
@@ -70,9 +74,10 @@ struct SearchOrigin {
 struct Search {
     query: TextArea<'static>,
     matches: Vec<usize>,
-    selected: usize,
+    highlight: usize,
     error: Option<String>,
     origin: Option<SearchOrigin>,
+    added: Vec<usize>,
 }
 
 impl Search {
@@ -80,16 +85,17 @@ impl Search {
         let mut search = Self {
             query: edit_area(vec![String::new()]),
             matches: Vec::new(),
-            selected: 0,
+            highlight: 0,
             error: None,
             origin: None,
+            added: Vec::new(),
         };
         search.refresh(history);
         search
     }
 
     fn refresh(&mut self, history: &[String]) {
-        self.selected = 0;
+        self.highlight = 0;
         self.matches.clear();
         self.error = None;
         match Regex::new(&self.query.lines()[0]) {
@@ -130,20 +136,21 @@ impl Search {
             )];
         }
         let rows = usize::from(rows);
-        let top = (self.selected + 1).saturating_sub(rows);
+        let top = (self.highlight + 1).saturating_sub(rows);
         self.matches
             .iter()
             .enumerate()
             .skip(top)
             .take(rows)
             .map(|(index, &at)| {
-                let (marker, style) = if index == self.selected {
+                let (cursor, style) = if index == self.highlight {
                     ("> ", Style::new().add_modifier(Modifier::REVERSED))
                 } else {
                     ("  ", Style::new())
                 };
+                let mark = if self.added.contains(&at) { "✓ " } else { "" };
                 Line::styled(
-                    format!("{marker}{}", history[at].replace('\n', " ⏎ ")),
+                    format!("{cursor}{mark}{}", history[at].replace('\n', " ⏎ ")),
                     style,
                 )
             })
@@ -151,17 +158,17 @@ impl Search {
     }
 
     fn older(&mut self) {
-        self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1));
+        self.highlight = (self.highlight + 1).min(self.matches.len().saturating_sub(1));
     }
 
     fn highlighted(&self) -> Option<usize> {
-        self.matches.get(self.selected).copied()
+        self.matches.get(self.highlight).copied()
     }
 
     fn refresh_at(&mut self, history: &[String], at: usize) {
         self.refresh(history);
-        if let Some(selected) = self.matches.iter().position(|&index| index == at) {
-            self.selected = selected;
+        if let Some(highlight) = self.matches.iter().position(|&index| index == at) {
+            self.highlight = highlight;
         }
     }
 
@@ -176,6 +183,36 @@ impl Search {
             self.query = origin.query;
             self.refresh_at(history, origin.at);
         }
+    }
+
+    fn toggle(&mut self, at: usize) {
+        if let Some(position) = self.added.iter().position(|&index| index == at) {
+            self.added.remove(position);
+        } else {
+            self.added.push(at);
+        }
+    }
+
+    fn preview_rows(&self) -> u16 {
+        if self.added.is_empty() {
+            return 0;
+        }
+        (self.added.len() + 1).min(MAX_ROWS - 1) as u16
+    }
+
+    fn preview(&self, history: &[String], rows: u16) -> Vec<Line<'static>> {
+        let rows = usize::from(rows);
+        let shown = rows.saturating_sub(1);
+        let title = if self.added.len() > shown {
+            format!("Added commands ({})", self.added.len())
+        } else {
+            "Added commands".to_owned()
+        };
+        std::iter::once(Line::styled(title, Style::new().add_modifier(Modifier::BOLD)))
+            .chain(self.added.iter().take(shown).enumerate().map(|(index, &at)| {
+                Line::from(format!("{}. {}", index + 1, history[at].replace('\n', " ⏎ ")))
+            }))
+            .collect()
     }
 }
 
@@ -423,9 +460,10 @@ impl Entry {
     }
 
     /// Rows the text takes.
-    pub(crate) fn rows(&self) -> u16 {
-        if self.search.is_some() {
-            return 1;
+    pub(crate) fn rows(&self, available: u16) -> u16 {
+        if let Some(search) = &self.search {
+            // In a short pane, leave room for the highlighted history row as well as the query.
+            return (1 + search.preview_rows()).min(available.saturating_sub(1).max(1));
         }
         u16::try_from(self.area.lines().len().clamp(1, MAX_ROWS)).unwrap_or(1)
     }
@@ -469,8 +507,7 @@ impl Entry {
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.search.is_some() {
-            self.search_key(key, history);
-            return Step::Stay;
+            return self.search_key(key, history);
         }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let line = self.kind == Kind::Line;
@@ -533,23 +570,32 @@ impl Entry {
         Step::Stay
     }
 
-    fn search_key(&mut self, key: KeyEvent, history: &[String]) {
-        let Some(search) = &mut self.search else {
-            return;
-        };
+    fn search_key(&mut self, key: KeyEvent, history: &[String]) -> Step {
+        let search = self.search.as_mut().expect("history picker is open");
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.is_empty();
         let filtered = !search.query.lines()[0].is_empty();
         match key.code {
             KeyCode::Esc => self.search = None,
             KeyCode::Char('c') if control => self.search = None,
-            KeyCode::Up => search.selected = search.selected.saturating_sub(1),
+            KeyCode::Up => search.highlight = search.highlight.saturating_sub(1),
             KeyCode::Down => search.older(),
             KeyCode::Char('r') if control => search.older(),
             KeyCode::Right if plain && filtered && let Some(at) = search.highlighted() => {
                 search.jump(history, at);
             }
             KeyCode::Left if plain && !filtered => search.return_to_match(history),
+            KeyCode::Char(' ') if plain && !filtered => {
+                if let Some(at) = search.highlighted() {
+                    search.toggle(at);
+                }
+            }
+            KeyCode::Enter if !search.added.is_empty() => {
+                let commands = search.added.iter().map(|&at| history[at].clone()).collect();
+                self.search = None;
+                self.menu = None;
+                return Step::Replay(commands);
+            }
             KeyCode::Enter => {
                 if let Some(at) = search.highlighted() {
                     let draft = self
@@ -570,6 +616,7 @@ impl Entry {
                 }
             }
         }
+        Step::Stay
     }
 
     fn enter(&mut self) -> Step {
@@ -707,12 +754,20 @@ impl Entry {
         if editor.width == 0 || editor.height == 0 {
             return Position::new(editor.x, editor.y);
         }
+        let mut editor = editor;
         let (prompt, area, lines) = match &self.search {
-            Some(search) => (
-                "History regex: ",
-                &search.query,
-                search.lines(history, menu.height),
-            ),
+            Some(search) => {
+                let rows = search.preview_rows().min(editor.height - 1);
+                if rows > 0 {
+                    frame.render_widget(
+                        Paragraph::new(search.preview(history, rows)),
+                        Rect::new(editor.x, editor.y, editor.width, rows),
+                    );
+                    editor.y += rows;
+                    editor.height -= rows;
+                }
+                ("History regex: ", &search.query, search.lines(history, menu.height))
+            }
             None => (self.prompt.as_str(), &self.area, self.menu_lines()),
         };
         let min_input = (editor.width / 2)

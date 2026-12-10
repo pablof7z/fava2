@@ -48,10 +48,45 @@ def jump(binary, directory, state_dir):
         terminal.expect("> " + older, terminal.send(HOME + DOWN))
         terminal.expect("> " + neighbor, terminal.send(RIGHT + UP))
         terminal.expect((SEARCH + "nsec", "> " + older), terminal.send(LEFT))
-        # A prefix can extend the regex only if Left restores the old caret as well.
         terminal.expect(("journal-nsec", "> " + newer), terminal.send("journal-"))
         terminal.expect(PROMPT, terminal.send(DOWN + "\r"))
         terminal.expect(("journal-nsec-older", PROMPT), terminal.send("\r"))
+        terminal.exit_normally()
+
+
+def replay(binary, directory, state_dir):
+    ask = '$replay_answer = input!("Replay answer") // output=false'
+    skip = 'print!("removed", "-ran")'
+    multiline = 'print!(\n$replay_answer,\n"-done")'
+    preview = multiline.replace("\n", " ⏎ ")
+    seed_history(state_dir, skip, multiline, ask)
+    with start_session(binary, directory, state_dir) as terminal:
+        terminal.expect(PROMPT)
+        terminal.expect(SEARCH, terminal.send("\x12"))
+        terminal.expect(("Added commands", "1. " + ask, SEARCH, "✓"), terminal.send(" "))
+
+        terminal.expect("> " + skip, terminal.send(DOWN + DOWN))
+        terminal.expect(("2. " + skip, SEARCH, "✓"), terminal.send(" "))
+        terminal.expect("> " + preview, terminal.send(UP))
+        terminal.expect(
+            ("1. " + ask, "2. " + skip, "3. " + preview, SEARCH), terminal.send(" ")
+        )
+        terminal.expect("✓ " + skip, terminal.send(DOWN))
+        terminal.expect(("1. " + ask, "2. " + preview, SEARCH), terminal.send(" "))
+
+        submitted = terminal.send("\r")
+        terminal.expect("Replay answer>", submitted)
+        terminal.line(
+            'replay-value\rprint!($replay_answer, "-typed")',
+            ("replay-value-done", "replay-value-typed", PROMPT),
+        )
+        assert b"removed-ran" not in terminal.rendered(submitted)
+
+        terminal.expect("draft-", terminal.send('print!("draft-", "kept")'))
+        terminal.expect(SEARCH, terminal.send("\x12"))
+        terminal.expect("Added commands", terminal.send(" "))
+        terminal.expect(PROMPT, terminal.send(ESC))
+        terminal.expect(("draft-kept", PROMPT), terminal.send("\r"))
         terminal.exit_normally()
 
 
@@ -131,6 +166,7 @@ def main():
         record(binary, directory / "first", state_dir)
         recall(binary, directory / "second", state_dir)
         jump(binary, directory / "jump", directory / "jump-state")
+        replay(binary, directory / "replay", directory / "replay-state")
 
         # A separate state directory does not see this history.
         with start_session(binary, directory / "isolated", directory / "isolated-state") as terminal:

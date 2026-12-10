@@ -553,8 +553,13 @@ showcases, and in scripts.
 Interactive input is a terminal: a `ratatui` inline viewport under the shell's own scrollback with
 emacs-style line editing (`ratatui-textarea`), multi-line statements, bracketed paste, and Tab,
 which completes and cycles a list of choices. Up/Down walk prompt history across sessions.
-Ctrl+R opens regex search, Up/Down choose a match, Enter loads it for editing, and Esc returns
-to your draft. History is saved in `$XDG_STATE_HOME/fava-repl/history.jsonl` or
+Ctrl+R opens regex search. Up and Down choose a match. Right clears the query and jumps to
+the match in the full history. Left restores the query and the original highlight.
+With an empty query, Space toggles a command. Added commands appear above the query in the
+order they were added. Enter runs that list in order or loads the highlighted command for
+editing when the list is empty. Esc and Ctrl-C return to your draft.
+
+History is saved in `$XDG_STATE_HOME/fava-repl/history.jsonl` or
 `~/.local/state/fava-repl/history.jsonl`. Only normal prompt commands are saved. Valid
 statements marked `// input=false` stay in the current session. Echoed commands,
 results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while

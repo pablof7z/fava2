@@ -727,9 +727,9 @@ impl Question {
         }
     }
 
-    fn rows(&self) -> u16 {
+    fn rows(&self, available: u16) -> u16 {
         match self {
-            Self::Entry(entry) => entry.rows(),
+            Self::Entry(entry) => entry.rows(available),
             Self::Form(form) => form.rows(),
         }
     }
@@ -765,6 +765,8 @@ struct PaneState {
     question: Option<Question>,
     /// The lines entered, oldest first.
     history: History,
+    /// History commands committed by the picker, in submission order.
+    history_replay: VecDeque<String>,
     /// The widgets on screen, oldest first.
     widgets: Vec<Running>,
     /// Widgets off the screen, for `/collapse` and `/expand` to bring back.
@@ -810,6 +812,7 @@ impl PaneState {
             completer,
             question: None,
             history,
+            history_replay: VecDeque::new(),
             widgets: Vec::new(),
             kept: Vec::new(),
             mode: None,
@@ -863,6 +866,7 @@ impl PaneState {
                         }
                     };
                     self.question = Some(Question::Entry(Box::new(entry)));
+                    self.submit_next_history_command(inline);
                 }
             }
             Ask::ModeLine { prompt, reply } => {
@@ -1346,7 +1350,19 @@ impl PaneState {
         match entry.key(key, self.history.entries(), &self.completer) {
             Step::Stay => {}
             Step::Submit(text) => self.submit(&text, inline),
+            Step::Replay(commands) => {
+                self.history_replay = commands;
+                self.submit_next_history_command(inline);
+            }
             Step::Cancel | Step::Eof => self.abandon(inline),
+        }
+    }
+
+    fn submit_next_history_command(&mut self, inline: bool) {
+        if self.question.as_ref().is_some_and(|question| !question.abandoned())
+            && let Some(text) = self.history_replay.pop_front()
+        {
+            self.submit(&text, inline);
         }
     }
 
@@ -1590,7 +1606,7 @@ impl PaneState {
         let editor = self
             .question
             .as_ref()
-            .map_or(0, Question::rows)
+            .map_or(0, |question| question.rows(inner.height))
             .min(inner.height.min(6));
         let menu = self
             .question
@@ -2166,7 +2182,7 @@ impl Screen {
             &heights,
             u16::try_from(bar.len()).unwrap_or(u16::MAX),
             rows,
-            self.coordinator.question.as_ref().map_or(0, Question::rows),
+            self.coordinator.question.as_ref().map_or(0, |question| question.rows(rows)),
             self.coordinator
                 .question
                 .as_ref()
@@ -2184,7 +2200,12 @@ impl Screen {
 
     fn coordinator_height(&self, total_width: u16, main_height: u16) -> u16 {
         let inner_width = total_width.saturating_sub(2).max(1);
-        let editor = self.coordinator.question.as_ref().map_or(0, Question::rows).min(6);
+        let editor = self
+            .coordinator
+            .question
+            .as_ref()
+            .map_or(0, |question| question.rows(main_height.saturating_sub(2)))
+            .min(6);
         let menu = self
             .coordinator
             .question
@@ -2866,6 +2887,44 @@ mod tests {
         assert_eq!(buf[(slash_x, prompt_y)].fg, crate::entry::SLASH_COMMAND);
         assert_eq!(buf[(slash_x + 4, prompt_y)].fg, crate::entry::SLASH_COMMAND);
         assert_eq!(buf[(slash_x + 6, prompt_y)].fg, Color::Reset);
+    }
+
+    #[test]
+    fn short_fullscreen_pane_keeps_history_query_and_highlighted_row_visible() {
+        use ratatui::backend::TestBackend;
+
+        let registry = Arc::new(crate::module::Registry::new(Vec::new()));
+        let (wakes, _rx) = mpsc::unbounded_channel();
+        let mut history = History::default();
+        for command in ["first", "second", "third"] {
+            history.push(command, false).unwrap();
+        }
+        let mut pane = PaneState::new(
+            1,
+            "Bob".into(),
+            None,
+            LanguageCompleter::new(registry, crate::engine::Bindings::default()),
+            wakes,
+            history,
+        );
+        pane.question = Some(Question::Entry(Box::new(Entry::animated(
+            Kind::Line,
+            "fava> ".into(),
+        ))));
+        pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);
+        for code in [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' '), KeyCode::Down] {
+            pane.key(KeyEvent::new(code, KeyModifiers::NONE), false);
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        terminal
+            .draw(|frame| pane.draw_fullscreen(frame, Rect::new(0, 0, 40, 5), true, false))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = |y| (1..39).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert_eq!(row(1).trim_end(), "Added commands (2)");
+        assert_eq!(row(2).trim_end(), "History regex:");
+        assert_eq!(row(3).trim_end(), "> first");
     }
 
     #[tokio::test]

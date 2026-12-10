@@ -1450,7 +1450,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
 
-- A150. **History navigation and ordered replay (2026-12-10, proposed, extends A140).**
+- A150. **History navigation and ordered replay (2026-12-10, agent design, extends A140).**
   Right on a highlighted match saves the query and its cursor and reveals the full history at
   the match. Left from that unfiltered view restores the saved query and highlight. The
   example's `nse` refers to its `nsec` query. Space toggles a row when the query is empty.
@@ -3885,7 +3885,7 @@ Ctrl+R opens prompt history with the newest command first (A140). With a regex m
 highlighted, Right clears the query and jumps to that entry in the complete history.
 Left restores the query and highlight. With the query empty, Space toggles the highlighted
 entry. Added commands appear above the query in the order they were added. Enter runs
-that list in order through the ordinary prompt (A150, planned).
+that list in order through the ordinary prompt (A150).
 
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as
