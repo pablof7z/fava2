@@ -10,4 +10,5 @@ command!("list-groups", "list-groups.fava", "Show discovered groups and their ac
 command!("create", "create.fava", "Create and select a group once the relay accepts")
 command!("join", "join.fava", "Request to join a group and select it once accepted")
 command!("invite", "invite.fava", "Add a member to the selected group by public key")
-command!("chat", "chat.fava", "Chat in the selected group. Use /chat stop to leave.")
+command!("chat", "chat.fava", "Chat in a channel by ID or name. Use /chat stop to leave.")
+command!("info", "info.fava", "Show a channel’s metadata, admins, and members.")

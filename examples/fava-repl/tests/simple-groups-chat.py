@@ -54,9 +54,10 @@ def exercise(binary, showcase, relay, enforcing):
             peer.expect(peer_prompt)
             owner.command(
                 "/help",
-                "/chat", "Chat in the selected group. Use /chat stop to leave.",
+                "/chat", "Chat in a channel by ID or name. Use /chat stop to leave.",
                 "/connect", "Choose a relay and start finding groups",
                 "/create", "Create and select a group once the relay accepts",
+                "/info", "Show a channel’s metadata, admins, and members.",
                 "/invite", "Add a member to the selected group by public key",
                 "/join", "Request to join a group and select it once accepted",
                 "/list-groups", "Show discovered groups and their access status",
@@ -100,7 +101,8 @@ def exercise(binary, showcase, relay, enforcing):
             owner.command(
                 "/invite $alice", "Select a group with /create or /join first.", owner_prompt,
             )
-            owner.command("/chat", "Select a group with /create or /join first.", owner_prompt)
+            for action in ("/chat", "/info"):
+                owner.command(action, "Specify a channel by ID or name.", owner_prompt)
             owner.command(f"/create {GROUP}", f"Creating {GROUP}", f"Created {GROUP}", owner_prompt)
             if enforcing:
                 batch(
@@ -126,7 +128,13 @@ def exercise(binary, showcase, relay, enforcing):
                     '$closed = EventBuilder::new().kind(39000).tag(["d", "closed-room"]).tag(["name", "Closed Room"]).tag(["closed"])\n'
                     '$sent = $fava.publish($closed).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.is_terminal() == true)\n'
-                    'assert_eq!($fava.publication($sent).record.accepted_relays().count, 1)\n',
+                    'assert_eq!($fava.publication($sent).record.accepted_relays().count, 1)\n'
+                    '$admins = EventBuilder::new().kind(39001).tag(["d", $group_id]).tag(["p", $fava.current_pubkey().snapshot(), "moderator"])\n'
+                    '$sent = $fava.publish($admins).only_on_relays([$relay]).start()\n'
+                    'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n'
+                    '$members = EventBuilder::new().kind(39002).tag(["d", $group_id])\n'
+                    '$sent = $fava.publish($members).only_on_relays([$relay]).start()\n'
+                    'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n',
                 )
             owner.line(
                 'wait!($hosted.live.count == 2)\r'
@@ -137,6 +145,22 @@ def exercise(binary, showcase, relay, enforcing):
             if not enforcing:
                 rows.insert(0, "Closed Room  closed-room  Closed")
             owner.command("/list-groups", "Hosted groups · 2 groups", *rows, owner_prompt)
+            if not enforcing:
+                owner.command(
+                    "/info", "Metadata", "Open", "Admins · 1 admin", "moderator",
+                    "Members · 0 members", owner_prompt,
+                )
+                owner.command(
+                    '/info "Closed Room"', "Closed Room", "Closed", "Admins",
+                    "Unavailable from this relay", "Members", "Unavailable from this relay",
+                    owner_prompt,
+                )
+                owner.command(f'/chat "#{GROUP}/Closed Room"', "closed-room> ")
+                owner.command("/chat stop", owner_prompt)
+                owner.command(f"/chat {GROUP}", f"{GROUP}> ")
+                owner.command("/chat stop", owner_prompt)
+            peer.command(f"/chat {GROUP}", f"{GROUP}> ")
+            peer.command("/chat stop", peer_prompt)
             peer.command(f"/join {GROUP}", f"Joining {GROUP}", f"Joined {GROUP}", peer_prompt)
             if enforcing:
                 peer.command("/join closed-room", "group is closed, you need an invite code", peer_prompt)
@@ -149,7 +173,7 @@ def exercise(binary, showcase, relay, enforcing):
                 "/invite $alice", f"Adding member to {GROUP}",
                 f"Added member {INVITEE_KEY} to {GROUP}", owner_prompt,
             )
-            owner.command("/chat stop", "Usage: /chat", owner_prompt)
+            owner.command("/chat a b", "Usage: /chat [channel]", owner_prompt)
 
             # Both sides observe the group over independent sessions.
             owner.command("/chat", f"{GROUP}> ")

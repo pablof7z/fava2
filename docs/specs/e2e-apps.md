@@ -937,6 +937,13 @@ design. Answered by [routing](routing.md) A29 and, in the REPL, `$outbox_router.
 
 ### One REPL, with showcases
 
+On 2026-12-10, Pablo asked to open and inspect an existing NIP-29 channel:
+
+> allow me to just do `/chat [channel]` instead of requiring me to join first
+>
+> I also want a command to view `/info [channel]` which should show me metadata, admins, members, etc
+
+
 On 2026-11-24, Pablo asked about client-authored commands in a showcase:
 
 > can a fava-repl showcase or something provide/implement its own "commands"
@@ -3733,6 +3740,14 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
     A45 are not rebuilt, since each needs a `fava-nip19` function nobody asked for. (6) The
     script's `nprofile`, `nevent` and `naddr` from loose fields close the original request's
     `/encode $bob nprofile` with relay hints.
+
+- A148. **Open and inspect a channel (2026-12-10).** In the NIP-29 chat showcase, `/chat [channel]`
+  opens the transcript on the connected relay. `/info [channel]` reads its metadata,
+  administrators, and members from that relay. Neither sends a membership request. Both use a
+  group ID, an unambiguous exact name from discovery, or a `#root/child` path whose names and
+  parent links were discovered. With no argument, use the selection from `/create`, `/join`,
+  or the last `/chat <channel>`. The information card distinguishes missing records from
+  received records with empty lists. The relay determines which records are visible.
 
 ## Design
 

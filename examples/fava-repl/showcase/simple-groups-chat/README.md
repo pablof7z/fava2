@@ -18,7 +18,8 @@ group operations you intend to perform.
 /list-groups
 $alice = "<Alice's public key>"
 /invite $alice
-/chat
+/info my-group
+/chat my-group
 my-group> Hello
 my-group> /chat stop
 ```
@@ -29,6 +30,11 @@ second argument supplies an invite code for a relay that requires one. In this e
 `/invite $alice` asks the relay to add Alice directly as a member.
 
 `/list-groups` shows the names, IDs, and access status of the groups discovered so far.
+`/chat [channel]` opens the transcript and `/info [channel]` shows the metadata, admins, and
+members the relay provides. Both accept a group ID, a unique discovered name, or a discovered
+path like `#mosaico/test-fork`. Quote names containing spaces. Omit the channel to use the one
+selected by `/create`, `/join`, or the last `/chat <channel>`. Opening or inspecting an existing
+channel sends no membership request. The relay decides which records and messages you can read.
 `/connect` starts discovery and selects the relay for `/profile`. Use `/profile` at the
 normal prompt to edit the signed-in account's profile. `/create`, `/join`, and `/invite`
 report the request in progress and confirm success when the relay accepts it. If the relay refuses, the

@@ -1,0 +1,4 @@
+command::usage("/info [channel]", [], $2)
+command::required($relay, "Select a relay with /connect <relay-url> first.")
+$target = hosted_group($hosted, $relay, $1, $group)
+simple_group_info_card($fava, $target) // output=true

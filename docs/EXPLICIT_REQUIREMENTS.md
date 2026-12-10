@@ -3921,6 +3921,10 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-12-10, Pablo asked for the NIP-29 showcase: “allow me to just do `/chat [channel]`
+  instead of requiring me to join first” and “I also want a command to view `/info [channel]`
+  which should show me metadata, admins, members, etc”.
+
 - On 2026-11-25, Pablo asked to make `/profile` available across the showcases: “let's make the
   /profile command registered as part of the preset that all the showcases use so /profile is
   available throughout”.

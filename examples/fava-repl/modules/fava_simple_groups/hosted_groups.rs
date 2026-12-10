@@ -3,11 +3,12 @@
 use std::collections::BTreeSet;
 
 use fava_primitives::PublicKey;
-use fava_simple_groups::SimpleGroupMetadata;
+use fava_simple_groups::{SimpleGroup, SimpleGroupMetadata};
 use ratatui::text::{Line, Text};
 
 use crate::bindings::card::{AMBER, DIM, FG, GREEN, bold, count, styled};
-use crate::module::{Failure, Function};
+use crate::convert;
+use crate::module::{Call, Failure, Function};
 use crate::render::Card;
 use crate::value::{Native, Value};
 
@@ -25,19 +26,90 @@ pub(super) fn function() -> Function {
         )],
         "REPL only: fn hosted_groups_card(hosted: &ValueSubscription<(PublicKey, SimpleGroupMetadata)>) -> PresentationWidget",
         "Formats a snapshot of an existing relay discovery query as a card.",
+        |call| Ok(presentation::snapshot(card(&rows(&call)?))),
+    )
+}
+
+fn rows(call: &Call) -> Result<std::sync::Arc<Rows>, Failure> {
+    let expected = || {
+        Failure::repl("expected a started hosted group list from `simple_groups_on(..).start()`")
+    };
+    let Value::Native(Native::ValueSubscription(started)) = call.arg(0) else {
+        return Err(expected());
+    };
+    let rows = started.set_view().live::<Rows>().ok_or_else(expected)?;
+    Ok(rows.snapshot())
+}
+
+pub(super) fn select() -> Function {
+    Function::sync(
+        "hosted_group",
+        None,
+        params![
+            ("hosted", "&ValueSubscription"),
+            ("relay", "&str"),
+            ("channel", "Option<&str>"),
+            ("selected", "Option<&SimpleGroup>")
+        ],
+        "REPL only: fn hosted_group(hosted: &ValueSubscription, relay: &str, channel: Option<&str>, selected: Option<&SimpleGroup>) -> SimpleGroup",
+        "Selects a hosted group by ID or discovered name, with the current selection as the default. Does not join.",
         |call| {
-            let expected = || {
-                Failure::repl(
-                    "expected a started hosted group list from `simple_groups_on(..).start()`",
-                )
+            let channel = call.convert(2, |value| convert::optional(value, convert::text))?;
+            let Some(channel) = channel else {
+                if matches!(call.arg(3), Value::Null) {
+                    return Err(Failure::repl(
+                        "Specify a channel by ID or name. Use /list-groups to see discovered channels.",
+                    ));
+                }
+                return Ok(call.arg(3).clone());
             };
-            let Value::Native(Native::ValueSubscription(started)) = call.arg(0) else {
-                return Err(expected());
-            };
-            let rows = started.set_view().live::<Rows>().ok_or_else(expected)?;
-            Ok(presentation::snapshot(card(&rows.snapshot())))
+            let relay = call.convert(1, convert::text)?;
+            let id = group_id(&*rows(&call)?, &channel)?;
+            SimpleGroup::new(id, [relay])
+                .map(super::group)
+                .map_err(|error| Failure::call(&error))
         },
     )
+}
+
+fn group_id<'a>(rows: &'a Rows, channel: &'a str) -> Result<&'a str, Failure> {
+    if rows.iter().any(|(_, group)| group.id == channel) {
+        return Ok(channel);
+    }
+
+    let ids: BTreeSet<_> = match channel.strip_prefix('#') {
+        Some(path) => {
+            // Mosaico paths use group names; the optional parent field holds the parent ID.
+            let mut parents = BTreeSet::from([None]);
+            for segment in path.split('/') {
+                parents = rows
+                    .iter()
+                    .map(|(_, group)| group)
+                    .filter(|group| {
+                        name(group) == segment && parents.contains(&group.parent.as_deref())
+                    })
+                    .map(|group| Some(group.id.as_str()))
+                    .collect();
+            }
+            parents.into_iter().flatten().collect()
+        }
+        None => rows
+            .iter()
+            .map(|(_, group)| group)
+            .filter(|group| name(group) == channel)
+            .map(|group| group.id.as_str())
+            .collect(),
+    };
+    match ids.len() {
+        0 if channel.starts_with('#') => Err(Failure::repl(format!(
+            "Channel {channel} has not been discovered. Use /list-groups to find its ID."
+        ))),
+        0 => Ok(channel),
+        1 => Ok(*ids.first().expect("one matched group")),
+        _ => Err(Failure::repl(format!(
+            "Channel {channel} matches more than one group. Use a group ID from /list-groups."
+        ))),
+    }
 }
 
 fn name(group: &SimpleGroupMetadata) -> &str {

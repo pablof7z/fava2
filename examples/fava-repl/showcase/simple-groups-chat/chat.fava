@@ -1,5 +1,6 @@
-command::usage("/chat", [], $1)
-command::required($group, "Select a group with /create or /join first.")
+command::usage("/chat [channel]", [], $2)
+command::required($relay, "Select a relay with /connect <relay-url> first.")
+$group = hosted_group($hosted, $relay, $1, $group)
 $group_id = $group.id()
 $messages = $group.content_subscribe($fava, { kinds: [9], limit: 50 }).start()
 mode!({
