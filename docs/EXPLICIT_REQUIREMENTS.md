@@ -3921,6 +3921,9 @@ fava-scope).
 
 ## End-to-end apps
 
+- On 2026-12-10, Pablo asked for alignment in the `fava-repl` history picker:
+  “also can't the labels and whatnot be properly indentend so they are aligned?”
+
 - On 2026-12-10, Pablo asked for visual cues in the `fava-repl` history picker:
   “all the stuff you did has literally zero visual indication thart I can do any of this toggling, left/right navigation; it's very unclear; I don't want a bunch of legends indicating the possible keys; I want proper visual cues that make the flow obvious. Show dont tell.” He added “including, but not limited to, using colors”.
 

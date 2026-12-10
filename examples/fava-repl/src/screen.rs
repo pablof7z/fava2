@@ -2925,8 +2925,8 @@ mod tests {
         assert_eq!(row(1).trim_end(), "Added commands (2)");
         assert_eq!(row(2).trim_end(), "History regex:");
         assert!(row(3).starts_with("> ☐ first  "));
-        assert!(buffer[(12, 3)].modifier.contains(Modifier::DIM));
-        assert!(!buffer[(12, 3)].modifier.contains(Modifier::REVERSED));
+        assert!(buffer[(13, 3)].modifier.contains(Modifier::DIM));
+        assert!(!buffer[(13, 3)].modifier.contains(Modifier::REVERSED));
 
         pane.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), false);
         pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);

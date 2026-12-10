@@ -1464,7 +1464,15 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-12-10 10:14, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
 
+> also can't the labels and whatnot be properly indentend so they are aligned?
+
+2026-12-10 10:26, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
+
 ## Assumptions
+
+- A153. **History picker columns (2026-12-10, agent design, extends A151 and A152).**
+  The focus marker, checkbox, command preview, jump chevron, and session label have consistent
+  columns. On narrow panes, compact session labels leave room for the command preview.
 
 - A152. **Visual cues for history navigation and selection (2026-12-10, agent design, extends A150).**
   In full history, empty and checked boxes distinguish commands that can be added from commands
@@ -3914,7 +3922,8 @@ Left restores the query and highlight. With the query empty, Space toggles the h
 entry. Added commands appear above the query in the order they were added. Enter runs
 that list in order through the ordinary prompt (A150). Each history row shows the command's
 session in muted text (A151). Checkboxes show which commands are added. Chevrons mark the jump
-on the highlighted match and the return to the saved query (A152).
+on the highlighted match and the return to the saved query (A152). Session labels line up in a
+column, and focus, selection, and jump cues have consistent positions across rows (A153).
 
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as

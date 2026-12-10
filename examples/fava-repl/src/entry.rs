@@ -3,6 +3,7 @@
 //! An entry owns its text, completion menu, and history navigation. The screen feeds it keys
 //! and draws it.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use ratatui::Frame;
@@ -79,6 +80,7 @@ struct Search {
     error: Option<String>,
     origin: Option<SearchOrigin>,
     added: Vec<usize>,
+    widths: HistoryWidths,
 }
 
 impl Search {
@@ -90,6 +92,7 @@ impl Search {
             error: None,
             origin: None,
             added: Vec::new(),
+            widths: HistoryWidths::default(),
         };
         search.refresh(history);
         search
@@ -119,13 +122,22 @@ impl Search {
                 ));
             }
         }
+        self.widths = HistoryWidths::default();
+        for &at in self.matches.iter().chain(&self.added) {
+            self.widths.measure(&history[at]);
+        }
     }
 
     fn rows(&self) -> u16 {
         self.matches.len().clamp(1, MAX_MENU) as u16
     }
 
-    fn lines(&self, history: &[HistoryEntry], rows: u16, width: u16) -> Vec<Line<'static>> {
+    fn lines(
+        &self,
+        history: &[HistoryEntry],
+        rows: u16,
+        columns: HistoryColumns,
+    ) -> Vec<Line<'static>> {
         if rows == 0 {
             return Vec::new();
         }
@@ -137,7 +149,6 @@ impl Search {
             )];
         }
         let rows = usize::from(rows);
-        let filtered = !self.query.lines()[0].is_empty();
         let top = (self.highlight + 1).saturating_sub(rows);
         self.matches
             .iter()
@@ -151,13 +162,19 @@ impl Search {
                 } else {
                     ("  ", Style::new())
                 };
-                let mut prefix = vec![Span::styled(cursor, style)];
-                if self.added.contains(&at) {
-                    prefix.push(Span::styled("☑ ", history_action()));
-                } else if !filtered {
-                    prefix.push(Span::styled("☐ ", Style::new().add_modifier(Modifier::DIM)));
-                }
-                history_line(prefix, &history[at], style, focused && filtered, width)
+                let checkbox = if self.added.contains(&at) {
+                    Span::styled("☑ ", history_action())
+                } else if columns.show_jump {
+                    Span::raw("  ")
+                } else {
+                    Span::styled("☐ ", Style::new().add_modifier(Modifier::DIM))
+                };
+                columns.line(
+                    vec![Span::styled(cursor, style), checkbox],
+                    &history[at],
+                    style,
+                    focused,
+                )
             })
             .collect()
     }
@@ -205,7 +222,12 @@ impl Search {
         (self.added.len() + 1).min(MAX_ROWS - 1) as u16
     }
 
-    fn preview(&self, history: &[HistoryEntry], rows: u16, width: u16) -> Vec<Line<'static>> {
+    fn preview(
+        &self,
+        history: &[HistoryEntry],
+        rows: u16,
+        columns: HistoryColumns,
+    ) -> Vec<Line<'static>> {
         let rows = usize::from(rows);
         let shown = rows.saturating_sub(1);
         let title = if self.added.len() > shown {
@@ -213,18 +235,29 @@ impl Search {
         } else {
             "Added commands".to_owned()
         };
-        let rows = self.added.iter().take(shown).enumerate().map(|(index, &at)| {
-            history_line(
-                vec![Span::raw(format!("{}. ", index + 1))],
-                &history[at],
-                Style::new(),
-                false,
-                width,
-            )
-        });
-        std::iter::once(Line::styled(title, Style::new().add_modifier(Modifier::BOLD)))
-            .chain(rows)
-            .collect()
+        let rows = self
+            .added
+            .iter()
+            .take(shown)
+            .enumerate()
+            .map(|(index, &at)| {
+                columns.line(
+                    vec![Span::raw(format!("{}.  ", index + 1))],
+                    &history[at],
+                    Style::new(),
+                    false,
+                )
+            });
+        std::iter::once(Line::styled(
+            title,
+            Style::new().add_modifier(Modifier::BOLD),
+        ))
+        .chain(rows)
+        .collect()
+    }
+
+    fn columns(&self, width: u16) -> HistoryColumns {
+        self.widths.fit(width, !self.query.lines()[0].is_empty())
     }
 }
 
@@ -232,41 +265,100 @@ fn history_action() -> Style {
     Style::new().fg(SLASH_COMMAND).add_modifier(Modifier::BOLD)
 }
 
-fn history_line(
-    mut prefix: Vec<Span<'static>>,
-    entry: &HistoryEntry,
-    command_style: Style,
-    jump: bool,
-    width: u16,
-) -> Line<'static> {
-    let prefix_width: usize = prefix.iter().map(Span::width).sum();
-    let command = entry.command.replace('\n', " ⏎ ");
-    let mut room = usize::from(width).saturating_sub(prefix_width + if jump { 2 } else { 0 });
-    let session = entry.session.as_deref().unwrap_or("unknown session");
-    let compact = session.rsplit_once(" · ").map_or("?", |(_, id)| id);
-    let session = if room >= session.width() + command.width().min(8) + 2 {
-        session
+#[derive(Default)]
+struct HistoryWidths {
+    command: usize,
+    full_session: usize,
+    compact_session: usize,
+}
+
+impl HistoryWidths {
+    fn measure(&mut self, entry: &HistoryEntry) {
+        self.command = self.command.max(history_command(entry).width());
+        self.full_session = self
+            .full_session
+            .max(SessionLabel::Full.text(entry).width());
+        self.compact_session = self
+            .compact_session
+            .max(SessionLabel::Compact.text(entry).width());
+    }
+
+    fn fit(&self, width: u16, show_jump: bool) -> HistoryColumns {
+        let room = usize::from(width).saturating_sub(4 + 2 * usize::from(show_jump));
+        let session_room = room.saturating_sub(self.command.min(8));
+        let (session, reserved) = if session_room >= self.full_session + 2 {
+            (Some(SessionLabel::Full), self.full_session + 2)
+        } else if session_room >= self.compact_session + 2 {
+            (Some(SessionLabel::Compact), self.compact_session + 2)
+        } else {
+            (None, 0)
+        };
+        HistoryColumns {
+            command: self.command.min(room - reserved),
+            session,
+            show_jump,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SessionLabel {
+    Full,
+    Compact,
+}
+
+impl SessionLabel {
+    fn text(self, entry: &HistoryEntry) -> &str {
+        let session = entry.session.as_deref().unwrap_or("unknown session");
+        match self {
+            Self::Full => session,
+            Self::Compact => session.rsplit_once(" · ").map_or("?", |(_, id)| id),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HistoryColumns {
+    command: usize,
+    session: Option<SessionLabel>,
+    show_jump: bool,
+}
+
+impl HistoryColumns {
+    fn line(
+        self,
+        mut prefix: Vec<Span<'static>>,
+        entry: &HistoryEntry,
+        command_style: Style,
+        focused: bool,
+    ) -> Line<'static> {
+        let command = fit_history_text(&history_command(entry), self.command);
+        let padding = self.command.saturating_sub(command.width());
+        prefix.push(Span::styled(command, command_style));
+        prefix.push(Span::raw(" ".repeat(padding)));
+        if self.show_jump {
+            prefix.push(if focused {
+                Span::styled(" ›", history_action())
+            } else {
+                Span::raw("  ")
+            });
+        }
+        if let Some(session) = self.session {
+            prefix.push(Span::styled(
+                format!("  {}", session.text(entry)),
+                Style::new().add_modifier(Modifier::DIM),
+            ));
+        }
+        Line::from(prefix)
+    }
+}
+
+fn history_command(entry: &HistoryEntry) -> Cow<'_, str> {
+    if entry.command.contains('\n') {
+        Cow::Owned(entry.command.replace('\n', " ⏎ "))
     } else {
-        compact
-    };
-    let show_session = room >= session.width() + command.width().min(8) + 2;
-    if show_session {
-        room -= session.width() + 2;
+        Cow::Borrowed(&entry.command)
     }
-    prefix.push(Span::styled(
-        fit_history_text(&command, room),
-        command_style,
-    ));
-    if jump {
-        prefix.push(Span::styled(" ›", history_action()));
-    }
-    if show_session {
-        prefix.push(Span::styled(
-            format!("  {session}"),
-            Style::new().add_modifier(Modifier::DIM),
-        ));
-    }
-    Line::from(prefix)
 }
 
 fn fit_history_text(text: &str, width: usize) -> String {
@@ -834,9 +926,10 @@ impl Entry {
         let (prompt, area, lines) = match &self.search {
             Some(search) => {
                 let rows = search.preview_rows().min(editor.height - 1);
+                let columns = search.columns(editor.width.min(menu.width));
                 if rows > 0 {
                     frame.render_widget(
-                        Paragraph::new(search.preview(history, rows, editor.width)),
+                        Paragraph::new(search.preview(history, rows, columns)),
                         Rect::new(editor.x, editor.y, editor.width, rows),
                     );
                     editor.y += rows;
@@ -861,7 +954,7 @@ impl Entry {
                 (
                     "History regex: ",
                     &search.query,
-                    search.lines(history, menu.height, menu.width),
+                    search.lines(history, menu.height, columns),
                 )
             }
             None => (self.prompt.as_str(), &self.area, self.menu_lines()),
@@ -1122,19 +1215,20 @@ mod tests {
         assert_eq!(search.matches, [2, 0]);
         assert_eq!(
             search
-                .lines(&history, 2, 80)
+                .lines(&history, 2, search.columns(80))
                 .iter()
                 .map(Line::to_string)
                 .collect::<Vec<_>>(),
             [
-                "> $a = f({\"k\": 2}) ›  unknown session",
-                "  $a = f({ ⏎ \"k\": 1})  unknown session",
+                ">   $a = f({\"k\": 2})    ›  unknown session",
+                "    $a = f({ ⏎ \"k\": 1})    unknown session",
             ],
         );
         press(&mut entry, &history, KeyCode::Down, KeyModifiers::NONE);
+        let search = entry.search.as_ref().unwrap();
         assert_eq!(
-            entry.search.as_ref().unwrap().lines(&history, 1, 80)[0].to_string(),
-            "> $a = f({ ⏎ \"k\": 1}) ›  unknown session",
+            search.lines(&history, 1, search.columns(80))[0].to_string(),
+            ">   $a = f({ ⏎ \"k\": 1}) ›  unknown session",
         );
         assert!(matches!(
             press(&mut entry, &history, KeyCode::Enter, KeyModifiers::NONE),
@@ -1168,7 +1262,10 @@ mod tests {
         assert_eq!(entry.search.as_ref().unwrap().matches, [0]);
         entry.paste("^no-match", &history);
         let search = entry.search.as_ref().unwrap();
-        assert_eq!(search.lines(&history, 1, 80)[0].to_string(), "No matches");
+        assert_eq!(
+            search.lines(&history, 1, search.columns(80))[0].to_string(),
+            "No matches",
+        );
         press(
             &mut entry,
             &history,
