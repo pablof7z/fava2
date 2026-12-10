@@ -1433,7 +1433,7 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 ## Assumptions
 
-- A148. **Transcript export (2026-12-10, agent design).** `/dump [file]` is a reserved
+- A149. **Transcript export (2026-12-10, agent design).** `/dump [file]` is a reserved
   command in all `fava-repl` sessions, including custom modes and scripts. It writes plain
   text to the given path, replacing an existing file. Double quotes allow spaces in the path.
   With no path it writes `fava-repl-dump.txt` in the working directory. It captures the current
@@ -3847,7 +3847,7 @@ bindings of fava's crates forward each call to fava (A72). Every module is mount
 Scripts are quiet by default. A trailing `// input=true output=true` selects a statement's
 source echo and output independently; omitted flags keep the script's quiet defaults. The
 same statement-local rule governs text, values and widgets (A130).
-`/dump [file]` saves the current run's displayed transcript (A148).
+`/dump [file]` saves the current run's displayed transcript (A149).
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as
 `$fava` (A100). A coordinator session can also spawn independent child sessions with `pane!()`,
