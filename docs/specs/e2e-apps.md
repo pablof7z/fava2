@@ -1468,7 +1468,25 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-12-10 10:26, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
 
+### Showcase names and selected commands in prompt history
+
+> store and show the showcase (if one was used) that was in that session. When the showcase matches the existing showcase (if there is one), use an accent color for those sessions. Show exclusively the file name like tools/fava-repl -c /dev/null examples/fava-repl/showcase/simple-groups-chat/simple-groups-chat.fava should show "simple-groups-chat"
+>
+> also, put the selected command list under the history instead of on top.
+>
+> Never show "unknown session", if there's nothing to say don't say anything.
+
+2026-12-10 10:36, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`. This updates the
+placement requested in [Jumping through and replaying prompt history](#jumping-through-and-replaying-prompt-history).
+
 ## Assumptions
+
+- A154. **Showcase in prompt history (2026-12-10, agent design, extends A151).** The history
+  records each interactive session's startup file, when present, as its originating showcase.
+  The picker displays the showcase file stem in the session column and includes the session
+  stamp when space permits. The session label uses an accent color when the originating and
+  current showcase resolve to the same file. A session without a recorded showcase shows only
+  its known session information.
 
 - A153. **History picker columns (2026-12-10, agent design, extends A151 and A152).**
   The focus marker, checkbox, command preview, jump chevron, and session label have consistent
@@ -1482,16 +1500,17 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 - A151. **Prompt history session labels (2026-12-10, agent design, extends A140 and A150).**
   Each pane's history uses a distinct session label based on its UTC start time and a short
   identifier. The coordinator saves the label with each persisted command. The picker shows
-  a muted session label beside each command. Entries saved before session recording show an
-  unknown session. Regex matching and replay use the command text.
+  known session information beside each command, using muted text by default. Rows without
+  session information have a blank session column. Regex matching and replay use the command text.
 
 - A150. **History navigation and ordered replay (2026-12-10, agent design, extends A140).**
   Right on a highlighted match saves the query and its cursor and reveals the full history at
   the match. Left from that unfiltered view restores the saved query and highlight. The
   example's `nse` refers to its `nsec` query. Space toggles a row when the query is empty.
   Selection follows the history entry, so two occurrences of the same text can be selected
-  independently and selections survive a search change. The `Added commands` area shows the
-  current execution order. Removing the middle of A, B, C leaves A, C with C displayed second.
+  independently and selections survive a search change. The `Added commands` area below the
+  history list shows the execution order. Removing the middle of A, B, C leaves A, C with C
+  displayed second.
   Adding B again places it last. This interprets the example's “the third one becomes the third”
   as a typo. Enter with selections submits each as an ordinary command in order. With no
   selections, Enter recalls the highlighted entry for editing (A140). Esc or Ctrl-C discards the
@@ -3919,11 +3938,13 @@ same statement-local rule governs text, values and widgets (A130).
 Ctrl+R opens prompt history with the newest command first (A140). With a regex match
 highlighted, Right clears the query and jumps to that entry in the complete history.
 Left restores the query and highlight. With the query empty, Space toggles the highlighted
-entry. Added commands appear above the query in the order they were added. Enter runs
-that list in order through the ordinary prompt (A150). Each history row shows the command's
-session in muted text (A151). Checkboxes show which commands are added. Chevrons mark the jump
-on the highlighted match and the return to the saved query (A152). Session labels line up in a
-column, and focus, selection, and jump cues have consistent positions across rows (A153).
+entry. Added commands appear below the history list in the order they were added. Enter runs
+that list in order through the ordinary prompt (A150). Known session labels appear in muted text
+by default (A151). The label includes the showcase file stem when available and uses an accent
+color when the originating showcase matches the current showcase (A154). Checkboxes show which
+commands are added. Chevrons mark the jump on the highlighted match and the return to the saved
+query (A152). Session labels line up in a column, and focus, selection, and jump cues have
+consistent positions across rows (A153).
 
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as

@@ -95,6 +95,13 @@ impl StatementFile {
             text: text.to_owned(),
         }
     }
+
+    pub(crate) fn showcase(&self) -> Option<PathBuf> {
+        let Some(ScriptLocation::File(path)) = &self.source.location else {
+            return None;
+        };
+        Some(path.canonicalize().unwrap_or_else(|_| path.clone()))
+    }
 }
 
 /// The statements of a file, as a script splits them (a statement may span lines), each with the

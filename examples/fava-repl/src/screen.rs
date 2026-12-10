@@ -1502,7 +1502,7 @@ impl PaneState {
         if let Some(question) = &self.question {
             let cursor = match question {
                 Question::Entry(entry) => {
-                    entry.render(frame, editor_area, menu_area, self.history.entries())
+                    entry.render(frame, editor_area, menu_area, &self.history)
                 }
                 Question::Form(form) => form.render(frame, editor_area),
             };
@@ -1937,6 +1937,7 @@ impl Screen {
         id: usize,
         title: String,
         color: Option<Color>,
+        showcase: Option<std::path::PathBuf>,
         completer: LanguageCompleter,
         input: &Input,
     ) -> io::Result<()> {
@@ -1949,7 +1950,7 @@ impl Screen {
                 color,
                 completer,
                 self.wakes.clone(),
-                History::default(),
+                History::load(None, showcase),
             )
         };
         self.panes.push(pane);
@@ -2430,8 +2431,8 @@ pub(crate) async fn serve(
                     finished = Some(reply);
                     break;
                 }
-                Some(Ask::AddPane { id, title, color, mut asks, completer, reply }) => {
-                    screen.add_pane(id, title, color, completer, &input)?;
+                Some(Ask::AddPane { id, title, color, showcase, mut asks, completer, reply }) => {
+                    screen.add_pane(id, title, color, showcase, completer, &input)?;
                     let forward = pane_tx.clone();
                     tokio::spawn(async move {
                         while let Some(ask) = asks.recv().await {
@@ -2922,11 +2923,11 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         let row = |y| (1..39).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert_eq!(row(1).trim_end(), "Added commands (2)");
-        assert_eq!(row(2).trim_end(), "History regex:");
-        assert!(row(3).starts_with("> ☐ first  "));
-        assert!(buffer[(13, 3)].modifier.contains(Modifier::DIM));
-        assert!(!buffer[(13, 3)].modifier.contains(Modifier::REVERSED));
+        assert_eq!(row(1).trim_end(), "History regex:");
+        assert!(row(2).starts_with("> ☐ first  "));
+        assert!(buffer[(13, 2)].modifier.contains(Modifier::DIM));
+        assert!(!buffer[(13, 2)].modifier.contains(Modifier::REVERSED));
+        assert_eq!(row(3).trim_end(), "Added commands (2)");
 
         pane.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), false);
         pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);

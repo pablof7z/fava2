@@ -161,7 +161,8 @@ pub fn run<A: App>() -> ExitCode {
         let screen = if interactive {
             let registry = Arc::new(Registry::new(A::modules()));
             let completer = LanguageCompleter::new(registry, bindings.clone());
-            let history = History::load(history::default_path());
+            let showcase = startup.as_ref().and_then(StatementFile::showcase);
+            let history = History::load(history::default_path(), showcase);
             let screen_console = console.clone();
             Some(tokio::spawn(async move {
                 let result = screen::serve(asks, completer, screen_console.clone(), history).await;

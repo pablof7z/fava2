@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -146,6 +147,7 @@ pub(crate) enum Ask {
         id: usize,
         title: String,
         color: Option<ratatui::style::Color>,
+        showcase: Option<PathBuf>,
         asks: mpsc::UnboundedReceiver<Ask>,
         completer: crate::complete::LanguageCompleter,
         reply: oneshot::Sender<Option<mpsc::UnboundedReceiver<Ask>>>,
@@ -382,6 +384,7 @@ impl Console {
         id: usize,
         title: String,
         color: Option<ratatui::style::Color>,
+        showcase: Option<PathBuf>,
         asks: mpsc::UnboundedReceiver<Ask>,
         completer: crate::complete::LanguageCompleter,
     ) -> Option<mpsc::UnboundedReceiver<Ask>> {
@@ -392,6 +395,7 @@ impl Console {
                 id,
                 title,
                 color,
+                showcase,
                 asks,
                 completer,
                 reply,

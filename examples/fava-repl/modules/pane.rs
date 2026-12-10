@@ -210,8 +210,9 @@ pub(crate) fn spawn_pane(
         }
         let completer = LanguageCompleter::new(Arc::clone(&registry), bindings.clone());
         let (pane_console, pane_asks) = Console::new(interactive);
+        let showcase = options.startup.as_ref().and_then(StatementFile::showcase);
         let returned_asks = coordinator
-            .add_pane(id, title.clone(), options.color, pane_asks, completer)
+            .add_pane(id, title.clone(), options.color, showcase, pane_asks, completer)
             .await;
         let attached_to_screen = returned_asks.is_none() && interactive;
         if let Some(asks) = returned_asks {

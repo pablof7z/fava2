@@ -555,12 +555,14 @@ emacs-style line editing (`ratatui-textarea`), multi-line statements, bracketed 
 which completes and cycles a list of choices. Up/Down walk prompt history across sessions.
 Ctrl+R opens regex search. Up and Down choose a match. Right clears the query and jumps to
 the match in the full history. Left restores the query and the original highlight.
-With an empty query, Space toggles a command. Added commands appear above the query in the
+With an empty query, Space toggles a command. Added commands appear below the history in the
 order they were added. Enter runs that list in order or loads the highlighted command for
 editing when the list is empty. Esc and Ctrl-C return to your draft.
 
-The history picker shows the session beside each command. A session label contains its UTC
-start time and an identifier. Older entries without a session label show `unknown session`.
+The history picker shows the session beside each command when it has a recorded session. A
+session label includes its UTC start time and an identifier. If the session started with a
+showcase, the label shows its filename without the `.fava` extension. Sessions with the same
+showcase as the current session use an accent color.
 
 History is saved in `$XDG_STATE_HOME/fava-repl/history.jsonl` or
 `~/.local/state/fava-repl/history.jsonl`. Only normal prompt commands are saved. Valid

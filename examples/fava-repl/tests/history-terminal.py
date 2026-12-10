@@ -22,9 +22,9 @@ HOME = "\x1b[H"
 ESC = "\x1b"
 
 
-def start_session(binary, directory, state_dir):
+def start_session(binary, directory, state_dir, *args):
     directory.mkdir()
-    return Terminal(binary, directory, ["-c", "/dev/null"], state_dir=state_dir)
+    return Terminal(binary, directory, ["-c", "/dev/null", *args], state_dir=state_dir)
 
 
 def search(terminal, pattern):
@@ -46,8 +46,9 @@ def jump(binary, directory, state_dir):
     with start_session(binary, directory, state_dir) as terminal:
         terminal.expect(PROMPT)
         opened = terminal.send("\x12")
-        terminal.expect((SEARCH, "> ☐ " + newer, "unknown session", "☐ " + neighbor), opened)
+        terminal.expect((SEARCH, "> ☐ " + newer, "☐ " + neighbor), opened)
         assert "›".encode() not in terminal.rendered(opened)
+        assert b"unknownsession" not in terminal.rendered(opened)
         terminal.expect(PROMPT, terminal.send(ESC))
         terminal.expect("nsec", search(terminal, "nsec"))
         terminal.expect("> " + older + " ›", terminal.send(HOME + DOWN))
@@ -68,16 +69,16 @@ def replay(binary, directory, state_dir):
     with start_session(binary, directory, state_dir) as terminal:
         terminal.expect(PROMPT)
         terminal.expect(SEARCH, terminal.send("\x12"))
-        terminal.expect(("Added commands", "1. " + ask, SEARCH, "☑"), terminal.send(" "))
+        terminal.expect((SEARCH, "☑", "Added commands", "1. " + ask), terminal.send(" "))
 
         terminal.expect("> " + skip, terminal.send(DOWN + DOWN))
-        terminal.expect(("2. " + skip, SEARCH, "☑"), terminal.send(" "))
+        terminal.expect((SEARCH, "☑", "2. " + skip), terminal.send(" "))
         terminal.expect("> " + preview, terminal.send(UP))
         terminal.expect(
-            ("1. " + ask, "2. " + skip, "3. " + preview, SEARCH), terminal.send(" ")
+            (SEARCH, "1. " + ask, "2. " + skip, "3. " + preview), terminal.send(" ")
         )
         terminal.expect("> " + skip, terminal.send(DOWN))
-        terminal.expect(("1. " + ask, "2. " + preview, SEARCH), terminal.send(" "))
+        terminal.expect((SEARCH, "1. " + ask, "2. " + preview), terminal.send(" "))
 
         submitted = terminal.send("\r")
         terminal.expect("Replay answer>", submitted)
@@ -169,7 +170,43 @@ def recall(binary, directory, state_dir):
         terminal.exit_normally()
 
 
+def showcase_history(binary, directory, state_dir):
+    name = "simple-groups-chat"
+    paths = [directory / key / f"{name}.fava" for key in ("first", "second")]
+    for path in paths:
+        path.parent.mkdir(parents=True)
+        path.write_text("# Startup script\n")
+    for key, path in zip(("same", "different"), paths):
+        with start_session(binary, directory / key, state_dir, str(path)) as terminal:
+            terminal.expect(PROMPT)
+            terminal.line(f'print!("{key}", "-showcase")', (f"{key}-showcase", PROMPT))
+            terminal.exit_normally()
+
+    history = state_dir / "fava-repl" / "history.jsonl"
+    matches, differs = [json.loads(row) for row in history.read_text().splitlines()]
+    assert matches["showcase"] == str(paths[0].resolve())
+    assert differs["showcase"] == str(paths[1].resolve())
+
+    for key, args in (("with-showcase", (f"../first/{name}.fava",)), ("no-showcase", ())):
+        with start_session(binary, directory / key, state_dir, *args) as terminal:
+            terminal.expect(PROMPT)
+            offset = terminal.send("\x12")
+            terminal.expect((SEARCH, name, differs["session"], name, matches["session"]), offset)
+            raw = terminal.output[offset:]
+            assert f"{name}.fava".encode() not in raw
+            assert str(directory).encode() not in raw
+            dim = rb"\x1b\[2m"
+            assert re.search(dim + rb" *" + re.escape(f"{name}  {differs['session']}".encode()), raw)
+            accent = rb"\x1b\[38;5;147(?:;\d+)*m"
+            style = accent if args else dim
+            same_label = re.escape(f"{name}  {matches['session']}".encode())
+            assert re.search(style + rb" *" + same_label, raw), (key, raw)
+            terminal.expect(PROMPT, terminal.send(ESC))
+            terminal.exit_normally()
+
+
 def main():
+    os.environ.pop("NO_COLOR", None)
     binary = os.path.abspath(sys.argv[1])
     with tempfile.TemporaryDirectory(prefix="fava-repl-history-") as scratch:
         directory = Path(scratch)
@@ -178,6 +215,7 @@ def main():
         recall(binary, directory / "second", state_dir)
         jump(binary, directory / "jump", directory / "jump-state")
         replay(binary, directory / "replay", directory / "replay-state")
+        showcase_history(binary, directory / "showcases", directory / "showcase-state")
 
         # A separate state directory does not see this history.
         with start_session(binary, directory / "isolated", directory / "isolated-state") as terminal:

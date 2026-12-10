@@ -3921,6 +3921,15 @@ fava-scope).
 
 ## End-to-end apps
 
+On 2026-12-10, Pablo asked for showcase names in `fava-repl` history and moved the selected
+commands below the history list.
+
+> store and show the showcase (if one was used) that was in that session. When the showcase matches the existing showcase (if there is one), use an accent color for those sessions. Show exclusively the file name like tools/fava-repl -c /dev/null examples/fava-repl/showcase/simple-groups-chat/simple-groups-chat.fava should show "simple-groups-chat"
+>
+> also, put the selected command list under the history instead of on top.
+>
+> Never show "unknown session", if there's nothing to say don't say anything.
+
 - On 2026-12-10, Pablo asked for alignment in the `fava-repl` history picker:
   “also can't the labels and whatnot be properly indentend so they are aligned?”
 
@@ -3930,7 +3939,8 @@ fava-scope).
 - On 2026-12-10, Pablo asked for `fava-repl` history to identify the session for each entry:
   “I want the history to show next to each line, in muted color, the session the item belongs to”.
 
-On 2026-12-10, Pablo asked for history jumps and ordered command replay.
+On 2026-12-10, Pablo asked for history jumps and ordered command replay. His later request
+above changes the position of the selected commands.
 
 > on fava-repl, on the regexp allow me to select multiple commands and use right to jump-to a match.
 >

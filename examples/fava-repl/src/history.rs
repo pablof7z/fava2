@@ -21,36 +21,49 @@ pub(crate) fn default_path() -> Option<PathBuf> {
 
 pub(crate) struct HistoryEntry {
     pub(crate) command: String,
-    pub(crate) session: Option<String>,
+    pub(crate) session: Option<Session>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Session {
+    pub(crate) label: String,
+    pub(crate) showcase: Option<PathBuf>,
 }
 
 pub(crate) struct History {
     entries: Vec<HistoryEntry>,
-    session: String,
+    session: Session,
     path: Option<PathBuf>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self::load(None)
+        Self::load(None, None)
     }
 }
 
 impl History {
-    pub(crate) fn load(path: Option<PathBuf>) -> Self {
+    pub(crate) fn load(path: Option<PathBuf>, showcase: Option<PathBuf>) -> Self {
         let entries = path
             .as_deref()
             .and_then(|path| read(path).ok())
             .unwrap_or_default();
         Self {
             entries,
-            session: session_label(),
+            session: Session {
+                label: session_label(),
+                showcase,
+            },
             path,
         }
     }
 
     pub(crate) fn entries(&self) -> &[HistoryEntry] {
         &self.entries
+    }
+
+    pub(crate) fn showcase(&self) -> Option<&Path> {
+        self.session.showcase.as_deref()
     }
 
     /// Keep the entry in session history even if the disk is unavailable. Report the first write
@@ -117,7 +130,13 @@ fn read(path: &Path) -> io::Result<Vec<HistoryEntry>> {
             }
             Some(HistoryEntry {
                 command: value.get("command")?.as_str()?.to_owned(),
-                session: Some(value.get("session")?.as_str()?.to_owned()),
+                session: Some(Session {
+                    label: value.get("session")?.as_str()?.to_owned(),
+                    showcase: value
+                        .get("showcase")
+                        .and_then(|path| path.as_str())
+                        .map(PathBuf::from),
+                }),
             })
         })
         .filter(|entry| !entry.command.trim().is_empty())
@@ -125,9 +144,12 @@ fn read(path: &Path) -> io::Result<Vec<HistoryEntry>> {
     Ok(entries)
 }
 
-fn append(path: &Path, command: &str, session: &str) -> io::Result<()> {
-    let mut record =
-        serde_json::to_vec(&serde_json::json!({ "command": command, "session": session }))?;
+fn append(path: &Path, command: &str, session: &Session) -> io::Result<()> {
+    let mut value = serde_json::json!({ "command": command, "session": session.label });
+    if let Some(showcase) = session.showcase.as_ref().and_then(|path| path.to_str()) {
+        value["showcase"] = showcase.into();
+    }
+    let mut record = serde_json::to_vec(&value)?;
     record.push(b'\n');
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -192,19 +214,21 @@ mod tests {
     fn round_trips_multiline_commands_and_keeps_private_input_in_memory() {
         let directory = Directory::new();
         let path = directory.0.join("state/history.jsonl");
-        let mut history = History::load(Some(path.clone()));
+        let showcase = directory.0.join("examples/session-example.fava");
+        let mut history = History::load(Some(path.clone()), Some(showcase.clone()));
         let multiline = "print!(\n    \"hello 世界\"\n)";
         history.push(multiline, true).unwrap();
         history.push(multiline, true).unwrap();
         history.push(" ", true).unwrap();
         history.push("private input", false).unwrap();
         assert_eq!(commands(&history), [multiline, "private input"]);
-        let reopened = History::load(Some(path.clone()));
+        let reopened = History::load(Some(path.clone()), None);
         assert_eq!(commands(&reopened), [multiline]);
         assert_eq!(
-            reopened.entries()[0].session.as_deref(),
-            Some(history.session.as_str())
+            reopened.entries()[0].session.as_ref(),
+            Some(&history.session)
         );
+        assert_eq!(history.showcase(), Some(showcase.as_path()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -218,7 +242,7 @@ mod tests {
         let path = directory.0.join("history.jsonl");
         std::thread::scope(|threads| {
             for label in ["first", "second"] {
-                let mut history = History::load(Some(path.clone()));
+                let mut history = History::load(Some(path.clone()), None);
                 threads.spawn(move || {
                     for index in 0..32 {
                         history.push(&format!("{label}\n{index}"), true).unwrap();
@@ -226,7 +250,7 @@ mod tests {
                 });
             }
         });
-        let history = History::load(Some(path));
+        let history = History::load(Some(path), None);
         assert_eq!(history.entries().len(), 64);
         for label in ["first", "second"] {
             let records: Vec<_> = history
@@ -256,13 +280,13 @@ mod tests {
         let directory = Directory::new();
         let path = directory.0.join("history.jsonl");
         fs::write(&path, b"\"prior\"\n\"truncated").unwrap();
-        let mut history = History::load(Some(path.clone()));
+        let mut history = History::load(Some(path.clone()), None);
         assert_eq!(commands(&history), ["prior"]);
         assert!(history.entries()[0].session.is_none());
         history.push("prior", true).unwrap();
-        let mut reopened = History::load(Some(path.clone()));
+        let mut reopened = History::load(Some(path.clone()), None);
         reopened.push("prior", true).unwrap();
-        let reopened = History::load(Some(path));
+        let reopened = History::load(Some(path), None);
         assert_eq!(commands(&reopened), ["prior", "prior", "prior"]);
         assert!(reopened.entries()[0].session.is_none());
         assert_ne!(reopened.entries()[1].session, reopened.entries()[2].session);
@@ -271,7 +295,7 @@ mod tests {
     #[test]
     fn an_unwritable_history_reports_one_error_and_keeps_session_recall() {
         let directory = Directory::new();
-        let mut history = History::load(Some(directory.0.clone()));
+        let mut history = History::load(Some(directory.0.clone()), None);
         assert!(history.push("first", true).is_err());
         assert!(history.push("second", true).is_ok());
         assert_eq!(commands(&history), ["first", "second"]);
