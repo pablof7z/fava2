@@ -4,7 +4,7 @@ Use the [specification](spec.md), [plan](plan.md), and [terminal contract](contr
 
 ## Phase 1. Setup
 
-- [ ] T001 Confirm the existing terminal coverage and establish a baseline with `tools/bazelw test //examples/fava-repl:history_terminal --test_output=errors` for `examples/fava-repl/tests/history-terminal.py`.
+- [X] T001 Confirm the existing terminal coverage and establish a baseline with `tools/bazelw test //examples/fava-repl:history_terminal --test_output=errors` for `examples/fava-repl/tests/history-terminal.py`.
 
 ## Phase 2. Foundation
 
@@ -14,8 +14,8 @@ Use the existing prompt, history storage, and PTY test target. The two stories r
 
 **Independent check.** Filter to two results, highlight the older match, and jump to it in the full list. Move to a neighboring non-match, then return to the original regex, caret, and highlighted match.
 
-- [ ] T002 [US1] Add the jump and return scenario to `examples/fava-repl/tests/history-terminal.py`. Check the highlighted occurrence in both views and preserve the existing recall and cancellation checks.
-- [ ] T003 [US1] Implement Right and Left in `examples/fava-repl/src/entry.rs` per the [data model](data-model.md) for `Open picker.query editor`, `Open picker.resulting history indices`, `Open picker.current highlight`, `Open picker.optional saved query editor and highlighted history index`, and `History.index`. Verify US1 with `//examples/fava-repl:history_terminal`.
+- [X] T002 [US1] Add the jump and return scenario to `examples/fava-repl/tests/history-terminal.py`. Check the highlighted occurrence in both views and preserve the existing recall and cancellation checks.
+- [X] T003 [US1] Implement Right and Left in `examples/fava-repl/src/entry.rs` per the [data model](data-model.md) for `Open picker.query editor`, `Open picker.resulting history indices`, `Open picker.current highlight`, `Open picker.optional saved query editor and highlighted history index`, and `History.index`. Verify US1 with `//examples/fava-repl:history_terminal`.
 
 ## Phase 4. User Story 2 (P2). Run the remaining selected commands in toggle order
 

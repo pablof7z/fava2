@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise persistent recall and regex selection through the fava-repl terminal."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -15,6 +16,8 @@ SEARCH = "History regex:"
 UP = "\x1b[A"
 DOWN = "\x1b[B"
 LEFT = "\x1b[D"
+RIGHT = "\x1b[C"
+HOME = "\x1b[H"
 ESC = "\x1b"
 
 
@@ -26,6 +29,30 @@ def start_session(binary, directory, state_dir):
 def search(terminal, pattern):
     terminal.expect(SEARCH, terminal.send("\x12"))
     return terminal.send(pattern)
+
+
+def seed_history(state_dir, *commands):
+    history = state_dir / "fava-repl" / "history.jsonl"
+    history.parent.mkdir(parents=True)
+    history.write_text("".join(json.dumps(command) + "\n" for command in commands))
+
+
+def jump(binary, directory, state_dir):
+    older = 'print!("journal-nsec", "-older")'
+    neighbor = 'print!("neighbor", "-ran")'
+    newer = 'print!("journal-nsec", "-newer")'
+    seed_history(state_dir, older, neighbor, newer)
+    with start_session(binary, directory, state_dir) as terminal:
+        terminal.expect(PROMPT)
+        terminal.expect("nsec", search(terminal, "nsec"))
+        terminal.expect("> " + older, terminal.send(HOME + DOWN))
+        terminal.expect("> " + neighbor, terminal.send(RIGHT + UP))
+        terminal.expect((SEARCH + "nsec", "> " + older), terminal.send(LEFT))
+        # A prefix can extend the regex only if Left restores the old caret as well.
+        terminal.expect(("journal-nsec", "> " + newer), terminal.send("journal-"))
+        terminal.expect(PROMPT, terminal.send(DOWN + "\r"))
+        terminal.expect(("journal-nsec-older", PROMPT), terminal.send("\r"))
+        terminal.exit_normally()
 
 
 def record(binary, directory, state_dir):
@@ -103,6 +130,7 @@ def main():
         state_dir = directory / "shared-state"
         record(binary, directory / "first", state_dir)
         recall(binary, directory / "second", state_dir)
+        jump(binary, directory / "jump", directory / "jump-state")
 
         # A separate state directory does not see this history.
         with start_session(binary, directory / "isolated", directory / "isolated-state") as terminal:

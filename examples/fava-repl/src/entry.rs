@@ -62,11 +62,17 @@ struct Recall {
     draft: String,
 }
 
+struct SearchOrigin {
+    query: TextArea<'static>,
+    at: usize,
+}
+
 struct Search {
     query: TextArea<'static>,
     matches: Vec<usize>,
     selected: usize,
     error: Option<String>,
+    origin: Option<SearchOrigin>,
 }
 
 impl Search {
@@ -76,6 +82,7 @@ impl Search {
             matches: Vec::new(),
             selected: 0,
             error: None,
+            origin: None,
         };
         search.refresh(history);
         search
@@ -145,6 +152,30 @@ impl Search {
 
     fn older(&mut self) {
         self.selected = (self.selected + 1).min(self.matches.len().saturating_sub(1));
+    }
+
+    fn highlighted(&self) -> Option<usize> {
+        self.matches.get(self.selected).copied()
+    }
+
+    fn refresh_at(&mut self, history: &[String], at: usize) {
+        self.refresh(history);
+        if let Some(selected) = self.matches.iter().position(|&index| index == at) {
+            self.selected = selected;
+        }
+    }
+
+    fn jump(&mut self, history: &[String], at: usize) {
+        let query = std::mem::replace(&mut self.query, edit_area(vec![String::new()]));
+        self.origin = Some(SearchOrigin { query, at });
+        self.refresh_at(history, at);
+    }
+
+    fn return_to_match(&mut self, history: &[String]) {
+        if let Some(origin) = self.origin.take() {
+            self.query = origin.query;
+            self.refresh_at(history, origin.at);
+        }
     }
 }
 
@@ -507,14 +538,20 @@ impl Entry {
             return;
         };
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let plain = key.modifiers.is_empty();
+        let filtered = !search.query.lines()[0].is_empty();
         match key.code {
             KeyCode::Esc => self.search = None,
             KeyCode::Char('c') if control => self.search = None,
             KeyCode::Up => search.selected = search.selected.saturating_sub(1),
             KeyCode::Down => search.older(),
             KeyCode::Char('r') if control => search.older(),
+            KeyCode::Right if plain && filtered && let Some(at) = search.highlighted() => {
+                search.jump(history, at);
+            }
+            KeyCode::Left if plain && !filtered => search.return_to_match(history),
             KeyCode::Enter => {
-                if let Some(&at) = search.matches.get(search.selected) {
+                if let Some(at) = search.highlighted() {
                     let draft = self
                         .recall
                         .take()
