@@ -1431,7 +1431,38 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 
 2026-12-10, Codex session `01a25f42-85f4-72b2-ad7f-62bbe842115d`; exact UTC message time unavailable.
 
+### Jumping through and replaying prompt history
+
+> on fava-repl, on the regexp allow me to select multiple commands and use right to jump-to a match.
+>
+> for example:
+>
+> ctrl+r - shows me the list
+> I type "nsec" and navigate with up/down to one of the matches
+> I press right to jump to that part of the history / "nse" gets cleared from the history regexp. If I press [left] I would go back to "nsec" and to my cursor on the line I had selected
+> with nothing in the History regex: input I can use space to toggle items in the history. When I toggle items they show up as toggled on, and on top of the "History regex" it shows me the "added commands". Added commands are positionally correct, i.e. the first item I toggle on shows first, the second shows second, the third one shows third. If I then go and unselect the second one, the third one becomes the third.
+>
+> once I press enter all the selected commands I chose run in order.
+>
+> $speckit-plan
+
+2026-12-10 09:41, Codex session `01a25f50-8b7f-7950-819c-55d6ac5022b1`.
+
 ## Assumptions
+
+- A150. **History navigation and ordered replay (2026-12-10, proposed, extends A140).**
+  Right on a highlighted match saves the query and its cursor and reveals the full history at
+  the match. Left from that unfiltered view restores the saved query and highlight. The
+  example's `nse` refers to its `nsec` query. Space toggles a row when the query is empty.
+  Selection follows the history entry, so two occurrences of the same text can be selected
+  independently and selections survive a search change. The `Added commands` area shows the
+  current execution order. Removing the middle of A, B, C leaves A, C with C displayed second.
+  Adding B again places it last. This interprets the example's “the third one becomes the third”
+  as a typo. Enter with selections submits each as an ordinary command in order. With no
+  selections, Enter recalls the highlighted entry for editing (A140). Esc or Ctrl-C discards the
+  selection and returns to the draft. Replay advances at each ordinary prompt, so a command
+  can ask for input or enter a custom mode before replay resumes. Errors and session exit follow
+  the same rules as typed commands.
 
 - A149. **Transcript export (2026-12-10, agent design).** `/dump [file]` is a reserved
   command in all `fava-repl` sessions, including custom modes and scripts. It writes plain
@@ -1578,9 +1609,10 @@ group reads and writes using [Swift bindings](swift-bindings.md) A32.
 - A140. **Persistent prompt history (2026-11-25, agent design).** Interactive REPL
   statements are appended to the user's state file as complete entries. Up/Down recall
   previous and next entries, including across sessions. Ctrl+R opens a regex search with
-  newest results first. Up/Down move through the results, Enter loads the selection into the
-  editor, and Esc or Ctrl-C returns to the prior draft. Form inputs, prompt answers, literal
-  chat messages, and parsed statements marked `input=false` stay out of the state file.
+  newest results first. Up/Down move through the results, Enter with no added commands loads
+  the highlighted entry into the editor, and Esc or Ctrl-C returns to the prior draft. Form
+  inputs, prompt answers, literal chat messages, and parsed statements marked `input=false`
+  stay out of the state file.
 
 - A139. **Shared profile command (2026-11-25, approved plan).** The preset owns its
   registration and resolves the handler relative to its own bundled source. The alias uses
@@ -3848,6 +3880,13 @@ Scripts are quiet by default. A trailing `// input=true output=true` selects a s
 source echo and output independently; omitted flags keep the script's quiet defaults. The
 same statement-local rule governs text, values and widgets (A130).
 `/dump [file]` saves the current run's displayed transcript (A149).
+
+Ctrl+R opens prompt history with the newest command first (A140). With a regex match
+highlighted, Right clears the query and jumps to that entry in the complete history.
+Left restores the query and highlight. With the query empty, Space toggles the highlighted
+entry. Added commands appear above the query in the order they were added. Enter runs
+that list in order through the ordinary prompt (A150, planned).
+
 The REPL builds no `Fava`: the init file creates it within Tokio, with `Fava::builder` over the
 event cache, publication store and transport it names, installs its routers and binds it as
 `$fava` (A100). A coordinator session can also spawn independent child sessions with `pane!()`,

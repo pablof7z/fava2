@@ -3921,6 +3921,21 @@ fava-scope).
 
 ## End-to-end apps
 
+On 2026-12-10, Pablo asked for history jumps and ordered command replay.
+
+> on fava-repl, on the regexp allow me to select multiple commands and use right to jump-to a match.
+>
+> for example:
+>
+> ctrl+r - shows me the list
+> I type "nsec" and navigate with up/down to one of the matches
+> I press right to jump to that part of the history / "nse" gets cleared from the history regexp. If I press [left] I would go back to "nsec" and to my cursor on the line I had selected
+> with nothing in the History regex: input I can use space to toggle items in the history. When I toggle items they show up as toggled on, and on top of the "History regex" it shows me the "added commands". Added commands are positionally correct, i.e. the first item I toggle on shows first, the second shows second, the third one shows third. If I then go and unselect the second one, the third one becomes the third.
+>
+> once I press enter all the selected commands I chose run in order.
+>
+> $speckit-plan
+
 - On 2026-12-10, Pablo asked for the NIP-29 showcase: “allow me to just do `/chat [channel]`
   instead of requiring me to join first” and “I also want a command to view `/info [channel]`
   which should show me metadata, admins, members, etc”.
