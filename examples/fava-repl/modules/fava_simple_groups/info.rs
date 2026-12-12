@@ -1,15 +1,18 @@
 //! Terminal presentation of the group records delivered by the connected relay.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava::{Backfill, LatestQuery};
+use fava::{Backfill, LatestQuery, LatestSubscription};
+use fava_primitives::{PublicKey, RelayUrl};
+use fava_profile::FavaProfile;
 use fava_simple_groups::{SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetadata};
 use ratatui::text::{Line, Text};
 
 use super::super::{params, presentation};
 use super::Group;
-use crate::bindings::card::{AMBER, DIM, FG, GREEN, bold, count, styled};
+use crate::bindings::card::{AMBER, DIM, FG, GREEN, bold, count, short_id, styled};
 use crate::convert;
 use crate::module::{Failure, Function};
 use crate::render::Card;
@@ -42,12 +45,20 @@ pub(super) fn function() -> Function {
             };
             let (metadata, admins, members) =
                 tokio::join!(read(metadata), read(admins), read(members));
+            let names = roster_names(
+                fava,
+                relay,
+                admins.as_ref().as_ref(),
+                members.as_ref().as_ref(),
+            )
+            .await;
             Ok(presentation::snapshot(card(
                 group.id(),
                 relay.as_str(),
                 metadata.as_ref().as_ref(),
                 admins.as_ref().as_ref(),
                 members.as_ref().as_ref(),
+                &names,
             )))
         },
     )
@@ -69,12 +80,73 @@ async fn read<T: Send + Sync + 'static>(query: LatestQuery<T>) -> Arc<Option<T>>
     read.live().snapshot()
 }
 
+async fn roster_names(
+    fava: &fava::Fava,
+    relay: &RelayUrl,
+    admins: Option<&SimpleGroupAdmins>,
+    members: Option<&SimpleGroupMembers>,
+) -> BTreeMap<PublicKey, String> {
+    let keys = admins
+        .into_iter()
+        .flat_map(|admins| admins.admins.iter().map(|admin| admin.pubkey))
+        .chain(
+            members
+                .into_iter()
+                .flat_map(|members| members.members.iter().copied()),
+        )
+        .collect::<BTreeSet<_>>();
+    let reads = keys
+        .into_iter()
+        .map(|key| {
+            (
+                key,
+                fava.profile(key)
+                    .only_on_relays([relay.clone()])
+                    .close_on_eose()
+                    .start(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    // Starting every read before waiting lets a relay answer the whole roster at once. The
+    // timeout surrounds the set, rather than each key, so an unavailable profile cannot turn a
+    // roster of n people into n seconds of waiting.
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        for (_, read) in &reads {
+            wait_for_backfill(read).await;
+        }
+    })
+    .await;
+
+    reads
+        .into_iter()
+        .filter_map(|(key, read)| {
+            read.live()
+                .snapshot()
+                .as_ref()
+                .as_ref()
+                .and_then(|profile| profile.name_to_show())
+                .map(|name| (key, name))
+        })
+        .collect()
+}
+
+async fn wait_for_backfill<T: Send + Sync + 'static>(read: &LatestSubscription<T>) {
+    let mut backfill = read.backfill();
+    while *backfill.snapshot() == Backfill::Pending {
+        if backfill.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
 fn card(
     id: &str,
     relay: &str,
     metadata: Option<&SimpleGroupMetadata>,
     admins: Option<&SimpleGroupAdmins>,
     members: Option<&SimpleGroupMembers>,
+    names: &BTreeMap<PublicKey, String>,
 ) -> Card {
     let mut lines = vec![
         Line::from(bold(id.to_owned(), FG)),
@@ -155,7 +227,7 @@ fn card(
     if let Some(admins) = admins {
         for admin in &admins.admins {
             lines.push(Line::from(vec![
-                styled(format!("  {}", admin.pubkey.to_hex()), FG),
+                styled(format!("  {}", roster_name(names, admin.pubkey)), FG),
                 styled(format!("  {}", admin.roles.join(", ")), DIM),
             ]));
         }
@@ -169,7 +241,10 @@ fn card(
     ));
     if let Some(members) = members {
         for member in &members.members {
-            lines.push(Line::from(styled(format!("  {}", member.to_hex()), FG)));
+            lines.push(Line::from(styled(
+                format!("  {}", roster_name(names, *member)),
+                FG,
+            )));
         }
     } else {
         lines.push(unavailable());
@@ -177,6 +252,63 @@ fn card(
     Card::new(Text::from(lines))
 }
 
+fn roster_name(names: &BTreeMap<PublicKey, String>, key: PublicKey) -> String {
+    names
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| short_id(&key.to_hex()))
+}
+
 fn unavailable() -> Line<'static> {
     Line::from(styled("  Unavailable from this relay", DIM))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fava_event_builder::EventBuilder;
+    use fava_primitives::Tag;
+    use fava_simple_groups::{KIND_SIMPLE_GROUP_ADMINS, KIND_SIMPLE_GROUP_MEMBERS};
+    use fava_test_support::TestAccount;
+
+    #[test]
+    fn roster_uses_profile_names_and_shortens_unknown_keys() {
+        let signer = TestAccount::new("roster-state").public_key();
+        let admin = TestAccount::new("admin").public_key();
+        let member = TestAccount::new("member").public_key();
+        let admins = SimpleGroupAdmins::from_event(
+            &EventBuilder::new()
+                .kind(KIND_SIMPLE_GROUP_ADMINS)
+                .tag(Tag::custom("d", ["room"]))
+                .tag(Tag::custom("p", [admin.to_hex(), "moderator".to_owned()]))
+                .finalize(signer)
+                .unwrap(),
+        )
+        .unwrap();
+        let members = SimpleGroupMembers::from_event(
+            &EventBuilder::new()
+                .kind(KIND_SIMPLE_GROUP_MEMBERS)
+                .tag(Tag::custom("d", ["room"]))
+                .tag(Tag::custom("p", [member.to_hex()]))
+                .finalize(signer)
+                .unwrap(),
+        )
+        .unwrap();
+        let names = BTreeMap::from([(admin, "Admin Display".to_owned())]);
+
+        let rendered = card(
+            "room",
+            "wss://relay.example",
+            None,
+            Some(&admins),
+            Some(&members),
+            &names,
+        )
+        .plain();
+
+        assert!(rendered.contains("Admin Display  moderator"), "{rendered}");
+        assert!(rendered.contains(&short_id(&member.to_hex())), "{rendered}");
+        assert!(!rendered.contains(&admin.to_hex()), "{rendered}");
+        assert!(!rendered.contains(&member.to_hex()), "{rendered}");
+    }
 }

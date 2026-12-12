@@ -3859,6 +3859,15 @@ heading requested in [Jumping through and replaying prompt history](#jumping-thr
   or the last `/chat <channel>`. The information card distinguishes missing records from
   received records with empty lists. The relay determines which records are visible.
 
+- A149. **Roster names in channel information (2026-12-12).** The user asked, “would be nice to
+  see kind:0 names instead of raw pubkeys...” (2026-12-09, DigDig session `52285`, “Run nip-29
+  showcase for Mosaico”). `/info` renders an administrator or member with the kind-0
+  `display_name`, then `name`; a missing or blank name renders a shortened pubkey. Administrator
+  roles remain beside that rendered identity. It starts one `FavaProfile::profile` read for each
+  distinct roster key, all limited to the selected group relay, then gives the whole set one
+  second to receive profiles before drawing the roster. That one shared budget returns any names
+  already known and leaves the remaining keys as their fallbacks.
+
 ## Design
 
 `fava-repl` is a runnable program that uses fava2's public API exactly as an app would (A8),
@@ -3894,7 +3903,8 @@ native group operations (A27/A30). The followed-group terminal scene presents th
 handles through the dedicated card (A126) and content through the native feed. The
 `simple-groups-chat` interactive client and `simple-groups-split` fullscreen split-screen
 walkthrough run live NIP-29 group chat with reactive kind-0 author resolution in `Transcript`
-(A145–A147). Interactive AUTH scenarios remain the separate authentication work in A33 and
+(A145–A147). `simple-groups-chat` also resolves the displayed `/info` roster through
+`fava-profile` (A149). Interactive AUTH scenarios remain the separate authentication work in A33 and
 [Authentication](authentication.md).
 
 ### The shared REPL

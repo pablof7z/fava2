@@ -22,6 +22,7 @@ PEER_KEY = "c6047f9441ed…"
 OWNER_SHORT = "79be667e…16f81798"
 PEER_SHORT = "c6047f94…5c709ee5"
 INVITEE_KEY = "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+INVITEE_SHORT = "f9308a01…bce036f9"
 
 
 def chat_terminal(binary, showcase, directory, secret, label):
@@ -133,7 +134,7 @@ def exercise(binary, showcase, relay, enforcing):
                     f'$admins = EventBuilder::new().kind(39001).tag(["d", $group_id]).tag(["p", "{OWNER_PUBKEY}", "moderator"])\n'
                     '$sent = $fava.publish($admins).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n'
-                    '$members = EventBuilder::new().kind(39002).tag(["d", $group_id])\n'
+                    f'$members = EventBuilder::new().kind(39002).tag(["d", $group_id]).tag(["p", "{INVITEE_KEY}"])\n'
                     '$sent = $fava.publish($members).only_on_relays([$relay]).start()\n'
                     'wait!($fava.publication($sent).record.accepted_relays().count == 1)\n',
                 )
@@ -148,8 +149,8 @@ def exercise(binary, showcase, relay, enforcing):
             owner.command("/list-groups", "Hosted groups · 2 groups", *rows, owner_prompt)
             if not enforcing:
                 owner.command(
-                    "/info", "Metadata", "Open", "Admins · 1 admin", "moderator",
-                    "Members · 0 members", owner_prompt,
+                    "/info", "Metadata", "Open", "Admins · 1 admin", "Group Owner", "moderator",
+                    "Members · 1 member", INVITEE_SHORT, owner_prompt,
                 )
                 owner.command(
                     '/info "Closed Room"', "Closed Room", "Closed", "Admins",
