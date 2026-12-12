@@ -1,0 +1,215 @@
+# Interactive end-to-end WebSocket liveness recovery, dial timeout, and wake-check showcase.
+# Starts self-contained disposable loopback relays via `run!("relays/liveness", <mode>)` and
+# exercises fava-transport-websocket, fava-relay, fava-relay-pools, and fava using only public APIs:
+#   1. Responsive idle relay stays Connected across Ping -> Pong with zero TrafficLog control-frame noise.
+#   2. Silent WebSocket socket recovers via check_connections() + 10 s Pong timeout, replays REQ, and
+#      delivers missed events automatically without recreating the subscription.
+#   3. Wake check_connections() cancels Retrying backoff immediately while Disconnected stays idle.
+#   4. Blackholed TCP dial hits the bounded 20 s CONNECT_DEADLINE into Retrying with connect_error().
+
+print!({text: "WebSocket Liveness Recovery Showcase", color: "cyan"}) // output=true
+print!("Starting self-contained local liveness relays…") // output=true
+
+$resp = run!("relays/liveness", "responsive")
+$silent = run!("relays/liveness", "silent-first-req")
+$wake = run!("relays/liveness", "responsive")
+$idle = run!("relays/liveness", "responsive")
+$hang = run!("relays/liveness", "blackhole-dial")
+
+# Production WebSocketTransport wrapped only in Network so Act 3 can simulate offline/online transitions.
+$net = Network::new(WebSocketTransport::new())
+$fava = Fava::builder(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(1000)),
+    FavaRelayPools::builder($net),
+).build()
+
+# Separate publisher client with its own cache so events published during silence arrive only from the relay.
+$publisher = Fava::builder(
+    MemoryPublicationStore::new(),
+    EventStore::new(MemoryStoreBackend::new(200)),
+    FavaRelayPools::builder(WebSocketTransport::new()),
+).build()
+
+# Deterministic signer may be pre-bound by tests; otherwise generate a fresh key for Alice.
+$alice_signer = $alice_signer ?? LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$fava.log_in($alice_signer)
+
+$pool = $fava.pool().relays() // output=true
+/expand $pool
+
+# ---------------------------------------------------------------------------
+# 1. Responsive idle relay (Ping -> Pong) & TrafficLog control-frame exclusion
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "1. Responsive idle relay (Ping -> Pong) & TrafficLog exclusion", color: "cyan"}, " (", $resp.address, ")") // output=true
+
+$sub_resp = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$resp.address]).start()
+wait!($sub_resp.heard.eose == [$resp.address])
+$relay_resp = $fava.pool().relay($resp.address)
+assert_eq!($relay_resp.connection(), "Connected")
+assert_eq!($relay_resp.subscriptions().0.progress.eose, true)
+
+# Attach TrafficLog after EOSE so any Ping/Pong leakage would immediately appear in $traffic.entries.
+$traffic = TrafficLog::new($relay_resp)
+assert_eq!($traffic.entries.count, 0)
+
+# Trigger an immediate Ping via $fava.check_connections(), then a second via $relay_resp.check_connection().
+$fava.check_connections()
+$resp_s1 = cmd!("i=0; while [ $i -lt 100 ]; do grep -Eq '\"pongs_sent\":[1-9]' '${resp.state_file}' && break; i=$((i+1)); sleep 0.05; done; cat '${resp.state_file}'")
+assert_eq!($resp_s1.ws_connections, 1)
+assert_eq!($resp_s1.pings_received, 1)
+assert_eq!($resp_s1.pongs_sent, 1)
+
+$relay_resp.check_connection()
+$resp_s2 = cmd!("i=0; while [ $i -lt 100 ]; do grep -Eq '\"pongs_sent\":[2-9]' '${resp.state_file}' && break; i=$((i+1)); sleep 0.05; done; cat '${resp.state_file}'")
+assert_eq!($resp_s2.ws_connections, 1)
+assert_eq!($resp_s2.pings_received, 2)
+assert_eq!($resp_s2.pongs_sent, 2)
+
+assert_eq!($relay_resp.connection(), "Connected")
+assert_eq!($relay_resp.subscriptions().0.progress.eose, true)
+assert_eq!($traffic.entries.count, 0)
+
+# Confirm TrafficLog is actively capturing Nostr text frames on this exact socket while excluding Ping/Pong.
+$pub_live = $publisher.publication(
+    $publisher.publish(EventBuilder::new().kind(1).created_at(1700001001).set_content("Live note after Ping/Pong"))
+        .with_session($alice_signer)
+        .only_on_relays([$resp.address])
+        .start()
+)
+wait!($pub_live.record.is_terminal() == true)
+assert_eq!($pub_live.record.accepted_relays(), [$resp.address])
+wait!($sub_resp.event_count == 1)
+wait!($traffic.entries.count == 1)
+assert_eq!($traffic.entries.0.direction, "received")
+print!("  ", {text: "✓", color: "green"}, " Relay stayed Connected on socket #1 across 2 Ping/Pong rounds with EOSE intact and 0 control frames in TrafficLog.") // output=true
+
+$traffic.stop()
+$sub_resp.stop()
+wait!($relay_resp.connection() == "Disconnected")
+
+# ---------------------------------------------------------------------------
+# 2. Silent WebSocket recovery & missed-event catch-up (~10 s)
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "2. Silent WebSocket recovery & missed-event catch-up (~10 s)", color: "cyan"}, " (", $silent.address, ")") // output=true
+
+$sub_silent = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$silent.address]).start()
+wait!($sub_silent.heard.eose == [$silent.address])
+$relay_silent = $fava.pool().relay($silent.address)
+assert_eq!($relay_silent.connection(), "Connected")
+assert_eq!($relay_silent.subscriptions().0.progress.eose, true)
+
+$silent_s1 = cmd!("i=0; while [ $i -lt 100 ]; do grep -Eq '\"silenced_sockets\":[1-9]' '${silent.state_file}' && break; i=$((i+1)); sleep 0.05; done; cat '${silent.state_file}'")
+assert_eq!($silent_s1.req_connections, 1)
+assert_eq!($silent_s1.silenced_sockets, 1)
+
+# Another client publishes to the same relay while socket #1 is silently blackholing all frames.
+$pub_missed = $publisher.publication(
+    $publisher.publish(EventBuilder::new().kind(1).created_at(1700002001).set_content("Missed note published during silence"))
+        .with_session($alice_signer)
+        .only_on_relays([$silent.address])
+        .start()
+)
+wait!($pub_missed.record.is_terminal() == true)
+assert_eq!($pub_missed.record.accepted_relays(), [$silent.address])
+
+# Reproduce feedback/websocket-silent-connection.md: still falsely Connected + eose=true with 0 events.
+assert_eq!($relay_silent.connection(), "Connected")
+assert_eq!($relay_silent.subscriptions().0.progress.eose, true)
+assert_eq!($sub_silent.event_count, 0)
+
+print!("  Socket #1 is silent (missed note stored on relay); calling $fava.check_connections() (10 s Pong timeout)…") // output=true
+$fava.check_connections()
+
+$silent_s2 = cmd!("i=0; while [ $i -lt 100 ]; do grep -Eq '\"pings_received\":[1-9]' '${silent.state_file}' && break; i=$((i+1)); sleep 0.05; done; cat '${silent.state_file}'")
+assert_eq!($silent_s2.pings_received, 1)
+assert_eq!($silent_s2.pongs_sent, 0)
+
+# After 10 s with no Pong, fava-transport-websocket fails the socket and fava-relay resets eose,
+# reconnects on socket #2, replays REQ, regains eose, and delivers the missed note automatically.
+wait!($relay_silent.subscriptions().0.progress.eose == false)
+wait!($relay_silent.connection() == "Connected")
+wait!($relay_silent.subscriptions().0.progress.eose == true)
+wait!($sub_silent.event_count == 1)
+assert_eq!($sub_silent.events.0.content, "Missed note published during silence")
+
+$silent_s3 = cmd!("cat '${silent.state_file}'")
+assert_eq!($silent_s3.req_connections, 2)
+assert_eq!($silent_s3.reqs_received, 2)
+print!("  ", {text: "✓", color: "green"}, " 10 s Pong timeout dropped silent socket #1; reconnected on socket #2, replayed REQ, regained EOSE, and caught up missed note.") // output=true
+
+$sub_silent.stop()
+wait!($relay_silent.connection() == "Disconnected")
+
+# ---------------------------------------------------------------------------
+# 3. Wake cancels Retrying backoff immediately while Disconnected stays idle
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "3. Wake cancels Retrying backoff while Disconnected stays idle", color: "cyan"}, " (", $wake.address, ")") // output=true
+
+# Register an unsubscribed relay in the pool so it stays Disconnected with zero dials.
+$relay_idle = $fava.pool().relay($idle.address)
+assert_eq!($relay_idle.connection(), "Disconnected")
+$idle_before = cmd!("cat '${idle.state_file}'")
+assert_eq!($idle_before.tcp_accepts, 0)
+
+$sub_wake = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$wake.address]).start()
+wait!($sub_wake.heard.eose == [$wake.address])
+$relay_wake = $fava.pool().relay($wake.address)
+assert_eq!($relay_wake.connection(), "Connected")
+
+# Drop the network and let backoff escalate past 200+400+800+1600 ms into the 3.2 s window.
+$net.offline()
+wait!($relay_wake.connection() == "Retrying")
+assert_eq!($relay_wake.connect_error(), "offline")
+print!("  Network offline; letting Retrying backoff escalate into the 3.2 s window…") // output=true
+cmd!("sleep 3.5")
+wait!($relay_wake.connection() == "Retrying")
+assert_eq!($relay_idle.connection(), "Disconnected")
+
+# Restore the network and call check_connections(): backoff cancels immediately (< 1500 ms vs ~2800 ms remaining).
+$wake_t0 = cmd!("python3 -c 'import time; print(int(time.monotonic() * 1000))'")
+$net.online()
+$fava.check_connections()
+wait!($relay_wake.connection() == "Connected")
+wait!($relay_wake.subscriptions().0.progress.eose == true)
+$wake_elapsed_ms = cmd!("python3 -c 'import time; print(int(time.monotonic() * 1000) - ${wake_t0})'")
+$wake_fast = cmd!("python3 -c 'print(\"true\" if ${wake_elapsed_ms} < 1500 else \"false\")'")
+assert_eq!($wake_fast, true)
+
+# Unsubscribed Disconnected relay remained Disconnected with zero TCP dials.
+assert_eq!($relay_idle.connection(), "Disconnected")
+$idle_after = cmd!("cat '${idle.state_file}'")
+assert_eq!($idle_after.tcp_accepts, 0)
+assert_eq!($idle_after.ws_connections, 0)
+print!("  ", {text: "✓", color: "green"}, " Retrying relay reconnected immediately (${wake_elapsed_ms} ms); Disconnected relay stayed idle (0 dials).") // output=true
+
+# ---------------------------------------------------------------------------
+# 4. Bounded 20 s dial timeout (CONNECT_DEADLINE)
+# ---------------------------------------------------------------------------
+print!() // output=true
+print!({text: "4. Bounded 20 s dial timeout (CONNECT_DEADLINE)", color: "cyan"}, " (", $hang.address, ")") // output=true
+
+$sub_hang = $fava.subscribe({ kinds: 1, authors: [$alice] }).only_on_relays([$hang.address]).start()
+$relay_hang = $fava.pool().relay($hang.address)
+wait!($relay_hang.connection() == "Connecting")
+
+$hang_s1 = cmd!("i=0; while [ $i -lt 100 ]; do grep -Eq '\"tcp_accepts\":[1-9]' '${hang.state_file}' && break; i=$((i+1)); sleep 0.05; done; cat '${hang.state_file}'")
+assert_eq!($hang_s1.tcp_accepts, 1)
+assert_eq!($hang_s1.ws_connections, 0)
+
+print!("  TCP accepted with no HTTP 101 upgrade; waiting for 20 s CONNECT_DEADLINE…") // output=true
+wait!($relay_hang.connection() == "Retrying")
+$hang_err = $relay_hang.connect_error().snapshot()
+assert_eq!($hang_err, "WebSocket connect timed out")
+print!("  ", {text: "✓", color: "green"}, " Dial timed out cleanly into Retrying (", $hang_err, ").") // output=true
+
+drop($sub_hang)
+wait!($relay_hang.connection() == "Disconnected")
+assert_eq!($relay_hang.connect_error(), "WebSocket connect timed out")
+
+print!() // output=true
+print!({text: "WebSocket liveness recovery showcase passed.", color: "green"}, " Press Alt+Down to inspect $pool, or Ctrl-D to exit and clean up relays.") // output=true

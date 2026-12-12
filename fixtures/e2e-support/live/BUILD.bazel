@@ -2,6 +2,7 @@ exports_files(
     [
         "run-auth-relay.py",
         "run-blossom-server.py",
+        "run-liveness-relay.py",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
         "run-post-handshake-close.py",
@@ -24,6 +25,7 @@ filegroup(
         "//:local-relay",
         "run-auth-relay.py",
         "run-blossom-server.py",
+        "run-liveness-relay.py",
         "run-local-relay.sh",
         "run-failure-endpoint.py",
         "run-post-handshake-close.py",

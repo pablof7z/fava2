@@ -1,0 +1,7 @@
+# One independent disposable loopback WebSocket liveness relay. Its owner bounds lifetime even after abrupt REPL death.
+# Modes: responsive (default), silent-first-req, blackhole-dial.
+$__liveness_mode = $1 ?? "responsive"
+$__liveness_ttl = $relay_ttl ?? 180
+$__liveness_relay = cmd!("s=\"$FAVA_E2E_SUPPORT\"; [ -n \"$s\" ] || s=\"fixtures/e2e-support/live\"; python3 \"$s/run-liveness-relay.py\" --mode '${__liveness_mode}' --start --ttl ${__liveness_ttl}")
+hook!("on_exit", "pid_cleanup", $__liveness_relay.pid)
+$__liveness_relay

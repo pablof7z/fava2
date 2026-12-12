@@ -265,6 +265,21 @@ sh_test(
 )
 
 sh_test(
+    name = "relays_liveness_terminal",
+    srcs = ["tests/relays-liveness-terminal.py"],
+    args = [
+        "$(rootpath :fava-repl)",
+        "$(rootpath showcase/relays-liveness/relays-liveness.fava)",
+    ],
+    data = [
+        ":fava-repl",
+        "tests/terminal_pty.py",
+    ] + glob(["showcase/relays-liveness/*.fava"]) + FIXTURE,
+    env_inherit = ["PATH"],
+    timeout = "moderate",
+)
+
+sh_test(
     name = "history_terminal",
     srcs = ["tests/history-terminal.py"],
     args = ["$(rootpath :fava-repl)"],

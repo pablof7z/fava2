@@ -4,8 +4,9 @@ REPL binding of [`fava-relay`](../../../../crates/fava-relay/README.md): `Relay`
 cards of the pool, `FavaRelayPools` and its `RelayList`, whose binding is
 [`../fava_relay_pools.rs`](../fava_relay_pools.rs) ([`fava-relay-pools`](../../../../crates/fava-relay-pools/README.md)).
 The two cards share their state words and their links. Scripts that use it:
-[`relays-pool`](../../showcase/relays-pool/), [`relay-pool-states`](../../showcase/relay-pool-states/)
-and [`relays-traffic-folding`](../../showcase/relays-traffic-folding/).
+[`relays-liveness`](../../showcase/relays-liveness/), [`relays-pool`](../../showcase/relays-pool/),
+[`relay-pool-states`](../../showcase/relay-pool-states/) and
+[`relays-traffic-folding`](../../showcase/relays-traffic-folding/).
 
 An app that shows its connections reads the relay pool: which relays fava holds, whether each is
 connected, the REQs on each relay's wire with their holders and EOSE, and a relay's NIP-11

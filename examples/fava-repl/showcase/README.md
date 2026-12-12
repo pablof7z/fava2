@@ -61,6 +61,7 @@ tools/bazelw run //examples/fava-repl:with-relay -- ordinary --var 'relay={relay
 | [`napplets-resolve`](napplets-resolve/) | Self-contained NIP-5D walkthrough: decoding, hardening, NAP-INTENT helpers, live `nevent` relay-hint resolution, replacement, NIP-09 deletion, lineage, composable discovery, follow-graph discovery, and Blossom 503->10063 fallback. |
 | [`offline-first`](offline-first/) | Existing and new relay-specific reads show a pending note offline; delivery follows when the network returns. Needs the test harness's relay. |
 | [`publication-progress`](publication-progress/) | A post's progress: each relay's answer, a retry, routed targets, a cancel. Needs the harness's `publication-progress` profile. |
+| [`relays-liveness`](relays-liveness/) | Self-contained WebSocket liveness walkthrough: responsive `Ping`→`Pong` with `TrafficLog` control-frame exclusion, silent-socket `10 s` recovery and missed-event catch-up, immediate `check_connections()` wake cancelling `Retrying` backoff while `Disconnected` stays idle, and bounded `20 s` dial timeout. |
 | [`relays-pool`](relays-pool/) | The relay pool and the REQs a relay has on the wire. Needs the test harness's relay. |
 | [`relays-traffic-folding`](relays-traffic-folding/) | Compatible subscriptions merge, a reactive filter grows, and dropping a peer permits consolidation, all in the live traffic widget. Needs a relay address in `--var relay`. |
 | [`replaceable-update`](replaceable-update/) | A late edit does not overwrite a newer replaceable list. Needs the test harness's relay. |

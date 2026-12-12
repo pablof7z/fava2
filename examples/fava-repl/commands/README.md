@@ -74,6 +74,20 @@ $r = run!("relays/auth", "require-read")
 $fava.subscribe({ kinds: 1 }).only_on_relays([$r]).start()
 ```
 
+## `relays/liveness`
+
+`run!("relays/liveness", <mode>)` starts one independent disposable loopback WebSocket liveness
+relay (`responsive` default, `silent-first-req`, or `blackhole-dial`), registers
+`hook!("on_exit", "pid_cleanup", <pid>)`, and returns `{address, pid, state_file}`.
+`state_file` holds live JSON counters (`tcp_accepts`, `ws_connections`, `req_connections`,
+`reqs_received`, `pings_received`, `pongs_sent`, `silenced_sockets`, `events_stored`).
+`$relay_ttl ?? 180` bounds its absolute lifetime in seconds.
+
+```text
+$r = run!("relays/liveness", "silent-first-req")
+$fava.subscribe({ kinds: 1 }).only_on_relays([$r.address]).start()
+```
+
 ## `blossom`
 
 `run!("blossom")` makes sure `$blossom` is defined and returns it. A `$blossom` already bound (by
