@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -12,10 +12,14 @@ use fava_event_store::{CacheError, EventCache, EventStore, StoreBackend};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_primitives::{
-    ClientMessage, Coordinate, Event, EventId, FilterSnapshot, KIND_AUTH, PublicKey, RelayMessage,
-    SingleLetterTag, Tag, Timestamp, decode_relay_message, encode_client_message,
+    ClientMessage, Coordinate, Event, EventId, FilterSnapshot, KIND_AUTH, KIND_EVENT_DELETION,
+    PublicKey, RelayMessage, SingleLetterTag, Tag, Timestamp, decode_relay_message,
+    encode_client_message,
 };
-use fava_relay_server::{AuthConfig, ConnectionContext, RelayPolicy, WriteDecision};
+use fava_relay_server::{
+    AuthConfig, ConnectionContext, ReadDecision, RelayInfo, RelayPolicy, RelayServer,
+    StoredEffects, WriteDecision, WriteEffects,
+};
 use fava_signer::{Signer, SignerError, SignerFuture};
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::{SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetadata};
@@ -764,11 +768,10 @@ async fn single_write_atomicity_and_storage_error_on_emitted_39000_aborts_9002()
     let fail_39000 = Arc::clone(&backend.fail_39000_latest);
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), signer)
-        .build()
-        .unwrap();
-    let handle = nip29
-        .relay_server()
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .policy(nip29.clone())
         .build()
         .bind("127.0.0.1:0")
         .await
@@ -848,6 +851,7 @@ async fn single_write_atomicity_and_storage_error_on_emitted_39000_aborts_9002()
     }
 
     // Inject StorageError on emitted 39000 during 9002: 9002 must abort before committing or broadcasting.
+    let before_pizza = nip29.group("pizza").unwrap();
     writes.lock().unwrap().clear();
     fail_39000.store(true, Ordering::SeqCst);
     let edit = sign_as(
@@ -864,6 +868,9 @@ async fn single_write_atomicity_and_storage_error_on_emitted_39000_aborts_9002()
     assert!(!accepted);
     assert!(msg.starts_with("error:"), "expected error:, got {msg}");
     fail_39000.store(false, Ordering::SeqCst);
+
+    assert_eq!(nip29.group("pizza").as_ref(), Some(&before_pizza));
+    assert_eq!(nip29.groups().len(), 1);
 
     let leaked = tokio::time::timeout(Duration::from_millis(80), watcher.next()).await;
     assert!(leaked.is_err(), "aborted 9002/39000 must not broadcast");
@@ -1069,12 +1076,13 @@ async fn deleted_hidden_private_group_recreated_as_public_does_not_leak_9008_or_
     let alice = TestAccount::new("alice");
     let bob = TestAccount::new("bob");
 
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .previous_tag_policy(PreviousTagPolicy::Require)
         .build()
         .unwrap();
-    let handle = nip29
-        .relay_server()
+    let handle = server
+        .policy(nip29.clone())
         .build()
         .bind("127.0.0.1:0")
         .await
@@ -1132,12 +1140,13 @@ async fn deleted_hidden_private_group_recreated_as_public_does_not_leak_9008_or_
     // Restart from the same SQLite database.
     let store2: Arc<dyn EventCache> =
         Arc::new(EventStore::new(SqliteStoreBackend::open(&db_path).unwrap()));
-    let nip29_2 = Nip29Relay::builder(store2, signer)
+    let server2 = RelayServer::builder(store2);
+    let nip29_2 = Nip29Relay::builder(server2.store(), signer)
         .previous_tag_policy(PreviousTagPolicy::Require)
         .build()
         .unwrap();
-    let handle2 = nip29_2
-        .relay_server()
+    let handle2 = server2
+        .policy(nip29_2)
         .build()
         .bind("127.0.0.1:0")
         .await
@@ -1208,11 +1217,10 @@ async fn multi_h_events_are_isolated_on_9005_and_9008() {
 
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), signer)
-        .build()
-        .unwrap();
-    let handle = nip29
-        .relay_server()
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .policy(nip29.clone())
         .auth(AuthConfig::default())
         .build()
         .bind("127.0.0.1:0")
@@ -1516,9 +1524,10 @@ async fn pre_auth_duplicate_shortcut_does_not_leak_ordinary_or_9009_while_state_
 
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(store, signer).build().unwrap();
-    let handle = nip29
-        .relay_server()
+    let server = RelayServer::builder(store);
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .policy(nip29)
         .auth(AuthConfig::default())
         .build()
         .bind("127.0.0.1:0")
@@ -1699,4 +1708,1528 @@ async fn pre_auth_duplicate_shortcut_does_not_leak_ordinary_or_9009_while_state_
     drop(ws_carol);
     drop(ws_unauth);
     handle.shutdown().await;
+}
+
+async fn sign_as_with_content(
+    account: &TestAccount,
+    kind: u16,
+    created_at: u64,
+    content: &str,
+    tags: Vec<Tag>,
+) -> Event {
+    account
+        .sign(
+            EventBuilder::new()
+                .kind(kind)
+                .set_content(content)
+                .created_at(Timestamp::from_secs(created_at))
+                .add_tags(tags)
+                .finalize(account.public_key())
+                .unwrap(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn later_policy_on_stored_err_leaves_nip29_state_and_known_prefixes_unmutated() {
+    struct ToggleRejectOnStoredPolicy {
+        fail: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl RelayPolicy for ToggleRejectOnStoredPolicy {
+        async fn on_stored(
+            &self,
+            _ctx: &ConnectionContext,
+            _event: &Event,
+        ) -> Result<StoredEffects, String> {
+            if self.fail.load(Ordering::SeqCst) {
+                Err("restricted: rejected by later policy".into())
+            } else {
+                Ok(StoredEffects::default())
+            }
+        }
+    }
+
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+    let fail = Arc::new(AtomicBool::new(true));
+
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer)
+        .previous_tag_policy(PreviousTagPolicy::Require)
+        .build()
+        .unwrap();
+    let handle = server
+        .policy(nip29.clone())
+        .policy(ToggleRejectOnStoredPolicy {
+            fail: Arc::clone(&fail),
+        })
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+
+    let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+
+    // 1. Aborted 9007 does not create group.
+    let aborted_create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1000,
+        vec![Tag::custom("h", ["aborted"])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &aborted_create).await,
+        (false, "restricted: rejected by later policy".into())
+    );
+    assert!(nip29.group("aborted").is_none());
+    assert!(nip29.groups().is_empty());
+
+    // 2. Create real group "pizza", make it closed, snapshot before failures.
+    fail.store(false, Ordering::SeqCst);
+    let create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1001,
+        vec![Tag::custom("h", ["pizza"])],
+    )
+    .await;
+    assert_eq!(send_event(&mut ws, &create).await, (true, String::new()));
+    let create_prev = create.id.to_hex()[..8].to_owned();
+
+    let close_group = sign_as(
+        &alice,
+        KIND_GROUP_EDIT_METADATA,
+        1002,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&create_prev]),
+            Tag::custom("closed", [] as [&str; 0]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &close_group).await,
+        (true, String::new())
+    );
+    let close_prev = close_group.id.to_hex()[..8].to_owned();
+    let snap_before = nip29.group("pizza").unwrap();
+
+    // 3. Aborted 9002, 9000, 9009, 9008, and ordinary #h note must leave Nip29State and known_prefixes untouched.
+    fail.store(true, Ordering::SeqCst);
+
+    let aborted_9002 = sign_as(
+        &alice,
+        KIND_GROUP_EDIT_METADATA,
+        1003,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&close_prev]),
+            Tag::custom("name", ["Aborted Name"]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &aborted_9002).await,
+        (false, "restricted: rejected by later policy".into())
+    );
+    assert_eq!(nip29.group("pizza").as_ref(), Some(&snap_before));
+
+    let aborted_9000 = sign_as(
+        &alice,
+        KIND_GROUP_PUT_USER,
+        1004,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&close_prev]),
+            Tag::public_key(bob.public_key()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &aborted_9000).await,
+        (false, "restricted: rejected by later policy".into())
+    );
+    assert!(!nip29.is_member("pizza", &bob.public_key()));
+    assert_eq!(nip29.group("pizza").as_ref(), Some(&snap_before));
+
+    let aborted_9009 = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_INVITE,
+        1005,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&close_prev]),
+            Tag::custom("code", ["ghost-code"]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &aborted_9009).await,
+        (false, "restricted: rejected by later policy".into())
+    );
+    assert_eq!(nip29.group("pizza").as_ref(), Some(&snap_before));
+
+    let aborted_9008 = sign_as(
+        &alice,
+        KIND_GROUP_DELETE_GROUP,
+        1006,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&close_prev]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &aborted_9008).await,
+        (false, "restricted: rejected by later policy".into())
+    );
+    assert_eq!(nip29.group("pizza").as_ref(), Some(&snap_before));
+
+    let aborted_ordinary = sign_as(
+        &alice,
+        9,
+        1007,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&close_prev]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &aborted_ordinary).await,
+        (false, "restricted: rejected by later policy".into())
+    );
+
+    // 4. Re-enable commits: invite from aborted 9009 does not work, and prefixes of aborted events are unknown.
+    fail.store(false, Ordering::SeqCst);
+
+    let join_with_ghost = sign_as(
+        &bob,
+        KIND_GROUP_JOIN_REQUEST,
+        1008,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&close_prev]),
+            Tag::custom("code", ["ghost-code"]),
+        ],
+    )
+    .await;
+    let (accepted, msg) = send_event(&mut ws, &join_with_ghost).await;
+    assert!(!accepted);
+    assert!(msg.starts_with("restricted:"), "unexpected {msg}");
+
+    for (label, aborted_ev) in [
+        ("aborted-9002", &aborted_9002),
+        ("aborted-ordinary", &aborted_ordinary),
+    ] {
+        let bad_prev = aborted_ev.id.to_hex()[..8].to_owned();
+        let probe = sign_as(
+            &alice,
+            9,
+            1009,
+            vec![
+                Tag::custom("h", ["pizza"]),
+                Tag::custom("previous", [&bad_prev]),
+            ],
+        )
+        .await;
+        let (ok, err) = send_event(&mut ws, &probe).await;
+        assert!(!ok, "{label} prefix leaked into known_prefixes: {err}");
+        assert_eq!(err, "invalid: unknown previous event prefix");
+    }
+
+    drop(ws);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn foreign_pubkey_39000_and_untagged_management_hidden_by_can_read_event() {
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .policy(nip29.clone())
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+
+    let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+    let create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1000,
+        vec![Tag::custom("h", ["pizza"])],
+    )
+    .await;
+    assert_eq!(send_event(&mut ws, &create).await, (true, String::new()));
+
+    // Seed foreign-pubkey 39000/39001 and malformed un-#h-tagged management events into shared store.
+    let foreign_39000 = sign_as(
+        &bob,
+        KIND_GROUP_METADATA,
+        2000,
+        vec![Tag::identifier("pizza"), Tag::custom("name", ["Spoofed"])],
+    )
+    .await;
+    let foreign_39001 = sign_as(
+        &bob,
+        KIND_GROUP_ADMINS,
+        2000,
+        vec![
+            Tag::identifier("pizza"),
+            Tag::custom("p", [bob.public_key().to_hex(), "admin".into()]),
+        ],
+    )
+    .await;
+    let untagged_9000 = sign_as(
+        &bob,
+        KIND_GROUP_PUT_USER,
+        2001,
+        vec![Tag::public_key(bob.public_key())],
+    )
+    .await;
+    let untagged_9009 = sign_as(
+        &bob,
+        KIND_GROUP_CREATE_INVITE,
+        2002,
+        vec![Tag::custom("code", ["leak"])],
+    )
+    .await;
+    let ordinary_non_h = sign_as(&bob, 1, 2003, vec![]).await;
+
+    for ev in [
+        &foreign_39000,
+        &foreign_39001,
+        &untagged_9000,
+        &untagged_9009,
+        &ordinary_non_h,
+    ] {
+        store.write(&EventChange {
+            event: Some(EventWithRelays {
+                event: Arc::new(ev.clone()),
+                relays: BTreeSet::new(),
+            }),
+            ..Default::default()
+        });
+    }
+    store.flush();
+
+    let ctx = conn_ctx([alice.public_key()]);
+    assert!(!nip29.can_read_event(&ctx, &foreign_39000));
+    assert!(!nip29.can_read_event(&ctx, &foreign_39001));
+    assert!(!nip29.can_read_event(&ctx, &untagged_9000));
+    assert!(!nip29.can_read_event(&ctx, &untagged_9009));
+    assert!(nip29.can_read_event(&ctx, &ordinary_non_h));
+
+    let got_state = query_sub(
+        &mut ws,
+        "state",
+        vec![
+            FilterSnapshot::new()
+                .kinds([KIND_GROUP_METADATA, KIND_GROUP_ADMINS])
+                .identifier("pizza"),
+        ],
+    )
+    .await;
+    assert_eq!(got_state.len(), 2);
+    assert!(got_state.iter().all(|ev| ev.pubkey == nip29.relay_pubkey()));
+    assert!(!got_state.iter().any(|ev| ev.id == foreign_39000.id));
+    assert!(!got_state.iter().any(|ev| ev.id == foreign_39001.id));
+
+    let got_mgmt = query_sub(
+        &mut ws,
+        "mgmt",
+        vec![FilterSnapshot::new().kinds([KIND_GROUP_PUT_USER, KIND_GROUP_CREATE_INVITE])],
+    )
+    .await;
+    assert!(
+        got_mgmt.is_empty(),
+        "un-#h management events leaked: {got_mgmt:?}"
+    );
+
+    drop(ws);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn multi_policy_stacking_composes_nip11_write_req_read_and_on_commit() {
+    struct CompanionPolicy {
+        committed: Arc<StdMutex<Vec<EventId>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl RelayPolicy for CompanionPolicy {
+        async fn on_write(&self, _ctx: &ConnectionContext, event: &Event) -> WriteDecision {
+            if event.content.contains("forbidden") {
+                WriteDecision::Reject("blocked: forbidden content".into())
+            } else {
+                WriteDecision::Accept
+            }
+        }
+
+        async fn on_stored(
+            &self,
+            _ctx: &ConnectionContext,
+            _event: &Event,
+        ) -> Result<StoredEffects, String> {
+            let committed = Arc::clone(&self.committed);
+            let calls = Arc::clone(&self.calls);
+            Ok(StoredEffects::default().on_commit(move |effects| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                committed.lock().unwrap().push(effects.trigger.id);
+            }))
+        }
+
+        async fn on_req(
+            &self,
+            _ctx: &ConnectionContext,
+            _sub_id: &str,
+            filters: &[FilterSnapshot],
+        ) -> ReadDecision {
+            if filters
+                .iter()
+                .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&4)))
+            {
+                ReadDecision::Close("restricted: kind 4 disabled".into())
+            } else {
+                ReadDecision::Allow
+            }
+        }
+
+        fn can_read_event(&self, _ctx: &ConnectionContext, event: &Event) -> bool {
+            event.kind != 1059
+        }
+
+        fn supported_nips(&self) -> &[u16] {
+            &[50]
+        }
+    }
+
+    let alice = TestAccount::new("alice");
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+    let committed = Arc::new(StdMutex::new(Vec::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .info(RelayInfo {
+            name: Some("Stacked Mixed Relay".into()),
+            supported_nips: Vec::new(),
+            ..Default::default()
+        })
+        .auth(AuthConfig::default())
+        .policy(nip29.clone())
+        .policy(CompanionPolicy {
+            committed: Arc::clone(&committed),
+            calls: Arc::clone(&calls),
+        })
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+
+    // NIP-11 merges supported_nips from Nip29Relay (29) + CompanionPolicy (50) + Auth (42).
+    let http_url = format!("http://{}/", handle.local_addr());
+    let nip11_text = reqwest::Client::new()
+        .get(&http_url)
+        .header("Accept", "application/nostr+json")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let nip11: serde_json::Value = serde_json::from_str(&nip11_text).unwrap();
+    let nips: Vec<u16> = serde_json::from_value(nip11["supported_nips"].clone()).unwrap();
+    assert_eq!(nips, vec![1, 9, 11, 29, 40, 42, 50]);
+
+    let url = handle.url().to_string();
+    let (mut ws, _) = connect_async(&url).await.unwrap();
+    authenticate_ws(&mut ws, &alice, &url).await;
+
+    let create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1000,
+        vec![Tag::custom("h", ["pizza"])],
+    )
+    .await;
+    assert_eq!(send_event(&mut ws, &create).await, (true, String::new()));
+
+    let forbidden = sign_as_with_content(
+        &alice,
+        9,
+        1001,
+        "forbidden",
+        vec![Tag::custom("h", ["pizza"])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &forbidden).await,
+        (false, "blocked: forbidden content".into())
+    );
+
+    let hidden_1059 = sign_as(&alice, 1059, 1002, vec![]).await;
+    assert_eq!(
+        send_event(&mut ws, &hidden_1059).await,
+        (true, String::new())
+    );
+
+    let public_note = sign_as(&alice, 1, 1003, vec![]).await;
+    assert_eq!(
+        send_event(&mut ws, &public_note).await,
+        (true, String::new())
+    );
+
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        *committed.lock().unwrap(),
+        vec![create.id, hidden_1059.id, public_note.id]
+    );
+
+    // CompanionPolicy closes kind 4 REQ.
+    let req_k4 = encode_client_message(&ClientMessage::Req {
+        subscription_id: "k4".into(),
+        filters: vec![FilterSnapshot::new().kind(4)],
+    })
+    .unwrap();
+    ws.send(Message::Text(req_k4.into())).await.unwrap();
+    loop {
+        let Some(Ok(Message::Text(txt))) = ws.next().await else {
+            panic!("expected CLOSED");
+        };
+        if let Some(RelayMessage::Closed {
+            subscription_id,
+            message,
+        }) = decode_relay_message(txt.as_str()).unwrap()
+            && subscription_id == "k4"
+        {
+            assert_eq!(message, "restricted: kind 4 disabled");
+            break;
+        }
+    }
+
+    // CompanionPolicy hides 1059 while Nip29Relay group + public_note remain readable.
+    let visible = query_sub(&mut ws, "all", vec![FilterSnapshot::new()]).await;
+    assert!(!visible.iter().any(|e| e.id == hidden_1059.id));
+    assert!(visible.iter().any(|e| e.id == public_note.id));
+    assert!(visible.iter().any(|e| e.id == create.id));
+
+    drop(ws);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn mixed_relay_previous_tag_require_allows_non_group_events_and_enforces_on_h() {
+    let alice = TestAccount::new("alice");
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer)
+        .previous_tag_policy(PreviousTagPolicy::Require)
+        .build()
+        .unwrap();
+    let handle = server
+        .policy(nip29)
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+
+    let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+
+    // Non-#h ordinary/replaceable events pass without `previous` even under PreviousTagPolicy::Require.
+    let kind_0 = sign_as(&alice, 0, 1000, vec![]).await;
+    let kind_1 = sign_as(&alice, 1, 1001, vec![]).await;
+    let kind_10002 = sign_as(&alice, 10002, 1002, vec![]).await;
+    let kind_10009 = sign_as(&alice, 10009, 1003, vec![]).await;
+    for ev in [&kind_0, &kind_1, &kind_10002, &kind_10009] {
+        assert_eq!(send_event(&mut ws, ev).await, (true, String::new()));
+    }
+
+    // Un-#h management events are still rejected even in mixed mode.
+    let untagged_9000 = sign_as(
+        &alice,
+        KIND_GROUP_PUT_USER,
+        1004,
+        vec![Tag::public_key(alice.public_key())],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws, &untagged_9000).await,
+        (false, "invalid: missing h tag".into())
+    );
+
+    // #h events still enforce PreviousTagPolicy::Require.
+    let create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1005,
+        vec![Tag::custom("h", ["pizza"])],
+    )
+    .await;
+    assert_eq!(send_event(&mut ws, &create).await, (true, String::new()));
+
+    let missing_prev = sign_as(&alice, 9, 1006, vec![Tag::custom("h", ["pizza"])]).await;
+    assert_eq!(
+        send_event(&mut ws, &missing_prev).await,
+        (false, "invalid: missing required previous tag".into())
+    );
+
+    let prev = create.id.to_hex()[..8].to_owned();
+    let with_prev = sign_as(
+        &alice,
+        9,
+        1007,
+        vec![
+            Tag::custom("h", ["pizza"]),
+            Tag::custom("previous", [&prev]),
+        ],
+    )
+    .await;
+    assert_eq!(send_event(&mut ws, &with_prev).await, (true, String::new()));
+
+    let got_non_group = query_sub(
+        &mut ws,
+        "non-h",
+        vec![FilterSnapshot::new().kinds([0, 10009])],
+    )
+    .await;
+    assert_eq!(got_non_group.len(), 2);
+
+    drop(ws);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn mixed_relay_kind_5_scoped_e_a_mixed_targets_and_hidden_non_oracle() {
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    let carol = TestAccount::new("carol");
+
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .policy(nip29.clone())
+        .auth(AuthConfig::default())
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let url = handle.url().to_string();
+
+    let (mut ws_alice, _) = connect_async(&url).await.unwrap();
+    authenticate_ws(&mut ws_alice, &alice, &url).await;
+    let (mut ws_bob, _) = connect_async(&url).await.unwrap();
+    authenticate_ws(&mut ws_bob, &bob, &url).await;
+
+    // Non-group events owned by Alice.
+    let ng_note = sign_as(&alice, 1, 1000, vec![]).await;
+    let ng_addr = sign_as(&alice, 30023, 1001, vec![Tag::identifier("free")]).await;
+    let ng_addr_no_d = sign_as(&alice, 30024, 1002, vec![]).await;
+    let ng_rep = sign_as(&alice, 10003, 1003, vec![]).await;
+    for ev in [&ng_note, &ng_addr, &ng_addr_no_d, &ng_rep] {
+        assert_eq!(send_event(&mut ws_alice, ev).await, (true, String::new()));
+    }
+
+    // Create hidden + private group "stealth" and group-tagged events owned by Alice.
+    let create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1004,
+        vec![Tag::custom("h", ["stealth"])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &create).await,
+        (true, String::new())
+    );
+    let hide = sign_as(
+        &alice,
+        KIND_GROUP_EDIT_METADATA,
+        1005,
+        vec![
+            Tag::custom("h", ["stealth"]),
+            Tag::custom("hidden", [] as [&str; 0]),
+            Tag::custom("private", [] as [&str; 0]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &hide).await,
+        (true, String::new())
+    );
+
+    let g_note = sign_as(&alice, 9, 1006, vec![Tag::custom("h", ["stealth"])]).await;
+    let g_rep = sign_as(&alice, 10002, 1007, vec![Tag::custom("h", ["stealth"])]).await;
+    let g_addr_d = sign_as(
+        &alice,
+        30023,
+        1008,
+        vec![Tag::custom("h", ["stealth"]), Tag::identifier("post")],
+    )
+    .await;
+    let g_addr_no_d = sign_as(&alice, 30023, 1009, vec![Tag::custom("h", ["stealth"])]).await;
+    for ev in [&g_note, &g_rep, &g_addr_d, &g_addr_no_d] {
+        assert_eq!(send_event(&mut ws_alice, ev).await, (true, String::new()));
+    }
+    store.flush();
+
+    let expected_msg = "restricted: use kind 9005 to delete group events".to_owned();
+
+    // 1. Kind 5 with #h tag is rejected even if targeting non-group note.
+    let del_with_h = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1010,
+        vec![Tag::custom("h", ["stealth"]), Tag::event(ng_note.id)],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_with_h).await,
+        (false, expected_msg.clone())
+    );
+
+    // 2. Kind 5 targeting own #h event via e-tag -> rejected.
+    let del_e_group = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1011,
+        vec![Tag::event(g_note.id)],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_e_group).await,
+        (false, expected_msg.clone())
+    );
+
+    // 3. Kind 5 targeting own #h replaceable via a-tag with stray identifier -> rejected.
+    let del_a_rep = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1012,
+        vec![Tag::custom(
+            "a",
+            [format!("10002:{}:stray", alice.public_key())],
+        )],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_a_rep).await,
+        (false, expected_msg.clone())
+    );
+
+    // 4. Kind 5 targeting own #h addressable with d-tag -> rejected.
+    let del_a_addr_d = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1013,
+        vec![Tag::coordinate(&g_addr_d.coordinate().unwrap(), None)],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_a_addr_d).await,
+        (false, expected_msg.clone())
+    );
+
+    // 5. Kind 5 targeting own #h addressable WITHOUT d-tag -> rejected.
+    let del_a_addr_no_d = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1014,
+        vec![Tag::custom("a", [format!("30023:{}:", alice.public_key())])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_a_addr_no_d).await,
+        (false, expected_msg.clone())
+    );
+
+    // 6. Mixed target list (non-group e-tag + group e-tag, and non-group e-tag + group a-tag) rejects entire kind 5.
+    let del_mixed_e = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1015,
+        vec![Tag::event(ng_note.id), Tag::event(g_note.id)],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_mixed_e).await,
+        (false, expected_msg.clone())
+    );
+    let del_mixed_a = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1016,
+        vec![
+            Tag::event(ng_note.id),
+            Tag::coordinate(&g_addr_d.coordinate().unwrap(), None),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &del_mixed_a).await,
+        (false, expected_msg.clone())
+    );
+    assert!(!store.is_deleted(&ng_note.id, &alice.public_key()).unwrap());
+    assert_eq!(
+        store
+            .query(&[FilterSnapshot::new().id(ng_note.id)], None)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 7. Third-party (Bob) targeting Alice's hidden group event/coordinate/39000 does not oracle.
+    let bob_e_hidden = sign_as(&bob, KIND_EVENT_DELETION, 1017, vec![Tag::event(g_note.id)]).await;
+    let bob_e_missing = sign_as(
+        &bob,
+        KIND_EVENT_DELETION,
+        1017,
+        vec![Tag::event(EventId::from_byte_array([0x99; 32]))],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_bob, &bob_e_hidden).await,
+        (true, String::new())
+    );
+    assert_eq!(
+        send_event(&mut ws_bob, &bob_e_missing).await,
+        (true, String::new())
+    );
+
+    let bob_a_hidden = sign_as(
+        &bob,
+        KIND_EVENT_DELETION,
+        1018,
+        vec![Tag::coordinate(&g_addr_d.coordinate().unwrap(), None)],
+    )
+    .await;
+    let bob_a_missing = sign_as(
+        &bob,
+        KIND_EVENT_DELETION,
+        1018,
+        vec![Tag::coordinate(
+            &Coordinate::new(30023, carol.public_key()).identifier("post"),
+            None,
+        )],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_bob, &bob_a_hidden).await,
+        (true, String::new())
+    );
+    assert_eq!(
+        send_event(&mut ws_bob, &bob_a_missing).await,
+        (true, String::new())
+    );
+
+    let bob_39000_hidden = sign_as(
+        &bob,
+        KIND_EVENT_DELETION,
+        1019,
+        vec![Tag::coordinate(
+            &Coordinate::new(KIND_GROUP_METADATA, nip29.relay_pubkey()).identifier("stealth"),
+            None,
+        )],
+    )
+    .await;
+    let bob_39000_missing = sign_as(
+        &bob,
+        KIND_EVENT_DELETION,
+        1019,
+        vec![Tag::coordinate(
+            &Coordinate::new(KIND_GROUP_METADATA, nip29.relay_pubkey()).identifier("missing"),
+            None,
+        )],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_bob, &bob_39000_hidden).await,
+        (false, expected_msg.clone())
+    );
+    assert_eq!(
+        send_event(&mut ws_bob, &bob_39000_missing).await,
+        (false, expected_msg)
+    );
+
+    store.flush();
+    for ev in [&g_note, &g_rep, &g_addr_d, &g_addr_no_d] {
+        assert_eq!(
+            store
+                .query(&[FilterSnapshot::new().id(ev.id)], None)
+                .unwrap()
+                .len(),
+            1,
+            "hidden group event unexpectedly deleted"
+        );
+    }
+
+    // 8. Non-group kind 5 deleting Alice's own non-group e/a targets succeeds.
+    let valid_del = sign_as(
+        &alice,
+        KIND_EVENT_DELETION,
+        1020,
+        vec![
+            Tag::event(ng_note.id),
+            Tag::coordinate(&ng_addr.coordinate().unwrap(), None),
+            Tag::custom("a", [format!("30024:{}:", alice.public_key())]),
+            Tag::custom("a", [format!("10003:{}:stray", alice.public_key())]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &valid_del).await,
+        (true, String::new())
+    );
+    store.flush();
+    for ev in [&ng_note, &ng_addr, &ng_addr_no_d, &ng_rep] {
+        assert!(
+            store
+                .query(&[FilterSnapshot::new().id(ev.id)], None)
+                .unwrap()
+                .is_empty(),
+            "non-group event should be deleted"
+        );
+    }
+    assert!(store.is_deleted(&ng_note.id, &alice.public_key()).unwrap());
+    for coord in [
+        ng_addr.coordinate().unwrap(),
+        ng_addr_no_d.coordinate().unwrap(),
+        ng_rep.coordinate().unwrap(),
+    ] {
+        let state = store.latest(&coord).unwrap();
+        assert_eq!(state.deleted_before, Some(Timestamp::from_secs(1020)));
+    }
+    assert_eq!(
+        send_event(&mut ws_alice, &ng_addr_no_d).await,
+        (false, "blocked: event was deleted".into())
+    );
+
+    drop(ws_alice);
+    drop(ws_bob);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn replaceable_and_addressable_h_events_protected_from_non_h_and_cross_group_overwrite() {
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    let expected_reject = "restricted: use kind 9005 to delete group events".to_owned();
+
+    for require_group_events in [false, true] {
+        let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+        let signer = Arc::new(LocalSigner::generate());
+        let server = RelayServer::builder(Arc::clone(&store));
+        let nip29 = Nip29Relay::builder(server.store(), signer)
+            .require_group_events(require_group_events)
+            .build()
+            .unwrap();
+        let handle = server
+            .policy(nip29)
+            .auth(AuthConfig::default())
+            .build()
+            .bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let url = handle.url().to_string();
+
+        let (mut ws_alice, _) = connect_async(&url).await.unwrap();
+        authenticate_ws(&mut ws_alice, &alice, &url).await;
+        let (mut ws_bob, _) = connect_async(&url).await.unwrap();
+        authenticate_ws(&mut ws_bob, &bob, &url).await;
+
+        for gid in ["alpha", "beta"] {
+            let create = sign_as(
+                &alice,
+                KIND_GROUP_CREATE_GROUP,
+                1000,
+                vec![Tag::custom("h", [gid])],
+            )
+            .await;
+            assert_eq!(
+                send_event(&mut ws_alice, &create).await,
+                (true, String::new())
+            );
+        }
+
+        // Alice writes replaceable (10002), addressable with d-tag (30023), addressable without
+        // d-tag (30024), and multi-group addressable (30025) in group "alpha" (and "beta").
+        let g_rep = sign_as(&alice, 10002, 1010, vec![Tag::custom("h", ["alpha"])]).await;
+        let g_addr_d = sign_as(
+            &alice,
+            30023,
+            1010,
+            vec![Tag::custom("h", ["alpha"]), Tag::identifier("post")],
+        )
+        .await;
+        let g_addr_no_d = sign_as(&alice, 30024, 1010, vec![Tag::custom("h", ["alpha"])]).await;
+        let g_multi = sign_as(
+            &alice,
+            30025,
+            1010,
+            vec![
+                Tag::custom("h", ["alpha"]),
+                Tag::custom("h", ["beta"]),
+                Tag::identifier("shared"),
+            ],
+        )
+        .await;
+        for ev in [&g_rep, &g_addr_d, &g_addr_no_d, &g_multi] {
+            assert_eq!(send_event(&mut ws_alice, ev).await, (true, String::new()));
+        }
+
+        // 1. Cross-group overwrite (targeting "beta" instead of "alpha") is rejected in both modes.
+        let cross_rep = sign_as(&alice, 10002, 1020, vec![Tag::custom("h", ["beta"])]).await;
+        let cross_addr_d = sign_as(
+            &alice,
+            30023,
+            1020,
+            vec![Tag::custom("h", ["beta"]), Tag::identifier("post")],
+        )
+        .await;
+        let cross_addr_no_d = sign_as(&alice, 30024, 1020, vec![Tag::custom("h", ["beta"])]).await;
+        let drop_one_h = sign_as(
+            &alice,
+            30025,
+            1020,
+            vec![Tag::custom("h", ["alpha"]), Tag::identifier("shared")],
+        )
+        .await;
+        for ev in [&cross_rep, &cross_addr_d, &cross_addr_no_d, &drop_one_h] {
+            assert_eq!(
+                send_event(&mut ws_alice, ev).await,
+                (false, expected_reject.clone()),
+                "cross-group overwrite must fail (require_group_events={require_group_events})"
+            );
+        }
+
+        // 2. Non-#h overwrite in mixed mode (or missing #h in dedicated mode) is rejected.
+        let non_h_rep = sign_as(&alice, 10002, 1025, vec![]).await;
+        let non_h_addr_d = sign_as(&alice, 30023, 1025, vec![Tag::identifier("post")]).await;
+        let non_h_addr_no_d = sign_as(&alice, 30024, 1025, vec![]).await;
+        let expected_non_h = if require_group_events {
+            "invalid: missing h tag".to_owned()
+        } else {
+            expected_reject.clone()
+        };
+        for ev in [&non_h_rep, &non_h_addr_d, &non_h_addr_no_d] {
+            assert_eq!(
+                send_event(&mut ws_alice, ev).await,
+                (false, expected_non_h.clone()),
+                "non-#h overwrite must fail (require_group_events={require_group_events})"
+            );
+        }
+
+        // 3. Stale non-#h or cross-group event does not trigger false group-delete rejection,
+        // and third-party (Bob) writing same kind/d-tag succeeds (own pubkey coordinate).
+        if !require_group_events {
+            let stale_non_h = sign_as(&alice, 30023, 1005, vec![Tag::identifier("post")]).await;
+            assert_eq!(
+                send_event(&mut ws_alice, &stale_non_h).await,
+                (false, "invalid: event superseded by newer version".into())
+            );
+            let bob_non_h = sign_as(&bob, 30023, 1020, vec![Tag::identifier("post")]).await;
+            assert_eq!(
+                send_event(&mut ws_bob, &bob_non_h).await,
+                (true, String::new())
+            );
+        }
+        let stale_cross = sign_as(
+            &alice,
+            30023,
+            1005,
+            vec![Tag::custom("h", ["beta"]), Tag::identifier("post")],
+        )
+        .await;
+        assert_eq!(
+            send_event(&mut ws_alice, &stale_cross).await,
+            (false, "invalid: event superseded by newer version".into())
+        );
+
+        // Original group events are still intact in store.
+        store.flush();
+        for ev in [&g_rep, &g_addr_d, &g_addr_no_d, &g_multi] {
+            assert_eq!(
+                store
+                    .query(&[FilterSnapshot::new().id(ev.id)], None)
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+
+        // 4. Same-group replacement (and retaining all existing h tags) succeeds.
+        let same_rep = sign_as(&alice, 10002, 1030, vec![Tag::custom("h", ["alpha"])]).await;
+        let same_addr_d = sign_as(
+            &alice,
+            30023,
+            1030,
+            vec![Tag::custom("h", ["alpha"]), Tag::identifier("post")],
+        )
+        .await;
+        let same_multi = sign_as(
+            &alice,
+            30025,
+            1030,
+            vec![
+                Tag::custom("h", ["alpha"]),
+                Tag::custom("h", ["beta"]),
+                Tag::identifier("shared"),
+            ],
+        )
+        .await;
+        for ev in [&same_rep, &same_addr_d, &same_multi] {
+            assert_eq!(send_event(&mut ws_alice, ev).await, (true, String::new()));
+        }
+
+        drop(ws_alice);
+        drop(ws_bob);
+        handle.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn reserved_management_kinds_9000_to_9022_rejected_on_write_and_hidden_on_read() {
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let handle = server
+        .policy(nip29.clone())
+        .auth(AuthConfig::default())
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let url = handle.url().to_string();
+
+    let (mut ws_alice, _) = connect_async(&url).await.unwrap();
+    authenticate_ws(&mut ws_alice, &alice, &url).await;
+
+    for (gid, flag) in [
+        ("stealth", "hidden"),
+        ("priv", "private"),
+        ("pub", "public"),
+    ] {
+        let create = sign_as(
+            &alice,
+            KIND_GROUP_CREATE_GROUP,
+            1000,
+            vec![Tag::custom("h", [gid])],
+        )
+        .await;
+        assert_eq!(
+            send_event(&mut ws_alice, &create).await,
+            (true, String::new())
+        );
+        if flag != "public" {
+            let meta = sign_as(
+                &alice,
+                KIND_GROUP_EDIT_METADATA,
+                1001,
+                vec![Tag::custom("h", [gid]), Tag::custom(flag, [] as [&str; 0])],
+            )
+            .await;
+            assert_eq!(
+                send_event(&mut ws_alice, &meta).await,
+                (true, String::new())
+            );
+        }
+    }
+
+    for kind in [9003u16, 9004, 9006, 9011, 9020] {
+        assert!(is_reserved_management_kind(kind));
+        assert!(!is_group_management_kind(kind));
+
+        let no_h = sign_as(&alice, kind, 1010, vec![]).await;
+        assert_eq!(
+            send_event(&mut ws_alice, &no_h).await,
+            (false, "invalid: missing h tag".into())
+        );
+
+        let multi_h = sign_as(
+            &alice,
+            kind,
+            1011,
+            vec![Tag::custom("h", ["pub"]), Tag::custom("h", ["priv"])],
+        )
+        .await;
+        assert_eq!(
+            send_event(&mut ws_alice, &multi_h).await,
+            (
+                false,
+                "invalid: management event must target a single group".into()
+            )
+        );
+
+        let single_h = sign_as(&alice, kind, 1012, vec![Tag::custom("h", ["pub"])]).await;
+        assert_eq!(
+            send_event(&mut ws_alice, &single_h).await,
+            (
+                false,
+                format!("invalid: unsupported NIP-29 management kind {kind}")
+            )
+        );
+    }
+
+    // can_read_event: un-#h-tagged reserved management kinds are hidden, and hidden/private
+    // groups gate reserved management kinds to authenticated members.
+    let anon = conn_ctx([]);
+    let bob_ctx = conn_ctx([bob.public_key()]);
+    let alice_ctx = conn_ctx([alice.public_key()]);
+
+    let untagged_9003 = sign_as(&alice, 9003, 1020, vec![]).await;
+    assert!(!nip29.can_read_event(&anon, &untagged_9003));
+    assert!(!nip29.can_read_event(&alice_ctx, &untagged_9003));
+
+    let hidden_9011 = sign_as(&alice, 9011, 1021, vec![Tag::custom("h", ["stealth"])]).await;
+    assert!(!nip29.can_read_event(&anon, &hidden_9011));
+    assert!(!nip29.can_read_event(&bob_ctx, &hidden_9011));
+    assert!(nip29.can_read_event(&alice_ctx, &hidden_9011));
+
+    let priv_9020 = sign_as(&alice, 9020, 1022, vec![Tag::custom("h", ["priv"])]).await;
+    assert!(!nip29.can_read_event(&anon, &priv_9020));
+    assert!(!nip29.can_read_event(&bob_ctx, &priv_9020));
+    assert!(nip29.can_read_event(&alice_ctx, &priv_9020));
+
+    drop(ws_alice);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn companion_policy_deleting_trigger_or_emitted_state_keeps_nip29_state_consistent() {
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+
+    struct SelectiveDeletePolicy {
+        delete_triggers_of_kinds: BTreeSet<u16>,
+    }
+
+    #[async_trait::async_trait]
+    impl RelayPolicy for SelectiveDeletePolicy {
+        async fn on_stored(
+            &self,
+            _ctx: &ConnectionContext,
+            event: &Event,
+        ) -> Result<StoredEffects, String> {
+            let delete_ids = if self.delete_triggers_of_kinds.contains(&event.kind) {
+                vec![event.id]
+            } else {
+                Vec::new()
+            };
+            Ok(StoredEffects::new(WriteEffects {
+                delete_ids,
+                ..Default::default()
+            }))
+        }
+    }
+
+    // Part A: Companion deletes trigger (9007, 9009, 9002, 9000, 9010, and ordinary kind 9) ->
+    // Nip29State must not insert ghost group, ghost invite, ghost metadata/member/pin/prefix.
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer)
+        .previous_tag_policy(PreviousTagPolicy::Require)
+        .build()
+        .unwrap();
+    let companion = SelectiveDeletePolicy {
+        delete_triggers_of_kinds: [
+            KIND_GROUP_CREATE_INVITE,
+            KIND_GROUP_EDIT_METADATA,
+            KIND_GROUP_PUT_USER,
+            KIND_GROUP_UPDATE_PIN_LIST,
+            9u16,
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let handle = server
+        .policy(nip29.clone())
+        .policy(companion)
+        .auth(AuthConfig::default())
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let url = handle.url().to_string();
+
+    let (mut ws_alice, _) = connect_async(&url).await.unwrap();
+    authenticate_ws(&mut ws_alice, &alice, &url).await;
+    let (mut ws_bob, _) = connect_async(&url).await.unwrap();
+    authenticate_ws(&mut ws_bob, &bob, &url).await;
+
+    // Create real closed group "live".
+    let create_live = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1000,
+        vec![Tag::custom("h", ["live"])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &create_live).await,
+        (true, String::new())
+    );
+    let prefix_create = create_live.id.to_hex()[..8].to_owned();
+
+    // 1. Companion deletes 9009 CreateInvite trigger -> no ghost invite in Nip29State.
+    let ghost_invite = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_INVITE,
+        1001,
+        vec![
+            Tag::custom("h", ["live"]),
+            Tag::custom("code", ["ghost-code"]),
+            Tag::custom("previous", [&prefix_create]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &ghost_invite).await,
+        (true, String::new())
+    );
+    assert!(
+        nip29.group("live").unwrap().active_invites.is_empty(),
+        "deleted 9009 must not insert a ghost invite"
+    );
+
+    // 2. Companion deletes 9002 EditMetadata trigger -> metadata stays default (not closed/hidden).
+    let ghost_meta = sign_as(
+        &alice,
+        KIND_GROUP_EDIT_METADATA,
+        1002,
+        vec![
+            Tag::custom("h", ["live"]),
+            Tag::custom("closed", [] as [&str; 0]),
+            Tag::custom("name", ["Ghost"]),
+            Tag::custom("previous", [&prefix_create]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &ghost_meta).await,
+        (true, String::new())
+    );
+    assert_eq!(nip29.group("live").unwrap().metadata.name, None);
+    assert!(!nip29.group("live").unwrap().metadata.closed);
+
+    // 3. Companion deletes 9000 PutUser trigger -> bob is NOT added to Nip29State.
+    let ghost_put = sign_as(
+        &alice,
+        KIND_GROUP_PUT_USER,
+        1003,
+        vec![
+            Tag::custom("h", ["live"]),
+            Tag::custom("p", [bob.public_key().to_hex(), "moderator".into()]),
+            Tag::custom("previous", [&prefix_create]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &ghost_put).await,
+        (true, String::new())
+    );
+    assert!(!nip29.is_member("live", &bob.public_key()));
+
+    // 4. Companion deletes 9010 UpdatePinList trigger -> pins remain empty.
+    let ghost_pin = sign_as(
+        &alice,
+        KIND_GROUP_UPDATE_PIN_LIST,
+        1004,
+        vec![
+            Tag::custom("h", ["live"]),
+            Tag::event(create_live.id),
+            Tag::custom("previous", [&prefix_create]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &ghost_pin).await,
+        (true, String::new())
+    );
+    assert!(nip29.group("live").unwrap().pins.is_empty());
+
+    // 5. Companion deletes ordinary kind 9 trigger -> its prefix is NOT inserted into known_prefixes.
+    let ghost_note = sign_as(
+        &alice,
+        9,
+        1005,
+        vec![
+            Tag::custom("h", ["live"]),
+            Tag::custom("previous", [&prefix_create]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &ghost_note).await,
+        (true, String::new())
+    );
+    let ghost_note_prefix = ghost_note.id.to_hex()[..8].to_owned();
+    let follow_up_note = sign_as(
+        &alice,
+        9,
+        1006,
+        vec![
+            Tag::custom("h", ["live"]),
+            Tag::custom("previous", [&ghost_note_prefix]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_alice, &follow_up_note).await,
+        (false, "invalid: unknown previous event prefix".into())
+    );
+
+    drop(ws_alice);
+    drop(ws_bob);
+    handle.shutdown().await;
+
+    // Part B: Companion deletes 9007 CreateGroup trigger -> Nip29State must not insert ghost group.
+    let store_b: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer_b = Arc::new(LocalSigner::generate());
+    let server_b = RelayServer::builder(Arc::clone(&store_b));
+    let nip29_b = Nip29Relay::builder(server_b.store(), signer_b)
+        .build()
+        .unwrap();
+    let companion_b = SelectiveDeletePolicy {
+        delete_triggers_of_kinds: [KIND_GROUP_CREATE_GROUP].into_iter().collect(),
+    };
+    let handle_b = server_b
+        .policy(nip29_b.clone())
+        .policy(companion_b)
+        .auth(AuthConfig::default())
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let url_b = handle_b.url().to_string();
+
+    let (mut ws_b, _) = connect_async(&url_b).await.unwrap();
+    authenticate_ws(&mut ws_b, &alice, &url_b).await;
+
+    let ghost_create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        2000,
+        vec![Tag::custom("h", ["ghost-group"])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_b, &ghost_create).await,
+        (true, String::new())
+    );
+    assert!(
+        nip29_b.group("ghost-group").is_none(),
+        "deleted 9007 trigger must not insert a ghost group into Nip29State"
+    );
+
+    drop(ws_b);
+    handle_b.shutdown().await;
+
+    // Part C: Companion cancels emitted state event (39000) via intra-batch kind 5 ->
+    // Nip29State metadata must stay consistent with committed.emitted (unchanged).
+    let store_c: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let relay_acct = TestAccount::new("relay-emitted-del");
+    let relay_signer = relay_acct.signer();
+    let server_c = RelayServer::builder(Arc::clone(&store_c));
+    let nip29_c = Nip29Relay::builder(server_c.store(), relay_signer.clone())
+        .build()
+        .unwrap();
+
+    struct Cancel39000Policy {
+        relay_signer: Arc<LocalSigner>,
+    }
+    #[async_trait::async_trait]
+    impl RelayPolicy for Cancel39000Policy {
+        async fn on_stored(
+            &self,
+            _ctx: &ConnectionContext,
+            event: &Event,
+        ) -> Result<StoredEffects, String> {
+            if event.kind != KIND_GROUP_EDIT_METADATA {
+                return Ok(StoredEffects::default());
+            }
+            let relay_pk = self.relay_signer.public_key();
+            let coord = Coordinate::new(KIND_GROUP_METADATA, relay_pk).identifier("alpha");
+            let mut del = EventBuilder::new()
+                .kind(KIND_EVENT_DELETION)
+                .created_at(Timestamp::from_secs(Timestamp::now().as_secs() + 60))
+                .add_tags([Tag::coordinate(&coord, None)])
+                .finalize(relay_pk)
+                .unwrap();
+            del.sig = Some(self.relay_signer.signature(&del).await.unwrap());
+            Ok(StoredEffects::new(WriteEffects {
+                emit: vec![del],
+                ..Default::default()
+            }))
+        }
+    }
+
+    let handle_c = server_c
+        .policy(nip29_c.clone())
+        .policy(Cancel39000Policy { relay_signer })
+        .auth(AuthConfig::default())
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let url_c = handle_c.url().to_string();
+
+    let (mut ws_c, _) = connect_async(&url_c).await.unwrap();
+    authenticate_ws(&mut ws_c, &alice, &url_c).await;
+
+    let create_alpha = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1000,
+        vec![Tag::custom("h", ["alpha"])],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_c, &create_alpha).await,
+        (true, String::new())
+    );
+
+    let edit_alpha = sign_as(
+        &alice,
+        KIND_GROUP_EDIT_METADATA,
+        1005,
+        vec![
+            Tag::custom("h", ["alpha"]),
+            Tag::custom("name", ["Should Not Apply"]),
+        ],
+    )
+    .await;
+    assert_eq!(
+        send_event(&mut ws_c, &edit_alpha).await,
+        (true, String::new())
+    );
+    assert_eq!(
+        nip29_c.group("alpha").unwrap().metadata.name,
+        None,
+        "Nip29State metadata must not update when 39000 was absent from committed.emitted"
+    );
+
+    drop(ws_c);
+    handle_c.shutdown().await;
 }

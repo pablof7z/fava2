@@ -169,12 +169,14 @@ impl Nip29Relay {
     pub fn groups(&self) -> Vec<GroupSnapshot>;
     pub fn is_member(&self, group_id: &str, pubkey: &PublicKey) -> bool;
     pub fn member_roles(&self, group_id: &str, pubkey: &PublicKey) -> Option<Vec<String>>;
-
-    /// Single canonical entry point creating `RelayServer::builder(self.store.clone()).policy(self.clone())`.
-    /// Prevents split-store misconfiguration; callers chain `.info(...)`, `.auth(...)`, etc. on the returned builder.
-    /// `RelayServerBuilder::build()` merges `29` into `RelayInfo::supported_nips` when NIP-11 metadata is enabled.
-    pub fn relay_server(&self) -> RelayServerBuilder;
 }
+
+// Wired into `fava-relay-server` via `RelayServerBuilder::policy(...)` (using
+// `builder.store()` to share the `EventCache` with stateful policies):
+//
+// let server = RelayServer::builder(store);
+// let nip29 = Nip29Relay::builder(server.store(), signer).build()?;
+// let server = server.policy(nip29).info(...).auth(...).build();
 
 impl Nip29RelayBuilder {
     /// Defaults to `[RoleDefinition::new("admin", Some("Group administrator")), RoleDefinition::new("moderator", Some("Group moderator"))]`.
@@ -199,16 +201,23 @@ impl Nip29RelayBuilder {
     #[must_use]
     pub fn previous_tag_policy(self, policy: PreviousTagPolicy) -> Self;
 
-    /// Whether `9008` (`delete-group`) also hard-deletes all `#h` events of the group (default: `false`).
+    /// Whether `9008` (`delete-group`) also hard-deletes all `#h` events of public/non-hidden groups
+    /// (default: `false`; `private` and `hidden` groups always delete their `#h` events except the `9008` trigger itself).
     #[must_use]
     pub fn delete_group_events_on_delete(self, delete: bool) -> Self;
+
+    /// Controls whether events without an `h` tag and all NIP-09 kind `5` deletions are rejected
+    /// unconditionally (default: `false`, permitting mixed-relay operation alongside non-`#h`
+    /// events and non-group kind `5` deletions).
+    #[must_use]
+    pub fn require_group_events(self, require: bool) -> Self;
 
     /// Reconstructs active groups and non-expired `9009` invites from `store`.
     pub fn build(self) -> Result<Nip29Relay, Nip29Error>;
 }
 ```
 
-`Nip29Relay` implements `fava_relay_server::RelayPolicy` (`on_write`, `on_stored` returning `Result<WriteEffects, String>` and acting as a clean no-op on non-`#h` events, `on_req`, `can_read_event`, and `supported_nips() -> &[29]`). All `EventCache` calls inside `async fn on_write` and `async fn on_stored` run inside `tokio::task::spawn_blocking`.
+`Nip29Relay` implements `fava_relay_server::RelayPolicy` (`on_write`, `on_stored` returning `Result<StoredEffects, String>` with in-memory `Nip29State` mutations deferred into `.on_commit(...)` and gated on `committed.trigger_committed` and `committed.emitted`, acting as a clean no-op on non-`#h` events, `on_req`, `can_read_event`, and `supported_nips() -> &[29]`). All `EventCache` calls inside `async fn on_write` and `async fn on_stored` run inside `tokio::task::spawn_blocking`.
 
 ---
 
@@ -219,6 +228,7 @@ impl Nip29RelayBuilder {
   - `creator_roles`: `["admin"]`.
   - `previous_tag_policy`: `PreviousTagPolicy::Ignore`.
   - `delete_group_events_on_delete`: `false`.
+  - `require_group_events`: `false` (mixed-relay friendly by default).
   - Builder rejects empty role names in `default_roles` or `creator_roles` (returning `Nip29Error::InvalidConfig`), and rejects `creator_roles` containing a role absent from `default_roles`.
 - **`DefaultAuthorizer` rules**:
   - `CreateGroup` (`9007`), `JoinRequest` (`9021`): `WriteDecision::Accept`.
@@ -233,10 +243,18 @@ impl Nip29RelayBuilder {
 ## 4. Tag Formats (`9000`–`9022` & Emitted `39000`–`39005`)
 
 - **Group targeting (`h` tag) & kind `5`**:
-  - Client-submitted NIP-09 kind `5` events are rejected in `on_write` with `"restricted: use kind 9005 to delete group events"`.
-  - Management kinds (`9000`, `9001`, `9002`, `9005`, `9007`, `9008`, `9009`, `9010`, `9021`, `9022`) require exactly one distinct non-empty `h` tag (`["h", "<group-id>"]`).
-  - Ordinary group events require at least one non-empty `h` tag.
+  - Client-submitted NIP-09 kind `5` events carrying an `h` tag, or any kind `5` when `require_group_events` is `true`, are rejected in `on_write` with `"restricted: use kind 9005 to delete group events"`.
+  - When `require_group_events` is `false` (default) and a kind `5` event carries no `h` tag, `on_write` runs a scoped mixed-relay check: it rejects with `"restricted: use kind 9005 to delete group events"` if any `a` tag targets a group state kind (`39000..=39005`), or if any resolved `e` tag or same-author replaceable/addressable `a` tag target in `store` is authored by `event.pubkey` and is either a group state kind or carries an `h` tag; otherwise the non-group kind `5` deletion is accepted.
+  - Management kinds (`9000..=9022`, checked via `is_reserved_management_kind`) always require exactly one distinct non-empty `h` tag (`["h", "<group-id>"]`); unimplemented kinds in `9000..=9022` (such as `9003`, `9004`, `9006`, `9011`–`9020`) are rejected with `"invalid: unsupported NIP-29 management kind {kind}"`.
+  - Ordinary events without an `h` tag are accepted when `require_group_events` is `false` (default), or rejected with `"invalid: missing h tag"` when `require_group_events` is `true`.
+  - Replaceable and addressable ordinary writes (`event.coordinate()`) in both mixed and dedicated modes check whether the author's existing stored event at that coordinate would be superseded (`supersedes`) and carries any `h` tag absent from the incoming event; if so, `on_write` rejects with `"restricted: use kind 9005 to delete group events"`.
   - `on_write` evaluates authorization (`authorizer`, `restricted`, `closed`) BEFORE `previous`, `roles`, `supported_kinds`, and `9005` target lookups, returning uniform `"restricted: ..."` messages for `hidden` and non-existent groups.
+- **Read visibility (`can_read_event`)**:
+  - Kind `9008` (`delete-group`) is always hidden (`false`).
+  - Group state kinds (`39000`–`39005`): must have `event.pubkey == self.relay_pubkey()`, a valid `d` tag naming an active group, and either `!group.metadata.hidden` or an authenticated member on the connection (non-relay-authored `39000`–`39005` events are always hidden).
+  - Kind `9009` (`create-invite`): visible only to authenticated admins of the targeted active group.
+  - Non-`#h` events: visible (`true`) for non-management kinds, hidden (`false`) for reserved management kinds (`9000..=9022`).
+  - `#h` events: all tagged groups must exist; `private` groups require an authenticated member, and `hidden` groups hide reserved management events (`9000..=9022`) from non-members.
 - **Management tag parsing**:
   - `9000` (`PutUser`): >=1 `["p", "<hex-pubkey>", "<role>"...]` tags; empty `""` role cells stripped; roles deduplicated preserving order; rejects invalid hex pubkey or unknown role name not in `group.roles`.
   - `9001` (`RemoveUser`): >=1 `["p", "<hex-pubkey>"]` tags; rejects invalid hex pubkey.
@@ -260,8 +278,8 @@ impl Nip29RelayBuilder {
 
 | Rejection Case | Wire Response | Prefix |
 | --- | --- | --- |
-| Client-submitted kind `39000`–`39005` or NIP-09 kind `5` (`"restricted: use kind 9005 to delete group events"`) | `OK false` | `restricted:` |
-| Missing `h` tag, multi-group management event, malformed `p`/`e`/`a`/`code`/`expiration`/`previous` tags, contradictory `9002` flags or non-`u16` `supported_kinds`, multiple distinct `9009` `code` tags, empty `["previous"]` tag, unknown role, target not found | `OK false` | `invalid:` |
+| Client-submitted kind `39000`–`39005`, NIP-09 kind `5` with `h` tag / targeting group events / when `require_group_events` is `true`, or non-`#h` / cross-group replaceable/addressable overwrite of an `#h` event (`"restricted: use kind 9005 to delete group events"`) | `OK false` | `restricted:` |
+| Missing `h` tag (management events, or ordinary events when `require_group_events` is `true`), multi-group management event, malformed `p`/`e`/`a`/`code`/`expiration`/`previous` tags, contradictory `9002` flags or non-`u16` `supported_kinds`, multiple distinct `9009` `code` tags, empty `["previous"]` tag, unknown role, target not found | `OK false` | `invalid:` |
 | Unknown `previous` event prefix or missing required `previous` tag | `OK false` | `invalid:` |
 | Re-creating existing group (`9007`, distinct event ID) or `9021` when already a member | `OK false` | `duplicate:` |
 | Re-submitting already-stored identical `event.id` | `OK true` | `duplicate:` |

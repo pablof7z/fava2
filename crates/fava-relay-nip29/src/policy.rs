@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use fava_event_builder::EventBuilder;
 use fava_event_model::DeletionTarget;
+use fava_event_model::rules::supersedes;
 use fava_primitives::{
     Coordinate, Event, EventId, FilterSnapshot, KIND_EVENT_DELETION, PublicKey, SingleLetterTag,
-    Tag, Timestamp,
+    Tag, Timestamp, coordinates, event_ids, is_addressable, is_replaceable,
 };
 use fava_relay_server::{
-    ConnectionContext, ReadDecision, RelayPolicy, WriteDecision, WriteEffects,
+    ConnectionContext, ReadDecision, RelayPolicy, StoredEffects, WriteDecision, WriteEffects,
 };
 use fava_signer::Signer;
 
@@ -22,7 +23,7 @@ use crate::codec::{
 use crate::kinds::{
     KIND_GROUP_ADMINS, KIND_GROUP_CREATE_GROUP, KIND_GROUP_CREATE_INVITE, KIND_GROUP_DELETE_GROUP,
     KIND_GROUP_JOIN_REQUEST, KIND_GROUP_LEAVE_REQUEST, KIND_GROUP_MEMBERS, KIND_GROUP_METADATA,
-    KIND_GROUP_PINS, KIND_GROUP_ROLES, is_group_management_kind, is_group_state_kind,
+    KIND_GROUP_PINS, KIND_GROUP_ROLES, is_group_state_kind, is_reserved_management_kind,
 };
 use crate::state::GroupState;
 use crate::types::{ActionContext, GroupId, Nip29Action, PreviousTagPolicy};
@@ -35,23 +36,33 @@ impl RelayPolicy for Nip29Relay {
                 "restricted: group state events are relay-managed".into(),
             );
         }
-        if event.kind == KIND_EVENT_DELETION {
-            return WriteDecision::Reject(
-                "restricted: use kind 9005 to delete group events".into(),
-            );
-        }
 
         let group_ids = match extract_group_ids(event) {
             Ok(ids) => ids,
             Err(reason) => return WriteDecision::Reject(reason),
         };
-        if group_ids.is_empty() {
-            return WriteDecision::Reject("invalid: missing h tag".into());
+        if is_reserved_management_kind(event.kind) {
+            if group_ids.is_empty() {
+                return WriteDecision::Reject("invalid: missing h tag".into());
+            }
+            if group_ids.len() > 1 {
+                return WriteDecision::Reject(
+                    "invalid: management event must target a single group".into(),
+                );
+            }
         }
-        if is_group_management_kind(event.kind) && group_ids.len() > 1 {
-            return WriteDecision::Reject(
-                "invalid: management event must target a single group".into(),
-            );
+
+        if event.kind == KIND_EVENT_DELETION {
+            if !group_ids.is_empty() || self.inner.require_group_events {
+                return WriteDecision::Reject(
+                    "restricted: use kind 9005 to delete group events".into(),
+                );
+            }
+            return self.check_mixed_deletion_write(event).await;
+        }
+
+        if group_ids.is_empty() && self.inner.require_group_events {
+            return WriteDecision::Reject("invalid: missing h tag".into());
         }
 
         if is_state_transition_retry_kind(event.kind) {
@@ -69,35 +80,54 @@ impl RelayPolicy for Nip29Relay {
             }
         }
 
-        if is_group_management_kind(event.kind) {
-            self.check_management_write(ctx, event, group_ids[0].as_str())
-                .await
-        } else {
-            self.check_ordinary_write(event, &group_ids)
+        if is_reserved_management_kind(event.kind) {
+            return self
+                .check_management_write(ctx, event, group_ids[0].as_str())
+                .await;
         }
+
+        if !group_ids.is_empty()
+            && let WriteDecision::Reject(reason) = self.check_ordinary_write(event, &group_ids)
+        {
+            return WriteDecision::Reject(reason);
+        }
+
+        if let Some(coord) = event.coordinate() {
+            return self
+                .check_coordinate_overwrite(event, &coord, &group_ids)
+                .await;
+        }
+
+        WriteDecision::Accept
     }
 
     async fn on_stored(
         &self,
         _ctx: &ConnectionContext,
         event: &Event,
-    ) -> Result<WriteEffects, String> {
+    ) -> Result<StoredEffects, String> {
         let group_ids = extract_group_ids(event)?;
         if group_ids.is_empty() {
-            return Ok(WriteEffects::default());
+            return Ok(StoredEffects::default());
         }
 
-        if !is_group_management_kind(event.kind) {
+        if !is_reserved_management_kind(event.kind) {
             if self.inner.previous_tag_policy != PreviousTagPolicy::Ignore {
-                let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
+                let inner = Arc::clone(&self.inner);
                 let prefix = id_prefix(&event.id);
-                for gid in group_ids {
-                    if let Some(group) = state.groups.get_mut(gid.as_str()) {
-                        group.known_prefixes.insert(prefix);
+                return Ok(StoredEffects::default().on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
                     }
-                }
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
+                    for gid in group_ids {
+                        if let Some(group) = state.groups.get_mut(gid.as_str()) {
+                            group.known_prefixes.insert(prefix);
+                        }
+                    }
+                }));
             }
-            return Ok(WriteEffects::default());
+            return Ok(StoredEffects::default());
         }
 
         if group_ids.len() > 1 {
@@ -156,6 +186,9 @@ impl RelayPolicy for Nip29Relay {
         let state = self.inner.state.read().expect("nip29 state lock poisoned");
 
         if is_group_state_kind(event.kind) {
+            if event.pubkey != self.inner.relay_pubkey {
+                return false;
+            }
             let Some(group_id) = extract_d_tag(event) else {
                 return false;
             };
@@ -182,7 +215,7 @@ impl RelayPolicy for Nip29Relay {
             return false;
         };
         if group_ids.is_empty() {
-            return true;
+            return !is_reserved_management_kind(event.kind);
         }
 
         for gid in group_ids {
@@ -193,7 +226,7 @@ impl RelayPolicy for Nip29Relay {
                 return false;
             }
             if group.metadata.hidden
-                && is_group_management_kind(event.kind)
+                && is_reserved_management_kind(event.kind)
                 && !is_authenticated_member(ctx, group)
             {
                 return false;
@@ -208,6 +241,111 @@ impl RelayPolicy for Nip29Relay {
 }
 
 impl Nip29Relay {
+    async fn check_mixed_deletion_write(&self, event: &Event) -> WriteDecision {
+        let mut coords_to_resolve = BTreeSet::new();
+        for mut coord in coordinates(event) {
+            if is_group_state_kind(coord.kind) {
+                return WriteDecision::Reject(
+                    "restricted: use kind 9005 to delete group events".into(),
+                );
+            }
+            if coord.public_key != event.pubkey {
+                continue;
+            }
+            if is_replaceable(coord.kind) {
+                coord.identifier.clear();
+            } else if !is_addressable(coord.kind) {
+                continue;
+            }
+            coords_to_resolve.insert(coord);
+        }
+
+        let ids_to_query: BTreeSet<EventId> = event_ids(event).into_iter().collect();
+        if coords_to_resolve.is_empty() && ids_to_query.is_empty() {
+            return WriteDecision::Accept;
+        }
+
+        let store = Arc::clone(&self.inner.store);
+        let records = match tokio::task::spawn_blocking(move || {
+            let mut all_ids = ids_to_query;
+            for coord in coords_to_resolve {
+                if let Some(rank) = store.latest(&coord)?.latest {
+                    all_ids.insert(rank.id);
+                }
+            }
+            if all_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            store.query(&[FilterSnapshot::new().ids(all_ids)], None)
+        })
+        .await
+        {
+            Ok(Ok(records)) => records,
+            Ok(Err(err)) => return WriteDecision::Reject(format!("error: {err}")),
+            Err(err) => return WriteDecision::Reject(format!("error: {err}")),
+        };
+
+        for record in records {
+            let target = &record.event;
+            if target.pubkey == event.pubkey
+                && (is_group_state_kind(target.kind) || target.tags.iter().any(|t| t.kind() == "h"))
+            {
+                return WriteDecision::Reject(
+                    "restricted: use kind 9005 to delete group events".into(),
+                );
+            }
+        }
+
+        WriteDecision::Accept
+    }
+
+    async fn check_coordinate_overwrite(
+        &self,
+        event: &Event,
+        coord: &Coordinate,
+        group_ids: &[GroupId],
+    ) -> WriteDecision {
+        let store = Arc::clone(&self.inner.store);
+        let coord = coord.clone();
+        let incoming = event.clone();
+        let lookup = tokio::task::spawn_blocking(move || {
+            let Some(rank) = store.latest(&coord)?.latest else {
+                return Ok(None);
+            };
+            if !supersedes(&incoming, rank) {
+                return Ok(None);
+            }
+            store
+                .query(&[FilterSnapshot::new().id(rank.id)], None)
+                .map(Some)
+        })
+        .await;
+
+        let records = match lookup {
+            Ok(Ok(Some(records))) => records,
+            Ok(Ok(None)) => return WriteDecision::Accept,
+            Ok(Err(err)) => return WriteDecision::Reject(format!("error: {err}")),
+            Err(err) => return WriteDecision::Reject(format!("error: {err}")),
+        };
+
+        for record in records {
+            let drops_group_tag = record.event.tags.iter().any(|tag| {
+                tag.kind() == "h"
+                    && tag.content().is_some_and(|gid| {
+                        !gid.is_empty()
+                            && !group_ids.iter().any(|incoming| incoming.as_str() == gid)
+                    })
+            });
+            if drops_group_tag {
+                return WriteDecision::Reject(
+                    "restricted: use kind 9005 to delete group events".into(),
+                );
+            }
+        }
+
+        WriteDecision::Accept
+    }
+
     async fn check_management_write(
         &self,
         ctx: &ConnectionContext,
@@ -475,7 +613,7 @@ impl Nip29Relay {
         &self,
         event: &Event,
         action: Nip29Action,
-    ) -> Result<WriteEffects, String> {
+    ) -> Result<StoredEffects, String> {
         let now = Timestamp::now();
         let record_prefix = self.inner.previous_tag_policy != PreviousTagPolicy::Ignore;
         let relay_pubkey = self.inner.relay_pubkey;
@@ -572,14 +710,53 @@ impl Nip29Relay {
                 };
 
                 let signed = sign_all(self.inner.signer.as_ref(), unsigned).await?;
-                {
-                    let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
-                    state.groups.insert(group_id, new_group);
-                }
-                Ok(WriteEffects {
+                let meta_id = signed[0].id;
+                let admins_id = signed[1].id;
+                let members_id = signed[2].id;
+                let roles_id = signed[3].id;
+                let trigger_prefix = id_prefix(&event.id);
+                let default_roles = self.inner.default_roles.clone();
+                let inner = Arc::clone(&self.inner);
+                Ok(StoredEffects::new(WriteEffects {
                     emit: signed,
                     ..Default::default()
                 })
+                .on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
+                    }
+                    let emitted_ids: HashSet<EventId> =
+                        committed.emitted.iter().map(|e| e.id).collect();
+                    if !emitted_ids.contains(&meta_id) {
+                        return;
+                    }
+                    let mut group = new_group;
+                    let admins_ok = emitted_ids.contains(&admins_id);
+                    let members_ok = emitted_ids.contains(&members_id);
+                    if !admins_ok && !members_ok {
+                        group.members.clear();
+                    } else if !admins_ok {
+                        for roles in group.members.values_mut() {
+                            roles.clear();
+                        }
+                    } else if !members_ok {
+                        group.members.retain(|_, roles| !roles.is_empty());
+                    }
+                    if !emitted_ids.contains(&roles_id) {
+                        group.roles = default_roles;
+                    }
+                    if record_prefix {
+                        group.known_prefixes.clear();
+                        group.known_prefixes.insert(trigger_prefix);
+                        for state_id in [meta_id, admins_id, members_id, roles_id] {
+                            if emitted_ids.contains(&state_id) {
+                                group.known_prefixes.insert(id_prefix(&state_id));
+                            }
+                        }
+                    }
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
+                    state.groups.insert(group_id, group);
+                }))
             }
 
             Nip29Action::DeleteGroup { group_id } => {
@@ -687,21 +864,24 @@ impl Nip29Relay {
                 .await
                 .map_err(|e| format!("error: {e}"))??;
 
-                {
-                    let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
+                let inner = Arc::clone(&self.inner);
+                Ok(StoredEffects::new(WriteEffects {
+                    emit: Vec::new(),
+                    delete_ids,
+                    mark_deleted,
+                })
+                .on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
+                    }
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
                     state.groups.remove(&group_id);
                     state
                         .retired_watermarks
                         .entry(group_id)
                         .and_modify(|existing| *existing = (*existing).max(retired_ts))
                         .or_insert(retired_ts);
-                }
-
-                Ok(WriteEffects {
-                    emit: Vec::new(),
-                    delete_ids,
-                    mark_deleted,
-                })
+                }))
             }
 
             Nip29Action::PutUser { group_id, targets } => {
@@ -739,18 +919,33 @@ impl Nip29Relay {
                 };
 
                 let signed = sign_all(self.inner.signer.as_ref(), unsigned).await?;
-                {
-                    let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
-                    if let Some(group) = state.groups.get_mut(&group_id) {
-                        group.metadata = metadata;
-                        group.last_emitted_at = ts;
-                        record_prefixes(group, event, &signed, record_prefix);
-                    }
-                }
-                Ok(WriteEffects {
+                let emitted_id = signed[0].id;
+                let trigger_prefix = record_prefix.then(|| id_prefix(&event.id));
+                let emitted_prefix = record_prefix.then(|| id_prefix(&emitted_id));
+                let inner = Arc::clone(&self.inner);
+                Ok(StoredEffects::new(WriteEffects {
                     emit: signed,
                     ..Default::default()
                 })
+                .on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
+                    }
+                    let emitted_committed = committed.emitted.iter().any(|e| e.id == emitted_id);
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
+                    if let Some(group) = state.groups.get_mut(&group_id) {
+                        if let Some(prefix) = trigger_prefix {
+                            group.known_prefixes.insert(prefix);
+                        }
+                        if emitted_committed {
+                            group.metadata = metadata;
+                            group.last_emitted_at = ts;
+                            if let Some(prefix) = emitted_prefix {
+                                group.known_prefixes.insert(prefix);
+                            }
+                        }
+                    }
+                }))
             }
 
             Nip29Action::DeleteEvent {
@@ -848,34 +1043,64 @@ impl Nip29Relay {
                 let unsigned: Vec<Event> =
                     pending_updates.iter().map(|u| u.event.clone()).collect();
                 let signed = sign_all(self.inner.signer.as_ref(), unsigned).await?;
-                {
-                    let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
+                struct CommittedPinUpdate {
+                    group_id: String,
+                    new_pins: Vec<crate::types::PinTarget>,
+                    ts: Timestamp,
+                    signed_id: EventId,
+                    signed_prefix: Option<[u8; 4]>,
+                }
+                let pin_updates: Vec<CommittedPinUpdate> = pending_updates
+                    .into_iter()
+                    .zip(&signed)
+                    .map(|(update, signed_ev)| CommittedPinUpdate {
+                        group_id: update.group_id,
+                        new_pins: update.new_pins,
+                        ts: update.ts,
+                        signed_id: signed_ev.id,
+                        signed_prefix: record_prefix.then(|| id_prefix(&signed_ev.id)),
+                    })
+                    .collect();
+                let trigger_prefix = record_prefix.then(|| id_prefix(&event.id));
+                let inner = Arc::clone(&self.inner);
+
+                Ok(StoredEffects::new(WriteEffects {
+                    emit: signed,
+                    delete_ids,
+                    mark_deleted,
+                })
+                .on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
+                    }
+                    let emitted_ids: HashSet<EventId> =
+                        committed.emitted.iter().map(|e| e.id).collect();
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
                     for (affected_gid, ids_for_group) in &affected_ids_by_group {
                         if let Some(group) = state.groups.get_mut(affected_gid) {
                             for id in ids_for_group {
                                 group.invites.remove(id);
                             }
-                            if record_prefix && affected_gid == &group_id {
-                                group.known_prefixes.insert(id_prefix(&event.id));
+                            if let Some(prefix) = trigger_prefix
+                                && affected_gid == &group_id
+                            {
+                                group.known_prefixes.insert(prefix);
                             }
                         }
                     }
-                    for (update, signed_ev) in pending_updates.into_iter().zip(&signed) {
+                    for update in pin_updates {
+                        if !emitted_ids.contains(&update.signed_id) {
+                            continue;
+                        }
                         if let Some(group) = state.groups.get_mut(&update.group_id) {
                             group.pins = update.new_pins;
                             group.last_emitted_at = update.ts;
-                            if record_prefix {
-                                group.known_prefixes.insert(id_prefix(&signed_ev.id));
+                            if let Some(prefix) = update.signed_prefix {
+                                group.known_prefixes.insert(prefix);
                             }
                         }
                     }
-                }
-
-                Ok(WriteEffects {
-                    emit: signed,
-                    delete_ids,
-                    mark_deleted,
-                })
+                }))
             }
 
             Nip29Action::CreateInvite {
@@ -883,18 +1108,30 @@ impl Nip29Relay {
                 code,
                 expires_at,
             } => {
-                let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
-                let Some(group) = state.groups.get_mut(&group_id) else {
-                    return Err("restricted: action not allowed".into());
-                };
-                group.invites.retain(|_, entry| entry.is_active_at(now));
-                group
-                    .invites
-                    .insert(event.id, crate::state::InviteEntry { code, expires_at });
-                if record_prefix {
-                    group.known_prefixes.insert(id_prefix(&event.id));
+                {
+                    let state = self.inner.state.read().expect("nip29 state lock poisoned");
+                    if !state.groups.contains_key(&group_id) {
+                        return Err("restricted: action not allowed".into());
+                    }
                 }
-                Ok(WriteEffects::default())
+                let inner = Arc::clone(&self.inner);
+                let invite_id = event.id;
+                let trigger_prefix = record_prefix.then(|| id_prefix(&event.id));
+                Ok(StoredEffects::default().on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
+                    }
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
+                    if let Some(group) = state.groups.get_mut(&group_id) {
+                        group.invites.retain(|_, entry| entry.is_active_at(now));
+                        group
+                            .invites
+                            .insert(invite_id, crate::state::InviteEntry { code, expires_at });
+                        if let Some(prefix) = trigger_prefix {
+                            group.known_prefixes.insert(prefix);
+                        }
+                    }
+                }))
             }
 
             Nip29Action::UpdatePinList { group_id, pins } => {
@@ -914,18 +1151,33 @@ impl Nip29Relay {
                 };
 
                 let signed = sign_all(self.inner.signer.as_ref(), unsigned).await?;
-                {
-                    let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
-                    if let Some(group) = state.groups.get_mut(&group_id) {
-                        group.pins = pins;
-                        group.last_emitted_at = ts;
-                        record_prefixes(group, event, &signed, record_prefix);
-                    }
-                }
-                Ok(WriteEffects {
+                let emitted_id = signed[0].id;
+                let trigger_prefix = record_prefix.then(|| id_prefix(&event.id));
+                let emitted_prefix = record_prefix.then(|| id_prefix(&emitted_id));
+                let inner = Arc::clone(&self.inner);
+                Ok(StoredEffects::new(WriteEffects {
                     emit: signed,
                     ..Default::default()
                 })
+                .on_commit(move |committed| {
+                    if !committed.trigger_committed {
+                        return;
+                    }
+                    let emitted_committed = committed.emitted.iter().any(|e| e.id == emitted_id);
+                    let mut state = inner.state.write().expect("nip29 state lock poisoned");
+                    if let Some(group) = state.groups.get_mut(&group_id) {
+                        if let Some(prefix) = trigger_prefix {
+                            group.known_prefixes.insert(prefix);
+                        }
+                        if emitted_committed {
+                            group.pins = pins;
+                            group.last_emitted_at = ts;
+                            if let Some(prefix) = emitted_prefix {
+                                group.known_prefixes.insert(prefix);
+                            }
+                        }
+                    }
+                }))
             }
 
             Nip29Action::JoinRequest { group_id, .. } => {
@@ -953,7 +1205,7 @@ impl Nip29Relay {
         now: Timestamp,
         prune_invites: bool,
         mutate: impl FnOnce(&mut BTreeMap<PublicKey, Vec<String>>),
-    ) -> Result<WriteEffects, String> {
+    ) -> Result<StoredEffects, String> {
         let relay_pubkey = self.inner.relay_pubkey;
         let record_prefix = self.inner.previous_tag_policy != PreviousTagPolicy::Ignore;
         let (new_members, ts, unsigned) = {
@@ -991,23 +1243,71 @@ impl Nip29Relay {
         };
 
         let signed = sign_all(self.inner.signer.as_ref(), unsigned).await?;
-        {
-            let mut state = self.inner.state.write().expect("nip29 state lock poisoned");
-            if let Some(group) = state.groups.get_mut(group_id) {
-                if prune_invites {
-                    group.invites.retain(|_, entry| entry.is_active_at(now));
-                }
-                group.members = new_members;
-                if !signed.is_empty() {
-                    group.last_emitted_at = ts;
-                }
-                record_prefixes(group, event, &signed, record_prefix);
-            }
-        }
-        Ok(WriteEffects {
+        let admins_ev_id = signed
+            .iter()
+            .find(|ev| ev.kind == KIND_GROUP_ADMINS)
+            .map(|ev| ev.id);
+        let members_ev_id = signed
+            .iter()
+            .find(|ev| ev.kind == KIND_GROUP_MEMBERS)
+            .map(|ev| ev.id);
+        let trigger_prefix = record_prefix.then(|| id_prefix(&event.id));
+        let inner = Arc::clone(&self.inner);
+        let gid = group_id.to_owned();
+        Ok(StoredEffects::new(WriteEffects {
             emit: signed,
             ..Default::default()
         })
+        .on_commit(move |committed| {
+            if !committed.trigger_committed {
+                return;
+            }
+            let emitted_ids: HashSet<EventId> = committed.emitted.iter().map(|e| e.id).collect();
+            let admins_committed = admins_ev_id.is_some_and(|id| emitted_ids.contains(&id));
+            let members_committed = members_ev_id.is_some_and(|id| emitted_ids.contains(&id));
+            let admins_ok = admins_ev_id.is_none() || admins_committed;
+            let members_ok = members_ev_id.is_none() || members_committed;
+            let mut state = inner.state.write().expect("nip29 state lock poisoned");
+            if let Some(group) = state.groups.get_mut(&gid) {
+                if prune_invites {
+                    group.invites.retain(|_, entry| entry.is_active_at(now));
+                }
+                match (admins_ok, members_ok) {
+                    (true, true) => {
+                        group.members = new_members;
+                    }
+                    (true, false) => {
+                        for roles in group.members.values_mut() {
+                            roles.clear();
+                        }
+                        for (pk, roles) in admin_roster(&new_members) {
+                            group.members.insert(pk, roles);
+                        }
+                    }
+                    (false, true) => {
+                        let old_admins = group.admin_roster();
+                        group.members =
+                            new_members.into_keys().map(|pk| (pk, Vec::new())).collect();
+                        for (pk, roles) in old_admins {
+                            group.members.insert(pk, roles);
+                        }
+                    }
+                    (false, false) => {}
+                }
+                if admins_committed || members_committed {
+                    group.last_emitted_at = ts;
+                }
+                if let Some(prefix) = trigger_prefix {
+                    group.known_prefixes.insert(prefix);
+                }
+                if admins_committed && let Some(id) = admins_ev_id {
+                    group.known_prefixes.insert(id_prefix(&id));
+                }
+                if members_committed && let Some(id) = members_ev_id {
+                    group.known_prefixes.insert(id_prefix(&id));
+                }
+            }
+        }))
     }
 }
 
@@ -1063,16 +1363,6 @@ fn admin_roster(members: &BTreeMap<PublicKey, Vec<String>>) -> BTreeMap<PublicKe
 
 fn member_set(members: &BTreeMap<PublicKey, Vec<String>>) -> BTreeSet<PublicKey> {
     members.keys().copied().collect()
-}
-
-fn record_prefixes(group: &mut GroupState, trigger: &Event, emitted: &[Event], enabled: bool) {
-    if !enabled {
-        return;
-    }
-    group.known_prefixes.insert(id_prefix(&trigger.id));
-    for ev in emitted {
-        group.known_prefixes.insert(id_prefix(&ev.id));
-    }
 }
 
 fn finalize_relay_event(

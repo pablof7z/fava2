@@ -28,7 +28,9 @@ use fava_relay_nip29::{
     PreviousTagPolicy, RoleDefinition,
 };
 use fava_relay_pools::FavaRelayPools;
-use fava_relay_server::{AuthConfig, RelayHandle, RelayInfo, WriteDecision};
+use fava_relay_server::{
+    AuthConfig, RelayHandle, RelayInfo, RelayServer, RelayServerBuilder, WriteDecision,
+};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 use fava_simple_groups::{SimpleGroup, SimpleGroupPublish};
@@ -528,8 +530,14 @@ fn parse_csv(csv: &str) -> Vec<&str> {
     }
 }
 
-async fn start_relay(w: &mut W, nip29: Nip29Relay, info: Option<RelayInfo>, with_auth: bool) {
-    let mut builder = nip29.relay_server();
+async fn start_relay(
+    w: &mut W,
+    server: RelayServerBuilder,
+    nip29: Nip29Relay,
+    info: Option<RelayInfo>,
+    with_auth: bool,
+) {
+    let mut builder = server.policy(nip29.clone());
     if let Some(info) = info {
         builder = builder.info(info);
     }
@@ -559,7 +567,8 @@ async fn given_relay_with_info_and_auth(w: &mut W, name: String) {
     reset_world_connection_state(w);
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .build()
         .unwrap();
     w.store = Some(store);
@@ -569,7 +578,7 @@ async fn given_relay_with_info_and_auth(w: &mut W, name: String) {
         supported_nips: Vec::new(),
         ..Default::default()
     };
-    start_relay(w, nip29, Some(info), true).await;
+    start_relay(w, server, nip29, Some(info), true).await;
 }
 
 #[given("a running NIP-29 relay without auth")]
@@ -577,12 +586,28 @@ async fn given_relay_without_auth(w: &mut W) {
     reset_world_connection_state(w);
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .build()
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
+}
+
+#[given("a running dedicated NIP-29 relay requiring group events without auth")]
+async fn given_dedicated_relay_without_auth(w: &mut W) {
+    reset_world_connection_state(w);
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+    let signer = Arc::new(LocalSigner::generate());
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
+        .require_group_events(true)
+        .build()
+        .unwrap();
+    w.store = Some(store);
+    w.relay_signer = Some(signer);
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given("a running NIP-29 relay with NIP-42 auth")]
@@ -590,12 +615,13 @@ async fn given_relay_with_auth(w: &mut W) {
     reset_world_connection_state(w);
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .build()
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, true).await;
+    start_relay(w, server, nip29, None, true).await;
 }
 
 #[given("a running NIP-29 relay backed by SQLite without auth")]
@@ -605,13 +631,14 @@ async fn given_sqlite_relay(w: &mut W) {
     let backend = SqliteStoreBackend::open(dir.path().join("relay.sqlite")).unwrap();
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .build()
         .unwrap();
     w.sqlite_dir = Some(dir);
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given(expr = "a running NIP-29 relay with PreviousTagPolicy {string}")]
@@ -625,13 +652,14 @@ async fn given_relay_with_previous_policy(w: &mut W, policy_name: String) {
     };
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .previous_tag_policy(policy)
         .build()
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given(
@@ -653,7 +681,8 @@ async fn given_relay_with_custom_roles(
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .default_roles(roles)
         .creator_roles(creator_roles)
         .authorizer(move |ctx: &ActionContext<'_>| match ctx.action {
@@ -665,7 +694,7 @@ async fn given_relay_with_custom_roles(
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given(
@@ -690,7 +719,8 @@ async fn given_relay_with_struct_authorizer(w: &mut W, expected_content: String)
     reset_world_connection_state(w);
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .authorizer(ContentTokenAuthorizer {
             expected: expected_content,
         })
@@ -698,7 +728,7 @@ async fn given_relay_with_struct_authorizer(w: &mut W, expected_content: String)
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given(
@@ -708,7 +738,8 @@ async fn given_relay_with_closure_authorizer(w: &mut W, expected_content: String
     reset_world_connection_state(w);
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .authorizer(move |ctx: &ActionContext<'_>| {
             if matches!(ctx.action, Nip29Action::CreateGroup { .. })
                 && ctx.event.content != expected_content
@@ -722,7 +753,7 @@ async fn given_relay_with_closure_authorizer(w: &mut W, expected_content: String
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given(expr = "a running NIP-29 relay using allow_action allowing only {string}")]
@@ -731,13 +762,14 @@ async fn given_relay_with_allow_action(w: &mut W, allowed_peer: String) {
     let allowed_pk = TestAccount::new(&allowed_peer).public_key();
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .allow_action(move |ctx| ctx.actor == allowed_pk)
         .build()
         .unwrap();
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 #[given(
@@ -748,7 +780,8 @@ async fn given_tts29_relay(w: &mut W, daemon_name: String) {
     let daemon_pk = TestAccount::new(&daemon_name).public_key();
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
     let signer = Arc::new(LocalSigner::generate());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), Arc::clone(&signer) as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), Arc::clone(&signer) as Arc<dyn Signer>)
         .authorizer(move |ctx: &ActionContext<'_>| match ctx.action {
             Nip29Action::CreateGroup { .. } => {
                 if ctx.actor == daemon_pk {
@@ -768,7 +801,7 @@ async fn given_tts29_relay(w: &mut W, daemon_name: String) {
     };
     w.store = Some(store);
     w.relay_signer = Some(signer);
-    start_relay(w, nip29, Some(info), true).await;
+    start_relay(w, server, nip29, Some(info), true).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1381,6 +1414,35 @@ async fn peer_publishes_39000(w: &mut W, peer: String, gid: String, ts: u64) {
     w.publish_and_record(&peer, None, ev).await;
 }
 
+#[when(expr = "peer {string} publishes kind {int} event {string} without an h tag at time {int}")]
+async fn peer_publishes_kind_without_h(w: &mut W, peer: String, kind: u16, label: String, ts: u64) {
+    let ev = sign_event(&peer, kind, ts, &label, vec![]).await;
+    w.publish_and_record(&peer, Some(&label), ev).await;
+}
+
+#[when(
+    expr = "peer {string} publishes addressable kind {int} event {string} with d tag {string} in {string} at time {int}"
+)]
+async fn peer_publishes_addressable_in_group(
+    w: &mut W,
+    peer: String,
+    kind: u16,
+    label: String,
+    d_tag: String,
+    gid: String,
+    ts: u64,
+) {
+    let ev = sign_event(
+        &peer,
+        kind,
+        ts,
+        &label,
+        vec![Tag::custom("h", [gid]), Tag::identifier(d_tag)],
+    )
+    .await;
+    w.publish_and_record(&peer, Some(&label), ev).await;
+}
+
 #[when(expr = "peer {string} publishes a NIP-09 kind 5 event targeting {string} at time {int}")]
 async fn peer_publishes_kind_5(w: &mut W, peer: String, target_label: String, ts: u64) {
     let target_id = w.events[&target_label].id;
@@ -1390,6 +1452,103 @@ async fn peer_publishes_kind_5(w: &mut W, peer: String, target_label: String, ts
         ts,
         "",
         vec![Tag::event(target_id)],
+    )
+    .await;
+    w.publish_and_record(&peer, None, ev).await;
+}
+
+#[when(expr = "peer {string} publishes NIP-09 kind 5 {string} targeting {string} at time {int}")]
+async fn peer_publishes_labeled_kind_5(
+    w: &mut W,
+    peer: String,
+    label: String,
+    target_label: String,
+    ts: u64,
+) {
+    let target_id = w.events[&target_label].id;
+    let ev = sign_event(
+        &peer,
+        KIND_EVENT_DELETION,
+        ts,
+        "",
+        vec![Tag::event(target_id)],
+    )
+    .await;
+    w.publish_and_record(&peer, Some(&label), ev).await;
+}
+
+#[when(
+    expr = "peer {string} publishes NIP-09 kind 5 {string} targeting coordinate of {string} at time {int}"
+)]
+async fn peer_publishes_labeled_kind_5_coord(
+    w: &mut W,
+    peer: String,
+    label: String,
+    target_label: String,
+    ts: u64,
+) {
+    let coord = w.events[&target_label]
+        .coordinate()
+        .expect("target has coordinate");
+    let ev = sign_event(
+        &peer,
+        KIND_EVENT_DELETION,
+        ts,
+        "",
+        vec![Tag::coordinate(&coord, None)],
+    )
+    .await;
+    w.publish_and_record(&peer, Some(&label), ev).await;
+}
+
+#[when(
+    expr = "peer {string} publishes NIP-09 kind 5 {string} targeting nonexistent event at time {int}"
+)]
+async fn peer_publishes_labeled_kind_5_missing(w: &mut W, peer: String, label: String, ts: u64) {
+    let missing_id = EventId::from_byte_array([0xde; 32]);
+    let ev = sign_event(
+        &peer,
+        KIND_EVENT_DELETION,
+        ts,
+        "",
+        vec![Tag::event(missing_id)],
+    )
+    .await;
+    w.publish_and_record(&peer, Some(&label), ev).await;
+}
+
+#[when(
+    expr = "peer {string} publishes NIP-09 kind 5 {string} targeting 39000 coordinate for {string} at time {int}"
+)]
+async fn peer_publishes_labeled_kind_5_39000_coord(
+    w: &mut W,
+    peer: String,
+    label: String,
+    gid: String,
+    ts: u64,
+) {
+    let relay_pk = w.nip29.as_ref().unwrap().relay_pubkey();
+    let coord = fava_primitives::Coordinate::new(KIND_GROUP_METADATA, relay_pk).identifier(gid);
+    let ev = sign_event(
+        &peer,
+        KIND_EVENT_DELETION,
+        ts,
+        "",
+        vec![Tag::coordinate(&coord, None)],
+    )
+    .await;
+    w.publish_and_record(&peer, Some(&label), ev).await;
+}
+
+#[when(expr = "peer {string} submits kind 9000 without an h tag putting {string} at time {int}")]
+async fn peer_submits_9000_without_h(w: &mut W, peer: String, target: String, ts: u64) {
+    let target_pk = TestAccount::new(&target).public_key();
+    let ev = sign_event(
+        &peer,
+        KIND_GROUP_PUT_USER,
+        ts,
+        "",
+        vec![Tag::public_key(target_pk)],
     )
     .await;
     w.publish_and_record(&peer, None, ev).await;
@@ -1589,11 +1748,12 @@ async fn restart_sqlite_relay(w: &mut W) {
     let backend = SqliteStoreBackend::open(dir.path().join("relay.sqlite")).unwrap();
     let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
     let signer = Arc::clone(w.relay_signer.as_ref().unwrap());
-    let nip29 = Nip29Relay::builder(Arc::clone(&store), signer as Arc<dyn Signer>)
+    let server = RelayServer::builder(Arc::clone(&store));
+    let nip29 = Nip29Relay::builder(server.store(), signer as Arc<dyn Signer>)
         .build()
         .unwrap();
     w.store = Some(store);
-    start_relay(w, nip29, None, false).await;
+    start_relay(w, server, nip29, None, false).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1700,6 +1860,18 @@ async fn peer_query_h(w: &mut W, peer: String, gid: String, sub_id: String) {
     p.send_client(&ClientMessage::Req {
         subscription_id: sub_id.clone(),
         filters: vec![FilterSnapshot::new().custom_tag(h, gid)],
+    })
+    .await;
+    let rows = p.collect_until_eose(&sub_id).await;
+    w.sub_results.insert((peer, sub_id), rows);
+}
+
+#[when(expr = "peer {string} queries kind {int} in sub {string}")]
+async fn peer_query_kind(w: &mut W, peer: String, kind: u16, sub_id: String) {
+    let p = w.ensure_peer(&peer).await;
+    p.send_client(&ClientMessage::Req {
+        subscription_id: sub_id.clone(),
+        filters: vec![FilterSnapshot::new().kind(kind)],
     })
     .await;
     let rows = p.collect_until_eose(&sub_id).await;
@@ -2042,6 +2214,13 @@ fn then_ok_false_exact_last(w: &mut W, _peer: String, expected: String) {
     assert_eq!(msg, &expected);
 }
 
+#[then(expr = "peer {string} receives OK false with exact message {string} for {string}")]
+fn then_ok_false_exact_label(w: &mut W, _peer: String, expected: String, label: String) {
+    let (ok, msg) = &w.last_ok[&label];
+    assert!(!ok, "expected OK false for {label}, got true: {msg}");
+    assert_eq!(msg, &expected);
+}
+
 #[then(
     expr = "the relay inspection shows group {string} with member {string} holding roles {string}"
 )]
@@ -2223,6 +2402,11 @@ fn then_identical_restricted(w: &mut W, lbl_a: String, lbl_b: String) {
     assert!(!ok_a && !ok_b);
     assert!(msg_a.starts_with("restricted:"), "unexpected {msg_a}");
     assert_eq!(msg_a, msg_b);
+}
+
+#[then(expr = "{string} and {string} received identical OK responses")]
+fn then_identical_ok(w: &mut W, lbl_a: String, lbl_b: String) {
+    assert_eq!(w.last_ok[&lbl_a], w.last_ok[&lbl_b]);
 }
 
 #[then(expr = "peer {string} did not receive live event {string} on sub {string}")]

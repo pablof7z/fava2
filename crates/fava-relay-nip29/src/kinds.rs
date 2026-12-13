@@ -52,6 +52,12 @@ pub const fn is_group_management_kind(kind: u16) -> bool {
     )
 }
 
+/// Returns `true` when `kind` falls within the reserved NIP-29 group management kind range
+/// (`9000`–`9022`), including unimplemented kinds in that range.
+pub const fn is_reserved_management_kind(kind: u16) -> bool {
+    matches!(kind, 9000..=9022)
+}
+
 /// Returns `true` when `kind` is one of the relay-generated NIP-29 addressable state kinds
 /// (`39000`–`39005`).
 pub const fn is_group_state_kind(kind: u16) -> bool {

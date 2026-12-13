@@ -41,7 +41,7 @@ Feature: NIP-29 group lifecycle, management actions, monotonic emission, and per
     And the relay inspection shows group "pizza" does not have member "bob"
 
   Scenario: Client-submitted 39000-39005, NIP-09 kind 5, missing h tags, and duplicate 9007 are rejected cleanly
-    Given a running NIP-29 relay without auth
+    Given a running dedicated NIP-29 relay requiring group events without auth
     When peer "alice" connects and creates group "pizza" via 9007 labeled "create-1" at time 3000
     Then peer "alice" receives OK true with empty message for "create-1"
     When peer "alice" republishes event "create-1"

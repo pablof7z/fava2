@@ -18,7 +18,7 @@ use std::sync::Arc;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_relay_nip29::{Nip29Relay, PreviousTagPolicy};
-use fava_relay_server::{AuthConfig, RelayInfo};
+use fava_relay_server::{AuthConfig, RelayInfo, RelayServer};
 use fava_signer_local::LocalSigner;
 
 # #[tokio::main]
@@ -26,7 +26,8 @@ use fava_signer_local::LocalSigner;
 let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
 let signer = Arc::new(LocalSigner::generate());
 
-let nip29 = Nip29Relay::builder(store, signer)
+let server = RelayServer::builder(store);
+let nip29 = Nip29Relay::builder(server.store(), signer)
     .previous_tag_policy(PreviousTagPolicy::VerifyKnown)
     .build()?;
 
@@ -35,8 +36,8 @@ let info = RelayInfo {
     ..Default::default()
 };
 
-let handle = nip29
-    .relay_server()
+let handle = server
+    .policy(nip29)
     .info(info)
     .auth(AuthConfig::default())
     .build()

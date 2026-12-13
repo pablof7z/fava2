@@ -1426,18 +1426,21 @@ Answered by A12 and [Product](product.md) A12.
   does not re-finalize payloads or re-check those owners' outputs. Verification of external input
   remains with its ingest owner; the exact local/signer source trust boundary is open in
   [fava-signer](signer.md) A6 and [fava-publications](publications.md) A8.
-- A12. **Resolved (2026-12-03, 2026-12-05).** Shared primitives compose directly for both clients
+- A12. **Resolved (2026-12-03, 2026-12-05, updated 2026-12-13).** Shared primitives compose directly for both clients
   and relays with one owner per concern: `fava-primitives` owns bidirectional NIP-01 wire framing,
   `FilterSnapshot` deserialization (ignoring unknown non-`#` keys), and `FilterIndex`;
   `fava-event-model` owns single-owner Nostr event verification and lifecycle rules;
   `fava-event-store` (`fava-event-store-sqlite`, `fava-event-store-memory`, or custom backends) is
   the single shared storage boundary (hard-deleting replaced rows, returning `Result` on reads, and
   exposing `flush()`). `fava-relay-server` is a Rust-only serving crate over `fava-event-store`
-  owning incoming HTTP (via a real HTTP server dependency) + WebSocket NIP-01 sessions, slow-peer
-  isolation, server-side NIP-42 `AUTH`, and write/read policy hooks, with zero dependencies on
-  client-only crates (`fava`, `fava-publications`, `fava-routing`, `fava-relay`,
-  `fava-relay-pools`, `fava-observations`, `fava-signer`) or `rusqlite`. `fava` remains the
-  client-only assembly facade ([fava](fava.md) A14).
+  owning incoming HTTP (NIP-11) + WebSocket NIP-01 sessions, standalone `bind`/`serve` and embeddable
+  `RelayEndpoint` (exposing only `http::Request<B>` / `http::Response<bytes::Bytes>`, never
+  `hyper::body::Incoming` or `http_body_util`), slow-peer isolation, server-side NIP-42 `AUTH`,
+  and an additive composable `RelayPolicy` stack (`RelayServerBuilder::policy`, `store()`,
+  `StoredEffects`, `CommittedEffects`, `.on_commit(...)`), with zero dependencies on client-only
+  crates (`fava`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`,
+  `fava-observations`, `fava-signer`) or `rusqlite`. `fava` remains the client-only assembly facade
+  ([fava](fava.md) A14).
 - A13. Open: how the subscription input represents events from different places without a
   publication-specific event category, following the 2026-10-07 correction. The common input
   contract and affected owner boundaries remain to be designed.
@@ -1471,8 +1474,8 @@ entries used only in tests.
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per URL ([Authentication](authentication.md) A11) | `fava-relay` | a relay's transport or protocol |
-| `fava-relay-server` | Rust-only incoming HTTP (NIP-11) + WebSocket NIP-01 relay sessions, slow-peer isolation, server-side NIP-42 `AUTH`, and protocol-agnostic write/read/post-storage policy hooks (`WriteEffects`, `on_stored`, `supported_nips`) (A12) | `fava-primitives`, `fava-event-model`, `fava-event-store` | `fava`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer`, `rusqlite`, NIP-29, client accounts |
-| `fava-relay-nip29` | Rust-only NIP-29 relay-based groups (`RelayPolicy` over `fava-relay-server`): group lifecycle (`9000`–`9022`), relay-signed `39000`–`39005` state events, access flags (`private`/`restricted`/`hidden`/`closed`), `supported_kinds`, `previous` tags, and custom role/action authorization | `fava-relay-server`, `fava-primitives`, `fava-event-model`, `fava-event-store`, `fava-event-builder`, `fava-signer` | `fava`, `fava-simple-groups`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer-local`, `fava-event-store-memory`, `rusqlite`, `uniffi` |
+| `fava-relay-server` | Rust-only incoming HTTP (NIP-11) + WebSocket NIP-01 relay sessions, standalone `bind`/`serve` and embeddable `RelayEndpoint` (using only `http::Request<B>` / `http::Response<bytes::Bytes>`, no `hyper::body::Incoming` or `http_body_util` in its public API), slow-peer isolation, server-side NIP-42 `AUTH`, and additive composable `RelayPolicy` stacking (`RelayServerBuilder::policy`, `store()`, `StoredEffects`, `CommittedEffects`, `on_commit`, `supported_nips`) (A12) | `fava-primitives`, `fava-event-model`, `fava-event-store` | `fava`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer`, `rusqlite`, NIP-29, client accounts |
+| `fava-relay-nip29` | Rust-only composable, mixed-relay-friendly NIP-29 group `RelayPolicy` plug-in over `fava-relay-server` (wired via `RelayServerBuilder::policy`, `require_group_events` defaulting to `false` with scoped kind `5` deletion checks): group lifecycle (`9000`–`9022`), relay-signed `39000`–`39005` state events, access flags (`private`/`restricted`/`hidden`/`closed`), `supported_kinds`, `previous` tags, and custom role/action authorization | `fava-relay-server`, `fava-primitives`, `fava-event-model`, `fava-event-store`, `fava-event-builder`, `fava-signer` | `fava`, `fava-simple-groups`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer-local`, `fava-event-store-memory`, `rusqlite`, `uniffi` |
 | `fava-routing` | the routing engine and `Route` ([fava-routing](routing.md)) | `fava-live` | any router, fava-subscriptions, fava-publications |
 | `fava-router-app`, `fava-router-fallback` | fixed relay sets | `fava-routing` | discovery |
 | `fava-router-hints` | provided relay hints and referenced cached event provenance | `fava-event-store`, `fava-event-model`, `fava-routing` | relay connections, pending publications |
