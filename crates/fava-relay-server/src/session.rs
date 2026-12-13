@@ -28,7 +28,10 @@ use tokio_util::sync::CancellationToken;
 use crate::ServerState;
 use crate::auth::{generate_challenge, verify_auth_event};
 use crate::hub::{BACKFILL_STAGING_OVERFLOW_REASON, OutboundMessage, StagedBatch};
-use crate::policy::{ConnectionContext, ConnectionId, ReadDecision, WriteDecision, WriteEffects};
+use crate::policy::{
+    CommittedEffects, ConnectionContext, ConnectionId, ReadDecision, WriteDecision, WriteEffects,
+    can_read_event,
+};
 
 const GRACEFUL_WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -118,6 +121,30 @@ impl Session {
         .await
     }
 
+    async fn eval_on_write(&self, ctx: &ConnectionContext, event: &Event) -> WriteDecision {
+        for policy in self.state.policies.iter() {
+            if let WriteDecision::Reject(reason) = policy.on_write(ctx, event).await {
+                return WriteDecision::Reject(reason);
+            }
+        }
+        WriteDecision::Accept
+    }
+
+    async fn eval_on_req(
+        &self,
+        ctx: &ConnectionContext,
+        subscription_id: &str,
+        filters: &[FilterSnapshot],
+    ) -> ReadDecision {
+        for policy in self.state.policies.iter() {
+            if let ReadDecision::Close(reason) = policy.on_req(ctx, subscription_id, filters).await
+            {
+                return ReadDecision::Close(reason);
+            }
+        }
+        ReadDecision::Allow
+    }
+
     async fn handle_event(&self, event: Event) -> bool {
         let event_id = event.id;
 
@@ -144,7 +171,7 @@ impl Session {
 
         // Ephemeral events never acquire the admission mutex, persist to storage, or invoke on_stored.
         if is_ephemeral(event.kind) {
-            if let WriteDecision::Reject(reason) = self.state.policy.on_write(&ctx, &event).await {
+            if let WriteDecision::Reject(reason) = self.eval_on_write(&ctx, &event).await {
                 return self
                     .send_outcome(event_id, AdmissionOutcome::Rejected(reason))
                     .await;
@@ -156,7 +183,7 @@ impl Session {
                 .hub
                 .write()
                 .await
-                .broadcast(Arc::new(event), self.state.policy.as_ref());
+                .broadcast(Arc::new(event), &self.state.policies);
             return self
                 .send_outcome(event_id, AdmissionOutcome::Ephemeral)
                 .await;
@@ -164,7 +191,7 @@ impl Session {
 
         // Serialize stored check-then-write admission and post-storage effects across peers.
         let _admission = self.state.admission.lock().await;
-        if let WriteDecision::Reject(reason) = self.state.policy.on_write(&ctx, &event).await {
+        if let WriteDecision::Reject(reason) = self.eval_on_write(&ctx, &event).await {
             drop(_admission);
             return self
                 .send_outcome(event_id, AdmissionOutcome::Rejected(reason))
@@ -181,35 +208,64 @@ impl Session {
                 }
             };
 
-        let effects = match self.state.policy.on_stored(&ctx, &event).await {
-            Ok(effects) => effects,
-            Err(reason) => {
-                drop(_admission);
-                return self
-                    .send_outcome(event_id, AdmissionOutcome::Rejected(reason))
-                    .await;
+        let mut merged_effects = WriteEffects::default();
+        let mut commit_hooks = Vec::new();
+        for policy in self.state.policies.iter() {
+            match policy.on_stored(&ctx, &event).await {
+                Ok(stored) => {
+                    let (effects, hook) = stored.into_parts();
+                    merged_effects.emit.extend(effects.emit);
+                    merged_effects.delete_ids.extend(effects.delete_ids);
+                    merged_effects.mark_deleted.extend(effects.mark_deleted);
+                    if let Some(hook) = hook {
+                        commit_hooks.push(hook);
+                    }
+                }
+                Err(reason) => {
+                    drop(commit_hooks);
+                    drop(_admission);
+                    return self
+                        .send_outcome(event_id, AdmissionOutcome::Rejected(reason))
+                        .await;
+                }
             }
-        };
+        }
 
-        let emitted_to_broadcast = match commit_stored_with_effects(
+        let committed = match commit_stored_with_effects(
             Arc::clone(&self.state.store),
             trigger_change,
-            effects,
+            merged_effects,
         )
         .await
         {
-            Ok(events) => events,
+            Ok(batch) => batch,
             Err(outcome) => {
+                drop(commit_hooks);
                 drop(_admission);
                 return self.send_outcome(event_id, outcome).await;
             }
         };
 
+        if !commit_hooks.is_empty() {
+            let summary = CommittedEffects {
+                trigger: &event,
+                trigger_committed: committed.trigger_committed,
+                emitted: &committed.emitted,
+                delete_ids: &committed.delete_ids,
+                mark_deleted: &committed.mark_deleted,
+            };
+            for hook in commit_hooks {
+                hook(&summary);
+            }
+        }
+
         {
             let mut hub = self.state.hub.write().await;
-            hub.broadcast(Arc::clone(&event), self.state.policy.as_ref());
-            for emitted in emitted_to_broadcast {
-                hub.broadcast(emitted, self.state.policy.as_ref());
+            if committed.trigger_committed {
+                hub.broadcast(Arc::clone(&event), &self.state.policies);
+            }
+            for emitted in committed.emitted {
+                hub.broadcast(emitted, &self.state.policies);
             }
         }
         drop(_admission);
@@ -219,11 +275,8 @@ impl Session {
 
     async fn handle_req(&self, subscription_id: String, filters: Vec<FilterSnapshot>) -> bool {
         let ctx = self.context();
-        if let ReadDecision::Close(reason) = self
-            .state
-            .policy
-            .on_req(&ctx, &subscription_id, &filters)
-            .await
+        if let ReadDecision::Close(reason) =
+            self.eval_on_req(&ctx, &subscription_id, &filters).await
         {
             self.state
                 .hub
@@ -290,7 +343,7 @@ impl Session {
         // handoff to Live.
         let mut seen_ids: HashSet<EventId> = HashSet::with_capacity(historical.len());
         for record in historical {
-            if !self.state.policy.can_read_event(&ctx, &record.event) {
+            if !can_read_event(&self.state.policies, &ctx, &record.event) {
                 continue;
             }
             seen_ids.insert(record.event.id);
@@ -339,7 +392,7 @@ impl Session {
                         if seen_ids.contains(&event.id) {
                             continue;
                         }
-                        if !self.state.policy.can_read_event(&ctx, &event) {
+                        if !can_read_event(&self.state.policies, &ctx, &event) {
                             continue;
                         }
                         if !self
@@ -415,17 +468,27 @@ impl Session {
 #[derive(Default)]
 struct BatchOverlay {
     coordinates: HashMap<Coordinate, CoordinateState>,
-    live_ids: HashSet<EventId>,
+    live_events: HashMap<EventId, Arc<Event>>,
     deleted_ids: HashSet<EventId>,
     deleted_markers: HashSet<(EventId, PublicKey)>,
 }
 
 impl BatchOverlay {
+    fn evict_live_event(&mut self, id: &EventId) {
+        if let Some(removed) = self.live_events.remove(id)
+            && let Some(coord) = removed.coordinate()
+            && let Some(state) = self.coordinates.get_mut(&coord)
+            && state.latest.is_some_and(|rank| rank.id == *id)
+        {
+            state.latest = None;
+        }
+    }
+
     fn record_change(&mut self, change: &EventChange) {
         if let Some(record) = &change.event {
             let id = record.id();
             self.deleted_ids.remove(&id);
-            self.live_ids.insert(id);
+            self.live_events.insert(id, Arc::clone(&record.event));
             if !change.superseded
                 && let Some(coord) = record.event.coordinate()
             {
@@ -436,8 +499,13 @@ impl BatchOverlay {
                 }
             }
         }
-        for id in change.deletes.iter().chain(&change.replaces) {
-            self.live_ids.remove(id);
+        // Only hard deletions suppress store.latest(coord); tentative `replaces` must not
+        // poison store.latest(coord) if the replacing event is later cancelled in-batch.
+        for id in &change.replaces {
+            self.evict_live_event(id);
+        }
+        for id in &change.deletes {
+            self.evict_live_event(id);
             self.deleted_ids.insert(*id);
         }
         for target in &change.mark_deleted {
@@ -453,6 +521,49 @@ impl BatchOverlay {
             }
         }
     }
+}
+
+fn target_matches_event(targets: &[DeletionTarget], event: &Event) -> bool {
+    let coord = event.coordinate();
+    targets.iter().any(|target| match target {
+        DeletionTarget::Id { id, author } => *id == event.id && *author == event.pubkey,
+        DeletionTarget::Coordinate { coordinate, before } => {
+            coord.as_ref() == Some(coordinate) && event.created_at <= *before
+        }
+    })
+}
+
+fn resolve_deletions_with_overlay(
+    store: &dyn EventCache,
+    overlay: &BatchOverlay,
+    targets: &[DeletionTarget],
+) -> Result<Vec<EventId>, AdmissionOutcome> {
+    let mut deletes: BTreeSet<EventId> = resolve_deletions(store, targets)
+        .map_err(|err| AdmissionOutcome::StorageError(err.0))?
+        .into_iter()
+        .collect();
+    for target in targets {
+        match target {
+            DeletionTarget::Id { id, author } => {
+                if let Some(ev) = overlay.live_events.get(id)
+                    && ev.pubkey == *author
+                {
+                    deletes.insert(*id);
+                }
+            }
+            DeletionTarget::Coordinate { coordinate, before } => {
+                if let Some(current) = overlay
+                    .coordinates
+                    .get(coordinate)
+                    .and_then(|state| state.latest)
+                    .filter(|current| current.created_at <= *before)
+                {
+                    deletes.insert(current.id);
+                }
+            }
+        }
+    }
+    Ok(deletes.into_iter().collect())
 }
 
 fn prepare_stored_event_sync(
@@ -474,6 +585,12 @@ fn prepare_stored_event_with_overlay(
             let mut state = store
                 .latest(coord)
                 .map_err(|err| AdmissionOutcome::StorageError(err.0))?;
+            if state
+                .latest
+                .is_some_and(|known| overlay.deleted_ids.contains(&known.id))
+            {
+                state.latest = None;
+            }
             if let Some(pending) = overlay.coordinates.get(coord) {
                 if let Some(rank) = pending.latest
                     && state.latest.is_none_or(|known| rank.newer_than(known))
@@ -491,7 +608,7 @@ fn prepare_stored_event_with_overlay(
     };
     let exists = if coordinate.is_some() {
         false
-    } else if overlay.live_ids.contains(&event.id) {
+    } else if overlay.live_events.contains_key(&event.id) {
         true
     } else if overlay.deleted_ids.contains(&event.id) {
         false
@@ -519,8 +636,7 @@ fn prepare_stored_event_with_overlay(
     let deletes = if mark_deleted.is_empty() {
         Vec::new()
     } else {
-        resolve_deletions(store, &mark_deleted)
-            .map_err(|err| AdmissionOutcome::StorageError(err.0))?
+        resolve_deletions_with_overlay(store, overlay, &mark_deleted)?
     };
 
     Ok(EventChange {
@@ -552,13 +668,121 @@ enum ReadyEmitted {
     Stored(Arc<Event>, EventChange),
 }
 
+struct CommittedBatch {
+    trigger_committed: bool,
+    emitted: Vec<Arc<Event>>,
+    delete_ids: Vec<EventId>,
+    mark_deleted: Vec<DeletionTarget>,
+}
+
+fn prepare_emit_pass(
+    store: &dyn EventCache,
+    base_trigger_change: &EventChange,
+    trigger_id: Option<EventId>,
+    trigger_initially_committed: bool,
+    candidates: &[Arc<Event>],
+    hard_deleted_in_emit: &mut HashSet<EventId>,
+) -> Result<(EventChange, bool, Vec<ReadyEmitted>), AdmissionOutcome> {
+    let mut pass_trigger_change = base_trigger_change.clone();
+    let mut pass_trigger_committed = trigger_initially_committed;
+    if let Some(trig_id) = trigger_id
+        && hard_deleted_in_emit.contains(&trig_id)
+    {
+        pass_trigger_committed = false;
+        pass_trigger_change.event = None;
+        pass_trigger_change.replaces.clear();
+    }
+
+    let mut overlay = BatchOverlay::default();
+    overlay.record_change(&pass_trigger_change);
+
+    let pass_candidates: Vec<Arc<Event>> = candidates
+        .iter()
+        .filter(|ev| !hard_deleted_in_emit.contains(&ev.id))
+        .cloned()
+        .collect();
+
+    let mut coord_groups: HashMap<Coordinate, Vec<usize>> = HashMap::new();
+    for (idx, emitted) in pass_candidates.iter().enumerate() {
+        if let Some(coord) = emitted.coordinate() {
+            coord_groups.entry(coord).or_default().push(idx);
+        }
+    }
+    for indices in coord_groups.values_mut() {
+        indices.sort_by(|&a, &b| {
+            let rank_a = EventRank::of(&pass_candidates[a]);
+            let rank_b = EventRank::of(&pass_candidates[b]);
+            if rank_a == rank_b {
+                a.cmp(&b)
+            } else if rank_a.newer_than(rank_b) {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        });
+    }
+
+    let mut processed_coords: HashSet<Coordinate> = HashSet::new();
+    let mut seen_ephemeral_ids: HashSet<EventId> = HashSet::new();
+    let mut ready: Vec<ReadyEmitted> = Vec::with_capacity(pass_candidates.len());
+
+    for emitted in &pass_candidates {
+        if let Some(coord) = emitted.coordinate() {
+            if !processed_coords.insert(coord.clone()) {
+                continue;
+            }
+            let Some(indices) = coord_groups.get(&coord) else {
+                continue;
+            };
+            for &cand_idx in indices {
+                let cand = &pass_candidates[cand_idx];
+                match prepare_stored_event_with_overlay(store, &overlay, cand) {
+                    Ok(change) => {
+                        hard_deleted_in_emit.extend(change.deletes.iter().copied());
+                        overlay.record_change(&change);
+                        ready.push(ReadyEmitted::Stored(Arc::clone(cand), change));
+                        break;
+                    }
+                    Err(err @ AdmissionOutcome::StorageError(_)) => return Err(err),
+                    Err(AdmissionOutcome::Duplicate | AdmissionOutcome::Superseded) => break,
+                    Err(_) => {}
+                }
+            }
+            continue;
+        }
+
+        if is_ephemeral(emitted.kind) {
+            if !overlay
+                .deleted_markers
+                .contains(&(emitted.id, emitted.pubkey))
+                && seen_ephemeral_ids.insert(emitted.id)
+            {
+                ready.push(ReadyEmitted::Ephemeral(Arc::clone(emitted)));
+            }
+            continue;
+        }
+
+        match prepare_stored_event_with_overlay(store, &overlay, emitted) {
+            Ok(change) => {
+                hard_deleted_in_emit.extend(change.deletes.iter().copied());
+                overlay.record_change(&change);
+                ready.push(ReadyEmitted::Stored(Arc::clone(emitted), change));
+            }
+            Err(err @ AdmissionOutcome::StorageError(_)) => return Err(err),
+            Err(_) => {}
+        }
+    }
+
+    Ok((pass_trigger_change, pass_trigger_committed, ready))
+}
+
 async fn commit_stored_with_effects(
     store: Arc<dyn EventCache>,
     mut trigger_change: EventChange,
     effects: WriteEffects,
-) -> Result<Vec<Arc<Event>>, AdmissionOutcome> {
+) -> Result<CommittedBatch, AdmissionOutcome> {
     let result =
-        tokio::task::spawn_blocking(move || -> Result<Vec<Arc<Event>>, AdmissionOutcome> {
+        tokio::task::spawn_blocking(move || -> Result<CommittedBatch, AdmissionOutcome> {
             let WriteEffects {
                 emit,
                 delete_ids,
@@ -595,50 +819,94 @@ async fn commit_stored_with_effects(
                 trigger_change.mark_deleted = merged_mark_deleted.into_iter().collect();
             }
 
-            let mut ready = Vec::with_capacity(emit.len());
-            if !emit.is_empty() {
-                let mut overlay = BatchOverlay::default();
-                overlay.record_change(&trigger_change);
-                let now = Timestamp::now();
-
-                for emitted in emit {
-                    if emitted.kind == KIND_AUTH
-                        || verify_event(&emitted, VerifyTrust::Untrusted).is_err()
-                    {
-                        continue;
+            let trigger_id = trigger_change.event.as_ref().map(EventWithRelays::id);
+            let mut trigger_initially_committed = trigger_change.event.is_some();
+            if let Some(record) = &trigger_change.event {
+                let deleted_by_effect = trigger_change.deletes.contains(&record.id())
+                    || target_matches_event(&trigger_change.mark_deleted, &record.event);
+                if deleted_by_effect {
+                    trigger_initially_committed = false;
+                    if !trigger_change.deletes.contains(&record.id()) {
+                        trigger_change.deletes.push(record.id());
                     }
-                    let emitted = Arc::new(emitted);
-                    if is_ephemeral(emitted.kind) {
-                        if !expired(&emitted, now) {
-                            ready.push(ReadyEmitted::Ephemeral(emitted));
-                        }
-                        continue;
-                    }
-
-                    match prepare_stored_event_with_overlay(store.as_ref(), &overlay, &emitted) {
-                        Ok(change) => {
-                            overlay.record_change(&change);
-                            ready.push(ReadyEmitted::Stored(emitted, change));
-                        }
-                        Err(err @ AdmissionOutcome::StorageError(_)) => return Err(err),
-                        Err(_) => {}
-                    }
+                    trigger_change.event = None;
+                    trigger_change.replaces.clear();
                 }
             }
 
-            store.write(&trigger_change);
+            let now = Timestamp::now();
+            let mut base_overlay = BatchOverlay::default();
+            base_overlay.record_change(&trigger_change);
+            let candidates: Vec<Arc<Event>> = emit
+                .into_iter()
+                .filter(|emitted| {
+                    emitted.kind != KIND_AUTH
+                        && verify_event(emitted, VerifyTrust::Untrusted).is_ok()
+                        && !expired(emitted, now)
+                        && !base_overlay.deleted_ids.contains(&emitted.id)
+                        && !base_overlay
+                            .deleted_markers
+                            .contains(&(emitted.id, emitted.pubkey))
+                })
+                .map(Arc::new)
+                .collect();
+
+            let mut hard_deleted_in_emit: HashSet<EventId> = HashSet::new();
+            let (trigger_change, trigger_committed, ready) = loop {
+                let (pass_trigger_change, pass_trigger_committed, ready) = prepare_emit_pass(
+                    store.as_ref(),
+                    &trigger_change,
+                    trigger_id,
+                    trigger_initially_committed,
+                    &candidates,
+                    &mut hard_deleted_in_emit,
+                )?;
+                let cancelled_trigger = pass_trigger_committed
+                    && trigger_id.is_some_and(|id| hard_deleted_in_emit.contains(&id));
+                let cancelled_stored = ready.iter().any(|item| match item {
+                    ReadyEmitted::Stored(ev, _) => hard_deleted_in_emit.contains(&ev.id),
+                    ReadyEmitted::Ephemeral(_) => false,
+                });
+                if !cancelled_trigger && !cancelled_stored {
+                    break (pass_trigger_change, pass_trigger_committed, ready);
+                }
+            };
+
+            let mut committed_deletes: BTreeSet<EventId> =
+                trigger_change.deletes.iter().copied().collect();
+            let mut committed_mark_deleted: BTreeSet<DeletionTarget> =
+                trigger_change.mark_deleted.iter().cloned().collect();
+
+            if trigger_change.event.is_some()
+                || !trigger_change.deletes.is_empty()
+                || !trigger_change.replaces.is_empty()
+                || !trigger_change.mark_deleted.is_empty()
+            {
+                store.write(&trigger_change);
+            }
 
             let mut to_broadcast = Vec::with_capacity(ready.len());
             for item in ready {
                 match item {
-                    ReadyEmitted::Ephemeral(ev) => to_broadcast.push(ev),
+                    ReadyEmitted::Ephemeral(ev) => {
+                        if !hard_deleted_in_emit.contains(&ev.id) {
+                            to_broadcast.push(ev);
+                        }
+                    }
                     ReadyEmitted::Stored(ev, change) => {
+                        committed_deletes.extend(change.deletes.iter().copied());
+                        committed_mark_deleted.extend(change.mark_deleted.iter().cloned());
                         store.write(&change);
                         to_broadcast.push(ev);
                     }
                 }
             }
-            Ok(to_broadcast)
+            Ok(CommittedBatch {
+                trigger_committed,
+                emitted: to_broadcast,
+                delete_ids: committed_deletes.into_iter().collect(),
+                mark_deleted: committed_mark_deleted.into_iter().collect(),
+            })
         })
         .await;
 
@@ -797,7 +1065,7 @@ mod tests {
     use tokio_tungstenite::connect_async;
 
     use super::*;
-    use crate::{RelayInfo, RelayPolicy, RelayServer};
+    use crate::{RelayInfo, RelayPolicy, RelayServer, StoredEffects};
 
     async fn signed(
         account: &TestAccount,
@@ -830,15 +1098,15 @@ mod tests {
             &self,
             _ctx: &ConnectionContext,
             event: &Event,
-        ) -> Result<WriteEffects, String> {
+        ) -> Result<StoredEffects, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if event.content == "trigger" {
-                Ok(WriteEffects {
+                Ok(StoredEffects::new(WriteEffects {
                     emit: self.emitted.clone(),
                     ..Default::default()
-                })
+                }))
             } else {
-                Ok(WriteEffects::default())
+                Ok(StoredEffects::default())
             }
         }
     }
@@ -1138,15 +1406,15 @@ mod tests {
             &self,
             _ctx: &ConnectionContext,
             event: &Event,
-        ) -> Result<WriteEffects, String> {
+        ) -> Result<StoredEffects, String> {
             self.on_stored_ran.store(true, Ordering::SeqCst);
             if let Some(flag) = &self.fail_read_flag {
                 flag.store(true, Ordering::SeqCst);
             }
             if event.content == "trigger" {
-                Ok(self.effects.clone())
+                Ok(StoredEffects::new(self.effects.clone()))
             } else {
-                Ok(WriteEffects::default())
+                Ok(StoredEffects::default())
             }
         }
     }
@@ -1342,5 +1610,1560 @@ mod tests {
         );
         assert_eq!(store.count().unwrap(), 1);
         assert!(!store.is_deleted(&existing.id, &existing.pubkey).unwrap());
+    }
+
+    async fn send_event_wait_ok(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        event: &Event,
+    ) -> (bool, String) {
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Event(event.clone()))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                panic!("expected OK");
+            };
+            if let Some(RelayMessage::Ok {
+                event_id,
+                accepted,
+                message,
+            }) = decode_relay_message(txt.as_str()).unwrap()
+                && event_id == event.id
+            {
+                return (accepted, message);
+            }
+        }
+    }
+
+    async fn subscribe_until_eose(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        sub_id: &str,
+        filters: Vec<FilterSnapshot>,
+    ) -> Vec<EventId> {
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Req {
+                subscription_id: sub_id.to_owned(),
+                filters,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        loop {
+            let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                panic!("expected EOSE");
+            };
+            match decode_relay_message(txt.as_str()).unwrap() {
+                Some(RelayMessage::Event {
+                    subscription_id,
+                    event,
+                }) if subscription_id == sub_id => ids.push(event.id),
+                Some(RelayMessage::Eose { subscription_id }) if subscription_id == sub_id => {
+                    return ids;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_policy_stack_order_short_circuit_merge_and_builder_store() {
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let relay = TestAccount::new("relay");
+        let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+
+        let builder = RelayServer::builder(Arc::clone(&store));
+        assert!(Arc::ptr_eq(&builder.store(), &store));
+
+        let log = Arc::new(StdMutex::new(Vec::<&'static str>::new()));
+
+        struct RecordingPolicy {
+            name: &'static str,
+            nips: &'static [u16],
+            reject_author: Option<PublicKey>,
+            close_kind: Option<u16>,
+            hide_kind: Option<u16>,
+            emit_event: Option<Event>,
+            delete_id: Option<EventId>,
+            mark_target: Option<DeletionTarget>,
+            log: Arc<StdMutex<Vec<&'static str>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl RelayPolicy for RecordingPolicy {
+            async fn on_write(&self, _ctx: &ConnectionContext, event: &Event) -> WriteDecision {
+                self.log.lock().unwrap().push(self.name);
+                if self.reject_author == Some(event.pubkey) {
+                    WriteDecision::Reject(format!("restricted: rejected by {}", self.name))
+                } else {
+                    WriteDecision::Accept
+                }
+            }
+
+            async fn on_stored(
+                &self,
+                _ctx: &ConnectionContext,
+                event: &Event,
+            ) -> Result<StoredEffects, String> {
+                if event.content != "trigger" {
+                    return Ok(StoredEffects::default());
+                }
+                Ok(StoredEffects::new(WriteEffects {
+                    emit: self.emit_event.iter().cloned().collect(),
+                    delete_ids: self.delete_id.into_iter().collect(),
+                    mark_deleted: self.mark_target.iter().cloned().collect(),
+                }))
+            }
+
+            async fn on_req(
+                &self,
+                _ctx: &ConnectionContext,
+                _sub_id: &str,
+                filters: &[FilterSnapshot],
+            ) -> ReadDecision {
+                self.log.lock().unwrap().push(self.name);
+                let blocked = self.close_kind.is_some_and(|k| {
+                    filters
+                        .iter()
+                        .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&k)))
+                });
+                if blocked {
+                    ReadDecision::Close(format!("restricted: closed by {}", self.name))
+                } else {
+                    ReadDecision::Allow
+                }
+            }
+
+            fn can_read_event(&self, _ctx: &ConnectionContext, event: &Event) -> bool {
+                self.hide_kind != Some(event.kind)
+            }
+
+            fn supported_nips(&self) -> &[u16] {
+                self.nips
+            }
+        }
+
+        let victim1 = signed(&alice, KIND_TEXT_NOTE, "victim1", 10, vec![]).await;
+        let victim2 = signed(&alice, KIND_TEXT_NOTE, "victim2", 11, vec![]).await;
+        for ev in [&victim1, &victim2] {
+            store.write(&EventChange {
+                event: Some(EventWithRelays {
+                    event: Arc::new(ev.clone()),
+                    relays: BTreeSet::new(),
+                }),
+                ..Default::default()
+            });
+        }
+        store.flush();
+
+        let emitted1 = signed(&relay, KIND_TEXT_NOTE, "emitted-1", 20, vec![]).await;
+        let emitted2 = signed(&relay, KIND_TEXT_NOTE, "emitted-2", 21, vec![]).await;
+
+        let handle = builder
+            .info(RelayInfo {
+                name: Some("Stacked".into()),
+                supported_nips: Vec::new(),
+                ..Default::default()
+            })
+            .policy(RecordingPolicy {
+                name: "p1",
+                nips: &[29, 50],
+                reject_author: Some(bob.public_key()),
+                close_kind: Some(4),
+                hide_kind: Some(1059),
+                emit_event: Some(emitted1.clone()),
+                delete_id: Some(victim1.id),
+                mark_target: None,
+                log: Arc::clone(&log),
+            })
+            .policy(RecordingPolicy {
+                name: "p2",
+                nips: &[77, 29],
+                reject_author: None,
+                close_kind: Some(9),
+                hide_kind: Some(1060),
+                emit_event: Some(emitted2.clone()),
+                delete_id: Some(victim2.id),
+                mark_target: Some(DeletionTarget::Id {
+                    id: victim2.id,
+                    author: victim2.pubkey,
+                }),
+                log: Arc::clone(&log),
+            })
+            .build()
+            .bind("127.0.0.1:0")
+            .await
+            .unwrap();
+
+        // Check unioned supported_nips in NIP-11.
+        let http_url = format!("http://{}/", handle.local_addr());
+        let nip11_text = reqwest::Client::new()
+            .get(&http_url)
+            .header(reqwest::header::ACCEPT, "application/nostr+json")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let nip11: serde_json::Value = serde_json::from_str(&nip11_text).unwrap();
+        assert_eq!(
+            nip11["supported_nips"],
+            serde_json::json!([1, 9, 11, 29, 40, 50, 77])
+        );
+
+        let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+
+        // on_write short-circuit: p1 rejects bob without calling p2 (for both ephemeral and stored).
+        log.lock().unwrap().clear();
+        let bob_ephem = signed(
+            &bob,
+            20_001,
+            "bob-ephem",
+            Timestamp::now().as_secs(),
+            vec![],
+        )
+        .await;
+        let (ok, msg) = send_event_wait_ok(&mut ws, &bob_ephem).await;
+        assert!(!ok);
+        assert_eq!(msg, "restricted: rejected by p1");
+        assert_eq!(*log.lock().unwrap(), vec!["p1"]);
+
+        log.lock().unwrap().clear();
+        let bob_stored = signed(&bob, KIND_TEXT_NOTE, "bob-stored", 30, vec![]).await;
+        let (ok, msg) = send_event_wait_ok(&mut ws, &bob_stored).await;
+        assert!(!ok);
+        assert_eq!(msg, "restricted: rejected by p1");
+        assert_eq!(*log.lock().unwrap(), vec!["p1"]);
+
+        // on_req short-circuit: p1 closes kind 4 without calling p2; kind 9 closes via p2.
+        log.lock().unwrap().clear();
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Req {
+                subscription_id: "s-k4".into(),
+                filters: vec![FilterSnapshot::new().kind(4)],
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                panic!("expected CLOSED");
+            };
+            if let Some(RelayMessage::Closed {
+                subscription_id,
+                message,
+            }) = decode_relay_message(txt.as_str()).unwrap()
+                && subscription_id == "s-k4"
+            {
+                assert_eq!(message, "restricted: closed by p1");
+                break;
+            }
+        }
+        assert_eq!(*log.lock().unwrap(), vec!["p1"]);
+
+        log.lock().unwrap().clear();
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Req {
+                subscription_id: "s-k9".into(),
+                filters: vec![FilterSnapshot::new().kind(9)],
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                panic!("expected CLOSED");
+            };
+            if let Some(RelayMessage::Closed {
+                subscription_id,
+                message,
+            }) = decode_relay_message(txt.as_str()).unwrap()
+                && subscription_id == "s-k9"
+            {
+                assert_eq!(message, "restricted: closed by p2");
+                break;
+            }
+        }
+        assert_eq!(*log.lock().unwrap(), vec!["p1", "p2"]);
+
+        // can_read_event across p1 (1059) and p2 (1060) on both backfill and live.
+        let hidden_p1 = signed(&alice, 1059, "h1", 15, vec![]).await;
+        let hidden_p2 = signed(&alice, 1060, "h2", 16, vec![]).await;
+        for ev in [&hidden_p1, &hidden_p2] {
+            let (ok, _) = send_event_wait_ok(&mut ws, ev).await;
+            assert!(ok);
+        }
+
+        let backfill = subscribe_until_eose(&mut ws, "all", vec![FilterSnapshot::new()]).await;
+        assert!(!backfill.contains(&hidden_p1.id));
+        assert!(!backfill.contains(&hidden_p2.id));
+        assert!(backfill.contains(&victim1.id));
+        assert!(backfill.contains(&victim2.id));
+
+        // Merged WriteEffects from p1 + p2 + live hidden event filtering.
+        let hidden_p2_live = signed(&alice, 1060, "h2-live", 22, vec![]).await;
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Event(hidden_p2_live.clone()))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let trigger = signed(&alice, KIND_TEXT_NOTE, "trigger", 25, vec![]).await;
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Event(trigger.clone()))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        let mut live_ids = Vec::new();
+        loop {
+            let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                panic!("expected OK");
+            };
+            match decode_relay_message(txt.as_str()).unwrap() {
+                Some(RelayMessage::Event { event, .. }) => live_ids.push(event.id),
+                Some(RelayMessage::Ok {
+                    event_id,
+                    accepted: true,
+                    ..
+                }) if event_id == trigger.id => break,
+                _ => {}
+            }
+        }
+        assert_eq!(live_ids, vec![trigger.id, emitted1.id, emitted2.id]);
+        assert!(!live_ids.contains(&hidden_p2_live.id));
+
+        store.flush();
+        assert!(
+            store
+                .query(&[FilterSnapshot::new().ids([victim1.id, victim2.id])], None)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!store.is_deleted(&victim1.id, &victim1.pubkey).unwrap());
+        assert!(store.is_deleted(&victim2.id, &victim2.pubkey).unwrap());
+        assert_eq!(
+            store
+                .query(
+                    &[FilterSnapshot::new().ids([trigger.id, emitted1.id, emitted2.id])],
+                    None
+                )
+                .unwrap()
+                .len(),
+            3
+        );
+
+        drop(ws);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn on_commit_runs_after_commit_before_broadcast_and_drops_on_abort() {
+        let alice = TestAccount::new("alice");
+        let relay = TestAccount::new("relay");
+
+        // Part A: successful commit runs hooks in registration order BEFORE broadcast and passes
+        // only actually admitted emitted events.
+        {
+            let backend = MemoryStoreBackend::unbounded();
+            let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
+            let visible = Arc::new(RwLock::new(HashSet::<EventId>::new()));
+            let hook_order = Arc::new(StdMutex::new(Vec::<&'static str>::new()));
+            let admitted_seen = Arc::new(StdMutex::new(Vec::<EventId>::new()));
+
+            let admitted_emit = signed(&relay, KIND_TEXT_NOTE, "admitted", 101, vec![]).await;
+            let mut unsigned_emit = signed(&relay, KIND_TEXT_NOTE, "unsigned", 102, vec![]).await;
+            unsigned_emit.sig = None;
+            let victim = signed(&alice, KIND_TEXT_NOTE, "victim", 100, vec![]).await;
+            store.write(&EventChange {
+                event: Some(EventWithRelays {
+                    event: Arc::new(victim.clone()),
+                    relays: BTreeSet::new(),
+                }),
+                ..Default::default()
+            });
+            store.flush();
+
+            struct FirstCommitPolicy {
+                visible: Arc<RwLock<HashSet<EventId>>>,
+                hook_order: Arc<StdMutex<Vec<&'static str>>>,
+                admitted_seen: Arc<StdMutex<Vec<EventId>>>,
+                emit: Vec<Event>,
+                delete_id: EventId,
+                target: DeletionTarget,
+            }
+
+            #[async_trait::async_trait]
+            impl RelayPolicy for FirstCommitPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    let visible = Arc::clone(&self.visible);
+                    let hook_order = Arc::clone(&self.hook_order);
+                    let admitted_seen = Arc::clone(&self.admitted_seen);
+                    let expected_delete = self.delete_id;
+                    let expected_target = self.target.clone();
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: self.emit.clone(),
+                        delete_ids: vec![self.delete_id],
+                        mark_deleted: vec![self.target.clone()],
+                    })
+                    .on_commit(move |committed| {
+                        hook_order.lock().unwrap().push("p1");
+                        // Make trigger + emitted visible ONLY inside on_commit; if broadcast ran
+                        // before on_commit, watcher would miss them!
+                        let mut guard = visible.write().unwrap();
+                        guard.insert(committed.trigger.id);
+                        for ev in committed.emitted {
+                            guard.insert(ev.id);
+                        }
+                        *admitted_seen.lock().unwrap() =
+                            committed.emitted.iter().map(|e| e.id).collect();
+                        assert!(committed.delete_ids.contains(&expected_delete));
+                        assert!(committed.mark_deleted.contains(&expected_target));
+                    }))
+                }
+
+                fn can_read_event(&self, _ctx: &ConnectionContext, event: &Event) -> bool {
+                    self.visible.read().unwrap().contains(&event.id)
+                }
+            }
+
+            struct SecondCommitPolicy {
+                hook_order: Arc<StdMutex<Vec<&'static str>>>,
+            }
+
+            #[async_trait::async_trait]
+            impl RelayPolicy for SecondCommitPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    let hook_order = Arc::clone(&self.hook_order);
+                    Ok(StoredEffects::default().on_commit(move |_| {
+                        hook_order.lock().unwrap().push("p2");
+                    }))
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(FirstCommitPolicy {
+                    visible: Arc::clone(&visible),
+                    hook_order: Arc::clone(&hook_order),
+                    admitted_seen: Arc::clone(&admitted_seen),
+                    emit: vec![admitted_emit.clone(), unsigned_emit],
+                    delete_id: victim.id,
+                    target: DeletionTarget::Id {
+                        id: victim.id,
+                        author: victim.pubkey,
+                    },
+                })
+                .policy(SecondCommitPolicy {
+                    hook_order: Arc::clone(&hook_order),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            subscribe_until_eose(&mut ws, "watch", vec![FilterSnapshot::new()]).await;
+
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "go", 103, vec![]).await;
+            ws.send(Message::Text(
+                encode_client_message(&ClientMessage::Event(trigger.clone()))
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+            let mut received = Vec::new();
+            loop {
+                let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                    panic!("expected OK");
+                };
+                match decode_relay_message(txt.as_str()).unwrap() {
+                    Some(RelayMessage::Event { event, .. }) => received.push(event.id),
+                    Some(RelayMessage::Ok {
+                        event_id,
+                        accepted: true,
+                        ..
+                    }) if event_id == trigger.id => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(received, vec![trigger.id, admitted_emit.id]);
+            assert_eq!(*hook_order.lock().unwrap(), vec!["p1", "p2"]);
+            assert_eq!(*admitted_seen.lock().unwrap(), vec![admitted_emit.id]);
+
+            drop(ws);
+            handle.shutdown().await;
+        }
+
+        // Part B: later policy returns Err -> earlier policy's on_commit is dropped without running.
+        {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let ran = Arc::new(AtomicBool::new(false));
+
+            struct OkWithHook {
+                ran: Arc<AtomicBool>,
+                emit: Event,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for OkWithHook {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    let ran = Arc::clone(&self.ran);
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: vec![self.emit.clone()],
+                        ..Default::default()
+                    })
+                    .on_commit(move |_| {
+                        ran.store(true, Ordering::SeqCst);
+                    }))
+                }
+            }
+            struct AbortPolicy;
+            #[async_trait::async_trait]
+            impl RelayPolicy for AbortPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    Err("restricted: aborted by p2".into())
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(OkWithHook {
+                    ran: Arc::clone(&ran),
+                    emit: signed(&relay, KIND_TEXT_NOTE, "never", 200, vec![]).await,
+                })
+                .policy(AbortPolicy)
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "abort", 201, vec![]).await;
+            let (accepted, message) = send_event_wait_ok(&mut ws, &trigger).await;
+            assert!(!accepted);
+            assert_eq!(message, "restricted: aborted by p2");
+            assert!(!ran.load(Ordering::SeqCst));
+            store.flush();
+            assert_eq!(store.count().unwrap(), 0);
+
+            drop(ws);
+            handle.shutdown().await;
+        }
+
+        // Part C: commit_stored_with_effects hits StorageError -> on_commit is dropped without running.
+        {
+            let backend = RecordingFaultBackend::new();
+            let fail_latest_kind = Arc::clone(&backend.fail_latest_kind);
+            let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
+            let ran = Arc::new(AtomicBool::new(false));
+
+            struct FaultCommitPolicy {
+                ran: Arc<AtomicBool>,
+                emit: Event,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for FaultCommitPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    let ran = Arc::clone(&self.ran);
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: vec![self.emit.clone()],
+                        ..Default::default()
+                    })
+                    .on_commit(move |_| {
+                        ran.store(true, Ordering::SeqCst);
+                    }))
+                }
+            }
+
+            let emit_addr = signed(&relay, 30_000, "state", 300, vec![Tag::identifier("g")]).await;
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(FaultCommitPolicy {
+                    ran: Arc::clone(&ran),
+                    emit: emit_addr,
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            *fail_latest_kind.lock().unwrap() = Some(30_000);
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "fault", 301, vec![]).await;
+            let (accepted, message) = send_event_wait_ok(&mut ws, &trigger).await;
+            assert!(!accepted);
+            assert!(message.starts_with("error:"));
+            assert!(!ran.load(Ordering::SeqCst));
+            store.flush();
+            assert_eq!(store.count().unwrap(), 0);
+
+            drop(ws);
+            handle.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_overlay_order_independent_coordinate_coalescing() {
+        let alice = TestAccount::new("alice");
+        let relay = TestAccount::new("relay");
+        let v_older = signed(&relay, 30_000, "v1", 100, vec![Tag::identifier("room")]).await;
+        let v_newer = signed(&relay, 30_000, "v2", 200, vec![Tag::identifier("room")]).await;
+
+        struct EmitOne {
+            ev: Event,
+            committed_emitted: Arc<StdMutex<Vec<EventId>>>,
+        }
+        #[async_trait::async_trait]
+        impl RelayPolicy for EmitOne {
+            async fn on_stored(
+                &self,
+                _ctx: &ConnectionContext,
+                _event: &Event,
+            ) -> Result<StoredEffects, String> {
+                let committed_emitted = Arc::clone(&self.committed_emitted);
+                Ok(StoredEffects::new(WriteEffects {
+                    emit: vec![self.ev.clone()],
+                    ..Default::default()
+                })
+                .on_commit(move |c| {
+                    *committed_emitted.lock().unwrap() = c.emitted.iter().map(|e| e.id).collect();
+                }))
+            }
+        }
+
+        for (first, second) in [(&v_older, &v_newer), (&v_newer, &v_older)] {
+            let backend = RecordingFaultBackend::new();
+            let writes = Arc::clone(&backend.writes);
+            let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
+            let seen_a = Arc::new(StdMutex::new(Vec::new()));
+            let seen_b = Arc::new(StdMutex::new(Vec::new()));
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(EmitOne {
+                    ev: first.clone(),
+                    committed_emitted: Arc::clone(&seen_a),
+                })
+                .policy(EmitOne {
+                    ev: second.clone(),
+                    committed_emitted: Arc::clone(&seen_b),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            subscribe_until_eose(&mut ws, "sub", vec![FilterSnapshot::new()]).await;
+
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "coalesce", 300, vec![]).await;
+            ws.send(Message::Text(
+                encode_client_message(&ClientMessage::Event(trigger.clone()))
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+            let mut broadcast_ids = Vec::new();
+            loop {
+                let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                    panic!("expected OK");
+                };
+                match decode_relay_message(txt.as_str()).unwrap() {
+                    Some(RelayMessage::Event { event, .. }) => broadcast_ids.push(event.id),
+                    Some(RelayMessage::Ok {
+                        event_id,
+                        accepted: true,
+                        ..
+                    }) if event_id == trigger.id => break,
+                    _ => {}
+                }
+            }
+
+            assert_eq!(broadcast_ids, vec![trigger.id, v_newer.id]);
+            assert_eq!(*seen_a.lock().unwrap(), vec![v_newer.id]);
+            assert_eq!(*seen_b.lock().unwrap(), vec![v_newer.id]);
+
+            drop(ws);
+            handle.shutdown().await;
+
+            // Only trigger + winning v_newer were written; superseded v_older was never written.
+            let recorded = writes.lock().unwrap();
+            let written_ids: Vec<EventId> = recorded
+                .iter()
+                .filter_map(|c| c.event.as_ref().map(EventWithRelays::id))
+                .collect();
+            assert_eq!(written_ids, vec![trigger.id, v_newer.id]);
+            assert_eq!(
+                store
+                    .latest(&v_newer.coordinate().unwrap())
+                    .unwrap()
+                    .latest
+                    .map(|r| r.id),
+                Some(v_newer.id)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_overlay_suppresses_deleted_latest_resolves_nip09_and_prevents_resurrection() {
+        let alice = TestAccount::new("alice");
+        let relay = TestAccount::new("relay");
+
+        // 1. store.latest is suppressed when deleted in overlay, allowing an older coordinate version.
+        {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let existing_v2 =
+                signed(&relay, 30_000, "v2", 200, vec![Tag::identifier("room")]).await;
+            let replacement_v1 =
+                signed(&relay, 30_000, "v1", 100, vec![Tag::identifier("room")]).await;
+            let coord = existing_v2.coordinate().unwrap();
+            store.write(&EventChange {
+                event: Some(EventWithRelays {
+                    event: Arc::new(existing_v2.clone()),
+                    relays: BTreeSet::new(),
+                }),
+                ..Default::default()
+            });
+            store.flush();
+
+            struct ReplaceDeletedWithOlder {
+                delete_id: EventId,
+                emit: Event,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for ReplaceDeletedWithOlder {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: vec![self.emit.clone()],
+                        delete_ids: vec![self.delete_id],
+                        ..Default::default()
+                    }))
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(ReplaceDeletedWithOlder {
+                    delete_id: existing_v2.id,
+                    emit: replacement_v1.clone(),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "swap", 300, vec![]).await;
+            let (ok, _) = send_event_wait_ok(&mut ws, &trigger).await;
+            assert!(ok);
+            drop(ws);
+            handle.shutdown().await;
+
+            assert_eq!(
+                store.latest(&coord).unwrap().latest.map(|r| r.id),
+                Some(replacement_v1.id)
+            );
+            assert!(
+                store
+                    .query(&[FilterSnapshot::new().id(existing_v2.id)], None)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                store
+                    .query(&[FilterSnapshot::new().id(replacement_v1.id)], None)
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+
+        // 2. NIP-09 deletion inside effects.emit resolves against overlay.live_events.
+        {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let intra_note = signed(&relay, KIND_TEXT_NOTE, "ephemeralized", 100, vec![]).await;
+            let intra_del = signed(
+                &relay,
+                fava_primitives::KIND_EVENT_DELETION,
+                "del",
+                101,
+                vec![Tag::event(intra_note.id)],
+            )
+            .await;
+
+            struct IntraBatchNip09 {
+                emit: Vec<Event>,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for IntraBatchNip09 {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: self.emit.clone(),
+                        ..Default::default()
+                    }))
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(IntraBatchNip09 {
+                    emit: vec![intra_note.clone(), intra_del.clone()],
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            subscribe_until_eose(&mut ws, "watch", vec![FilterSnapshot::new()]).await;
+
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "t", 102, vec![]).await;
+            ws.send(Message::Text(
+                encode_client_message(&ClientMessage::Event(trigger.clone()))
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            let mut broadcast_ids = Vec::new();
+            loop {
+                let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                    panic!("expected OK");
+                };
+                match decode_relay_message(txt.as_str()).unwrap() {
+                    Some(RelayMessage::Event { event, .. }) => broadcast_ids.push(event.id),
+                    Some(RelayMessage::Ok {
+                        event_id,
+                        accepted: true,
+                        ..
+                    }) if event_id == trigger.id => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(broadcast_ids, vec![trigger.id, intra_del.id]);
+
+            drop(ws);
+            handle.shutdown().await;
+
+            assert!(
+                store
+                    .query(&[FilterSnapshot::new().id(intra_note.id)], None)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                store
+                    .is_deleted(&intra_note.id, &intra_note.pubkey)
+                    .unwrap()
+            );
+        }
+
+        // 3. Emitted ID or trigger ID in delete_ids cannot resurrect or leave dangling coordinate pointers.
+        {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let emitted_addr = signed(
+                &relay,
+                30_000,
+                "emit-addr",
+                100,
+                vec![Tag::identifier("e-room")],
+            )
+            .await;
+            let emitted_coord = emitted_addr.coordinate().unwrap();
+            let trigger_addr = signed(
+                &alice,
+                30_000,
+                "trig-addr",
+                101,
+                vec![Tag::identifier("t-room")],
+            )
+            .await;
+            let trigger_coord = trigger_addr.coordinate().unwrap();
+
+            struct SelfDeletingPolicy {
+                emitted_addr: Event,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for SelfDeletingPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    if event.content == "trig-addr" {
+                        Ok(StoredEffects::new(WriteEffects {
+                            emit: vec![self.emitted_addr.clone()],
+                            delete_ids: vec![event.id, self.emitted_addr.id],
+                            ..Default::default()
+                        }))
+                    } else {
+                        Ok(StoredEffects::default())
+                    }
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(SelfDeletingPolicy {
+                    emitted_addr: emitted_addr.clone(),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            let (ok, _) = send_event_wait_ok(&mut ws, &trigger_addr).await;
+            assert!(ok);
+
+            store.flush();
+            assert_eq!(store.count().unwrap(), 0);
+            assert_eq!(store.latest(&emitted_coord).unwrap().latest, None);
+            assert_eq!(store.latest(&trigger_coord).unwrap().latest, None);
+
+            // Re-submitting emitted_addr and trigger coordinate must succeed cleanly, not fail
+            // with Duplicate/Superseded from a dangling coordinate pointer!
+            let (ok_emitted, msg_emitted) = send_event_wait_ok(&mut ws, &emitted_addr).await;
+            assert!(
+                ok_emitted,
+                "unexpected rejection for emitted_addr: {msg_emitted}"
+            );
+            assert_eq!(msg_emitted, "");
+
+            let resubmitted = signed(
+                &alice,
+                30_000,
+                "older-ok",
+                50,
+                vec![Tag::identifier("t-room")],
+            )
+            .await;
+            let (ok_trig, msg_trig) = send_event_wait_ok(&mut ws, &resubmitted).await;
+            assert!(ok_trig, "unexpected rejection for resubmitted: {msg_trig}");
+            assert_eq!(msg_trig, "");
+
+            drop(ws);
+            handle.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_overlay_cancelled_tentative_replaces_prevents_duplicate_coordinates() {
+        let alice = TestAccount::new("alice");
+        let relay = TestAccount::new("relay");
+
+        // Repro 1A-i: trigger replaces `existing` (t=100), intra-batch kind 5 cancels `trigger`,
+        // and an older candidate (t=50) must see `existing` (not suppressed by tentative `replaces`)
+        // so `store` keeps only `existing` with zero duplicate coordinate rows.
+        {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let existing =
+                signed(&alice, 30_000, "existing", 100, vec![Tag::identifier("r")]).await;
+            let coord = existing.coordinate().unwrap();
+            store.write(&EventChange {
+                event: Some(EventWithRelays {
+                    event: Arc::new(existing.clone()),
+                    relays: BTreeSet::new(),
+                }),
+                ..Default::default()
+            });
+            store.flush();
+
+            let trigger = signed(&alice, 30_000, "trig-v2", 200, vec![Tag::identifier("r")]).await;
+            let del_trigger = signed(
+                &alice,
+                fava_primitives::KIND_EVENT_DELETION,
+                "del-trig",
+                250,
+                vec![Tag::event(trigger.id)],
+            )
+            .await;
+            let stale_emit =
+                signed(&alice, 30_000, "stale-v0", 50, vec![Tag::identifier("r")]).await;
+            let seen_trigger_committed = Arc::new(StdMutex::new(None::<bool>));
+
+            struct Repro1APolicy {
+                emit: Vec<Event>,
+                seen_trigger_committed: Arc<StdMutex<Option<bool>>>,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for Repro1APolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    let seen = Arc::clone(&self.seen_trigger_committed);
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: self.emit.clone(),
+                        ..Default::default()
+                    })
+                    .on_commit(move |c| {
+                        *seen.lock().unwrap() = Some(c.trigger_committed);
+                    }))
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(Repro1APolicy {
+                    emit: vec![del_trigger.clone(), stale_emit.clone()],
+                    seen_trigger_committed: Arc::clone(&seen_trigger_committed),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            let (ok, msg) = send_event_wait_ok(&mut ws, &trigger).await;
+            assert!(ok, "unexpected failure: {msg}");
+            drop(ws);
+            handle.shutdown().await;
+
+            assert_eq!(*seen_trigger_committed.lock().unwrap(), Some(false));
+            let rows = store
+                .query(&[FilterSnapshot::new().kind(30_000).identifier("r")], None)
+                .unwrap();
+            assert_eq!(rows.len(), 1, "must not leave duplicate coordinate rows");
+            assert_eq!(rows[0].id(), existing.id);
+            assert_eq!(
+                store.latest(&coord).unwrap().latest.map(|r| r.id),
+                Some(existing.id)
+            );
+        }
+
+        // Repro 1A-ii: emitted `newer` (t=200) tentatively replaces `existing` (t=100), then
+        // `del_newer` cancels `newer`; `stale` (t=50) must be superseded by `existing`, while
+        // `middle` (t=150) cleanly replaces `existing`.
+        for (candidate, expected_winner) in [
+            (
+                signed(&relay, 30_000, "stale", 50, vec![Tag::identifier("r2")]).await,
+                "existing",
+            ),
+            (
+                signed(&relay, 30_000, "middle", 150, vec![Tag::identifier("r2")]).await,
+                "middle",
+            ),
+        ] {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let existing =
+                signed(&relay, 30_000, "existing", 100, vec![Tag::identifier("r2")]).await;
+            let coord = existing.coordinate().unwrap();
+            store.write(&EventChange {
+                event: Some(EventWithRelays {
+                    event: Arc::new(existing.clone()),
+                    relays: BTreeSet::new(),
+                }),
+                ..Default::default()
+            });
+            store.flush();
+
+            let newer = signed(&relay, 30_000, "newer", 200, vec![Tag::identifier("r2")]).await;
+            let del_newer = signed(
+                &relay,
+                fava_primitives::KIND_EVENT_DELETION,
+                "del-newer",
+                250,
+                vec![Tag::event(newer.id)],
+            )
+            .await;
+
+            struct Repro1AEmitPolicy {
+                emit: Vec<Event>,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for Repro1AEmitPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    if event.content == "go" {
+                        Ok(StoredEffects::new(WriteEffects {
+                            emit: self.emit.clone(),
+                            ..Default::default()
+                        }))
+                    } else {
+                        Ok(StoredEffects::default())
+                    }
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(Repro1AEmitPolicy {
+                    emit: vec![newer, del_newer, candidate.clone()],
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "go", 300, vec![]).await;
+            let (ok, _) = send_event_wait_ok(&mut ws, &trigger).await;
+            assert!(ok);
+            drop(ws);
+            handle.shutdown().await;
+
+            let expected_id = if expected_winner == "existing" {
+                existing.id
+            } else {
+                candidate.id
+            };
+            let rows = store
+                .query(&[FilterSnapshot::new().kind(30_000).identifier("r2")], None)
+                .unwrap();
+            assert_eq!(rows.len(), 1, "must not leave duplicate coordinate rows");
+            assert_eq!(rows[0].id(), expected_id);
+            assert_eq!(
+                store.latest(&coord).unwrap().latest.map(|r| r.id),
+                Some(expected_id)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_overlay_fixed_point_cancels_superseded_trigger_deleted_in_emit() {
+        let alice = TestAccount::new("alice");
+
+        // Repro 1B: `trigger` (t=100) is superseded by `newer` (t=200) in `emit`, and an
+        // intra-batch kind 5 (`del_coord` via `a`-tag, or `del_both` via `e`-tags) deletes the
+        // coordinate / both. Fixed-point re-prepare must cancel `trigger` so it is never stored,
+        // never broadcast, and reports `trigger_committed == false`.
+        for use_coord_tag in [true, false] {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let trigger = signed(
+                &alice,
+                30_000,
+                "trig-v1",
+                100,
+                vec![Tag::identifier("room")],
+            )
+            .await;
+            let coord = trigger.coordinate().unwrap();
+            let newer = signed(
+                &alice,
+                30_000,
+                "emit-v2",
+                200,
+                vec![Tag::identifier("room")],
+            )
+            .await;
+            let del = if use_coord_tag {
+                signed(
+                    &alice,
+                    fava_primitives::KIND_EVENT_DELETION,
+                    "del-coord",
+                    250,
+                    vec![Tag::coordinate(&coord, None)],
+                )
+                .await
+            } else {
+                signed(
+                    &alice,
+                    fava_primitives::KIND_EVENT_DELETION,
+                    "del-both",
+                    250,
+                    vec![Tag::event(newer.id), Tag::event(trigger.id)],
+                )
+                .await
+            };
+
+            type SeenCommit = Arc<StdMutex<Option<(bool, Vec<EventId>)>>>;
+            let seen_commit: SeenCommit = Arc::new(StdMutex::new(None));
+
+            struct Repro1BPolicy {
+                emit: Vec<Event>,
+                seen_commit: SeenCommit,
+            }
+            #[async_trait::async_trait]
+            impl RelayPolicy for Repro1BPolicy {
+                async fn on_stored(
+                    &self,
+                    _ctx: &ConnectionContext,
+                    _event: &Event,
+                ) -> Result<StoredEffects, String> {
+                    let seen = Arc::clone(&self.seen_commit);
+                    Ok(StoredEffects::new(WriteEffects {
+                        emit: self.emit.clone(),
+                        ..Default::default()
+                    })
+                    .on_commit(move |c| {
+                        *seen.lock().unwrap() = Some((
+                            c.trigger_committed,
+                            c.emitted.iter().map(|e| e.id).collect(),
+                        ));
+                    }))
+                }
+            }
+
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(Repro1BPolicy {
+                    emit: vec![newer.clone(), del.clone()],
+                    seen_commit: Arc::clone(&seen_commit),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            subscribe_until_eose(&mut ws, "watch", vec![FilterSnapshot::new()]).await;
+
+            ws.send(Message::Text(
+                encode_client_message(&ClientMessage::Event(trigger.clone()))
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+            let mut broadcast_ids = Vec::new();
+            loop {
+                let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                    panic!("expected OK");
+                };
+                match decode_relay_message(txt.as_str()).unwrap() {
+                    Some(RelayMessage::Event { event, .. }) => broadcast_ids.push(event.id),
+                    Some(RelayMessage::Ok {
+                        event_id,
+                        accepted: true,
+                        ..
+                    }) if event_id == trigger.id => break,
+                    _ => {}
+                }
+            }
+            drop(ws);
+            handle.shutdown().await;
+
+            assert_eq!(broadcast_ids, vec![del.id]);
+            assert_eq!(*seen_commit.lock().unwrap(), Some((false, vec![del.id])));
+            assert!(
+                store
+                    .query(&[FilterSnapshot::new().ids([trigger.id, newer.id])], None)
+                    .unwrap()
+                    .is_empty(),
+                "deleted trigger and emitted event must not remain stored"
+            );
+            assert_eq!(store.latest(&coord).unwrap().latest, None);
+            if !use_coord_tag {
+                assert!(store.is_deleted(&trigger.id, &trigger.pubkey).unwrap());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_overlay_coordinate_fallback_when_top_candidate_is_id_deleted() {
+        let alice = TestAccount::new("alice");
+        let relay = TestAccount::new("relay");
+        let v_older = signed(&relay, 30_000, "v1", 100, vec![Tag::identifier("room")]).await;
+        let v_newer = signed(&relay, 30_000, "v2", 200, vec![Tag::identifier("room")]).await;
+        let coord = v_older.coordinate().unwrap();
+
+        struct EmitPolicy {
+            emit: Vec<Event>,
+            seen_emitted: Arc<StdMutex<Vec<EventId>>>,
+        }
+        #[async_trait::async_trait]
+        impl RelayPolicy for EmitPolicy {
+            async fn on_stored(
+                &self,
+                _ctx: &ConnectionContext,
+                _event: &Event,
+            ) -> Result<StoredEffects, String> {
+                let seen = Arc::clone(&self.seen_emitted);
+                Ok(StoredEffects::new(WriteEffects {
+                    emit: self.emit.clone(),
+                    ..Default::default()
+                })
+                .on_commit(move |c| {
+                    *seen.lock().unwrap() = c.emitted.iter().map(|e| e.id).collect();
+                }))
+            }
+        }
+
+        // Repro 2A: `v_newer` is ID-deleted in store; lower-ranked `v_older` must survive
+        // regardless of candidate order in `emit`.
+        for emit_order in [
+            vec![v_older.clone(), v_newer.clone()],
+            vec![v_newer.clone(), v_older.clone()],
+        ] {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            store.write(&EventChange {
+                mark_deleted: vec![DeletionTarget::Id {
+                    id: v_newer.id,
+                    author: v_newer.pubkey,
+                }],
+                ..Default::default()
+            });
+            store.flush();
+
+            let seen_emitted = Arc::new(StdMutex::new(Vec::new()));
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(EmitPolicy {
+                    emit: emit_order,
+                    seen_emitted: Arc::clone(&seen_emitted),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            subscribe_until_eose(&mut ws, "watch", vec![FilterSnapshot::new()]).await;
+
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "go", 300, vec![]).await;
+            ws.send(Message::Text(
+                encode_client_message(&ClientMessage::Event(trigger.clone()))
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+            let mut broadcast_ids = Vec::new();
+            loop {
+                let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                    panic!("expected OK");
+                };
+                match decode_relay_message(txt.as_str()).unwrap() {
+                    Some(RelayMessage::Event { event, .. }) => broadcast_ids.push(event.id),
+                    Some(RelayMessage::Ok {
+                        event_id,
+                        accepted: true,
+                        ..
+                    }) if event_id == trigger.id => break,
+                    _ => {}
+                }
+            }
+            drop(ws);
+            handle.shutdown().await;
+
+            assert_eq!(broadcast_ids, vec![trigger.id, v_older.id]);
+            assert_eq!(*seen_emitted.lock().unwrap(), vec![v_older.id]);
+            assert_eq!(
+                store.latest(&coord).unwrap().latest.map(|r| r.id),
+                Some(v_older.id)
+            );
+        }
+
+        // Repro 2B: `v_newer` is ID-deleted by an intra-batch NIP-09 kind 5 (placed either
+        // before or after `v_newer`); `v_older` must survive.
+        let del_newer = signed(
+            &relay,
+            fava_primitives::KIND_EVENT_DELETION,
+            "del-v2",
+            250,
+            vec![Tag::event(v_newer.id)],
+        )
+        .await;
+        for emit_order in [
+            vec![v_older.clone(), v_newer.clone(), del_newer.clone()],
+            vec![del_newer.clone(), v_older.clone(), v_newer.clone()],
+        ] {
+            let store: Arc<dyn EventCache> =
+                Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+            let seen_emitted = Arc::new(StdMutex::new(Vec::new()));
+            let handle = RelayServer::builder(Arc::clone(&store))
+                .policy(EmitPolicy {
+                    emit: emit_order,
+                    seen_emitted: Arc::clone(&seen_emitted),
+                })
+                .build()
+                .bind("127.0.0.1:0")
+                .await
+                .unwrap();
+
+            let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+            subscribe_until_eose(&mut ws, "watch", vec![FilterSnapshot::new()]).await;
+
+            let trigger = signed(&alice, KIND_TEXT_NOTE, "go-2b", 301, vec![]).await;
+            ws.send(Message::Text(
+                encode_client_message(&ClientMessage::Event(trigger.clone()))
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+
+            let mut broadcast_ids = Vec::new();
+            loop {
+                let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                    panic!("expected OK");
+                };
+                match decode_relay_message(txt.as_str()).unwrap() {
+                    Some(RelayMessage::Event { event, .. }) => broadcast_ids.push(event.id),
+                    Some(RelayMessage::Ok {
+                        event_id,
+                        accepted: true,
+                        ..
+                    }) if event_id == trigger.id => break,
+                    _ => {}
+                }
+            }
+            drop(ws);
+            handle.shutdown().await;
+
+            assert_eq!(broadcast_ids.len(), 3);
+            assert!(broadcast_ids.contains(&trigger.id));
+            assert!(broadcast_ids.contains(&v_older.id));
+            assert!(broadcast_ids.contains(&del_newer.id));
+            assert!(!broadcast_ids.contains(&v_newer.id));
+
+            let committed_ids = seen_emitted.lock().unwrap().clone();
+            assert_eq!(committed_ids.len(), 2);
+            assert!(committed_ids.contains(&v_older.id));
+            assert!(committed_ids.contains(&del_newer.id));
+            assert_eq!(
+                store.latest(&coord).unwrap().latest.map(|r| r.id),
+                Some(v_older.id)
+            );
+            assert!(store.is_deleted(&v_newer.id, &v_newer.pubkey).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_deduplicates_ephemeral_events_across_stacked_policies() {
+        let alice = TestAccount::new("alice");
+        let relay = TestAccount::new("relay");
+        let store: Arc<dyn EventCache> = Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
+
+        let ephem = signed(
+            &relay,
+            20_001,
+            "shared-ephem",
+            Timestamp::now().as_secs(),
+            vec![],
+        )
+        .await;
+        type SeenCommit = Arc<StdMutex<Option<(bool, Vec<EventId>)>>>;
+        let seen_a: SeenCommit = Arc::new(StdMutex::new(None));
+        let seen_b: SeenCommit = Arc::new(StdMutex::new(None));
+
+        struct EmitEphemPolicy {
+            ephem: Event,
+            seen: SeenCommit,
+        }
+        #[async_trait::async_trait]
+        impl RelayPolicy for EmitEphemPolicy {
+            async fn on_stored(
+                &self,
+                _ctx: &ConnectionContext,
+                _event: &Event,
+            ) -> Result<StoredEffects, String> {
+                let seen = Arc::clone(&self.seen);
+                Ok(StoredEffects::new(WriteEffects {
+                    emit: vec![self.ephem.clone()],
+                    ..Default::default()
+                })
+                .on_commit(move |c| {
+                    *seen.lock().unwrap() = Some((
+                        c.trigger_committed,
+                        c.emitted.iter().map(|e| e.id).collect(),
+                    ));
+                }))
+            }
+        }
+
+        let handle = RelayServer::builder(Arc::clone(&store))
+            .policy(EmitEphemPolicy {
+                ephem: ephem.clone(),
+                seen: Arc::clone(&seen_a),
+            })
+            .policy(EmitEphemPolicy {
+                ephem: ephem.clone(),
+                seen: Arc::clone(&seen_b),
+            })
+            .build()
+            .bind("127.0.0.1:0")
+            .await
+            .unwrap();
+
+        let (mut ws, _) = connect_async(handle.url().as_str()).await.unwrap();
+        subscribe_until_eose(&mut ws, "watch", vec![FilterSnapshot::new()]).await;
+
+        let trigger = signed(&alice, KIND_TEXT_NOTE, "trig", 100, vec![]).await;
+        ws.send(Message::Text(
+            encode_client_message(&ClientMessage::Event(trigger.clone()))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        let mut broadcast_ids = Vec::new();
+        loop {
+            let Some(Ok(Message::Text(txt))) = ws.next().await else {
+                panic!("expected OK");
+            };
+            match decode_relay_message(txt.as_str()).unwrap() {
+                Some(RelayMessage::Event { event, .. }) => broadcast_ids.push(event.id),
+                Some(RelayMessage::Ok {
+                    event_id,
+                    accepted: true,
+                    ..
+                }) if event_id == trigger.id => break,
+                _ => {}
+            }
+        }
+        drop(ws);
+        handle.shutdown().await;
+
+        assert_eq!(broadcast_ids, vec![trigger.id, ephem.id]);
+        assert_eq!(*seen_a.lock().unwrap(), Some((true, vec![ephem.id])));
+        assert_eq!(*seen_b.lock().unwrap(), Some((true, vec![ephem.id])));
+        assert_eq!(store.count().unwrap(), 1); // trigger only; ephemeral is never stored
     }
 }

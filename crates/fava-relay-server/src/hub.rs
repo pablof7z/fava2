@@ -9,7 +9,7 @@ use fava_primitives::{Event, FilterIndex, FilterSnapshot, PreparedEvent, PublicK
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::policy::{ConnectionContext, ConnectionId, RelayPolicy};
+use crate::policy::{ConnectionContext, ConnectionId, RelayPolicy, can_read_event};
 
 /// Per-subscription monotonic slot separating replacements that reuse a client `sub_id`.
 pub(crate) type SubscriptionSlot = u64;
@@ -260,7 +260,7 @@ impl SubscriptionHub {
     ///
     /// Slow peers whose bounded outbound channel is full are disconnected and unregistered cleanly
     /// without blocking event ingestion or delivery to healthy peers.
-    pub(crate) fn broadcast(&mut self, event: Arc<Event>, policy: &dyn RelayPolicy) {
+    pub(crate) fn broadcast(&mut self, event: Arc<Event>, policies: &[Arc<dyn RelayPolicy>]) {
         let prepared = PreparedEvent::new(&event);
         let matched = self.index.matching(&prepared);
         if matched.is_empty() {
@@ -280,7 +280,7 @@ impl SubscriptionHub {
                 continue;
             };
             let ctx = contexts.entry(conn_id).or_insert_with(|| conn.context());
-            if !policy.can_read_event(ctx, &event) {
+            if !can_read_event(policies, ctx, &event) {
                 continue;
             }
             let Some(sub) = self.subscriptions.get_mut(&key) else {
@@ -346,8 +346,6 @@ mod tests {
     use super::*;
     use fava_primitives::{KIND_TEXT_NOTE, Tags, Timestamp, compute_id};
 
-    use crate::policy::AllowAllPolicy;
-
     fn peer_addr(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
     }
@@ -395,13 +393,13 @@ mod tests {
         let mut delivered = 0_u64;
 
         for i in 0..total_regular {
-            hub.broadcast(synthetic_event(i, KIND_TEXT_NOTE), &AllowAllPolicy);
+            hub.broadcast(synthetic_event(i, KIND_TEXT_NOTE), &[]);
             while rx.try_recv().is_ok() {
                 delivered += 1;
             }
         }
         for i in 0..total_ephemeral {
-            hub.broadcast(synthetic_event(total_regular + i, 20_001), &AllowAllPolicy);
+            hub.broadcast(synthetic_event(total_regular + i, 20_001), &[]);
             while rx.try_recv().is_ok() {
                 delivered += 1;
             }
@@ -433,8 +431,8 @@ mod tests {
             .unwrap();
         let e1 = synthetic_event(1, KIND_TEXT_NOTE);
         let e2 = synthetic_event(2, KIND_TEXT_NOTE);
-        hub.broadcast(Arc::clone(&e1), &AllowAllPolicy);
-        hub.broadcast(Arc::clone(&e2), &AllowAllPolicy);
+        hub.broadcast(Arc::clone(&e1), &[]);
+        hub.broadcast(Arc::clone(&e2), &[]);
         assert_eq!(hub.retained_event_count(), 2);
 
         match hub.take_staged_or_go_live(1, slot) {
@@ -455,9 +453,9 @@ mod tests {
         let slot2 = hub
             .begin_subscription(1, "s2".into(), vec![FilterSnapshot::new()])
             .unwrap();
-        hub.broadcast(synthetic_event(3, KIND_TEXT_NOTE), &AllowAllPolicy);
-        hub.broadcast(synthetic_event(4, KIND_TEXT_NOTE), &AllowAllPolicy);
-        hub.broadcast(synthetic_event(5, KIND_TEXT_NOTE), &AllowAllPolicy);
+        hub.broadcast(synthetic_event(3, KIND_TEXT_NOTE), &[]);
+        hub.broadcast(synthetic_event(4, KIND_TEXT_NOTE), &[]);
+        hub.broadcast(synthetic_event(5, KIND_TEXT_NOTE), &[]);
         assert!(hub.is_overflowed(1, slot2));
         assert_eq!(hub.retained_event_count(), 0);
         assert!(matches!(
@@ -507,7 +505,7 @@ mod tests {
         ));
 
         for i in 0..5 {
-            hub.broadcast(synthetic_event(i, KIND_TEXT_NOTE), &AllowAllPolicy);
+            hub.broadcast(synthetic_event(i, KIND_TEXT_NOTE), &[]);
         }
 
         assert!(slow_disconnect.is_cancelled());

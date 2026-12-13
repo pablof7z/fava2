@@ -16,7 +16,7 @@ use fava_primitives::{
 };
 use fava_relay_server::{
     AuthConfig, ConnectionContext, ReadDecision, RelayHandle, RelayInfo, RelayPolicy, RelayServer,
-    WriteDecision, WriteEffects,
+    StoredEffects, WriteDecision, WriteEffects,
 };
 use fava_test_support::TestAccount;
 use futures_util::{SinkExt, StreamExt};
@@ -280,13 +280,13 @@ impl RelayPolicy for WriteEffectsTestPolicy {
         &self,
         _ctx: &ConnectionContext,
         event: &Event,
-    ) -> Result<WriteEffects, String> {
+    ) -> Result<StoredEffects, String> {
         self.on_stored_calls.fetch_add(1, Ordering::SeqCst);
         if event.content == "abort-on-stored" {
             return Err("restricted: on_stored rejected".into());
         }
         if event.content != "emit-and-delete" {
-            return Ok(WriteEffects::default());
+            return Ok(StoredEffects::default());
         }
 
         let mut delete_ids = Vec::new();
@@ -334,11 +334,11 @@ impl RelayPolicy for WriteEffectsTestPolicy {
             recorded.insert("emitted-ephem".into(), emitted_ephem.clone());
         }
 
-        Ok(WriteEffects {
+        Ok(StoredEffects::new(WriteEffects {
             emit: vec![emitted_note, emitted_ephem],
             delete_ids,
             mark_deleted,
-        })
+        }))
     }
 }
 
@@ -372,14 +372,14 @@ impl RelayPolicy for SerializedQuotaPolicy {
         &self,
         _ctx: &ConnectionContext,
         _event: &Event,
-    ) -> Result<WriteEffects, String> {
+    ) -> Result<StoredEffects, String> {
         if self.in_flight_stored.fetch_add(1, Ordering::SeqCst) != 0 {
             self.overlap_detected.store(true, Ordering::SeqCst);
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
         self.quota_used.fetch_add(1, Ordering::SeqCst);
         self.in_flight_stored.fetch_sub(1, Ordering::SeqCst);
-        Ok(WriteEffects::default())
+        Ok(StoredEffects::default())
     }
 }
 
@@ -394,10 +394,10 @@ impl RelayPolicy for GatedOnStoredPolicy {
         &self,
         _ctx: &ConnectionContext,
         _event: &Event,
-    ) -> Result<WriteEffects, String> {
+    ) -> Result<StoredEffects, String> {
         self.entered.notify_one();
         self.release.notified().await;
-        Ok(WriteEffects::default())
+        Ok(StoredEffects::default())
     }
 }
 
@@ -2441,24 +2441,25 @@ async fn then_receives_events_before_ok(
     trigger_label: String,
 ) {
     let trigger_id = w.event(&trigger_label).id;
+    let pre_ok: Vec<EventId> = {
+        let peer = w.peer_mut(&name);
+        let (ok, message) = peer.wait_ok(trigger_id).await;
+        assert!(
+            ok,
+            "expected OK true for {trigger_label}, got false ({message:?})"
+        );
+        assert_eq!(message, "");
+        peer.pending_events
+            .iter()
+            .filter(|(sub, _)| sub == &sub_id)
+            .map(|(_, ev)| ev.id)
+            .collect()
+    };
     let expected: Vec<EventId> = expected_csv
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|label| w.event(label).id)
-        .collect();
-    let peer = w.peer_mut(&name);
-    let (ok, message) = peer.wait_ok(trigger_id).await;
-    assert!(
-        ok,
-        "expected OK true for {trigger_label}, got false ({message:?})"
-    );
-    assert_eq!(message, "");
-    let pre_ok: Vec<EventId> = peer
-        .pending_events
-        .iter()
-        .filter(|(sub, _)| sub == &sub_id)
-        .map(|(_, ev)| ev.id)
         .collect();
     assert_eq!(
         pre_ok, expected,

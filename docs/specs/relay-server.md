@@ -73,39 +73,48 @@ unknown/custom filter fields is noted to revisit later (A9).
   caller's custom `StoreBackend`), sharing one storage contract with clients rather than inventing a
   second relay store trait. No client crate depends on `fava-relay-server`.
 
-- A2. **Single-port HTTP/1.1 and WebSocket dispatch via `hyper` and `tokio-tungstenite`
-  (2026-12-05).** Each accepted TCP connection is served by `hyper::server::conn::http1` (with
-  `hyper_util::rt::TokioIo`, `http`, and `http-body-util`) so HTTP parsing, framing, and upgrade
-  handling use a real HTTP server stack rather than hand-rolled parsing. Dispatch checks
-  `Upgrade: websocket` before non-upgrade paths:
+- A2. **Single-port HTTP/1.1, WebSocket dispatch, and embeddable `RelayEndpoint` via `hyper` and
+  `tokio-tungstenite` (2026-12-05, updated 2026-12-13).** `RelayServer::into_endpoint(bound_url)`
+  converts a configured server into a cheaply `Clone`, `Send + Sync + 'static` `RelayEndpoint`
+  exposing `url() -> &RelayUrl`, `handle_http<B>(&self, req: &mut http::Request<B>, peer_addr: SocketAddr) -> Option<http::Response<bytes::Bytes>>`,
+  and idempotent `async fn shutdown(&self)`. Its public surface uses only `http::Request<B>` and
+  `http::Response<bytes::Bytes>` (never exposing `hyper::body::Incoming` or `http_body_util`) so an
+  outer `axum` or `hyper` router can embed a relay alongside custom HTTP routes on one listener:
   1. `HTTP GET` (HTTP/1.1+) with `Upgrade: websocket`, `Connection: upgrade`,
-     `Sec-WebSocket-Version: 13`, and `Sec-WebSocket-Key` answers `101 Switching Protocols` via
-     `hyper::upgrade::on` + `derive_accept_key`, upgrades the socket to
+     `Sec-WebSocket-Version: 13`, and a valid RFC 6455 `Sec-WebSocket-Key` (standard base64
+     encoding of 16 bytes) answers `Some(101 Switching Protocols)`
+     via `hyper::upgrade::on(req)` + `derive_accept_key` (or `Some(400 Bad Request)` on malformed
+     upgrade headers, `Some(503 Service Unavailable)` after shutdown), upgrades the socket to
      `tokio_tungstenite::WebSocketStream::from_raw_socket` with `max_message_size` applied, and
      starts the peer session.
-  2. `HTTP OPTIONS` answers `204 No Content` with `Access-Control-Allow-Origin: *`,
-     `Access-Control-Allow-Headers: *`, and `Access-Control-Allow-Methods: GET, OPTIONS`.
-  3. `HTTP GET` with `Accept: application/nostr+json` serves the configured NIP-11 JSON document
-     (`200 OK`, `Content-Type: application/nostr+json`, `Access-Control-Allow-Origin: *`), or
-     `404 Not Found` with `Access-Control-Allow-Origin: *` when no `RelayInfo` is configured.
-  4. All other HTTP requests receive `426 Upgrade Required` (`Upgrade: websocket`,
-     `Connection: Upgrade`, `Access-Control-Allow-Origin: *`); malformed or oversized HTTP/1.1
-     requests are rejected natively by `hyper`.
+  2. `HTTP GET` with `Accept: application/nostr+json` when `RelayInfo` is configured returns
+     `Some(200 OK)` with `Content-Type: application/nostr+json` and CORS headers
+     (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Headers: *`,
+     `Access-Control-Allow-Methods: GET, OPTIONS`).
+  3. All other requests (including `OPTIONS`, unconfigured NIP-11, and custom/streaming routes)
+     return `None` without consuming `req`.
 
-- A3. **NIP-01 `EVENT` admission, shared rules, deferred commit with fallible `on_stored`, fire-and-forget writes, and shutdown flush
+  `RelayServer::bind` and `RelayServer::serve` remain standalone entry points built on
+  `into_endpoint`: each accepted TCP connection runs `hyper::server::conn::http1` with upgrades,
+  delegating to `RelayEndpoint::handle_http` and handling `None` with standalone `OPTIONS`
+  (`204 No Content` + CORS headers), unconfigured NIP-11 `404 Not Found` (`Access-Control-Allow-Origin: *`),
+  and `426 Upgrade Required` (`Upgrade: websocket`, `Connection: Upgrade`,
+  `Access-Control-Allow-Origin: *`) for all other HTTP requests.
+
+- A3. **NIP-01 `EVENT` admission, shared rules, additive policy stack, `StoredEffects` / `CommittedEffects`, hardened `BatchOverlay`, fire-and-forget writes, and shutdown flush
   (2026-12-03, updated 2026-12-13).** Incoming `ClientMessage::Event(event)` frames follow one pipeline:
   1. Reject kind `22242` (`KIND_AUTH`) with `OK false "invalid: ..."` without storing or
      broadcasting.
   2. Verify event ID and BIP-340 signature via
      `fava_event_model::rules::verify_event(&event, VerifyTrust::Untrusted)`.
-  3. Ephemeral events (`is_ephemeral(event.kind)`): evaluate `RelayPolicy::on_write(&ctx, &event)`
-     outside `admission.lock()`, reject if expired (`OK false "invalid: ..."`), otherwise fan out
-     to matching live subscriptions and reply `OK true ""` without writing to storage or calling
-     `on_stored`.
+  3. Ephemeral events (`is_ephemeral(event.kind)`): evaluate each policy's `on_write(&ctx, &event)`
+     in registration order outside `admission.lock()` (short-circuiting on first `Reject`), reject
+     if expired (`OK false "invalid: ..."`), otherwise fan out to matching live subscriptions and
+     reply `OK true ""` without writing to storage or calling `on_stored`.
   4. Stored events: acquire `RelayServer`'s admission mutex so check-then-commit is atomic across
      concurrent peers:
-     - Evaluate `RelayPolicy::on_write(&ctx, &event)`; on `WriteDecision::Reject(reason)`, drop the
-       mutex and reply `OK false reason`.
+     - Evaluate each policy's `on_write(&ctx, &event)` in registration order; on the first
+       `WriteDecision::Reject(reason)`, drop the mutex and reply `OK false reason`.
      - Evaluate the lifecycle gate (`prepare_stored_event`) without writing yet: read coordinate
        `latest`, existing regular ID (`query` by `id`), and `is_deleted` from `EventCache`;
        evaluate `fava_event_model::rules::check_lifecycle_gate`; resolve NIP-09 deletion targets
@@ -113,18 +122,40 @@ unknown/custom filter fields is noted to revisit later (A9).
        and compute replaced ID via `fava_event_model::rules::supersedes`. If the outcome is not
        `Stored`, skip `on_stored`, drop the mutex, and reply `RelayMessage::Ok` via
        `AdmissionOutcome::ok_reply()`.
-     - When `Stored`, call `RelayPolicy::on_stored(&ctx, &event) -> Result<WriteEffects, String>`.
-       On `Err(msg)`, skip committing the trigger `EventChange` and skip broadcasting, drop the
-       mutex, and reply `OK false msg`.
-     - On `Ok(effects)`, commit the trigger `EventChange` (hard-deleting `replaces` and `deletes`),
-       apply any `effects.delete_ids` and resolved `effects.mark_deleted`, broadcast the trigger
-       event via `SubscriptionHub`, and then verify (`VerifyTrust::Untrusted`, rejecting kind
-       `22242`), admit (bypassing `on_write`), and broadcast each event in `effects.emit`.
-     - Reply `OK true ""` (or `AdmissionOutcome::ok_reply()` for non-`Stored` outcomes:
-       `duplicate:`, `invalid:`, `blocked:`, `error:`, or policy reason).
-  5. Storage writes complete asynchronously in `EventStore`'s background writer; `RelayHandle::shutdown()`
-     cancels accept and active connections, waits for all connection tasks to exit, and calls
-     `EventCache::flush()` so queued writes reach the physical backend before returning.
+     - When `Stored`, call each policy's `on_stored(&ctx, &event) -> Result<StoredEffects, String>`
+       in registration order, merging all returned `WriteEffects` (`emit`, `delete_ids`,
+       `mark_deleted`) and collecting any `.on_commit(...)` hooks. On the first `Err(msg)`, drop
+       all collected `on_commit` hooks, skip committing the trigger `EventChange` and skip
+       broadcasting, drop the mutex, and reply `OK false msg`.
+     - Commit the prepared batch in `commit_stored_with_effects` using an in-memory `BatchOverlay`
+       (tracking pending `coordinates`, `live_events`, `deleted_ids` for hard deletions only—never
+       tentative `replaces`—and `deleted_markers`) before issuing any `EventCache::write`:
+       - Merge `delete_ids` and resolved `mark_deleted` onto the trigger change; if those targets
+         delete the trigger event itself, suppress committing/broadcasting the trigger while still
+         recording the deletions/tombstones.
+       - Pre-filter `emit` events (skipping kind `22242`, invalid signatures under
+         `VerifyTrust::Untrusted`, expired events, and events already deleted/tombstoned in the
+         base overlay), deduplicate accepted ephemeral IDs across policies, and try coordinate
+         candidates in descending `EventRank` order so lower-ranked candidates survive when a
+         higher-ranked candidate is rejected as deleted.
+       - Prepare each stored emitted event against `store` + `BatchOverlay`
+         (`prepare_stored_event_with_overlay`, resolving emitted deletions against both `store` and
+         pending overlay events via `resolve_deletions_with_overlay`). If a later emitted event
+         hard-deletes the trigger or an earlier stored emitted event in the same batch, re-prepare
+         the entire batch against `store` + a fresh `BatchOverlay` skipping any ID in
+         `hard_deleted_in_emit` until reaching a fixed point before any `store.write`.
+       - Write the trigger change and ready emitted changes to `store`. If preparation fails with a
+         storage error, drop all `on_commit` hooks, drop the mutex, and reply
+         `AdmissionOutcome::ok_reply()`.
+     - Run all collected synchronous `on_commit(&CommittedEffects { trigger, trigger_committed, emitted, delete_ids, mark_deleted })`
+       hooks in registration order under the admission mutex immediately after storage commit
+       succeeds and before live broadcast.
+     - Broadcast the trigger event (if `trigger_committed`) and all admitted `emitted` events via
+       `SubscriptionHub`, release the admission mutex, and reply `OK true ""`.
+  5. Storage writes complete asynchronously in `EventStore`'s background writer;
+     `RelayEndpoint::shutdown()` (and `RelayHandle::shutdown()`, which first stops the accept loop)
+     cancels active connections, waits for all session tasks to exit, and calls `EventCache::flush()`
+     so queued writes reach the physical backend before returning.
 
 - A4. **Gap-free `REQ` backfill-to-live handoff and bounded memory (2026-12-03).** `SubscriptionHub`
   indexes active subscriptions by `(ConnectionId, SubscriptionSlot)` inside
@@ -159,16 +190,26 @@ unknown/custom filter fields is noted to revisit later (A9).
   frame/message size defaults to `DEFAULT_MAX_MESSAGE_SIZE = 512 KiB` (configurable via
   `RelayServerBuilder::max_message_size`).
 
-- A6. **Khatru-style programmable policies and protocol-agnostic write effects (2026-12-03, updated
-  2026-12-13).** `RelayPolicy` provides five async/sync hooks with allow-all / no-op defaults:
+- A6. **Khatru-style composable policy stack and protocol-agnostic write effects (2026-12-03, updated
+  2026-12-13).** `RelayServerBuilder::policy(impl RelayPolicy)` is additive: callers can chain any
+  number of independent policies onto one relay (empty stack allows all operations), and
+  `RelayServerBuilder::store() -> Arc<dyn EventCache>` exposes the shared store so stateful policy
+  modules attach without duplicating store configuration. `RelayPolicy` provides five async/sync
+  hooks with allow-all / no-op defaults:
   - `async fn on_write(&self, ctx: &ConnectionContext, event: &Event) -> WriteDecision`
-  - `async fn on_stored(&self, ctx: &ConnectionContext, event: &Event) -> Result<WriteEffects, String>`
-    (default `Ok(WriteEffects::default())`), where `WriteEffects { emit, delete_ids, mark_deleted }`
-    lets stateful policies (such as `fava-relay-nip29`) emit relay-signed events and delete/tombstone
-    targets without leaking protocol awareness into `fava-relay-server`
+    (short-circuits on first `Reject` across the policy stack)
+  - `async fn on_stored(&self, ctx: &ConnectionContext, event: &Event) -> Result<StoredEffects, String>`
+    (default `Ok(StoredEffects::default())`), where `StoredEffects` wraps
+    `WriteEffects { emit, delete_ids, mark_deleted }` (with `StoredEffects::new`, `From<WriteEffects>`)
+    plus an optional synchronous `.on_commit(impl FnOnce(&CommittedEffects<'_>) + Send + 'static)`
+    hook so stateful policies (such as `fava-relay-nip29`) emit relay-signed events,
+    delete/tombstone targets, and apply in-memory state updates only after storage commit succeeds,
+    without leaking protocol awareness into `fava-relay-server`
   - `async fn on_req(&self, ctx: &ConnectionContext, subscription_id: &str, filters: &[FilterSnapshot]) -> ReadDecision`
+    (short-circuits on first `Close` across the policy stack)
   - `fn can_read_event(&self, ctx: &ConnectionContext, event: &Event) -> bool`
-  - `fn supported_nips(&self) -> &[u16]` (default `&[]`)
+    (logical AND across the policy stack; any `false` hides the event)
+  - `fn supported_nips(&self) -> &[u16]` (default `&[]`; flattened across all policies)
 
   `ConnectionContext` snapshots `{ id: ConnectionId, peer_addr: SocketAddr, challenge: Option<String>, authenticated_pubkeys: BTreeSet<PublicKey> }`.
   If `can_read_event` hides rows from a limited historical query, returning fewer than `limit`
@@ -192,8 +233,8 @@ unknown/custom filter fields is noted to revisit later (A9).
   `description`, `pubkey`, `contact`, `supported_nips`, `software`, `version`, `limitation`, and
   flattened `extra` fields. `RelayInfo::default()` populates `supported_nips = [1, 9, 11, 40]`.
   `RelayServerBuilder::build()` fills `[1, 9, 11, 40]` if `supported_nips` is empty, appends `42`
-  when `AuthConfig` is configured, extends with `self.policy.supported_nips()`, sorts, and
-  deduplicates.
+  when `AuthConfig` is configured, extends with every registered policy's `supported_nips()`,
+  sorts, and deduplicates.
 
 - A9. **Open to revisit: unknown/custom filter fields (2026-12-05).** Per the user's 2026-12-05
   ruling, `FilterSnapshot::Deserialize` ignores unknown non-`#` filter keys (such as `"search"` or
@@ -239,15 +280,20 @@ let url = handle.url();
 handle.shutdown().await;
 ```
 
-### HTTP, WebSocket, and NIP-11
+### HTTP, WebSocket, NIP-11, and `RelayEndpoint`
 
-`RelayServer::bind` or `RelayServer::serve` spawns an accept loop on Tokio and serves each TCP
-connection through `hyper` HTTP/1.1 with upgrade support (A2). Requests carrying
-`Upgrade: websocket` take precedence over NIP-11 headers and upgrade into a `tokio-tungstenite`
-`WebSocketStream` enforcing `max_message_size` (A2, A5). Non-upgrade `OPTIONS` requests answer with
-CORS preflight headers (`204`), `GET` requests with `Accept: application/nostr+json` return the
-pre-serialized `RelayInfo` document (`200`) or `404` if unconfigured, and other HTTP requests
-receive `426 Upgrade Required` (A2, A8).
+`RelayServer::into_endpoint(bound_url)` returns an embeddable `RelayEndpoint` (`handle_http`,
+`url`, `shutdown`) that inspects `http::Request<B>` and returns `Option<http::Response<Bytes>>`:
+`Upgrade: websocket` takes precedence and upgrades into a `tokio-tungstenite` `WebSocketStream`
+enforcing `max_message_size`; `GET` with `Accept: application/nostr+json` serves the pre-serialized
+`RelayInfo` document (`200`) when configured; all other requests return `None` without consuming the
+request so an outer `axum` or `hyper` router can serve custom routes, CORS preflight, and streaming
+bodies on the same port (A2, A5, A8).
+
+`RelayServer::bind` and `RelayServer::serve` remain standalone entry points wrapping
+`into_endpoint`: they spawn a Tokio accept loop over `hyper` HTTP/1.1 with upgrades and answer
+`None` from `handle_http` with standalone `OPTIONS` (`204`), unconfigured NIP-11 `404`, or
+`426 Upgrade Required` (A2).
 
 ### Peer sessions, admission, and policies
 
@@ -258,22 +304,24 @@ messages against kind `22242`, challenge, canonical relay URL, and freshness win
 verified pubkeys in `ConnectionContext::authenticated_pubkeys` while never storing or broadcasting
 kind `22242` (A7).
 
-`EVENT` frames decode through `fava-primitives::wire`, reject kind `22242`, verify ID and signature
-unconditionally (`VerifyTrust::Untrusted`), handle ephemeral events in memory after `on_write`, and
+`RelayServerBuilder::policy(...)` stacks policies additively and `RelayServerBuilder::store()`
+shares the backing `EventCache` with stateful policies (A6). `EVENT` frames decode through
+`fava-primitives::wire`, reject kind `22242`, verify ID and signature unconditionally
+(`VerifyTrust::Untrusted`), handle ephemeral events in memory after the `on_write` stack, and
 serialize stored `on_write`, lifecycle preparation (`prepare_stored_event` via
 `fava-event-model::rules` and `fava-event-store::resolve_deletions`), fallible `on_stored`
-(`Result<WriteEffects, String>`), deferred commit (`EventCache::write` for the trigger event plus
-any `delete_ids`/`mark_deleted`), trigger broadcast, and `effects.emit` admission/broadcast under
-one server-wide mutex (A3, A6).
+(`Result<StoredEffects, String>`), batch preparation and commit through `BatchOverlay`
+(`commit_stored_with_effects`), synchronous `on_commit(&CommittedEffects)` hooks, and live
+broadcast of committed trigger and emitted events under one server-wide mutex (A3, A6).
 Accepted events fan out non-blockingly through `SubscriptionHub`'s `fava-primitives::FilterIndex`;
 stalled peers whose outbound channel fills are cancelled and unregistered without stalling healthy
 peers (A5).
 
-`REQ` frames evaluate `RelayPolicy::on_req`, register a `(ConnectionId, SubscriptionSlot)` in
+`REQ` frames evaluate the `on_req` stack, register a `(ConnectionId, SubscriptionSlot)` in
 `Backfilling` phase before querying `EventCache::query` (skipping storage for `limit: 0` filters
-and answering `CLOSED "error: ..."` on `Err(CacheError)`), filter historical rows through
-`RelayPolicy::can_read_event`, emit `EOSE`, drain staged arrivals deduplicated against the
-temporary backfill ID set, drop that set, and enter `Live` with zero post-`EOSE` event ID
-retention (A4, A6). `CLOSE` and disconnects remove subscriptions immediately, and
-`RelayHandle::shutdown()` closes active connections and calls `EventCache::flush()` so queued
-background writes persist before exit (A3, A4).
+and answering `CLOSED "error: ..."` on `Err(CacheError)`), filter historical rows through the
+`can_read_event` conjunction, emit `EOSE`, drain staged arrivals deduplicated against the temporary
+backfill ID set, drop that set, and enter `Live` with zero post-`EOSE` event ID retention (A4, A6).
+`CLOSE` and disconnects remove subscriptions immediately, and `RelayEndpoint::shutdown()` /
+`RelayHandle::shutdown()` close active connections and call `EventCache::flush()` so queued
+background writes persist before exit (A2, A3, A4).

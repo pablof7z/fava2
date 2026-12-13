@@ -1,7 +1,9 @@
 //! Caller-supplied relay policy hooks and per-connection context.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use fava_event_model::DeletionTarget;
 use fava_primitives::{Event, EventId, FilterSnapshot, PublicKey};
@@ -57,6 +59,69 @@ pub struct WriteEffects {
     pub mark_deleted: Vec<DeletionTarget>,
 }
 
+/// Summary of a committed stored event batch passed to [`StoredEffects::on_commit`] hooks.
+#[derive(Debug)]
+pub struct CommittedEffects<'a> {
+    /// Client event that triggered this commit.
+    pub trigger: &'a Arc<Event>,
+    /// Whether `trigger` was actually stored (`false` when cancelled by `delete_ids`,
+    /// `mark_deleted`, or an intra-batch deletion in `emit`).
+    pub trigger_committed: bool,
+    /// Actually admitted emitted events from [`WriteEffects::emit`] (and stored if non-ephemeral).
+    pub emitted: &'a [Arc<Event>],
+    /// Event IDs deleted by this commit.
+    pub delete_ids: &'a [EventId],
+    /// Deletion tombstones recorded by this commit.
+    pub mark_deleted: &'a [DeletionTarget],
+}
+
+pub(crate) type CommitHook = Box<dyn FnOnce(&CommittedEffects<'_>) + Send>;
+
+/// Storage effects and optional synchronous post-commit hook returned by [`RelayPolicy::on_stored`].
+#[derive(Default)]
+pub struct StoredEffects {
+    /// Pure storage mutations and events to emit.
+    pub effects: WriteEffects,
+    on_commit: Option<CommitHook>,
+}
+
+impl fmt::Debug for StoredEffects {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredEffects")
+            .field("effects", &self.effects)
+            .field("has_on_commit", &self.on_commit.is_some())
+            .finish()
+    }
+}
+
+impl From<WriteEffects> for StoredEffects {
+    fn from(effects: WriteEffects) -> Self {
+        Self::new(effects)
+    }
+}
+
+impl StoredEffects {
+    /// Wraps pure [`WriteEffects`] without a post-commit hook.
+    pub fn new(effects: WriteEffects) -> Self {
+        Self {
+            effects,
+            on_commit: None,
+        }
+    }
+
+    /// Attaches a synchronous hook invoked under the admission lock immediately after storage
+    /// commit succeeds and before live subscription broadcast.
+    #[must_use]
+    pub fn on_commit(mut self, f: impl FnOnce(&CommittedEffects<'_>) + Send + 'static) -> Self {
+        self.on_commit = Some(Box::new(f));
+        self
+    }
+
+    pub(crate) fn into_parts(self) -> (WriteEffects, Option<CommitHook>) {
+        (self.effects, self.on_commit)
+    }
+}
+
 /// Application policy hooks layered around `fava-relay-server`'s shared Nostr mechanics.
 #[async_trait::async_trait]
 pub trait RelayPolicy: Send + Sync + 'static {
@@ -68,13 +133,14 @@ pub trait RelayPolicy: Send + Sync + 'static {
 
     /// Called under `ServerState::admission` mutex after a non-ephemeral client event passes the
     /// lifecycle gate, before committing the trigger event or broadcasting.
-    /// Returning `Err(msg)` aborts commit and broadcast and replies `OK false msg`.
+    /// Returning `Err(msg)` aborts commit and broadcast (dropping all `on_commit` hooks) and
+    /// replies `OK false msg`.
     async fn on_stored(
         &self,
         _ctx: &ConnectionContext,
         _event: &Event,
-    ) -> Result<WriteEffects, String> {
-        Ok(WriteEffects::default())
+    ) -> Result<StoredEffects, String> {
+        Ok(StoredEffects::default())
     }
 
     /// Called when a peer opens or replaces a `REQ` subscription, before backfill.
@@ -100,8 +166,12 @@ pub trait RelayPolicy: Send + Sync + 'static {
     }
 }
 
-/// Default policy that accepts all verified events and allows all subscriptions and reads.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct AllowAllPolicy;
-
-impl RelayPolicy for AllowAllPolicy {}
+pub(crate) fn can_read_event(
+    policies: &[Arc<dyn RelayPolicy>],
+    ctx: &ConnectionContext,
+    event: &Event,
+) -> bool {
+    policies
+        .iter()
+        .all(|policy| policy.can_read_event(ctx, event))
+}
