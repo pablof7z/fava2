@@ -1471,7 +1471,8 @@ entries used only in tests.
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per URL ([Authentication](authentication.md) A11) | `fava-relay` | a relay's transport or protocol |
-| `fava-relay-server` | Rust-only incoming HTTP (NIP-11) + WebSocket NIP-01 relay sessions, slow-peer isolation, server-side NIP-42 `AUTH`, and caller write/read policy hooks (A12) | `fava-primitives`, `fava-event-model`, `fava-event-store` | `fava`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer`, `rusqlite`, client accounts |
+| `fava-relay-server` | Rust-only incoming HTTP (NIP-11) + WebSocket NIP-01 relay sessions, slow-peer isolation, server-side NIP-42 `AUTH`, and protocol-agnostic write/read/post-storage policy hooks (`WriteEffects`, `on_stored`, `supported_nips`) (A12) | `fava-primitives`, `fava-event-model`, `fava-event-store` | `fava`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer`, `rusqlite`, NIP-29, client accounts |
+| `fava-relay-nip29` | Rust-only NIP-29 relay-based groups (`RelayPolicy` over `fava-relay-server`): group lifecycle (`9000`–`9022`), relay-signed `39000`–`39005` state events, access flags (`private`/`restricted`/`hidden`/`closed`), `supported_kinds`, `previous` tags, and custom role/action authorization | `fava-relay-server`, `fava-primitives`, `fava-event-model`, `fava-event-store`, `fava-event-builder`, `fava-signer` | `fava`, `fava-simple-groups`, `fava-publications`, `fava-routing`, `fava-relay`, `fava-relay-pools`, `fava-observations`, `fava-signer-local`, `fava-event-store-memory`, `rusqlite`, `uniffi` |
 | `fava-routing` | the routing engine and `Route` ([fava-routing](routing.md)) | `fava-live` | any router, fava-subscriptions, fava-publications |
 | `fava-router-app`, `fava-router-fallback` | fixed relay sets | `fava-routing` | discovery |
 | `fava-router-hints` | provided relay hints and referenced cached event provenance | `fava-event-store`, `fava-event-model`, `fava-routing` | relay connections, pending publications |
@@ -1519,8 +1520,11 @@ current Rust; the parsed SQLite representation stays within the adapter (A20).
 - A read and a write reach a relay only through `fava-relay`; besides it, only the transport
   adapter handles wire frames ([fava-relay and fava-relay-pools](relays.md)).
 - `fava-relay-server` depends only on `fava-primitives`, `fava-event-model`, and `fava-event-store`
-  (never on `fava`, client-only crates, or a specific storage backend), and neither `fava` nor any
-  client crate depends on `fava-relay-server` (A12).
+  (never on `fava`, client-only crates, `fava-signer`, NIP-29, or a specific storage backend), and
+  neither `fava` nor any client crate depends on `fava-relay-server` (A12). `fava-relay-nip29`
+  composes over `fava-relay-server`, `fava-primitives`, `fava-event-model`, `fava-event-store`,
+  `fava-event-builder`, and `fava-signer`, with zero client crate dependencies in `[dependencies]`
+  and zero `rusqlite` or `uniffi` coupling.
 - Id and signature checks of relay-shown events belong to `fava-events` alone, once per unseen
   event, through its private `verify_event(event, source)` ([fava-events](events.md) A52).
   `fava-relay` does not check; a locally built event is not rechecked.

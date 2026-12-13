@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, mpsc as std_mpsc};
 use std::time::Duration;
 
@@ -12,11 +12,11 @@ use fava_event_store_memory::MemoryStoreBackend;
 use fava_primitives::{
     ClientMessage, Coordinate, Event, EventId, FilterSnapshot, KIND_AUTH, KIND_EVENT_DELETION,
     KIND_TEXT_NOTE, PublicKey, RelayMessage, Signature, Tag, Timestamp, decode_relay_message,
-    encode_client_message,
+    encode_client_message, is_ephemeral,
 };
 use fava_relay_server::{
     AuthConfig, ConnectionContext, ReadDecision, RelayHandle, RelayInfo, RelayPolicy, RelayServer,
-    WriteDecision,
+    WriteDecision, WriteEffects,
 };
 use fava_test_support::TestAccount;
 use futures_util::{SinkExt, StreamExt};
@@ -255,6 +255,159 @@ impl RelayPolicy for MultiPubkeyAuthPolicy {
 
     fn can_read_event(&self, ctx: &ConnectionContext, event: &Event) -> bool {
         event.kind != 1059 || ctx.authenticated_pubkeys.contains(&event.pubkey)
+    }
+}
+
+struct WriteEffectsTestPolicy {
+    relay_signer: TestAccount,
+    on_stored_calls: Arc<AtomicUsize>,
+    emitted_events: Arc<StdMutex<BTreeMap<String, Event>>>,
+}
+
+#[async_trait::async_trait]
+impl RelayPolicy for WriteEffectsTestPolicy {
+    async fn on_write(&self, _ctx: &ConnectionContext, event: &Event) -> WriteDecision {
+        // Reject events authored by the relay policy's own signer if submitted directly over the
+        // wire, proving that WriteEffects::emit bypasses on_write.
+        if event.pubkey == self.relay_signer.public_key() {
+            WriteDecision::Reject("restricted: relay-only signer".into())
+        } else {
+            WriteDecision::Accept
+        }
+    }
+
+    async fn on_stored(
+        &self,
+        _ctx: &ConnectionContext,
+        event: &Event,
+    ) -> Result<WriteEffects, String> {
+        self.on_stored_calls.fetch_add(1, Ordering::SeqCst);
+        if event.content == "abort-on-stored" {
+            return Err("restricted: on_stored rejected".into());
+        }
+        if event.content != "emit-and-delete" {
+            return Ok(WriteEffects::default());
+        }
+
+        let mut delete_ids = Vec::new();
+        let mut mark_deleted = Vec::new();
+        for tag in event.tags.iter() {
+            match tag.kind() {
+                "hard-delete" => {
+                    if let Some(id) = tag.content().and_then(|hex| EventId::from_hex(hex).ok()) {
+                        delete_ids.push(id);
+                    }
+                }
+                "tombstone" => {
+                    let slice = tag.as_slice();
+                    if let (Some(id_hex), Some(pk_hex)) = (slice.get(1), slice.get(2))
+                        && let (Ok(id), Ok(author)) =
+                            (EventId::from_hex(id_hex), PublicKey::from_hex(pk_hex))
+                    {
+                        mark_deleted.push(DeletionTarget::Id { id, author });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let emitted_note = make_signed_event(
+            "relay-effects",
+            KIND_TEXT_NOTE,
+            "emitted-note",
+            event.created_at.as_secs() + 1,
+            vec![],
+        )
+        .await;
+        let emitted_ephem = make_signed_event(
+            "relay-effects",
+            20_001,
+            "emitted-ephem",
+            Timestamp::now().as_secs(),
+            vec![],
+        )
+        .await;
+
+        {
+            let mut recorded = self.emitted_events.lock().unwrap();
+            recorded.insert("emitted-note".into(), emitted_note.clone());
+            recorded.insert("emitted-ephem".into(), emitted_ephem.clone());
+        }
+
+        Ok(WriteEffects {
+            emit: vec![emitted_note, emitted_ephem],
+            delete_ids,
+            mark_deleted,
+        })
+    }
+}
+
+struct SerializedQuotaPolicy {
+    in_flight_stored: Arc<AtomicUsize>,
+    overlap_detected: Arc<AtomicBool>,
+    quota_used: Arc<AtomicUsize>,
+    max_quota: usize,
+}
+
+#[async_trait::async_trait]
+impl RelayPolicy for SerializedQuotaPolicy {
+    async fn on_write(&self, _ctx: &ConnectionContext, event: &Event) -> WriteDecision {
+        if is_ephemeral(event.kind) {
+            return WriteDecision::Accept;
+        }
+        if self.in_flight_stored.fetch_add(1, Ordering::SeqCst) != 0 {
+            self.overlap_detected.store(true, Ordering::SeqCst);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let decision = if self.quota_used.load(Ordering::SeqCst) >= self.max_quota {
+            WriteDecision::Reject("restricted: quota reached".into())
+        } else {
+            WriteDecision::Accept
+        };
+        self.in_flight_stored.fetch_sub(1, Ordering::SeqCst);
+        decision
+    }
+
+    async fn on_stored(
+        &self,
+        _ctx: &ConnectionContext,
+        _event: &Event,
+    ) -> Result<WriteEffects, String> {
+        if self.in_flight_stored.fetch_add(1, Ordering::SeqCst) != 0 {
+            self.overlap_detected.store(true, Ordering::SeqCst);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        self.quota_used.fetch_add(1, Ordering::SeqCst);
+        self.in_flight_stored.fetch_sub(1, Ordering::SeqCst);
+        Ok(WriteEffects::default())
+    }
+}
+
+struct GatedOnStoredPolicy {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl RelayPolicy for GatedOnStoredPolicy {
+    async fn on_stored(
+        &self,
+        _ctx: &ConnectionContext,
+        _event: &Event,
+    ) -> Result<WriteEffects, String> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(WriteEffects::default())
+    }
+}
+
+struct SupportedNipsPolicy {
+    nips: Vec<u16>,
+}
+
+impl RelayPolicy for SupportedNipsPolicy {
+    fn supported_nips(&self) -> &[u16] {
+        &self.nips
     }
 }
 
@@ -574,6 +727,12 @@ struct W {
     peer_queue_capacity: Option<usize>,
     stream_received: usize,
     query_seq: usize,
+    on_stored_calls: Option<Arc<AtomicUsize>>,
+    recorded_events: Option<Arc<StdMutex<BTreeMap<String, Event>>>>,
+    overlap_detected: Option<Arc<AtomicBool>>,
+    race_results: Vec<(bool, String)>,
+    gate_entered: Option<Arc<tokio::sync::Notify>>,
+    gate_release: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl fmt::Debug for W {
@@ -592,7 +751,11 @@ impl W {
     }
 
     fn http_url(&self) -> String {
-        let addr = self.handle.as_ref().expect("relay not started").local_addr();
+        let addr = self
+            .handle
+            .as_ref()
+            .expect("relay not started")
+            .local_addr();
         format!("http://{addr}/")
     }
 
@@ -611,10 +774,16 @@ impl W {
             .unwrap_or_else(|| panic!("peer {name} not connected"))
     }
 
-    fn event(&self, label: &str) -> &Event {
-        self.events
-            .get(label)
-            .unwrap_or_else(|| panic!("unknown event label {label}"))
+    fn event(&self, label: &str) -> Event {
+        if let Some(event) = self.events.get(label) {
+            return event.clone();
+        }
+        if let Some(recorded) = &self.recorded_events
+            && let Some(event) = recorded.lock().unwrap().get(label).cloned()
+        {
+            return event;
+        }
+        panic!("unknown event label {label}");
     }
 
     fn next_sub_id(&mut self) -> String {
@@ -712,7 +881,9 @@ async fn given_seeded_expired_relay(
     w.handle = Some(handle);
 }
 
-#[given(expr = "a running relay with a gated read store holding kind 1 note {string} at time {int}")]
+#[given(
+    expr = "a running relay with a gated read store holding kind 1 note {string} at time {int}"
+)]
 async fn given_gated_read_relay(w: &mut W, label: String, at: u64) {
     let inner = MemoryStoreBackend::unbounded();
     let stored = make_signed_event("alice", KIND_TEXT_NOTE, &label, at, vec![]).await;
@@ -916,6 +1087,103 @@ async fn given_small_queue_relay(w: &mut W, capacity: usize) {
     w.peer_queue_capacity = Some(capacity);
 }
 
+#[given("a running relay with a write-effects policy")]
+async fn given_write_effects_relay(w: &mut W) {
+    let backend = MemoryStoreBackend::unbounded();
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend.clone()));
+    let on_stored_calls = Arc::new(AtomicUsize::new(0));
+    let emitted_events = Arc::new(StdMutex::new(BTreeMap::new()));
+    let policy = WriteEffectsTestPolicy {
+        relay_signer: TestAccount::new("relay-effects"),
+        on_stored_calls: Arc::clone(&on_stored_calls),
+        emitted_events: Arc::clone(&emitted_events),
+    };
+    let handle = RelayServer::builder(Arc::clone(&store))
+        .policy(policy)
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .expect("bind write-effects relay");
+    w.physical_backend = Some(backend);
+    w.store = Some(store);
+    w.handle = Some(handle);
+    w.on_stored_calls = Some(on_stored_calls);
+    w.recorded_events = Some(emitted_events);
+}
+
+#[given(expr = "a running relay with a serialized quota policy allowing {int} stored write")]
+async fn given_serialized_quota_relay(w: &mut W, max_quota: usize) {
+    let backend = MemoryStoreBackend::unbounded();
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend.clone()));
+    let overlap_detected = Arc::new(AtomicBool::new(false));
+    let policy = SerializedQuotaPolicy {
+        in_flight_stored: Arc::new(AtomicUsize::new(0)),
+        overlap_detected: Arc::clone(&overlap_detected),
+        quota_used: Arc::new(AtomicUsize::new(0)),
+        max_quota,
+    };
+    let handle = RelayServer::builder(Arc::clone(&store))
+        .policy(policy)
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .expect("bind serialized-quota relay");
+    w.physical_backend = Some(backend);
+    w.store = Some(store);
+    w.handle = Some(handle);
+    w.overlap_detected = Some(overlap_detected);
+}
+
+#[given("a running relay with a gated on_stored policy")]
+async fn given_gated_on_stored_relay(w: &mut W) {
+    let backend = MemoryStoreBackend::unbounded();
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend.clone()));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let policy = GatedOnStoredPolicy {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let handle = RelayServer::builder(Arc::clone(&store))
+        .policy(policy)
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .expect("bind gated on_stored relay");
+    w.physical_backend = Some(backend);
+    w.store = Some(store);
+    w.handle = Some(handle);
+    w.gate_entered = Some(entered);
+    w.gate_release = Some(release);
+}
+
+#[given(
+    expr = "a running relay with empty NIP-11 supported_nips named {string} and policy NIPs {string}"
+)]
+async fn given_empty_nip11_with_policy_nips(w: &mut W, name: String, nips_csv: String) {
+    let backend = MemoryStoreBackend::unbounded();
+    let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend.clone()));
+    let nips: Vec<u16> = nips_csv
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    let info = RelayInfo {
+        name: Some(name),
+        supported_nips: Vec::new(),
+        ..Default::default()
+    };
+    let handle = RelayServer::builder(Arc::clone(&store))
+        .info(info)
+        .policy(SupportedNipsPolicy { nips })
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .expect("bind nip11 policy-nips relay");
+    w.physical_backend = Some(backend);
+    w.store = Some(store);
+    w.handle = Some(handle);
+}
+
 // ---------------------------------------------------------------------------
 // Connection & Subscription Steps
 // ---------------------------------------------------------------------------
@@ -1111,13 +1379,7 @@ async fn peer_queries_kind_limit(w: &mut W, name: String, kind: u16, limit: usiz
 #[when(
     expr = "peer {string} connects and publishes a signed kind {int} event {string} at time {int}"
 )]
-async fn peer_connects_and_publishes(
-    w: &mut W,
-    name: String,
-    kind: u16,
-    label: String,
-    at: u64,
-) {
+async fn peer_connects_and_publishes(w: &mut W, name: String, kind: u16, label: String, at: u64) {
     let event = make_signed_event(&name, kind, &label, at, vec![]).await;
     w.events.insert(label, event.clone());
     let peer = w.ensure_peer(&name).await;
@@ -1219,9 +1481,14 @@ async fn peer_connects_publishes_e_deletion(
     at: u64,
 ) {
     let target_id = w.event(&target_label).id;
-    let event =
-        make_signed_event(&name, KIND_EVENT_DELETION, &label, at, vec![Tag::event(target_id)])
-            .await;
+    let event = make_signed_event(
+        &name,
+        KIND_EVENT_DELETION,
+        &label,
+        at,
+        vec![Tag::event(target_id)],
+    )
+    .await;
     w.events.insert(label, event.clone());
     let peer = w.ensure_peer(&name).await;
     peer.send_client(&ClientMessage::Event(event)).await;
@@ -1238,9 +1505,14 @@ async fn peer_publishes_e_deletion(
     at: u64,
 ) {
     let target_id = w.event(&target_label).id;
-    let event =
-        make_signed_event(&name, KIND_EVENT_DELETION, &label, at, vec![Tag::event(target_id)])
-            .await;
+    let event = make_signed_event(
+        &name,
+        KIND_EVENT_DELETION,
+        &label,
+        at,
+        vec![Tag::event(target_id)],
+    )
+    .await;
     w.events.insert(label, event.clone());
     let peer = w.peer_mut(&name);
     peer.send_client(&ClientMessage::Event(event)).await;
@@ -1349,6 +1621,107 @@ async fn then_gap_free_delivery(
 #[when(expr = "peer {string} sends raw frame {string}")]
 async fn peer_sends_raw(w: &mut W, name: String, raw: String) {
     w.peer_mut(&name).send_raw(&raw).await;
+}
+
+#[when(
+    expr = "peer {string} publishes write-effects trigger {string} hard-deleting {string} and tombstoning {string} at time {int}"
+)]
+async fn peer_publishes_write_effects_trigger(
+    w: &mut W,
+    name: String,
+    label: String,
+    hard_delete_label: String,
+    tombstone_label: String,
+    at: u64,
+) {
+    let hard_delete = w.event(&hard_delete_label);
+    let tombstone = w.event(&tombstone_label);
+    let event = make_signed_event(
+        &name,
+        KIND_TEXT_NOTE,
+        "emit-and-delete",
+        at,
+        vec![
+            Tag::custom("hard-delete", [hard_delete.id.to_hex()]),
+            Tag::custom(
+                "tombstone",
+                [tombstone.id.to_hex(), tombstone.pubkey.to_hex()],
+            ),
+        ],
+    )
+    .await;
+    w.events.insert(label, event.clone());
+    w.peer_mut(&name)
+        .send_client(&ClientMessage::Event(event))
+        .await;
+}
+
+#[when(
+    expr = "peers {string} and {string} concurrently publish signed kind 1 notes {string} and {string} at time {int}"
+)]
+async fn peers_concurrently_publish(
+    w: &mut W,
+    peer_a: String,
+    peer_b: String,
+    label_a: String,
+    label_b: String,
+    at: u64,
+) {
+    let event_a = make_signed_event(&peer_a, KIND_TEXT_NOTE, &label_a, at, vec![]).await;
+    let event_b = make_signed_event(&peer_b, KIND_TEXT_NOTE, &label_b, at, vec![]).await;
+    w.events.insert(label_a, event_a.clone());
+    w.events.insert(label_b, event_b.clone());
+
+    w.ensure_peer(&peer_a).await;
+    w.ensure_peer(&peer_b).await;
+
+    let mut client_a = w.peers.remove(&peer_a).unwrap();
+    let mut client_b = w.peers.remove(&peer_b).unwrap();
+
+    let (res_a, res_b) = tokio::join!(
+        async {
+            client_a
+                .send_client(&ClientMessage::Event(event_a.clone()))
+                .await;
+            client_a.wait_ok(event_a.id).await
+        },
+        async {
+            client_b
+                .send_client(&ClientMessage::Event(event_b.clone()))
+                .await;
+            client_b.wait_ok(event_b.id).await
+        }
+    );
+
+    w.peers.insert(peer_a, client_a);
+    w.peers.insert(peer_b, client_b);
+    w.race_results = vec![res_a, res_b];
+}
+
+#[when(
+    expr = "peer {string} connects and sends a stored kind 1 note {string} without waiting for OK"
+)]
+async fn peer_sends_stored_without_waiting(w: &mut W, name: String, label: String) {
+    let entered = w
+        .gate_entered
+        .as_ref()
+        .expect("gate_entered present")
+        .clone();
+    let event = make_signed_event(&name, KIND_TEXT_NOTE, &label, 100, vec![]).await;
+    w.events.insert(label, event.clone());
+    let peer = w.ensure_peer(&name).await;
+    peer.send_client(&ClientMessage::Event(event)).await;
+    tokio::time::timeout(TIMEOUT, entered.notified())
+        .await
+        .expect("timed out waiting for on_stored gate entry");
+}
+
+#[when("the gated on_stored hook is released")]
+async fn release_on_stored_gate(w: &mut W) {
+    w.gate_release
+        .as_ref()
+        .expect("gate_release present")
+        .notify_one();
 }
 
 #[when("the relay shuts down gracefully")]
@@ -1604,7 +1977,12 @@ async fn http_get_accept(w: &mut W, accept: String) {
     let headers = resp
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_owned()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_ascii_lowercase(),
+                v.to_str().unwrap_or("").to_owned(),
+            )
+        })
         .collect();
     let body = resp.text().await.expect("HTTP body");
     w.http_response = Some(HttpSnapshot {
@@ -1626,7 +2004,12 @@ async fn http_options(w: &mut W) {
     let headers = resp
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_owned()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_ascii_lowercase(),
+                v.to_str().unwrap_or("").to_owned(),
+            )
+        })
         .collect();
     let body = resp.text().await.expect("HTTP body");
     w.http_response = Some(HttpSnapshot {
@@ -1644,7 +2027,12 @@ async fn http_plain_get(w: &mut W) {
     let headers = resp
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or("").to_owned()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_ascii_lowercase(),
+                v.to_str().unwrap_or("").to_owned(),
+            )
+        })
         .collect();
     let body = resp.text().await.expect("HTTP body");
     w.http_response = Some(HttpSnapshot {
@@ -1654,9 +2042,7 @@ async fn http_plain_get(w: &mut W) {
     });
 }
 
-#[when(
-    expr = "peer {string} connects with both Upgrade websocket and Accept {string}"
-)]
+#[when(expr = "peer {string} connects with both Upgrade websocket and Accept {string}")]
 async fn peer_connects_ws_with_accept(w: &mut W, name: String, accept: String) {
     let mut req = w
         .url()
@@ -1855,9 +2241,7 @@ async fn then_stalled_peer_disconnected(w: &mut W) {
     assert!(closed);
 }
 
-#[when(
-    expr = "peer {string} connects and streams {int} regular and {int} ephemeral events"
-)]
+#[when(expr = "peer {string} connects and streams {int} regular and {int} ephemeral events")]
 async fn peer_streams_many_events(
     w: &mut W,
     name: String,
@@ -2017,12 +2401,7 @@ fn then_historical_events(w: &mut W, name: String, expected_csv: String) {
 }
 
 #[then(expr = "peer {string} receives historical events {string} on subscription {string}")]
-fn then_historical_events_on_sub(
-    w: &mut W,
-    name: String,
-    expected_csv: String,
-    _sub_id: String,
-) {
+fn then_historical_events_on_sub(w: &mut W, name: String, expected_csv: String, _sub_id: String) {
     then_historical_events(w, name, expected_csv);
 }
 
@@ -2051,6 +2430,87 @@ fn then_store_count(w: &mut W, expected: u64) {
     let store = w.store.as_ref().expect("store present");
     store.flush();
     assert_eq!(store.count().unwrap(), expected);
+}
+
+#[then(expr = "peer {string} receives events {string} on {string} before OK true for {string}")]
+async fn then_receives_events_before_ok(
+    w: &mut W,
+    name: String,
+    expected_csv: String,
+    sub_id: String,
+    trigger_label: String,
+) {
+    let trigger_id = w.event(&trigger_label).id;
+    let expected: Vec<EventId> = expected_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|label| w.event(label).id)
+        .collect();
+    let peer = w.peer_mut(&name);
+    let (ok, message) = peer.wait_ok(trigger_id).await;
+    assert!(
+        ok,
+        "expected OK true for {trigger_label}, got false ({message:?})"
+    );
+    assert_eq!(message, "");
+    let pre_ok: Vec<EventId> = peer
+        .pending_events
+        .iter()
+        .filter(|(sub, _)| sub == &sub_id)
+        .map(|(_, ev)| ev.id)
+        .collect();
+    assert_eq!(
+        pre_ok, expected,
+        "expected broadcasts before OK true on {sub_id}"
+    );
+}
+
+#[then(expr = "on_stored was called {int} times")]
+fn then_on_stored_calls(w: &mut W, expected: usize) {
+    let calls = w
+        .on_stored_calls
+        .as_ref()
+        .expect("on_stored_calls present")
+        .load(Ordering::SeqCst);
+    assert_eq!(calls, expected);
+}
+
+#[then(expr = "exactly {int} concurrent write succeeded and {int} failed with prefix {string}")]
+fn then_concurrent_race_outcomes(w: &mut W, ok_count: usize, fail_count: usize, prefix: String) {
+    let accepted = w.race_results.iter().filter(|(ok, _)| *ok).count();
+    let rejected: Vec<&str> = w
+        .race_results
+        .iter()
+        .filter(|(ok, _)| !*ok)
+        .map(|(_, msg)| msg.as_str())
+        .collect();
+    assert_eq!(accepted, ok_count, "race results: {:?}", w.race_results);
+    assert_eq!(
+        rejected.len(),
+        fail_count,
+        "race results: {:?}",
+        w.race_results
+    );
+    for msg in rejected {
+        assert!(
+            msg.starts_with(&prefix),
+            "expected rejection {msg:?} to start with {prefix:?}"
+        );
+    }
+}
+
+#[then("no concurrent stored on_write or on_stored overlap occurred")]
+fn then_no_concurrent_overlap(w: &mut W) {
+    let overlapped = w
+        .overlap_detected
+        .as_ref()
+        .expect("overlap_detected present")
+        .load(Ordering::SeqCst);
+    assert!(
+        !overlapped,
+        "concurrent stored on_write or on_stored overlapped"
+    );
 }
 
 #[tokio::main]

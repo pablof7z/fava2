@@ -5,9 +5,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
-use fava_primitives::{
-    Event, FilterIndex, FilterSnapshot, PreparedEvent, PublicKey, RelayMessage,
-};
+use fava_primitives::{Event, FilterIndex, FilterSnapshot, PreparedEvent, PublicKey, RelayMessage};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -23,8 +21,7 @@ pub(crate) type SubscriptionKey = (ConnectionId, SubscriptionSlot);
 pub(crate) const DEFAULT_MAX_BACKFILL_STAGED: usize = 256;
 
 /// Reason sent in `CLOSED` when a backfilling subscription exceeds `max_staged`.
-pub(crate) const BACKFILL_STAGING_OVERFLOW_REASON: &str =
-    "error: backfill staging limit exceeded";
+pub(crate) const BACKFILL_STAGING_OVERFLOW_REASON: &str = "error: backfill staging limit exceeded";
 
 /// Frame queued on a peer's bounded outbound channel.
 #[derive(Debug, Clone)]
@@ -282,9 +279,7 @@ impl SubscriptionHub {
             let Some(conn) = self.connections.get(&conn_id) else {
                 continue;
             };
-            let ctx = contexts
-                .entry(conn_id)
-                .or_insert_with(|| conn.context());
+            let ctx = contexts.entry(conn_id).or_insert_with(|| conn.context());
             if !policy.can_read_event(ctx, &event) {
                 continue;
             }
@@ -502,8 +497,14 @@ mod tests {
         let s2 = hub
             .begin_subscription(2, "sub".into(), vec![FilterSnapshot::new()])
             .unwrap();
-        assert!(matches!(hub.take_staged_or_go_live(1, s1), StagedBatch::Live));
-        assert!(matches!(hub.take_staged_or_go_live(2, s2), StagedBatch::Live));
+        assert!(matches!(
+            hub.take_staged_or_go_live(1, s1),
+            StagedBatch::Live
+        ));
+        assert!(matches!(
+            hub.take_staged_or_go_live(2, s2),
+            StagedBatch::Live
+        ));
 
         for i in 0..5 {
             hub.broadcast(synthetic_event(i, KIND_TEXT_NOTE), &AllowAllPolicy);

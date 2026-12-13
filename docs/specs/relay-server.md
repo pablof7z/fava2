@@ -92,26 +92,37 @@ unknown/custom filter fields is noted to revisit later (A9).
      `Connection: Upgrade`, `Access-Control-Allow-Origin: *`); malformed or oversized HTTP/1.1
      requests are rejected natively by `hyper`.
 
-- A3. **NIP-01 `EVENT` admission, shared rules, fire-and-forget writes, and shutdown flush
-  (2026-12-03).** Incoming `ClientMessage::Event(event)` frames follow one pipeline:
+- A3. **NIP-01 `EVENT` admission, shared rules, deferred commit with fallible `on_stored`, fire-and-forget writes, and shutdown flush
+  (2026-12-03, updated 2026-12-13).** Incoming `ClientMessage::Event(event)` frames follow one pipeline:
   1. Reject kind `22242` (`KIND_AUTH`) with `OK false "invalid: ..."` without storing or
      broadcasting.
   2. Verify event ID and BIP-340 signature via
      `fava_event_model::rules::verify_event(&event, VerifyTrust::Untrusted)`.
-  3. Evaluate `RelayPolicy::on_write(&ctx, &event)`.
-  4. Ephemeral events (`is_ephemeral(event.kind)`): reject if expired (`OK false "invalid: ..."`),
-     otherwise fan out to matching live subscriptions and reply `OK true ""` without writing to
-     storage.
-  5. Stored events: acquire `RelayServer`'s admission mutex so check-then-write is atomic across
-     concurrent peers; read coordinate `latest`, existing regular ID (`query` by `id`), and
-     `is_deleted` from `EventCache`; evaluate `fava_event_model::rules::check_lifecycle_gate`;
-     resolve NIP-09 deletion targets via `fava_event_model::rules::deletion_targets` and
-     `fava_event_store::resolve_deletions`; compute replaced ID via
-     `fava_event_model::rules::supersedes`; submit one `EventChange` to `EventCache::write`
-     (hard-deleting `replaces` and `deletes`); broadcast on `AdmissionOutcome::Stored`; and send
-     `RelayMessage::Ok` formatted via `AdmissionOutcome::ok_reply()` (`duplicate:`, `invalid:`,
-     `blocked:`, `error:`, or policy reason).
-  6. Storage writes complete asynchronously in `EventStore`'s background writer; `RelayHandle::shutdown()`
+  3. Ephemeral events (`is_ephemeral(event.kind)`): evaluate `RelayPolicy::on_write(&ctx, &event)`
+     outside `admission.lock()`, reject if expired (`OK false "invalid: ..."`), otherwise fan out
+     to matching live subscriptions and reply `OK true ""` without writing to storage or calling
+     `on_stored`.
+  4. Stored events: acquire `RelayServer`'s admission mutex so check-then-commit is atomic across
+     concurrent peers:
+     - Evaluate `RelayPolicy::on_write(&ctx, &event)`; on `WriteDecision::Reject(reason)`, drop the
+       mutex and reply `OK false reason`.
+     - Evaluate the lifecycle gate (`prepare_stored_event`) without writing yet: read coordinate
+       `latest`, existing regular ID (`query` by `id`), and `is_deleted` from `EventCache`;
+       evaluate `fava_event_model::rules::check_lifecycle_gate`; resolve NIP-09 deletion targets
+       via `fava_event_model::rules::deletion_targets` and `fava_event_store::resolve_deletions`;
+       and compute replaced ID via `fava_event_model::rules::supersedes`. If the outcome is not
+       `Stored`, skip `on_stored`, drop the mutex, and reply `RelayMessage::Ok` via
+       `AdmissionOutcome::ok_reply()`.
+     - When `Stored`, call `RelayPolicy::on_stored(&ctx, &event) -> Result<WriteEffects, String>`.
+       On `Err(msg)`, skip committing the trigger `EventChange` and skip broadcasting, drop the
+       mutex, and reply `OK false msg`.
+     - On `Ok(effects)`, commit the trigger `EventChange` (hard-deleting `replaces` and `deletes`),
+       apply any `effects.delete_ids` and resolved `effects.mark_deleted`, broadcast the trigger
+       event via `SubscriptionHub`, and then verify (`VerifyTrust::Untrusted`, rejecting kind
+       `22242`), admit (bypassing `on_write`), and broadcast each event in `effects.emit`.
+     - Reply `OK true ""` (or `AdmissionOutcome::ok_reply()` for non-`Stored` outcomes:
+       `duplicate:`, `invalid:`, `blocked:`, `error:`, or policy reason).
+  5. Storage writes complete asynchronously in `EventStore`'s background writer; `RelayHandle::shutdown()`
      cancels accept and active connections, waits for all connection tasks to exit, and calls
      `EventCache::flush()` so queued writes reach the physical backend before returning.
 
@@ -148,11 +159,16 @@ unknown/custom filter fields is noted to revisit later (A9).
   frame/message size defaults to `DEFAULT_MAX_MESSAGE_SIZE = 512 KiB` (configurable via
   `RelayServerBuilder::max_message_size`).
 
-- A6. **Khatru-style programmable policies (2026-12-03).** `RelayPolicy` provides three async/sync
-  hooks with allow-all defaults:
+- A6. **Khatru-style programmable policies and protocol-agnostic write effects (2026-12-03, updated
+  2026-12-13).** `RelayPolicy` provides five async/sync hooks with allow-all / no-op defaults:
   - `async fn on_write(&self, ctx: &ConnectionContext, event: &Event) -> WriteDecision`
+  - `async fn on_stored(&self, ctx: &ConnectionContext, event: &Event) -> Result<WriteEffects, String>`
+    (default `Ok(WriteEffects::default())`), where `WriteEffects { emit, delete_ids, mark_deleted }`
+    lets stateful policies (such as `fava-relay-nip29`) emit relay-signed events and delete/tombstone
+    targets without leaking protocol awareness into `fava-relay-server`
   - `async fn on_req(&self, ctx: &ConnectionContext, subscription_id: &str, filters: &[FilterSnapshot]) -> ReadDecision`
   - `fn can_read_event(&self, ctx: &ConnectionContext, event: &Event) -> bool`
+  - `fn supported_nips(&self) -> &[u16]` (default `&[]`)
 
   `ConnectionContext` snapshots `{ id: ConnectionId, peer_addr: SocketAddr, challenge: Option<String>, authenticated_pubkeys: BTreeSet<PublicKey> }`.
   If `can_read_event` hides rows from a limited historical query, returning fewer than `limit`
@@ -172,11 +188,12 @@ unknown/custom filter fields is noted to revisit later (A9).
     disabled) replies `OK false "invalid: ..."` without modifying `authenticated_pubkeys`.
   - Kind `22242` events are never persisted to `EventCache` and never broadcast to any subscription.
 
-- A8. **NIP-11 relay metadata (2026-12-03).** `RelayInfo` carries `name`, `description`, `pubkey`,
-  `contact`, `supported_nips`, `software`, `version`, `limitation`, and flattened `extra` fields.
-  `RelayInfo::default()` populates `supported_nips = [1, 9, 11, 40]`. `RelayServerBuilder::build()`
-  fills `[1, 9, 11, 40]` if `supported_nips` is empty, appends `42` when `AuthConfig` is
-  configured, sorts, and deduplicates.
+- A8. **NIP-11 relay metadata (2026-12-03, updated 2026-12-13).** `RelayInfo` carries `name`,
+  `description`, `pubkey`, `contact`, `supported_nips`, `software`, `version`, `limitation`, and
+  flattened `extra` fields. `RelayInfo::default()` populates `supported_nips = [1, 9, 11, 40]`.
+  `RelayServerBuilder::build()` fills `[1, 9, 11, 40]` if `supported_nips` is empty, appends `42`
+  when `AuthConfig` is configured, extends with `self.policy.supported_nips()`, sorts, and
+  deduplicates.
 
 - A9. **Open to revisit: unknown/custom filter fields (2026-12-05).** Per the user's 2026-12-05
   ruling, `FilterSnapshot::Deserialize` ignores unknown non-`#` filter keys (such as `"search"` or
@@ -242,9 +259,12 @@ verified pubkeys in `ConnectionContext::authenticated_pubkeys` while never stori
 kind `22242` (A7).
 
 `EVENT` frames decode through `fava-primitives::wire`, reject kind `22242`, verify ID and signature
-unconditionally (`VerifyTrust::Untrusted`), run `RelayPolicy::on_write`, handle ephemeral events
-in memory only, and serialize stored admission under one server-wide mutex using
-`fava-event-model::rules`, `fava-event-store::resolve_deletions`, and `EventCache::write` (A3, A6).
+unconditionally (`VerifyTrust::Untrusted`), handle ephemeral events in memory after `on_write`, and
+serialize stored `on_write`, lifecycle preparation (`prepare_stored_event` via
+`fava-event-model::rules` and `fava-event-store::resolve_deletions`), fallible `on_stored`
+(`Result<WriteEffects, String>`), deferred commit (`EventCache::write` for the trigger event plus
+any `delete_ids`/`mark_deleted`), trigger broadcast, and `effects.emit` admission/broadcast under
+one server-wide mutex (A3, A6).
 Accepted events fan out non-blockingly through `SubscriptionHub`'s `fava-primitives::FilterIndex`;
 stalled peers whose outbound channel fills are cancelled and unregistered without stalling healthy
 peers (A5).

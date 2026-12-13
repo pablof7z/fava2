@@ -79,12 +79,9 @@ pub(crate) async fn serve_connection(
     ws_config.max_message_size = Some(state.max_message_size);
     ws_config.max_frame_size = Some(state.max_message_size);
 
-    let ws = WebSocketStream::from_raw_socket(
-        TokioIo::new(upgraded),
-        Role::Server,
-        Some(ws_config),
-    )
-    .await;
+    let ws =
+        WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config))
+            .await;
     session::run_session(ws, peer_addr, state).await;
 }
 

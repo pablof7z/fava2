@@ -90,12 +90,7 @@ mod tests {
     use fava_primitives::{KIND_TEXT_NOTE, Signature, Tag};
     use fava_test_support::TestAccount;
 
-    async fn sign_auth(
-        account: &TestAccount,
-        kind: u16,
-        created_at: u64,
-        tags: Vec<Tag>,
-    ) -> Event {
+    async fn sign_auth(account: &TestAccount, kind: u16, created_at: u64, tags: Vec<Tag>) -> Event {
         account
             .sign(
                 EventBuilder::new()

@@ -55,14 +55,15 @@ impl Default for RelayInfo {
 
 impl RelayInfo {
     /// Populates `[1, 9, 11, 40]` if `supported_nips` is empty, appends `42` when NIP-42 auth is
-    /// enabled, and deduplicates/sorts `supported_nips`.
-    pub(crate) fn finalize(mut self, auth_enabled: bool) -> Self {
+    /// enabled, extends with `extra_nips`, and deduplicates/sorts `supported_nips`.
+    pub(crate) fn finalize(mut self, auth_enabled: bool, extra_nips: &[u16]) -> Self {
         if self.supported_nips.is_empty() {
             self.supported_nips = DEFAULT_SUPPORTED_NIPS.to_vec();
         }
         if auth_enabled {
             self.supported_nips.push(42);
         }
+        self.supported_nips.extend(extra_nips.iter().copied());
         self.supported_nips.sort_unstable();
         self.supported_nips.dedup();
         self
@@ -78,20 +79,36 @@ mod tests {
         let info = RelayInfo::default();
         assert_eq!(info.supported_nips, vec![1, 9, 11, 40]);
 
-        let with_auth = info.finalize(true);
+        let with_auth = info.clone().finalize(true, &[]);
         assert_eq!(with_auth.supported_nips, vec![1, 9, 11, 40, 42]);
+
+        let with_extra = info.finalize(false, &[77, 11, 50]);
+        assert_eq!(with_extra.supported_nips, vec![1, 9, 11, 40, 50, 77]);
 
         let empty = RelayInfo {
             supported_nips: Vec::new(),
             ..Default::default()
         };
-        assert_eq!(empty.clone().finalize(false).supported_nips, vec![1, 9, 11, 40]);
-        assert_eq!(empty.finalize(true).supported_nips, vec![1, 9, 11, 40, 42]);
+        assert_eq!(
+            empty.clone().finalize(false, &[]).supported_nips,
+            vec![1, 9, 11, 40]
+        );
+        assert_eq!(
+            empty.clone().finalize(false, &[77]).supported_nips,
+            vec![1, 9, 11, 40, 77]
+        );
+        assert_eq!(
+            empty.finalize(true, &[77, 42]).supported_nips,
+            vec![1, 9, 11, 40, 42, 77]
+        );
 
         let custom = RelayInfo {
             supported_nips: vec![11, 1, 42, 1],
             ..Default::default()
         };
-        assert_eq!(custom.finalize(true).supported_nips, vec![1, 11, 42]);
+        assert_eq!(
+            custom.finalize(true, &[77, 11]).supported_nips,
+            vec![1, 11, 42, 77]
+        );
     }
 }

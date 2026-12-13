@@ -23,7 +23,9 @@ mod session;
 
 pub use auth::{AuthConfig, DEFAULT_AUTH_FRESHNESS_WINDOW};
 pub use info::RelayInfo;
-pub use policy::{ConnectionContext, ConnectionId, ReadDecision, RelayPolicy, WriteDecision};
+pub use policy::{
+    ConnectionContext, ConnectionId, ReadDecision, RelayPolicy, WriteDecision, WriteEffects,
+};
 
 use hub::SubscriptionHub;
 use policy::AllowAllPolicy;
@@ -101,7 +103,10 @@ impl RelayServerBuilder {
     #[must_use]
     pub fn build(self) -> RelayServer {
         let auth_enabled = self.auth.is_some();
-        let info = self.info.map(|info| info.finalize(auth_enabled));
+        let extra_nips = self.policy.supported_nips();
+        let info = self
+            .info
+            .map(|info| info.finalize(auth_enabled, extra_nips));
         RelayServer {
             store: self.store,
             policy: self.policy,
