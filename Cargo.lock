@@ -1353,6 +1353,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-relay-nip29"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "cucumber",
+ "fava",
+ "fava-event-builder",
+ "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-event-store-sqlite",
+ "fava-primitives",
+ "fava-publications-store-memory",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-relay-server",
+ "fava-signer",
+ "fava-signer-local",
+ "fava-simple-groups",
+ "fava-test-support",
+ "fava-transport-websocket",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "fava-relay-pools"
 version = "0.1.0"
 dependencies = [

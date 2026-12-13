@@ -1,0 +1,41 @@
+[package]
+name = "fava-relay-nip29"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Khatru/relay29-style NIP-29 group relay policy over fava-relay-server"
+autotests = false
+
+[dependencies]
+async-trait.workspace = true
+fava-event-builder.workspace = true
+fava-event-model.workspace = true
+fava-event-store.workspace = true
+fava-primitives.workspace = true
+fava-relay-server.workspace = true
+fava-signer.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+cucumber.workspace = true
+fava.workspace = true
+fava-event-store-memory.workspace = true
+fava-event-store-sqlite.workspace = true
+fava-publications-store-memory.workspace = true
+fava-relay.workspace = true
+fava-relay-pools.workspace = true
+fava-signer-local.workspace = true
+fava-simple-groups.workspace = true
+fava-test-support.workspace = true
+fava-transport-websocket.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

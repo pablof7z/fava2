@@ -7,6 +7,7 @@ members = [
     "fixtures/local-relay",
     "crates/fava",
     "crates/fava-relay-server",
+    "crates/fava-relay-nip29",
     "crates/fava-signer",
     "crates/fava-event-model",
     "crates/fava-primitives",
@@ -138,6 +139,7 @@ fava-publications = { path = "crates/fava-publications" }
 fava-publications-store-json = { path = "crates/publications-store/json" }
 fava-publications-store-memory = { path = "crates/publications-store/memory" }
 fava-relay = { path = "crates/fava-relay" }
+fava-relay-nip29 = { path = "crates/fava-relay-nip29" }
 fava-relay-server = { path = "crates/fava-relay-server" }
 fava-relay-pools = { path = "crates/fava-relay-pools" }
 fava-router-app = { path = "crates/routers/app" }
