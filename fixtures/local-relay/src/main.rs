@@ -7,7 +7,9 @@ use clap::Parser;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
+use fava_relay_nip29::Nip29Relay;
 use fava_relay_server::{AuthConfig, RelayHandle, RelayInfo, RelayServer};
+use fava_signer_local::LocalSigner;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -30,6 +32,10 @@ struct Args {
     /// Enable server-side NIP-42 AUTH challenges on connect.
     #[arg(long)]
     auth: bool,
+
+    /// Enforce NIP-29 group policy alongside ordinary events.
+    #[arg(long)]
+    nip29: bool,
 }
 
 fn open_store(dir: Option<&Path>) -> io::Result<Arc<dyn EventCache>> {
@@ -67,6 +73,14 @@ async fn start_relay(args: &Args, ready_fifo: Option<&Path>) -> io::Result<Relay
         ..Default::default()
     };
     let mut builder = RelayServer::builder(store).info(info);
+    if args.nip29 {
+        // A fixed fixture key keeps relay-signed group state readable after a --dir restart.
+        let signer = LocalSigner::try_from([1; 32]).expect("valid fixture key");
+        let policy = Nip29Relay::builder(builder.store(), Arc::new(signer))
+            .build()
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        builder = builder.policy(policy);
+    }
     if args.auth {
         builder = builder.auth(AuthConfig::default());
     }
@@ -93,8 +107,7 @@ async fn start_relay(args: &Args, ready_fifo: Option<&Path>) -> io::Result<Relay
 
 #[cfg(unix)]
 async fn run(args: Args, ready_fifo: Option<PathBuf>) -> io::Result<()> {
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let handle = start_relay(&args, ready_fifo.as_deref()).await?;
 
     tokio::select! {
@@ -176,6 +189,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nip29_is_opt_in_and_advertised() {
+        for (arguments, expected) in [
+            (vec!["fava-local-relay"], false),
+            (vec!["fava-local-relay", "--nip29"], true),
+        ] {
+            let args = Args::try_parse_from(arguments).expect("parse CLI args");
+            assert_eq!(args.nip29, expected);
+            let handle = start_relay(&args, None).await.expect("bind relay");
+            let response = fetch_nip11(handle.local_addr()).await;
+            let body = response.split_once("\r\n\r\n").expect("HTTP body").1;
+            let info: serde_json::Value = serde_json::from_str(body).expect("NIP-11 JSON");
+            let supported = info["supported_nips"].as_array().expect("supported NIPs");
+            assert_eq!(supported.contains(&serde_json::json!(29)), expected);
+            handle.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
     async fn starts_sqlite_relay_and_persists_database_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_dir = dir.path().join("db");
@@ -190,7 +221,10 @@ mod tests {
 
         let handle = start_relay(&args, None).await.expect("bind sqlite relay");
         let response = fetch_nip11(handle.local_addr()).await;
-        assert!(response.contains("\"name\":\"fava-local-relay\""), "{response}");
+        assert!(
+            response.contains("\"name\":\"fava-local-relay\""),
+            "{response}"
+        );
 
         handle.shutdown().await;
         assert!(db_dir.join("events.sqlite").exists());

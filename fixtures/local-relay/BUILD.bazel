@@ -12,6 +12,8 @@ rust_binary(
         "//crates/event-store/sqlite:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-relay-server:lib",
+        "//crates/fava-relay-nip29:lib",
+        "//crates/fava-signer-local:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],

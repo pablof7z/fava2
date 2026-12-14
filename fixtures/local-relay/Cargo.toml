@@ -12,7 +12,10 @@ fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-relay-server.workspace = true
+fava-relay-nip29.workspace = true
+fava-signer-local.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true

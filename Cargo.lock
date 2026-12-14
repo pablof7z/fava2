@@ -1165,7 +1165,10 @@ dependencies = [
  "fava-event-store",
  "fava-event-store-memory",
  "fava-event-store-sqlite",
+ "fava-relay-nip29",
  "fava-relay-server",
+ "fava-signer-local",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

@@ -1,7 +1,7 @@
 # Split-screen NIP-29 group chat walkthrough: Alice and Bob run side by side as two independent
 # fava-repl sessions against one disposable relay. Exiting (Ctrl-D or Ctrl-C) stops the relay.
 $relay_ttl = $relay_ttl ?? 600
-$ordinary = run!("relays/ordinary")
+$ordinary = run!("relays/nip29")
 $relay = $ordinary.address
 $group = "fava-chat"
 

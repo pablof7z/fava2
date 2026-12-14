@@ -37,7 +37,7 @@ echo "RELAY_DATA=$work (deleted at shutdown)"
 mkfifo "$work/ready"
 exec {ready_fd}<>"$work/ready"
 FAVA_E2E_READY_FIFO="$work/ready" \
-  "$relay_binary" --listen "127.0.0.1:${port}" --dir "$work/db" &
+  "$relay_binary" --listen "127.0.0.1:${port}" --dir "$work/db" "$@" &
 relay_pid=$!
 
 if ! IFS= read -r -t 10 readiness <&"$ready_fd"; then

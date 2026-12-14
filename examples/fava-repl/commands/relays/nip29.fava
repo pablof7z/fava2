@@ -1,0 +1,5 @@
+# One disposable relay with NIP-29 group policy and ordinary event support.
+$ttl = $relay_ttl ?? 180
+$nip29_relay = cmd!("python3 \"$FAVA_E2E_SUPPORT/run-supervised.py\" --start-ordinary --nip29 --relay-bin \"$FAVA_E2E_RELAY_BIN\" --ttl ${ttl}")
+hook!("on_exit", "pid_cleanup", $nip29_relay.pid)
+$nip29_relay

@@ -5,6 +5,27 @@ $request = $target.publish($fava, $target.join_request($2)).start()
 $progress = $fava.publication($request)
 print!("Joining ", {text: $target.id(), color: "cyan"}, "…") // output=true
 wait!($progress.snapshot().finished() == true)
-$progress.snapshot().require_accepted($relay)
+$join_state = $progress.snapshot()
+$join_relays = $target.relays()
+# Feed the relay's answer to the shell as a single JSON line of data.
+$join_allowed = cmd!("
+{
+    IFS= read -r relays
+    IFS= read -r answers
+} <<'JOIN_ANSWERS'
+${join_relays}
+${join_state.record.answers}
+JOIN_ANSWERS
+relay=\${relays#?}
+relay=\${relay%?}
+message=\${answers#\"{$relay:\"'{\"Refused\":{\"message\":\"'}
+message=\${message#restricted: }
+case \"$message\" in
+    'group is closed\"}}}'|'group join not allowed\"}}}'|'join not allowed\"}}}') printf null ;;
+    *) printf true ;;
+esac
+")
+command::required($join_allowed, "group is closed, you need an invite code")
+$join_state.require_accepted($relay)
 $group = $target
 print!("Joined ", {text: $group.id(), color: "green"}) // output=true

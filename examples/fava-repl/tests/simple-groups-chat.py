@@ -251,9 +251,9 @@ def main():
         return
     if args.ordinary_relay and args.supervisor:
         subprocess.run(
-            [sys.executable, args.supervisor, "--profile", "ordinary", "--relay-bin",
+            [sys.executable, args.supervisor, "--profile", "nip29" if args.enforcing else "ordinary", "--relay-bin",
              args.ordinary_relay, "--", sys.executable, os.path.abspath(__file__),
-             args.binary, args.showcase, "--relay", "{relay}"],
+             args.binary, args.showcase, "--relay", "{relay}"] + (["--enforcing"] if args.enforcing else []),
             check=True,
         )
         return

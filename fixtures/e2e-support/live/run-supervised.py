@@ -177,7 +177,7 @@ class Launcher:
                 output.write(line)
                 output.flush()
 
-    async def start_relay(self, label, binary):
+    async def start_relay(self, label, binary, nip29=False):
         environment = os.environ.copy()
         environment.update(
             FAVA_E2E_RELAY_BIN=binary,
@@ -186,7 +186,7 @@ class Launcher:
         )
         process = await self.spawn(
             label,
-            [str(self.here / "run-local-relay.sh")],
+            [str(self.here / "run-local-relay.sh")] + (["--nip29"] if nip29 else []),
             env=environment,
             cwd=str(self.work),
             stdout=asyncio.subprocess.PIPE,
@@ -394,9 +394,9 @@ class Launcher:
 
     async def run(self):
         profile = self.profile
-        if profile == "ordinary":
+        if profile in ("ordinary", "nip29"):
             binary = self.relay_executable()
-            ordinary = await self.start_relay("ordinary relay", binary)
+            ordinary = await self.start_relay("ordinary relay", binary, nip29=profile == "nip29")
             indexer = await self.start_relay("indexer relay", binary)
             fallback = await self.start_relay("fallback relay", binary)
             failure = await self.start_failure_endpoint()
@@ -659,7 +659,7 @@ async def serve_ordinary(args):
         loop.add_signal_handler(sig, stop.set)
 
     async def run():
-        address = await launcher.start_relay("ordinary relay", launcher.relay_executable())
+        address = await launcher.start_relay("ordinary relay", launcher.relay_executable(), nip29=args.nip29)
         print(json.dumps({"address": address, "pid": os.getpid()}), flush=True)
         # The starter's capture pipes must close while this owner continues running.
         with open(os.devnull, "rb") as input_file, (launcher.work / "owner.log").open("ab") as log:
@@ -692,7 +692,7 @@ async def serve_ordinary(args):
 def start_ordinary(args):
     owner = subprocess.Popen(
         [sys.executable, "-u", str(Path(__file__).resolve()), "--serve-ordinary",
-         "--relay-bin", args.relay_bin, "--ttl", str(args.ttl)],
+         "--relay-bin", args.relay_bin, "--ttl", str(args.ttl)] + (["--nip29"] if args.nip29 else []),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         start_new_session=True,
@@ -721,6 +721,7 @@ def parse_arguments():
         "--relay-bin",
         help="the ordinary relay executable, which the profiles that start ordinary relays need",
     )
+    parser.add_argument("--nip29", action="store_true", help="enforce NIP-29 for a standalone relay")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--start-ordinary", action="store_true",
                        help="return ready JSON for one detached, TTL-owned ordinary relay")
