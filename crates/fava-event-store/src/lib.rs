@@ -501,12 +501,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                     .iter()
                     .filter(|record| {
                         matches_filter(&record.event, filter)
-                            && admitted_relays.is_none_or(|relays| {
-                                !record.relays.is_disjoint(relays)
-                                    || intended
-                                        .get(&record.id())
-                                        .is_some_and(|pending| !pending.is_disjoint(relays))
-                            })
+                            && record.admitted_by(admitted_relays, || intended.get(&record.id()))
                             && (filter
                                 .ids
                                 .as_ref()

@@ -26,6 +26,20 @@ impl EventWithRelays {
     pub fn id(&self) -> EventId {
         self.event.id
     }
+
+    /// An unrestricted read admits every event. A restricted read admits an event when any of
+    /// its allowed relays accepted it, showed it, or is a current publication destination.
+    /// The caller supplies intentions only when confirmed relays did not already admit the event.
+    pub fn admitted_by<'a>(
+        &self,
+        allowed: Option<&BTreeSet<RelayUrl>>,
+        intended_relays: impl FnOnce() -> Option<&'a BTreeSet<RelayUrl>>,
+    ) -> bool {
+        allowed.is_none_or(|relays| {
+            !self.relays.is_disjoint(relays)
+                || intended_relays().is_some_and(|intended| !intended.is_disjoint(relays))
+        })
+    }
 }
 
 /// Receives an event with the relays that accepted or showed it.

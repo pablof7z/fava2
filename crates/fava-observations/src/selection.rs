@@ -151,6 +151,7 @@ impl Selection {
         }
         if let Some(record) = &change.event {
             let event = &record.event;
+            let intentions = || Some(&change.intended_relays);
             let confirmed = confirmed_admission(record, admitted);
             if self.held.contains(&event.id) {
                 if confirmed {
@@ -158,7 +159,7 @@ impl Selection {
                 }
                 if change.intended_relays_changed
                     && !self.confirmed.contains(&event.id)
-                    && !admits(record, &change.intended_relays, admitted)
+                    && !record.admitted_by(admitted, intentions)
                 {
                     self.remove(event.id, &mut delta);
                     return delta;
@@ -168,12 +169,12 @@ impl Selection {
                 }
                 // A current version arriving again after a replacement (its replacement was
                 // stopped) is held by every matching filter again, not only by exact ones.
-                if !change.superseded && admits(record, &change.intended_relays, admitted) {
+                if !change.superseded && record.admitted_by(admitted, intentions) {
                     self.replaced.remove(&event.id);
                 }
                 return delta;
             }
-            if admits(record, &change.intended_relays, admitted) {
+            if record.admitted_by(admitted, intentions) {
                 let slots: Vec<_> = slots
                     .iter()
                     .copied()
@@ -216,14 +217,6 @@ impl Selection {
             delta.removed.push(id);
         }
     }
-}
-pub(super) fn admits(
-    record: &EventWithRelays,
-    intended: &BTreeSet<RelayUrl>,
-    admitted: Option<&BTreeSet<RelayUrl>>,
-) -> bool {
-    admitted
-        .is_none_or(|relays| !record.relays.is_disjoint(relays) || !intended.is_disjoint(relays))
 }
 fn confirmed_admission(record: &EventWithRelays, admitted: Option<&BTreeSet<RelayUrl>>) -> bool {
     !record.relays.is_empty() && admitted.is_none_or(|relays| !record.relays.is_disjoint(relays))

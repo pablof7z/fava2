@@ -351,11 +351,9 @@ impl View {
             let slots = if generation != selection.generation()
                 && change.event.as_ref().is_some_and(|record| {
                     !selection.contains(&record.event.id)
-                        && selection::admits(
-                            record,
-                            &change.intended_relays,
-                            self.admitted_relays.as_ref(),
-                        )
+                        && record.admitted_by(self.admitted_relays.as_ref(), || {
+                            Some(&change.intended_relays)
+                        })
                 }) {
                 let event = &change.event.as_ref().unwrap().event;
                 let event = prepared.get_or_init(|| PreparedEvent::new(event));
