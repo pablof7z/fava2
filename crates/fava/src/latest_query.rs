@@ -13,6 +13,15 @@ use crate::{Session, SubscribeBuilder, Subscription};
 
 type Mapper<T> = Arc<dyn Fn(&Event) -> Option<T> + Send + Sync>;
 
+/// Per-relay request error fact for one relay in a [`LatestSubscription`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayReadError {
+    /// The relay URL for this request.
+    pub url: RelayUrl,
+    /// The relay's `CLOSED` message or connection error, or `None` when healthy.
+    pub message: Option<String>,
+}
+
 /// A lazy single-entity read tracking the newest admitted event by `(created_at, id)` and
 /// projecting it into `T`. Nothing takes effect until [`start`](Self::start): no observation
 /// opens and no relay is asked.
@@ -216,7 +225,7 @@ impl<T: Send + Sync + 'static> LatestSubscription<T> {
     /// Per-relay request error facts, live: each entry pairs a relay URL from [`Self::requests`]
     /// with its current error (`CLOSED` message or connection error), or `None` when healthy.
     /// Consumers apply their own error, absence, and cancellation policies on top of these facts.
-    pub fn relay_errors(&self) -> Live<Vec<Arc<(RelayUrl, Option<String>)>>> {
+    pub fn relay_errors(&self) -> Live<Vec<Arc<RelayReadError>>> {
         self.subscription
             .requests()
             .map(|requests| {
@@ -230,7 +239,10 @@ impl<T: Send + Sync + 'static> LatestSubscription<T> {
                                     ReqState::Closed(message) => Some(message.clone()),
                                     _ => error.as_ref().as_ref().map(ToString::to_string),
                                 };
-                                (url.clone(), message)
+                                RelayReadError {
+                                    url: url.clone(),
+                                    message,
+                                }
                             },
                         )
                     })

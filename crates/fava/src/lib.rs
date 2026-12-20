@@ -49,7 +49,7 @@ pub use fava_signer::{EncryptionError, SignError, Signer, SignerError};
 pub use fava_subscriptions::{Backfill, RelayRequest};
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 pub use filter::{Filter, snapshot};
-pub use latest_query::{LatestQuery, LatestSubscription};
+pub use latest_query::{LatestQuery, LatestSubscription, RelayReadError};
 use live_query::{Config, NestedQueries};
 pub use live_query::{
     LiveQuery, SortedQuery, StartedSubscriptionSet, SubscriptionSet, ValueSubscription,

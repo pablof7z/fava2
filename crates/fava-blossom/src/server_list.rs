@@ -152,7 +152,7 @@ pub(crate) async fn resolve_author_servers(
                 Backfill::NoRelays | Backfill::Complete => return Ok(Vec::new()),
                 Backfill::Pending => {}
             }
-            if !errors.is_empty() && errors.iter().all(|entry| entry.1.is_some()) {
+            if !errors.is_empty() && errors.iter().all(|entry| entry.message.is_some()) {
                 return Ok(Vec::new());
             }
         }

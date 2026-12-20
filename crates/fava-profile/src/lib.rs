@@ -90,14 +90,10 @@ pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, Pr
             Backfill::Complete => return Ok(Profile::new()),
             Backfill::Pending => {}
         }
-        if let Some((url, Some(message))) = errors
-            .iter()
-            .map(std::sync::Arc::as_ref)
-            .find(|(_, error)| error.is_some())
-        {
+        if let Some(entry) = errors.iter().find(|entry| entry.message.is_some()) {
             return Err(ProfileReadError::Relay {
-                url: url.clone(),
-                message: message.clone(),
+                url: entry.url.clone(),
+                message: entry.message.clone().expect("checked is_some"),
             });
         }
         changes
