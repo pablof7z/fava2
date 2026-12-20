@@ -173,8 +173,10 @@ impl PrefixedSink {
         while let Some(newline) = self.buffer.iter().position(|&b| b == b'\n') {
             let line = String::from_utf8_lossy(&self.buffer[..newline]).into_owned();
             self.buffer.drain(..=newline);
-            self.coordinator
-                .print(Printed::Text(Text::from(format!("[{}] {line}", self.title))));
+            self.coordinator.print(Printed::Text(Text::from(format!(
+                "[{}] {line}",
+                self.title
+            ))));
         }
     }
 }
@@ -212,7 +214,14 @@ pub(crate) fn spawn_pane(
         let (pane_console, pane_asks) = Console::new(interactive);
         let showcase = options.startup.as_ref().and_then(StatementFile::showcase);
         let returned_asks = coordinator
-            .add_pane(id, title.clone(), options.color, showcase, pane_asks, completer)
+            .add_pane(
+                id,
+                title.clone(),
+                options.color,
+                showcase,
+                pane_asks,
+                completer,
+            )
             .await;
         let attached_to_screen = returned_asks.is_none() && interactive;
         if let Some(asks) = returned_asks {
@@ -385,9 +394,7 @@ fn pane_receiver(call: &Call) -> Result<PaneHandle, Failure> {
             .downcast_ref::<PaneHandle>()
             .cloned()
             .ok_or_else(|| Failure::repl("internal: the receiver is not a Pane handle")),
-        _ => Err(Failure::repl(
-            "internal: the receiver is not a Pane handle",
-        )),
+        _ => Err(Failure::repl("internal: the receiver is not a Pane handle")),
     }
 }
 
@@ -463,7 +470,9 @@ mod tests {
         .await;
         assert!(!nested.passed);
         assert!(
-            nested.err.contains("nested `pane!` calls are not supported"),
+            nested
+                .err
+                .contains("nested `pane!` calls are not supported"),
             "{}",
             nested.err
         );
@@ -471,15 +480,11 @@ mod tests {
 
     #[tokio::test]
     async fn pane_exit_hooks_run_when_coordinator_exits() {
-        let marker = std::env::temp_dir().join(format!(
-            "fava-repl-pane-exit-{}.txt",
-            std::process::id()
-        ));
+        let marker =
+            std::env::temp_dir().join(format!("fava-repl-pane-exit-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&marker);
-        let cmd_dir = std::env::temp_dir().join(format!(
-            "fava-repl-pane-cmds-{}",
-            std::process::id()
-        ));
+        let cmd_dir =
+            std::env::temp_dir().join(format!("fava-repl-pane-cmds-{}", std::process::id()));
         std::fs::create_dir_all(&cmd_dir).unwrap();
         let hook_file = cmd_dir.join("touch_marker.fava");
         std::fs::write(&hook_file, "cmd!(\"echo cleaned > ${1}\")\n").unwrap();

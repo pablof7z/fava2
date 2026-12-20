@@ -1778,7 +1778,8 @@ impl Engine {
         reader: &Console,
     ) -> Result<Reply, CommandError> {
         if let Some(arguments) = dump_arguments(text) {
-            let path = syntax::dump_path(arguments)?.unwrap_or_else(|| DEFAULT_DUMP_FILE.to_owned());
+            let path =
+                syntax::dump_path(arguments)?.unwrap_or_else(|| DEFAULT_DUMP_FILE.to_owned());
             let transcript = reader
                 .transcript()
                 .await

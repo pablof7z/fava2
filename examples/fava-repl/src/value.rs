@@ -11,9 +11,7 @@ use fava_live::{Changes, Live};
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey};
 use fava_publications::{PublicationId, PublicationRecord, PublicationState};
-use fava_relay::{
-    Connection, Relay, RelayAuthState, RelaySubscription, ReqProgress, ReqState,
-};
+use fava_relay::{Connection, Relay, RelayAuthState, RelaySubscription, ReqProgress, ReqState};
 use fava_relay_pools::FavaRelayPools;
 use fava_router_app::AppRouter;
 use fava_router_fallback::FallbackRouter;

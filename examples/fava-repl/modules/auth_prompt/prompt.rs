@@ -451,7 +451,11 @@ mod tests {
 
         let error = prompt.approve(1).unwrap_err();
         assert!(error.contains("approve_as"), "{error}");
-        assert_eq!(prompt.pending_count(), 1, "entry must stay pending after failed approve");
+        assert_eq!(
+            prompt.pending_count(),
+            1,
+            "entry must stay pending after failed approve"
+        );
 
         prompt.approve_as(1, bob.signer()).unwrap();
         match future.await {

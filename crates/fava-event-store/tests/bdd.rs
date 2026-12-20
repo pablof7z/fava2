@@ -970,10 +970,7 @@ fn query_multi_filter_union(
         w.event(&first_label).clone(),
         w.event(&second_label).clone(),
     ];
-    assert_eq!(
-        w.harness().cache().query(&filters, None).unwrap(),
-        expected
-    );
+    assert_eq!(w.harness().cache().query(&filters, None).unwrap(), expected);
 }
 
 #[then(
@@ -1005,12 +1002,7 @@ fn query_explicit_limit_count(w: &mut W, limit: usize, count: usize, newest_at: 
 }
 
 #[then(expr = "querying the cache with explicit limit {int} returns {word}, {word}")]
-fn query_explicit_limit_two(
-    w: &mut W,
-    limit: usize,
-    first_label: String,
-    second_label: String,
-) {
+fn query_explicit_limit_two(w: &mut W, limit: usize, first_label: String, second_label: String) {
     let expected = vec![
         w.event(&first_label).clone(),
         w.event(&second_label).clone(),
@@ -1126,7 +1118,12 @@ fn latest_fails(w: &mut W, author: String, kind: u16) {
 fn is_deleted_fails(w: &mut W, author: String) {
     let probe = unsigned_event(&author, KIND_TEXT_NOTE, "probe", 1, vec![], BTreeSet::new());
     let author = TestAccount::new(&author).public_key();
-    assert!(w.harness().cache().is_deleted(&probe.id(), &author).is_err());
+    assert!(
+        w.harness()
+            .cache()
+            .is_deleted(&probe.id(), &author)
+            .is_err()
+    );
 }
 
 #[then("peeking total stored events fails with a cache error")]

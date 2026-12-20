@@ -134,9 +134,7 @@ impl AuthenticationPolicy for AcceptUserRelays {
             }?;
             let events = observations
                 .query(
-                    &[FilterSnapshot::new()
-                        .kind(KIND_RELAY_LIST)
-                        .author(account)],
+                    &[FilterSnapshot::new().kind(KIND_RELAY_LIST).author(account)],
                     None,
                 )
                 .ok()?;
@@ -257,7 +255,10 @@ mod tests {
         let events = FavaEvents::new(cache);
         let observations = FavaObservations::new(events.clone());
         let session = Value::new(None);
-        (AuthContext::new(events, observations, session.live()), session)
+        (
+            AuthContext::new(events, observations, session.live()),
+            session,
+        )
     }
 
     #[tokio::test]
@@ -329,7 +330,9 @@ mod tests {
         assert!(policy.decide(challenge()).await.is_none());
 
         // Read-only session for Alice: no signer -> falls through.
-        session.set(Some(Session::from(alice.public_key()))).unwrap();
+        session
+            .set(Some(Session::from(alice.public_key())))
+            .unwrap();
         assert!(policy.decide(challenge()).await.is_none());
 
         // Logged in as Bob (different account): does not substitute Bob's signer.

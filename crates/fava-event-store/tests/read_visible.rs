@@ -303,7 +303,7 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
 
 #[tokio::test]
 async fn replacing_a_version_hard_deletes_the_previous_version_and_multi_filter_unions_apply_limits()
-{
+ {
     let author = TestAccount::new("author");
     let build = async |kind: u16, at: u64| signed(&author, kind, at, vec![]).await;
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
@@ -793,7 +793,10 @@ async fn only_events_seen_on_an_admitted_relay_are_returned() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(store.query(&[FilterSnapshot::new()], None).unwrap().len(), 3);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new()], None).unwrap().len(),
+        3
+    );
 }
 
 #[tokio::test]

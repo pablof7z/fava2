@@ -353,7 +353,8 @@ async fn handle_control(
                     Some(prompt) => (
                         Kind::Literal,
                         prompt.to_owned(),
-                        engine.is_mode_exit(&line) || crate::engine::dump_arguments(&line).is_some(),
+                        engine.is_mode_exit(&line)
+                            || crate::engine::dump_arguments(&line).is_some(),
                     ),
                     None => (
                         Kind::Line,

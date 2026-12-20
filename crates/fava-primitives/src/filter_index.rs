@@ -340,7 +340,10 @@ mod tests {
         );
         index.insert(2, vec![FilterSnapshot::new().author(event.pubkey)]);
         index.insert(3, vec![FilterSnapshot::new().kind(KIND_METADATA)]);
-        index.insert(4, vec![FilterSnapshot::new().since(Timestamp::from_secs(50))]);
+        index.insert(
+            4,
+            vec![FilterSnapshot::new().since(Timestamp::from_secs(50))],
+        );
         assert_eq!(index.len(), 4);
 
         let prepared = PreparedEvent::new(&event);

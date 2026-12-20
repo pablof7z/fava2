@@ -57,7 +57,9 @@ impl AppObject for ProfileFrame {
 
     fn render(&self) -> serde_json::Value {
         match &self.profile {
-            Some(profile) => serde_json::to_value(profile.event_builder()).expect("a draft serializes"),
+            Some(profile) => {
+                serde_json::to_value(profile.event_builder()).expect("a draft serializes")
+            }
             None => serde_json::Value::Null,
         }
     }

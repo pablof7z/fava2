@@ -637,10 +637,7 @@ async fn routed_slots_are_rematched_after_a_concurrent_refilter() {
         let mut registry = registry.inner.lock().unwrap();
         let contexts = registry.routing.pending(event.id(), &BTreeSet::new());
         (
-            registry
-                .routing
-                .matching(&prepared, &contexts, None)[&view.inner.id]
-                .clone(),
+            registry.routing.matching(&prepared, &contexts, None)[&view.inner.id].clone(),
             registry.routing.generation(view.inner.id),
         )
     };

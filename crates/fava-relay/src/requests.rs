@@ -682,11 +682,11 @@ impl Requests {
     pub(crate) fn subscription_account(&self, id: u64) -> Option<PublicKey> {
         let subscription = self.subscriptions.get(&id)?;
         let mut chosen: Option<PublicKey> = None;
-        let demand_ids = subscription
-            .holders
-            .iter()
-            .copied()
-            .chain(subscription.fold_for.filter(|_| subscription.holders.is_empty()));
+        let demand_ids = subscription.holders.iter().copied().chain(
+            subscription
+                .fold_for
+                .filter(|_| subscription.holders.is_empty()),
+        );
         for demand_id in demand_ids {
             let Some(account) = self.demands.get(&demand_id).and_then(|d| d.hooks.account) else {
                 continue;

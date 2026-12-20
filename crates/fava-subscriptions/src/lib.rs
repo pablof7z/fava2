@@ -630,11 +630,7 @@ impl FavaSubscriptions {
         self.subscribe_with(input, None)
     }
 
-    fn subscribe_with(
-        &self,
-        input: SubscribeInput,
-        routing: Option<FavaRouting>,
-    ) -> RelayRequests {
+    fn subscribe_with(&self, input: SubscribeInput, routing: Option<FavaRouting>) -> RelayRequests {
         let SubscribeInput {
             filters,
             scope,
@@ -1348,11 +1344,8 @@ mod tests {
     async fn a_hook_can_close_the_subscription_and_the_check_is_still_recorded() {
         let transport = MockTransport::new();
         let routing = FavaRouting::new();
-        let owner = FavaSubscriptions::builder(
-            relays_over(&transport),
-            Arc::new(|task| task()),
-        )
-        .build();
+        let owner =
+            FavaSubscriptions::builder(relays_over(&transport), Arc::new(|task| task())).build();
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let profile = Value::new(vec![
@@ -1443,11 +1436,8 @@ mod tests {
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
         let transport = MockTransport::new();
         let routing = FavaRouting::new();
-        let owner = FavaSubscriptions::builder(
-            relays_over(&transport),
-            Arc::new(|task| task()),
-        )
-        .build();
+        let owner =
+            FavaSubscriptions::builder(relays_over(&transport), Arc::new(|task| task())).build();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
@@ -1591,11 +1581,8 @@ mod tests {
     async fn a_released_req_with_eose_is_a_check_and_a_covered_relay_is_skipped() {
         let transport = MockTransport::new();
         let routing = FavaRouting::new();
-        let owner = FavaSubscriptions::builder(
-            relays_over(&transport),
-            Arc::new(|task| task()),
-        )
-        .build();
+        let owner =
+            FavaSubscriptions::builder(relays_over(&transport), Arc::new(|task| task())).build();
         let relay = url("r1");
         let scope = Scope::default().with_exclusive_relays([relay.clone()]);
         let alice = key(1);
@@ -2173,8 +2160,7 @@ mod tests {
                 .kind(KIND_METADATA)
                 .authors([alice, bob, carol]),
         ]);
-        let subscription =
-            mocked.subscribe(closing(&filters, Scope::default(), Hooks::default()));
+        let subscription = mocked.subscribe(closing(&filters, Scope::default(), Hooks::default()));
         let counts = || {
             (
                 mocked.reqs_to(&r1),
@@ -2417,7 +2403,8 @@ mod tests {
         // Signer session passes Some(alice), including on subsequent routed refreshes.
         let signer_scope = Scope::default().with_session(alice.signer());
         assert!(matches!(signer_scope.session(), Some(Session::Signer(_))));
-        let signer_sub = owner.subscribe(SubscribeInput::new(filters.live(), signer_scope), &routing);
+        let signer_sub =
+            owner.subscribe(SubscribeInput::new(filters.live(), signer_scope), &routing);
         assert_eq!(*seen.lock().unwrap(), vec![(r1.clone(), Some(alice_key))]);
         placement.set(vec![(alice_key, vec![r1.clone(), r2.clone()])]);
         until(|| seen.lock().unwrap().len() == 2).await;
@@ -2432,8 +2419,10 @@ mod tests {
         let readonly_scope = Scope::default()
             .with_exclusive_relays([r1.clone()])
             .with_session(Session::ReadOnly(alice_key));
-        let readonly_sub =
-            owner.subscribe(SubscribeInput::new(filters.live(), readonly_scope), &routing);
+        let readonly_sub = owner.subscribe(
+            SubscribeInput::new(filters.live(), readonly_scope),
+            &routing,
+        );
         assert_eq!(*seen.lock().unwrap(), vec![(r1.clone(), Some(alice_key))]);
         readonly_sub.close();
 
@@ -2464,7 +2453,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_with_signer_session_authenticates_on_auth_required_and_receives_events_and_eose()
-    {
+     {
         use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
 
         let alice = fava_test_support::TestAccount::new("alice");
@@ -2679,7 +2668,11 @@ mod tests {
             .await;
 
             until(|| observed.lock().unwrap().is_some()).await;
-            assert_eq!(*observed.lock().unwrap(), Some(expected_account), "case {name}");
+            assert_eq!(
+                *observed.lock().unwrap(),
+                Some(expected_account),
+                "case {name}"
+            );
             sub.close();
             mock.disconnect();
         }
@@ -2707,10 +2700,8 @@ mod tests {
         // `on_relays([r1])` asks `r1` and refilters through the shared implementation.
         let explicit_filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
         let explicit_scope = Scope::default().with_on_relays([r1.clone()]);
-        let explicit_sub = owner.subscribe_unrouted(SubscribeInput::new(
-            explicit_filters.live(),
-            explicit_scope,
-        ));
+        let explicit_sub =
+            owner.subscribe_unrouted(SubscribeInput::new(explicit_filters.live(), explicit_scope));
         let requests = explicit_sub.requests();
         assert_eq!(asked(&explicit_sub), BTreeSet::from([r1.clone()]));
         let mut changes = requests.changes();
@@ -2728,10 +2719,7 @@ mod tests {
     async fn fixed_relay_subscribe_does_not_retain_routing_in_refilter_task() {
         struct DropTracker(Arc<()>);
         impl fava_routing::Router for DropTracker {
-            fn open(
-                &self,
-                _: &fava_routing::RouteRequest,
-            ) -> Box<dyn fava_routing::RouterWork> {
+            fn open(&self, _: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
                 let _ = &self.0;
                 panic!("fixed-relay subscription must never consult routers");
             }

@@ -6,9 +6,9 @@ use std::time::Duration;
 use cucumber::{World, given, then, when};
 use fava::{
     AcceptUserRelays, AuthenticationChallenge, AuthenticationDecision,
-    AuthenticationDecisionFuture, AuthenticationPolicy, By, Decrypted, Encrypted,
-    EncryptionError, Fava, Filter, LiveQuery, PreparedAuthPolicy, PreparedRouter, RelayAuthState,
-    RelayRequest, Seen, SignError, Signer, Subscription, ValueSubscription,
+    AuthenticationDecisionFuture, AuthenticationPolicy, By, Decrypted, Encrypted, EncryptionError,
+    Fava, Filter, LiveQuery, PreparedAuthPolicy, PreparedRouter, RelayAuthState, RelayRequest,
+    Seen, SignError, Signer, Subscription, ValueSubscription,
 };
 use fava_encryption_store::EncryptionStore;
 use fava_event_builder::{BuildError, EventBuilder};
@@ -17,8 +17,8 @@ use fava_event_store::{EventCache, EventStore};
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_live::Live;
 use fava_primitives::{
-    Event, EventId, KIND_AUTH, KIND_METADATA, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey,
-    RelayUrl, Signature, Tag, Timestamp, public_keys,
+    Event, EventId, KIND_AUTH, KIND_METADATA, KIND_RELAY_LIST, KIND_TEXT_NOTE, PublicKey, RelayUrl,
+    Signature, Tag, Timestamp, public_keys,
 };
 use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, PublishError, RelayAnswer, StoreFailure,
@@ -1366,7 +1366,9 @@ async fn seed_nip65_relay_list(w: &mut W, user_name: String, entries: String) {
         };
         builder = builder.tag(tag);
     }
-    let event = user.sign(builder.finalize(user.public_key()).unwrap()).await;
+    let event = user
+        .sign(builder.finalize(user.public_key()).unwrap())
+        .await;
     w.seed_cached(event, []);
 }
 
@@ -1417,11 +1419,10 @@ async fn subscribe_private_challenging_relays(w: &mut W, user_name: String, rela
             })
             .await;
 
-        let ClientMessage::Auth(auth_event) =
-            tokio::time::timeout(WAIT_TIMEOUT, mock.next_write())
-                .await
-                .expect("AUTH response in time")
-                .finish()
+        let ClientMessage::Auth(auth_event) = tokio::time::timeout(WAIT_TIMEOUT, mock.next_write())
+            .await
+            .expect("AUTH response in time")
+            .finish()
         else {
             panic!("expected AUTH response on {url}");
         };
@@ -1498,7 +1499,10 @@ async fn check_each_relay_authed_and_delivered(w: &mut W, relays: String, user_n
 
 #[then(expr = "the fallback spy policy was invoked for relays {string}")]
 fn check_fallback_spy_relays(w: &mut W, expected: String) {
-    let expected: Vec<RelayUrl> = split_csv(&expected).into_iter().map(|n| relay_url(&n)).collect();
+    let expected: Vec<RelayUrl> = split_csv(&expected)
+        .into_iter()
+        .map(|n| relay_url(&n))
+        .collect();
     assert_eq!(*w.auth.spy_relays.lock().unwrap(), expected);
 }
 
@@ -1689,7 +1693,12 @@ async fn relay_challenges_and_accepts_restored_note(
     let pub_id = w.last_publication_id.expect("publication id");
     let state = w.fava().publication(pub_id).expect("publication state");
     wait_until(
-        || matches!(state.snapshot().record.answers.get(&url), Some(RelayAnswer::Accepted { .. })),
+        || {
+            matches!(
+                state.snapshot().record.answers.get(&url),
+                Some(RelayAnswer::Accepted { .. })
+            )
+        },
         "restored publication accepted after startup AUTH",
     )
     .await;
@@ -1831,12 +1840,7 @@ async fn accounts_share_unauthenticated_socket(
 }
 
 #[then(expr = "relay {string} has {int} connection and {int} pooled relay")]
-fn check_relay_connections_and_pool(
-    w: &mut W,
-    relay: String,
-    connects: usize,
-    pooled: usize,
-) {
+fn check_relay_connections_and_pool(w: &mut W, relay: String, connects: usize, pooled: usize) {
     let url = relay_url(&relay);
     assert_eq!(w.transport().relay(&url).connects(), connects);
     assert_eq!(w.transport().relay(&url).sessions().len(), connects);
@@ -1930,15 +1934,14 @@ async fn publish_and_authenticate_in_place(w: &mut W, user_name: String, relay: 
                 filters,
             } => {
                 rewritten_reqs += 1;
-                if filters
-                    .iter()
-                    .any(|f| f.kinds.as_ref().is_some_and(|ks| ks.contains(&KIND_TEXT_NOTE)))
-                {
+                if filters.iter().any(|f| {
+                    f.kinds
+                        .as_ref()
+                        .is_some_and(|ks| ks.contains(&KIND_TEXT_NOTE))
+                }) {
                     w.auth.alice_shared_sub_id = Some(subscription_id.clone());
                 }
-                session1
-                    .reply(RelayMessage::Eose { subscription_id })
-                    .await;
+                session1.reply(RelayMessage::Eose { subscription_id }).await;
             }
             other => panic!("unexpected post-AUTH message: {other:?}"),
         }
@@ -1958,7 +1961,12 @@ async fn check_in_place_publish_and_existing_sub(
     let pub_id = w.auth.bob_pub_id.expect("bob pub id");
     let state = w.fava().publication(pub_id).expect("bob pub state");
     wait_until(
-        || matches!(state.snapshot().record.answers.get(&url), Some(RelayAnswer::Accepted { .. })),
+        || {
+            matches!(
+                state.snapshot().record.answers.get(&url),
+                Some(RelayAnswer::Accepted { .. })
+            )
+        },
         "bob publication accepted",
     )
     .await;
@@ -2014,20 +2022,14 @@ async fn open_second_subscription_on_split_relay(w: &mut W, _user: String, relay
     else {
         panic!("expected REQ on second socket");
     };
-    session2
-        .reply(RelayMessage::Eose { subscription_id })
-        .await;
+    session2.reply(RelayMessage::Eose { subscription_id }).await;
     w.extra_subscriptions.push(sub);
 }
 
 #[then(
     expr = "relay {string} has {int} concurrent connections and the second pooled relay is unauthenticated"
 )]
-fn check_concurrent_connections_and_second_unauthed(
-    w: &mut W,
-    relay: String,
-    count: usize,
-) {
+fn check_concurrent_connections_and_second_unauthed(w: &mut W, relay: String, count: usize) {
     let url = relay_url(&relay);
     assert_eq!(w.transport().relay(&url).connects(), count);
     assert_eq!(w.transport().relay(&url).sessions().len(), count);
@@ -2151,7 +2153,12 @@ async fn check_repub_auth_and_session(
     let pub_id = w.last_publication_id.expect("pub id");
     let state = w.fava().publication(pub_id).expect("pub state");
     wait_until(
-        || matches!(state.snapshot().record.answers.get(&url), Some(RelayAnswer::Accepted { .. })),
+        || {
+            matches!(
+                state.snapshot().record.answers.get(&url),
+                Some(RelayAnswer::Accepted { .. })
+            )
+        },
         "republish accepted",
     )
     .await;
@@ -2169,25 +2176,26 @@ fn assemble_logged_out_signin_policy(w: &mut W, user_name: String, relay: String
     let sign_in_req_tx = Arc::new(Mutex::new(Some(sign_in_req_tx)));
     let sign_in_done_rx = Arc::new(Mutex::new(Some(sign_in_done_rx)));
     let policy_signer = Arc::clone(&signer);
-    let policy = PreparedAuthPolicy::from(FnAuthPolicy(move |challenge: AuthenticationChallenge| {
-        let sign_in_req_tx = Arc::clone(&sign_in_req_tx);
-        let sign_in_done_rx = Arc::clone(&sign_in_done_rx);
-        let signer = Arc::clone(&policy_signer);
-        let observed = Arc::clone(&observed);
-        async move {
-            *observed.lock().unwrap() = Some(ObservedChallenge {
-                account: challenge.account,
-            });
-            if let Some(tx) = sign_in_req_tx.lock().unwrap().take() {
-                let _ = tx.send(());
+    let policy =
+        PreparedAuthPolicy::from(FnAuthPolicy(move |challenge: AuthenticationChallenge| {
+            let sign_in_req_tx = Arc::clone(&sign_in_req_tx);
+            let sign_in_done_rx = Arc::clone(&sign_in_done_rx);
+            let signer = Arc::clone(&policy_signer);
+            let observed = Arc::clone(&observed);
+            async move {
+                *observed.lock().unwrap() = Some(ObservedChallenge {
+                    account: challenge.account,
+                });
+                if let Some(tx) = sign_in_req_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let rx = sign_in_done_rx.lock().unwrap().take();
+                if let Some(rx) = rx {
+                    let _ = rx.await;
+                }
+                Some(AuthenticationDecision::Authenticate { signer })
             }
-            let rx = sign_in_done_rx.lock().unwrap().take();
-            if let Some(rx) = rx {
-                let _ = rx.await;
-            }
-            Some(AuthenticationDecision::Authenticate { signer })
-        }
-    }));
+        }));
     init_with_auth_policies(w, vec![policy], &[relay]);
     let fava = w.fava().clone();
     tokio::spawn(async move {
@@ -2351,7 +2359,11 @@ async fn publish_and_wait_for_prompt(w: &mut W, _user: String, relay: String) {
     let mock = w.transport().relay(&url);
     let pub_id = w
         .fava()
-        .publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("gated"))
+        .publish(
+            EventBuilder::new()
+                .kind(KIND_TEXT_NOTE)
+                .set_content("gated"),
+        )
         .only_on_relays([url])
         .start()
         .expect("start publish");
@@ -2476,7 +2488,12 @@ async fn check_prompt_auth_and_accept(w: &mut W, relay: String, user_name: Strin
     let pub_id = w.last_publication_id.expect("pub id");
     let state = w.fava().publication(pub_id).expect("pub state");
     wait_until(
-        || matches!(state.snapshot().record.answers.get(&url), Some(RelayAnswer::Accepted { .. })),
+        || {
+            matches!(
+                state.snapshot().record.answers.get(&url),
+                Some(RelayAnswer::Accepted { .. })
+            )
+        },
         "publication accepted after approval",
     )
     .await;
@@ -2503,9 +2520,7 @@ async fn check_zero_auth_and_refused(w: &mut W, relay: String) {
     );
 }
 
-#[given(
-    expr = "Fava is assembled with default empty auth policies and stepped relays {string}"
-)]
+#[given(expr = "Fava is assembled with default empty auth policies and stepped relays {string}")]
 fn assemble_default_empty_auth_policies(w: &mut W, relays: String) {
     let relays = split_csv(&relays);
     init_with_auth_policies(w, Vec::new(), &relays);
@@ -2517,7 +2532,11 @@ async fn publish_challenging_no_policy(w: &mut W, _user: String, relay: String) 
     let mock = w.transport().relay(&url);
     let pub_id = w
         .fava()
-        .publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("no-policy"))
+        .publish(
+            EventBuilder::new()
+                .kind(KIND_TEXT_NOTE)
+                .set_content("no-policy"),
+        )
         .only_on_relays([url])
         .start()
         .expect("start publish");

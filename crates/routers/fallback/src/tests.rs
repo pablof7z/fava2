@@ -492,7 +492,7 @@ fn tagged_p_filter(pubkeys: impl IntoIterator<Item = PublicKey>) -> FilterSnapsh
 
 #[tokio::test]
 async fn tagged_p_reads_stay_off_fallback_when_earlier_routers_cover_all_pubkeys_on_disjoint_relays()
-{
+ {
     let alice = TestAccount::new("alice").public_key();
     let bob = TestAccount::new("bob").public_key();
     let earlier = vec![

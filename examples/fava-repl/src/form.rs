@@ -117,7 +117,8 @@ impl Form {
             .max()
             .and_then(|width| u16::try_from(width).ok())
             .unwrap_or(area.width);
-        let label_width = label_width.min((area.width / 2).max(1).min(area.width.saturating_sub(1)));
+        let label_width =
+            label_width.min((area.width / 2).max(1).min(area.width.saturating_sub(1)));
         let mut y = area.y;
         for (index, field) in self.fields.iter().enumerate().skip(start).take(count) {
             let more = extra.min(field.area.lines().len().saturating_sub(1));

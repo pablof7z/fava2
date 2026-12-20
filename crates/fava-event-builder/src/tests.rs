@@ -388,7 +388,10 @@ fn thread_root_and_parent_parse_nip10_marked_and_positional_notes() {
     // Positional scheme: 1 unmarked e tag -> both root and parent are that row; author from 4th slot.
     let pos_one = EventBuilder::new()
         .kind(KIND_TEXT_NOTE)
-        .tag(Tag::custom("e", [root.id.to_hex(), String::new(), author().to_hex()]))
+        .tag(Tag::custom(
+            "e",
+            [root.id.to_hex(), String::new(), author().to_hex()],
+        ))
         .finalize(other())
         .unwrap();
     let expected_pos_one = ThreadTarget::Event {
@@ -405,7 +408,10 @@ fn thread_root_and_parent_parse_nip10_marked_and_positional_notes() {
         .kind(KIND_TEXT_NOTE)
         .add_tags([
             Tag::custom("e", ["not-an-id"]),
-            Tag::custom("e", [second.id.to_hex(), String::new(), "mention".to_owned()]),
+            Tag::custom(
+                "e",
+                [second.id.to_hex(), String::new(), "mention".to_owned()],
+            ),
             Tag::custom("e", [root.id.to_hex(), "wss://root.example".to_owned()]),
             Tag::custom("e", [second.id.to_hex()]),
             Tag::custom(
@@ -416,7 +422,10 @@ fn thread_root_and_parent_parse_nip10_marked_and_positional_notes() {
                     other().to_hex(),
                 ],
             ),
-            Tag::custom("e", [second.id.to_hex(), String::new(), "mention".to_owned()]),
+            Tag::custom(
+                "e",
+                [second.id.to_hex(), String::new(), "mention".to_owned()],
+            ),
         ])
         .finalize(carol())
         .unwrap();
@@ -703,7 +712,9 @@ fn reply_filter_matches_replies_across_nip10_and_nip22_targets() {
             .custom_tag(SingleLetterTag::UPPERCASE_E, file.id.to_hex())
     );
     let file_comment = EventBuilder::reply(&file).finalize(other()).unwrap();
-    let file_nested = EventBuilder::reply(&file_comment).finalize(carol()).unwrap();
+    let file_nested = EventBuilder::reply(&file_comment)
+        .finalize(carol())
+        .unwrap();
     assert!(matches_filter(&file_comment, &file_filter));
     assert!(matches_filter(&file_nested, &file_filter));
 }

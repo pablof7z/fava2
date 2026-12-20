@@ -588,12 +588,7 @@ struct PaneBodyPlan {
 /// Allocates `body` rows between tail-clipped recent output and either a `mode!` display or
 /// expanded widget cards, reserving room for recent output so widgets do not hide `print!`,
 /// errors, or echoes.
-fn plan_pane_body(
-    body: u16,
-    recent_rows: usize,
-    in_mode: bool,
-    heights: &[u16],
-) -> PaneBodyPlan {
+fn plan_pane_body(body: u16, recent_rows: usize, in_mode: bool, heights: &[u16]) -> PaneBodyPlan {
     let mut planned = PaneBodyPlan {
         output: 0,
         separator: 0,
@@ -610,7 +605,9 @@ fn plan_pane_body(
             return planned;
         }
         let max_output = if body >= 10 { 3 } else { 2 };
-        let output = u16::try_from(recent_rows).unwrap_or(u16::MAX).min(max_output);
+        let output = u16::try_from(recent_rows)
+            .unwrap_or(u16::MAX)
+            .min(max_output);
         let separator = u16::from(body > output + 2);
         planned.output = output;
         planned.separator = separator;
@@ -883,11 +880,7 @@ impl PaneState {
             }
             Ask::ShowMode(view) => {
                 self.focus = None;
-                self.mode = Some(ModeDisplay(Running::new(
-                    self.id,
-                    view,
-                    self.wakes.clone(),
-                )));
+                self.mode = Some(ModeDisplay(Running::new(self.id, view, self.wakes.clone())));
             }
             Ask::ClearMode { reply } => {
                 self.mode = None;
@@ -1359,7 +1352,10 @@ impl PaneState {
     }
 
     fn submit_next_history_command(&mut self, inline: bool) {
-        if self.question.as_ref().is_some_and(|question| !question.abandoned())
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|question| !question.abandoned())
             && let Some(text) = self.history_replay.pop_front()
         {
             self.submit(&text, inline);
@@ -1512,7 +1508,10 @@ impl PaneState {
         }
         if bar_area.height > 0 {
             let shown = bar.iter().take(usize::from(bar_area.height)).cloned();
-            frame.render_widget(Paragraph::new(Text::from(shown.collect::<Vec<_>>())), bar_area);
+            frame.render_widget(
+                Paragraph::new(Text::from(shown.collect::<Vec<_>>())),
+                bar_area,
+            );
         }
     }
 
@@ -1869,9 +1868,7 @@ impl Screen {
         if self.active == 0 {
             &self.coordinator
         } else {
-            self.panes
-                .get(self.active - 1)
-                .unwrap_or(&self.coordinator)
+            self.panes.get(self.active - 1).unwrap_or(&self.coordinator)
         }
     }
 
@@ -2183,7 +2180,10 @@ impl Screen {
             &heights,
             u16::try_from(bar.len()).unwrap_or(u16::MAX),
             rows,
-            self.coordinator.question.as_ref().map_or(0, |question| question.rows(rows)),
+            self.coordinator
+                .question
+                .as_ref()
+                .map_or(0, |question| question.rows(rows)),
             self.coordinator
                 .question
                 .as_ref()
@@ -2216,7 +2216,11 @@ impl Screen {
         let bar = u16::try_from(bar_lines(self.coordinator.chips(), inner_width).len())
             .unwrap_or(u16::MAX)
             .min(2);
-        let widget_rows: u16 = self.coordinator.widget_heights(inner_width).into_iter().sum();
+        let widget_rows: u16 = self
+            .coordinator
+            .widget_heights(inner_width)
+            .into_iter()
+            .sum();
         let recent_rows = match self.coordinator.recent.back() {
             Some(OutputEntry::Card(card)) => {
                 u16::try_from(card.lines(inner_width).len()).unwrap_or(10)
@@ -2381,12 +2385,7 @@ fn fullscreen_footer_for(active: &PaneState, has_panes: bool) -> Line<'static> {
 }
 
 /// The screen owns each card's frame; the widget draws only inside it.
-fn paint_card(
-    buffer: &mut ratatui::buffer::Buffer,
-    area: Rect,
-    name: &str,
-    focused: bool,
-) -> Rect {
+fn paint_card(buffer: &mut ratatui::buffer::Buffer, area: Rect, name: &str, focused: bool) -> Rect {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(format!(" {name} "))
@@ -2816,7 +2815,11 @@ mod tests {
         assert_eq!(child.recent.len(), 1);
 
         // Child footer advertises `^D close pane`; Ctrl-D closes only the child's entry, not root.
-        assert!(fullscreen_footer_for(&child, true).to_string().contains("^D close pane"));
+        assert!(
+            fullscreen_footer_for(&child, true)
+                .to_string()
+                .contains("^D close pane")
+        );
         let (reply, mut rx) = oneshot::channel();
         child.ask(
             Ask::Line {
@@ -2884,7 +2887,9 @@ mod tests {
                     .contains("fava> /join")
             })
             .unwrap();
-        let slash_x = (0..40).find(|&x| buf[(x, prompt_y)].symbol() == "/").unwrap();
+        let slash_x = (0..40)
+            .find(|&x| buf[(x, prompt_y)].symbol() == "/")
+            .unwrap();
         assert_eq!(buf[(slash_x, prompt_y)].fg, crate::entry::SLASH_COMMAND);
         assert_eq!(buf[(slash_x + 4, prompt_y)].fg, crate::entry::SLASH_COMMAND);
         assert_eq!(buf[(slash_x + 6, prompt_y)].fg, Color::Reset);
@@ -2912,8 +2917,16 @@ mod tests {
             Kind::Line,
             "fava> ".into(),
         ))));
-        pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);
-        for code in [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' '), KeyCode::Down] {
+        pane.key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+            false,
+        );
+        for code in [
+            KeyCode::Char(' '),
+            KeyCode::Down,
+            KeyCode::Char(' '),
+            KeyCode::Down,
+        ] {
             pane.key(KeyEvent::new(code, KeyModifiers::NONE), false);
         }
 
@@ -2930,9 +2943,15 @@ mod tests {
         assert_eq!(row(3).trim_end(), "Commands (2)");
 
         pane.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), false);
-        pane.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL), false);
+        pane.key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+            false,
+        );
         for character in "first".chars() {
-            pane.key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE), false);
+            pane.key(
+                KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE),
+                false,
+            );
         }
         pane.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), false);
         let mut terminal = Terminal::new(TestBackend::new(32, 5)).unwrap();
@@ -2961,7 +2980,13 @@ mod tests {
             "fava> ".into(),
         ))));
         let (tx, mut rx) = oneshot::channel();
-        let mut anim = Some(TypingAnimation::new(1, "/chat".into(), true, FOCUS_BEAT, tx));
+        let mut anim = Some(TypingAnimation::new(
+            1,
+            "/chat".into(),
+            true,
+            FOCUS_BEAT,
+            tx,
+        ));
         let mut snapshots = Vec::new();
         let mut delays = Vec::new();
         while let Some(mut current) = anim {
@@ -2980,7 +3005,14 @@ mod tests {
         let per_char = typing_char_delay(5);
         assert_eq!(
             delays,
-            [FOCUS_BEAT, per_char, per_char, per_char, per_char, SUBMIT_BEAT]
+            [
+                FOCUS_BEAT,
+                per_char,
+                per_char,
+                per_char,
+                per_char,
+                SUBMIT_BEAT
+            ]
         );
         assert!(pane.question.is_none());
         assert_eq!(rx.try_recv().unwrap(), true);
@@ -2990,7 +3022,10 @@ mod tests {
             panic!("expected echoed lines");
         };
         assert_eq!(lines[0].to_string(), "fava> /chat");
-        assert_eq!(lines[0].spans[1].style.fg, Some(crate::entry::SLASH_COMMAND));
+        assert_eq!(
+            lines[0].spans[1].style.fg,
+            Some(crate::entry::SLASH_COMMAND)
+        );
     }
 
     #[tokio::test]

@@ -461,7 +461,10 @@ mod tests {
         assert_eq!(backend.count().unwrap(), 64);
         assert_eq!(backend.read(&[FilterSnapshot::new()]).unwrap().len(), 64);
         assert_eq!(
-            backend.read(&[FilterSnapshot::new().id(ids[0])]).unwrap().len(),
+            backend
+                .read(&[FilterSnapshot::new().id(ids[0])])
+                .unwrap()
+                .len(),
             1
         );
     }

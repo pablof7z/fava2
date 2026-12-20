@@ -2252,10 +2252,7 @@ mod tests {
             }
         }
 
-        let dir = std::env::temp_dir().join(format!(
-            "fava-drop-teardown-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("fava-drop-teardown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         let alice = TestAccount::new("alice-drop");
@@ -2301,7 +2298,11 @@ mod tests {
             .start()
             .unwrap();
         let id_signing = fava
-            .publish(EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("signing"))
+            .publish(
+                EventBuilder::new()
+                    .kind(KIND_TEXT_NOTE)
+                    .set_content("signing"),
+            )
             .with_session(Session::Signer(Arc::new(TrackedPendingSigner {
                 pubkey: alice.public_key(),
                 token: signer_token,

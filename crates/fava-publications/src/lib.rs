@@ -2916,7 +2916,11 @@ mod tests {
             !latest_intended.lock().unwrap().contains(&unreachable_relay),
             "gave-up relay must be cleared from intended-relay projections"
         );
-        assert!(store.load().unwrap()[0].gave_up.contains(&unreachable_relay));
+        assert!(
+            store.load().unwrap()[0]
+                .gave_up
+                .contains(&unreachable_relay)
+        );
 
         // Once routing finishes, the publication transitions to terminal.
         routing.install(Routers::new());
@@ -3232,7 +3236,7 @@ mod tests {
 
     #[tokio::test]
     async fn publish_authenticates_with_acting_session_signer_including_republish_of_presigned_event()
-    {
+     {
         use fava_relay::{AuthenticationDecision, ClientMessage, RelayMessage};
 
         let alice = TestAccount::new("alice");
@@ -3494,7 +3498,9 @@ mod tests {
                 Arc::new(transport.clone()),
                 relay_input(discarded()),
             )
-            .auth_policies(vec![Arc::new(Decline) as Arc<dyn fava_relay::AuthenticationPolicy>])
+            .auth_policies(vec![
+                Arc::new(Decline) as Arc<dyn fava_relay::AuthenticationPolicy>
+            ])
             .build();
 
             let publications = open_with_delivery(
@@ -3656,7 +3662,10 @@ mod tests {
             .unwrap();
 
         let listed = publications.publications();
-        let listed_ids: Vec<_> = listed.iter().map(|live| live.snapshot().record.id).collect();
+        let listed_ids: Vec<_> = listed
+            .iter()
+            .map(|live| live.snapshot().record.id)
+            .collect();
         let mut expected = vec![first_id, second_id];
         expected.sort();
         assert_eq!(listed_ids, expected);
@@ -3673,13 +3682,7 @@ mod tests {
                 message: "ok".into(),
             },
         );
-        assert!(
-            first_live
-                .snapshot()
-                .record
-                .answers
-                .contains_key(&relay)
-        );
+        assert!(first_live.snapshot().record.answers.contains_key(&relay));
         let _ = first_live.capture();
 
         drop(publications);
@@ -3978,10 +3981,7 @@ mod tests {
             .unwrap();
         // (c) Parked waiting on an unfinished Route.
         let id_routing = publications
-            .publish(
-                Arc::new(alice.note("routing", 2).await),
-                Scope::default(),
-            )
+            .publish(Arc::new(alice.note("routing", 2).await), Scope::default())
             .unwrap();
         // (d) Parked waiting on a late SendReply after 20-attempt give-up.
         let id_late_reply = publications
@@ -4330,7 +4330,8 @@ mod tests {
         .unwrap();
 
         // 1. SignError::Signer drops signer immediately.
-        let (refusing_signer, mut refusing_requests) = DeferredTestSigner::new("ephemeral-refusing");
+        let (refusing_signer, mut refusing_requests) =
+            DeferredTestSigner::new("ephemeral-refusing");
         let weak_refusing = Arc::downgrade(&refusing_signer);
         let err_id = publications
             .publish(

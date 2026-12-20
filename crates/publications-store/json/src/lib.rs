@@ -272,10 +272,9 @@ mod tests {
         const CHILD_DIR_ENV: &str = "FAVA_JSON_STORE_SIGKILL_CHILD_DIR";
         const READY_FILE_ENV: &str = "FAVA_JSON_STORE_SIGKILL_READY_FILE";
 
-        if let (Ok(dir), Ok(ready_file)) = (
-            std::env::var(CHILD_DIR_ENV),
-            std::env::var(READY_FILE_ENV),
-        ) {
+        if let (Ok(dir), Ok(ready_file)) =
+            (std::env::var(CHILD_DIR_ENV), std::env::var(READY_FILE_ENV))
+        {
             let store = JsonPublicationStore::new(&dir);
             let publications = FavaPublications::open(store.clone()).unwrap();
             let first = publications
@@ -301,8 +300,8 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(30);
             let mut counter: u64 = 0;
             while Instant::now() < deadline {
-                let relay = RelayUrl::parse(&format!("wss://churn-{}.example", counter % 64))
-                    .unwrap();
+                let relay =
+                    RelayUrl::parse(&format!("wss://churn-{}.example", counter % 64)).unwrap();
                 churn_record.targets.clear();
                 churn_record.targets.insert(relay);
                 let _ = store.save(&churn_record);
@@ -351,10 +350,8 @@ mod tests {
 
         let store = JsonPublicationStore::new(&store_dir);
         let loaded = store.load().expect("reopen after SIGKILL must succeed");
-        let loaded_ids: BTreeSet<String> = loaded
-            .iter()
-            .map(|record| record.id.to_string())
-            .collect();
+        let loaded_ids: BTreeSet<String> =
+            loaded.iter().map(|record| record.id.to_string()).collect();
         for id in &committed_ids {
             assert!(
                 loaded_ids.contains(id),

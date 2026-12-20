@@ -174,14 +174,17 @@ fn filter_from_snapshot_round_trips_all_fields_and_empty_sets() {
 
     let empty_authors = FilterSnapshot::new().authors(std::iter::empty());
     assert!(empty_authors.matches_nothing());
-    assert_eq!(snapshot(&Filter::from(empty_authors.clone())), empty_authors);
+    assert_eq!(
+        snapshot(&Filter::from(empty_authors.clone())),
+        empty_authors
+    );
 
     let empty_kinds = FilterSnapshot::new().kinds(std::iter::empty());
     assert!(empty_kinds.matches_nothing());
     assert_eq!(snapshot(&Filter::from(empty_kinds.clone())), empty_kinds);
 
-    let empty_tag =
-        FilterSnapshot::new().custom_tags(SingleLetterTag::UPPERCASE_E, std::iter::empty::<String>());
+    let empty_tag = FilterSnapshot::new()
+        .custom_tags(SingleLetterTag::UPPERCASE_E, std::iter::empty::<String>());
     assert!(empty_tag.matches_nothing());
     assert_eq!(snapshot(&Filter::from(empty_tag.clone())), empty_tag);
 }

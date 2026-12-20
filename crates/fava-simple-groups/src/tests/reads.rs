@@ -133,7 +133,11 @@ fn metadata_from_event_preserves_event_identity_and_rejects_invalid_kind_or_d_ta
     );
     assert_eq!(decoded.about.as_deref(), Some("Best pizza"));
     assert!(
-        decoded.private && decoded.restricted && decoded.hidden && decoded.closed && decoded.livekit
+        decoded.private
+            && decoded.restricted
+            && decoded.hidden
+            && decoded.closed
+            && decoded.livekit
     );
     assert_eq!(decoded.supported_kinds, Some(vec![9, 11]));
     assert_eq!(decoded.parent.as_deref(), Some("food"));
@@ -635,8 +639,14 @@ async fn one_shot_state_reads_distinguish_populated_empty_and_absent_bypassing_s
         members_sub.stop();
 
         // 2. Present empty state event (zero valid p tags) + EOSE -> Backfill::Complete, Some(empty)
-        let empty_admins_ev =
-            state(&signer, KIND_SIMPLE_GROUP_ADMINS, "pizza", [row(&["p"])], 200).await;
+        let empty_admins_ev = state(
+            &signer,
+            KIND_SIMPLE_GROUP_ADMINS,
+            "pizza",
+            [row(&["p"])],
+            200,
+        )
+        .await;
         let empty_members_ev = state(&signer, KIND_SIMPLE_GROUP_MEMBERS, "pizza", [], 200).await;
 
         let empty_admins_sub = group
@@ -661,13 +671,14 @@ async fn one_shot_state_reads_distinguish_populated_empty_and_absent_bypassing_s
                 event: empty_admins_ev.clone(),
             })
             .await;
-        session
-            .reply(RelayMessage::Eose { subscription_id })
-            .await;
+        session.reply(RelayMessage::Eose { subscription_id }).await;
         let ClientMessage::Close { .. } = relay.next_write().await.finish() else {
             panic!("expected CLOSE after empty admins EOSE");
         };
-        wait_until(&mut empty_admins_sub.backfill(), |b| *b == Backfill::Complete).await;
+        wait_until(&mut empty_admins_sub.backfill(), |b| {
+            *b == Backfill::Complete
+        })
+        .await;
         let snap = empty_admins_sub.live().snapshot().as_ref().clone().unwrap();
         assert_eq!(snap.event_id, empty_admins_ev.id);
         assert_eq!(snap.relay_pubkey, signer.public_key());
@@ -696,14 +707,20 @@ async fn one_shot_state_reads_distinguish_populated_empty_and_absent_bypassing_s
                 event: empty_members_ev.clone(),
             })
             .await;
-        session
-            .reply(RelayMessage::Eose { subscription_id })
-            .await;
+        session.reply(RelayMessage::Eose { subscription_id }).await;
         let ClientMessage::Close { .. } = relay.next_write().await.finish() else {
             panic!("expected CLOSE after empty members EOSE");
         };
-        wait_until(&mut empty_members_sub.backfill(), |b| *b == Backfill::Complete).await;
-        let snap = empty_members_sub.live().snapshot().as_ref().clone().unwrap();
+        wait_until(&mut empty_members_sub.backfill(), |b| {
+            *b == Backfill::Complete
+        })
+        .await;
+        let snap = empty_members_sub
+            .live()
+            .snapshot()
+            .as_ref()
+            .clone()
+            .unwrap();
         assert_eq!(snap.event_id, empty_members_ev.id);
         assert_eq!(snap.relay_pubkey, signer.public_key());
         assert!(snap.members.is_empty());
@@ -726,9 +743,7 @@ async fn one_shot_state_reads_distinguish_populated_empty_and_absent_bypassing_s
         else {
             panic!("expected absent metadata REQ");
         };
-        session
-            .reply(RelayMessage::Eose { subscription_id })
-            .await;
+        session.reply(RelayMessage::Eose { subscription_id }).await;
         let ClientMessage::Close { .. } = relay.next_write().await.finish() else {
             panic!("expected CLOSE after absent metadata EOSE");
         };
@@ -752,9 +767,7 @@ async fn one_shot_state_reads_distinguish_populated_empty_and_absent_bypassing_s
         else {
             panic!("expected absent admins REQ");
         };
-        session
-            .reply(RelayMessage::Eose { subscription_id })
-            .await;
+        session.reply(RelayMessage::Eose { subscription_id }).await;
         let ClientMessage::Close { .. } = relay.next_write().await.finish() else {
             panic!("expected CLOSE after absent admins EOSE");
         };
@@ -778,9 +791,7 @@ async fn one_shot_state_reads_distinguish_populated_empty_and_absent_bypassing_s
         else {
             panic!("expected absent members REQ");
         };
-        session
-            .reply(RelayMessage::Eose { subscription_id })
-            .await;
+        session.reply(RelayMessage::Eose { subscription_id }).await;
         let ClientMessage::Close { .. } = relay.next_write().await.finish() else {
             panic!("expected CLOSE after absent members EOSE");
         };
@@ -924,7 +935,7 @@ async fn one_shot_state_reads_fail_closed_on_relay_closed_refusal_and_connection
 
 #[tokio::test]
 async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signers_and_fallback_on_delete()
-{
+ {
     let transport = MockTransport::new();
     let group = SimpleGroup::new("pizza", ["wss://one.example", "wss://two.example"]).unwrap();
     let relay_one = group.relays()[0].clone();
@@ -1015,15 +1026,24 @@ async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signer
     let members_reads = group.members(&fava);
 
     assert_eq!(
-        meta_reads.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
+        meta_reads
+            .iter()
+            .map(|(r, _)| r.clone())
+            .collect::<Vec<_>>(),
         vec![relay_one.clone(), relay_two.clone()]
     );
     assert_eq!(
-        admins_reads.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
+        admins_reads
+            .iter()
+            .map(|(r, _)| r.clone())
+            .collect::<Vec<_>>(),
         vec![relay_one.clone(), relay_two.clone()]
     );
     assert_eq!(
-        members_reads.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
+        members_reads
+            .iter()
+            .map(|(r, _)| r.clone())
+            .collect::<Vec<_>>(),
         vec![relay_one.clone(), relay_two.clone()]
     );
 
@@ -1103,16 +1123,34 @@ async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signer
     )
     .await;
     transport.relay(&relay_one).push(one_meta_300.clone()).await;
-    transport.relay(&relay_one).push(one_admins_300.clone()).await;
-    transport.relay(&relay_one).push(one_members_300.clone()).await;
+    transport
+        .relay(&relay_one)
+        .push(one_admins_300.clone())
+        .await;
+    transport
+        .relay(&relay_one)
+        .push(one_members_300.clone())
+        .await;
 
     wait_metadata(&mut meta_one.live(), "One-300").await;
     assert_eq!(
-        meta_one.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        meta_one
+            .live()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .event_id,
         one_meta_300.id
     );
     assert_eq!(
-        meta_one.live().snapshot().as_ref().as_ref().unwrap().relay_pubkey,
+        meta_one
+            .live()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .relay_pubkey,
         signer_b.public_key()
     );
     wait_until(&mut admins_one.live(), |v| {
@@ -1145,10 +1183,19 @@ async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signer
         150,
     )
     .await;
-    transport.relay(&relay_one).push(one_admins_150.clone()).await;
+    transport
+        .relay(&relay_one)
+        .push(one_admins_150.clone())
+        .await;
     processed(&fava, relay_one.clone(), one_admins_150.id).await;
     assert_eq!(
-        admins_one.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        admins_one
+            .live()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .event_id,
         one_admins_300.id
     );
 
@@ -1185,8 +1232,9 @@ async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signer
     .start()
     .unwrap();
     wait_until(&mut admins_one.live(), |v| {
-        v.as_ref()
-            .is_some_and(|a| a.event_id == one_admins_100.id && a.relay_pubkey == signer_a.public_key())
+        v.as_ref().is_some_and(|a| {
+            a.event_id == one_admins_100.id && a.relay_pubkey == signer_a.public_key()
+        })
     })
     .await;
 
@@ -1204,15 +1252,33 @@ async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signer
 
     // Relay two remains completely unaffected by relay one's updates and deletions.
     assert_eq!(
-        meta_two.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        meta_two
+            .live()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .event_id,
         two_meta_200.id
     );
     assert_eq!(
-        admins_two.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        admins_two
+            .live()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .event_id,
         two_admins_200.id
     );
     assert_eq!(
-        members_two.live().snapshot().as_ref().as_ref().unwrap().event_id,
+        members_two
+            .live()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .event_id,
         two_members_200.id
     );
 
@@ -1257,7 +1323,8 @@ async fn per_relay_state_reads_isolate_relays_select_single_newest_across_signer
 }
 
 #[tokio::test]
-async fn metadata_keeps_the_generic_current_version_when_an_older_same_signer_event_arrives_later() {
+async fn metadata_keeps_the_generic_current_version_when_an_older_same_signer_event_arrives_later()
+{
     let transport = MockTransport::new();
     let group = group();
     let relay = group.relays()[0].clone();
@@ -1272,7 +1339,14 @@ async fn metadata_keeps_the_generic_current_version_when_an_older_same_signer_ev
     .await;
     transport.relay(&relay).store([newest]);
     let fava = fava(&transport);
-    let mut current = group.metadata(&fava).into_iter().next().unwrap().1.start().live();
+    let mut current = group
+        .metadata(&fava)
+        .into_iter()
+        .next()
+        .unwrap()
+        .1
+        .start()
+        .live();
     wait_metadata(&mut current, "Newer").await;
     let older = state(
         &signer,
@@ -1448,7 +1522,8 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
         })
         .await;
         wait_until(&mut live, |v| {
-            v.as_ref().is_some_and(|m| m.event_id == ev1.id && m.members == vec![alice])
+            v.as_ref()
+                .is_some_and(|m| m.event_id == ev1.id && m.members == vec![alice])
         })
         .await;
 
@@ -1488,7 +1563,8 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
             })
             .await;
         wait_until(&mut live, |v| {
-            v.as_ref().is_some_and(|m| m.event_id == ev3.id && m.members == vec![bob])
+            v.as_ref()
+                .is_some_and(|m| m.event_id == ev3.id && m.members == vec![bob])
         })
         .await;
 
@@ -1550,7 +1626,8 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
             })
             .await;
         wait_until(&mut live, |v| {
-            v.as_ref().is_some_and(|m| m.event_id == ev5.id && m.members == vec![alice])
+            v.as_ref()
+                .is_some_and(|m| m.event_id == ev5.id && m.members == vec![alice])
         })
         .await;
 
@@ -1567,10 +1644,7 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
             }
         })
         .await;
-        assert_eq!(
-            live.snapshot().as_ref().as_ref().unwrap().event_id,
-            ev5.id
-        );
+        assert_eq!(live.snapshot().as_ref().as_ref().unwrap().event_id, ev5.id);
 
         // 6. Disconnect and reconnect: eose stays/resets false, failed dial enters Retrying with
         // connect_error while prior snapshot remains readable as last known; successful reconnect
@@ -1583,19 +1657,13 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
             }
         })
         .await;
-        assert_eq!(
-            live.snapshot().as_ref().as_ref().unwrap().event_id,
-            ev5.id
-        );
+        assert_eq!(live.snapshot().as_ref().as_ref().unwrap().event_id, ev5.id);
 
         // Refuse first reconnect attempt -> Connection::Retrying + connect_error = Some
         relay.next_connect().await.refuse();
         wait_until(&mut connection, |c| *c == Connection::Retrying).await;
         wait_until(&mut connect_error, |err| err.is_some()).await;
-        assert_eq!(
-            live.snapshot().as_ref().as_ref().unwrap().event_id,
-            ev5.id
-        );
+        assert_eq!(live.snapshot().as_ref().as_ref().unwrap().event_id, ev5.id);
 
         // Prompt immediate retry, accept reconnect -> catch-up ({ Active, eose: false }) -> EOSE ({ Active, eose: true })
         req.relay.check_connection();
@@ -1615,10 +1683,7 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
             }
         })
         .await;
-        assert_eq!(
-            live.snapshot().as_ref().as_ref().unwrap().event_id,
-            ev5.id
-        );
+        assert_eq!(live.snapshot().as_ref().as_ref().unwrap().event_id, ev5.id);
 
         session2
             .reply(RelayMessage::Eose {
@@ -1632,10 +1697,7 @@ async fn ongoing_live_state_read_separates_catchup_updates_closed_and_reconnect_
             }
         })
         .await;
-        assert_eq!(
-            live.snapshot().as_ref().as_ref().unwrap().event_id,
-            ev5.id
-        );
+        assert_eq!(live.snapshot().as_ref().as_ref().unwrap().event_id, ev5.id);
     })
     .await
     .unwrap();
@@ -2207,7 +2269,10 @@ mod uniffi_projection_tests {
         assert_eq!(meta.uniffi_supported_kinds(), Some(vec![9, 11]));
         assert_eq!(meta.uniffi_parent().as_deref(), Some("food"));
         assert_eq!(meta.uniffi_children(), vec!["crust"]);
-        assert!(meta.uniffi_tags().contains(&vec!["x".into(), "custom".into()]));
+        assert!(
+            meta.uniffi_tags()
+                .contains(&vec!["x".into(), "custom".into()])
+        );
 
         let admins_event = Arc::new(
             EventBuilder::new()
@@ -2263,7 +2328,10 @@ mod uniffi_projection_tests {
         )
         .unwrap();
         assert_eq!(group.uniffi_id(), "pizza");
-        assert_eq!(group.uniffi_relays(), vec![relay_a.clone(), relay_b.clone()]);
+        assert_eq!(
+            group.uniffi_relays(),
+            vec![relay_a.clone(), relay_b.clone()]
+        );
 
         let meta_queries = group.uniffi_metadata(&fava);
         let admin_queries = group.uniffi_admins(&fava);
@@ -2356,122 +2424,131 @@ mod uniffi_projection_tests {
         .await;
 
         tokio::time::timeout(Duration::from_secs(10), async {
-        let session = mock_a.next_connect().await.accept();
-        while live_conn.snapshot() != Connection::Connected {
-            conn_wakes.next().await;
-        }
-        assert!(live_err.snapshot().is_none());
-
-        let ClientMessage::Req {
-            subscription_id, ..
-        } = mock_a.next_write().await.finish()
-        else {
-            panic!("expected metadata REQ");
-        };
-        while live_progress.snapshot().state != ReqState::Active {
-            progress_wakes.next().await;
-        }
-
-        session
-            .reply(RelayMessage::Event {
-                subscription_id: subscription_id.clone(),
-                event: meta_ev.clone(),
-            })
-            .await;
-        while live_meta.snapshot().is_none() {
-            meta_wakes.next().await;
-        }
-        let snap = live_meta.snapshot().unwrap();
-        assert_eq!(snap.uniffi_event_id(), meta_ev.id);
-        assert_eq!(snap.uniffi_relay_pubkey(), signer.public_key());
-        assert_eq!(snap.uniffi_name().as_deref(), Some("UniFFI Pizza"));
-        assert!(snap.uniffi_is_private());
-
-        session
-            .reply(RelayMessage::Eose {
-                subscription_id: subscription_id.clone(),
-            })
-            .await;
-        let ClientMessage::Close {
-            subscription_id: closed,
-        } = mock_a.next_write().await.finish()
-        else {
-            panic!("expected CLOSE after metadata EOSE");
-        };
-        assert_eq!(closed, subscription_id);
-
-        while live_backfill.snapshot() != Backfill::Complete {
-            backfill_wakes.next().await;
-        }
-        while !live_requests.snapshot().is_empty() {
-            req_wakes.next().await;
-        }
-        assert_eq!(
-            live_progress.snapshot(),
-            ReqProgress {
-                state: ReqState::Active,
-                eose: true,
+            let session = mock_a.next_connect().await.accept();
+            while live_conn.snapshot() != Connection::Connected {
+                conn_wakes.next().await;
             }
-        );
-        meta_sub.uniffi_stop();
+            assert!(live_err.snapshot().is_none());
 
-        // Start ongoing members subscription on relay_b, test CLOSED + close() + stop().
-        let members_sub = configured_members.uniffi_start();
-        assert_eq!(members_sub.uniffi_relay(), relay_b);
-        let live_members = members_sub.uniffi_live();
-        let live_member_reqs = members_sub.uniffi_requests();
-        assert_eq!(live_member_reqs.snapshot()[0].relay.url(), &relay_b);
-        let live_member_progress =
-            LiveReqProgress::new(live_member_reqs.snapshot()[0].progress.clone());
-        let member_wakes = Wakes::new();
-        let member_req_wakes = Wakes::new();
-        let member_progress_wakes = Wakes::new();
-        let _m1 = live_members.listen(member_wakes.clone());
-        let _m2 = live_member_reqs.listen(member_req_wakes.clone());
-        let _m3 = live_member_progress.listen(member_progress_wakes.clone());
+            let ClientMessage::Req {
+                subscription_id, ..
+            } = mock_a.next_write().await.finish()
+            else {
+                panic!("expected metadata REQ");
+            };
+            while live_progress.snapshot().state != ReqState::Active {
+                progress_wakes.next().await;
+            }
 
-        let session_b = mock_b.next_connect().await.accept();
-        let ClientMessage::Req {
-            subscription_id: members_sub_id,
-            ..
-        } = mock_b.next_write().await.finish()
-        else {
-            panic!("expected members REQ");
-        };
-        session_b
-            .reply(RelayMessage::Event {
-                subscription_id: members_sub_id.clone(),
-                event: members_ev.clone(),
-            })
-            .await;
-        while live_members.snapshot().is_none() {
-            member_wakes.next().await;
-        }
-        assert_eq!(live_members.snapshot().unwrap().uniffi_members(), vec![alice]);
+            session
+                .reply(RelayMessage::Event {
+                    subscription_id: subscription_id.clone(),
+                    event: meta_ev.clone(),
+                })
+                .await;
+            while live_meta.snapshot().is_none() {
+                meta_wakes.next().await;
+            }
+            let snap = live_meta.snapshot().unwrap();
+            assert_eq!(snap.uniffi_event_id(), meta_ev.id);
+            assert_eq!(snap.uniffi_relay_pubkey(), signer.public_key());
+            assert_eq!(snap.uniffi_name().as_deref(), Some("UniFFI Pizza"));
+            assert!(snap.uniffi_is_private());
 
-        session_b
-            .reply(RelayMessage::Closed {
+            session
+                .reply(RelayMessage::Eose {
+                    subscription_id: subscription_id.clone(),
+                })
+                .await;
+            let ClientMessage::Close {
+                subscription_id: closed,
+            } = mock_a.next_write().await.finish()
+            else {
+                panic!("expected CLOSE after metadata EOSE");
+            };
+            assert_eq!(closed, subscription_id);
+
+            while live_backfill.snapshot() != Backfill::Complete {
+                backfill_wakes.next().await;
+            }
+            while !live_requests.snapshot().is_empty() {
+                req_wakes.next().await;
+            }
+            assert_eq!(
+                live_progress.snapshot(),
+                ReqProgress {
+                    state: ReqState::Active,
+                    eose: true,
+                }
+            );
+            meta_sub.uniffi_stop();
+
+            // Start ongoing members subscription on relay_b, test CLOSED + close() + stop().
+            let members_sub = configured_members.uniffi_start();
+            assert_eq!(members_sub.uniffi_relay(), relay_b);
+            let live_members = members_sub.uniffi_live();
+            let live_member_reqs = members_sub.uniffi_requests();
+            assert_eq!(live_member_reqs.snapshot()[0].relay.url(), &relay_b);
+            let live_member_progress =
+                LiveReqProgress::new(live_member_reqs.snapshot()[0].progress.clone());
+            let member_wakes = Wakes::new();
+            let member_req_wakes = Wakes::new();
+            let member_progress_wakes = Wakes::new();
+            let _m1 = live_members.listen(member_wakes.clone());
+            let _m2 = live_member_reqs.listen(member_req_wakes.clone());
+            let _m3 = live_member_progress.listen(member_progress_wakes.clone());
+
+            let session_b = mock_b.next_connect().await.accept();
+            let ClientMessage::Req {
                 subscription_id: members_sub_id,
-                message: "restricted: members only".into(),
-            })
-            .await;
-        while !matches!(live_member_progress.snapshot().state, ReqState::Closed(_)) {
-            member_progress_wakes.next().await;
-        }
-        assert_eq!(
-            live_member_progress.snapshot().state,
-            ReqState::Closed("restricted: members only".into())
-        );
-        // Prior snapshot remains retained after CLOSED.
-        assert_eq!(live_members.snapshot().unwrap().uniffi_members(), vec![alice]);
+                ..
+            } = mock_b.next_write().await.finish()
+            else {
+                panic!("expected members REQ");
+            };
+            session_b
+                .reply(RelayMessage::Event {
+                    subscription_id: members_sub_id.clone(),
+                    event: members_ev.clone(),
+                })
+                .await;
+            while live_members.snapshot().is_none() {
+                member_wakes.next().await;
+            }
+            assert_eq!(
+                live_members.snapshot().unwrap().uniffi_members(),
+                vec![alice]
+            );
 
-        // close() drops relay demand while keeping local observation alive; stop() ends both.
-        members_sub.uniffi_close();
-        while !live_member_reqs.snapshot().is_empty() {
-            member_req_wakes.next().await;
-        }
-        assert_eq!(live_members.snapshot().unwrap().uniffi_members(), vec![alice]);
-        members_sub.uniffi_stop();
+            session_b
+                .reply(RelayMessage::Closed {
+                    subscription_id: members_sub_id,
+                    message: "restricted: members only".into(),
+                })
+                .await;
+            while !matches!(live_member_progress.snapshot().state, ReqState::Closed(_)) {
+                member_progress_wakes.next().await;
+            }
+            assert_eq!(
+                live_member_progress.snapshot().state,
+                ReqState::Closed("restricted: members only".into())
+            );
+            // Prior snapshot remains retained after CLOSED.
+            assert_eq!(
+                live_members.snapshot().unwrap().uniffi_members(),
+                vec![alice]
+            );
+
+            // close() drops relay demand while keeping local observation alive; stop() ends both.
+            members_sub.uniffi_close();
+            while !live_member_reqs.snapshot().is_empty() {
+                member_req_wakes.next().await;
+            }
+            assert_eq!(
+                live_members.snapshot().unwrap().uniffi_members(),
+                vec![alice]
+            );
+            members_sub.uniffi_stop();
         })
         .await
         .expect("uniffi stepped relay test completed in time");
@@ -2485,8 +2562,8 @@ mod uniffi_projection_tests {
         mock.stepped(true);
 
         let fava = Arc::new(fava(&transport));
-        let group = SimpleGroup::uniffi_new("pizza".into(), vec![unreachable.as_str().into()])
-            .unwrap();
+        let group =
+            SimpleGroup::uniffi_new("pizza".into(), vec![unreachable.as_str().into()]).unwrap();
         let sub = group.uniffi_admins(&fava)[0]
             .uniffi_skip_cache()
             .uniffi_close_on_eose()

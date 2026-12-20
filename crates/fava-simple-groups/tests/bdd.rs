@@ -797,7 +797,15 @@ async fn assert_relay_admins_and_members(
     member_user: String,
     signer_name: String,
 ) {
-    assert_relay_admins_and_members_snapshot(w, relay_str, admin_user, role, member_user, signer_name).await;
+    assert_relay_admins_and_members_snapshot(
+        w,
+        relay_str,
+        admin_user,
+        role,
+        member_user,
+        signer_name,
+    )
+    .await;
 }
 
 #[then(
@@ -811,7 +819,15 @@ async fn assert_relay_only_admins_and_members(
     member_user: String,
     signer_name: String,
 ) {
-    assert_relay_admins_and_members_snapshot(w, relay_str, admin_user, role, member_user, signer_name).await;
+    assert_relay_admins_and_members_snapshot(
+        w,
+        relay_str,
+        admin_user,
+        role,
+        member_user,
+        signer_name,
+    )
+    .await;
 }
 
 #[then(
@@ -825,7 +841,15 @@ async fn assert_relay_still_admins_and_members(
     member_user: String,
     signer_name: String,
 ) {
-    assert_relay_admins_and_members_snapshot(w, relay_str, admin_user, role, member_user, signer_name).await;
+    assert_relay_admins_and_members_snapshot(
+        w,
+        relay_str,
+        admin_user,
+        role,
+        member_user,
+        signer_name,
+    )
+    .await;
 }
 
 async fn assert_relay_admins_and_members_snapshot(
@@ -959,7 +983,9 @@ async fn assert_live_members_populated_eose(w: &mut W, member_name: String, sign
     .await;
 }
 
-#[when(expr = "stepped relay {string} delivers an empty members event signed by {word} at time {int}")]
+#[when(
+    expr = "stepped relay {string} delivers an empty members event signed by {word} at time {int}"
+)]
 async fn stepped_delivers_empty_members(
     w: &mut W,
     _relay_str: String,

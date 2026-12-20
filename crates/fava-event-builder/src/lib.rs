@@ -950,9 +950,7 @@ pub fn thread_parent(event: &Event) -> Option<ThreadTarget> {
 /// kind 1111 comments otherwise.
 pub fn reply_filter(target: &Event) -> FilterSnapshot {
     if target.kind == KIND_TEXT_NOTE {
-        FilterSnapshot::new()
-            .kind(KIND_TEXT_NOTE)
-            .event(target.id)
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).event(target.id)
     } else if let Some(coordinate) = target.coordinate() {
         FilterSnapshot::new()
             .kind(KIND_COMMENT)
@@ -1073,11 +1071,7 @@ fn nip22_scope_rows(event: &Event, uppercase: bool) -> Vec<Tag> {
         }
         kept.push(row);
     }
-    if family.is_none() {
-        Vec::new()
-    } else {
-        kept
-    }
+    if family.is_none() { Vec::new() } else { kept }
 }
 
 fn nip22_target(event: &Event, uppercase: bool) -> Option<ThreadTarget> {

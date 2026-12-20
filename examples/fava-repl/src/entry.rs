@@ -430,18 +430,14 @@ pub(crate) fn slash_command_token(line: &str) -> Option<(usize, usize)> {
         return None;
     }
     let start = line.len() - trimmed.len();
-    let token_len = trimmed
-        .find(char::is_whitespace)
-        .unwrap_or(trimmed.len());
+    let token_len = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
     Some((start, start + token_len))
 }
 
 /// Formats one echoed input line (`prompt` + `line`), highlighting a leading `/command` token and
 /// its prompt in `SLASH_COMMAND` when `highlight_slash` is true.
 pub(crate) fn style_command_line(prompt: &str, line: &str, highlight_slash: bool) -> Line<'static> {
-    let token = highlight_slash
-        .then(|| slash_command_token(line))
-        .flatten();
+    let token = highlight_slash.then(|| slash_command_token(line)).flatten();
     let prompt_style = match token {
         Some(_) => Style::new().fg(SLASH_COMMAND).add_modifier(Modifier::BOLD),
         None => Style::new().add_modifier(Modifier::BOLD),
@@ -784,7 +780,11 @@ impl Entry {
             KeyCode::Up => search.highlight = search.highlight.saturating_sub(1),
             KeyCode::Down => search.older(),
             KeyCode::Char('r') if control => search.older(),
-            KeyCode::Right if plain && filtered && let Some(at) = search.highlighted() => {
+            KeyCode::Right
+                if plain
+                    && filtered
+                    && let Some(at) = search.highlighted() =>
+            {
                 search.jump(history, at);
             }
             KeyCode::Left if plain && !filtered => search.return_to_match(history),
@@ -1026,9 +1026,9 @@ impl Entry {
         let slash_token = if self.search.is_none()
             && matches!(self.kind, Kind::Line | Kind::Literal)
         {
-            area.lines()
-                .first()
-                .and_then(|first| slash_command_token(first).map(|(s, e)| (first[..s].width(), first[..e].width())))
+            area.lines().first().and_then(|first| {
+                slash_command_token(first).map(|(s, e)| (first[..s].width(), first[..e].width()))
+            })
         } else {
             None
         };
@@ -1258,10 +1258,7 @@ mod tests {
                 .iter()
                 .map(|line| line.to_string().trim_end().to_owned())
                 .collect::<Vec<_>>(),
-            [
-                ">   $a = f({\"k\": 2})    ›",
-                "    $a = f({ ⏎ \"k\": 1})",
-            ],
+            [">   $a = f({\"k\": 2})    ›", "    $a = f({ ⏎ \"k\": 1})",],
         );
         press(&mut entry, &history, KeyCode::Down, KeyModifiers::NONE);
         let search = entry.search.as_ref().unwrap();

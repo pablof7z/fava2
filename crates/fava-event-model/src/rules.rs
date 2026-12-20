@@ -154,9 +154,7 @@ pub fn check_lifecycle_gate(
 mod tests {
     use super::*;
     use fava_event_builder::EventBuilder;
-    use fava_primitives::{
-        Coordinate, EventId, KIND_METADATA, KIND_TEXT_NOTE, Signature, Tag,
-    };
+    use fava_primitives::{Coordinate, EventId, KIND_METADATA, KIND_TEXT_NOTE, Signature, Tag};
     use fava_test_support::TestAccount;
 
     async fn signed_event(
@@ -379,7 +377,10 @@ mod tests {
             "boundary",
         )
         .await;
-        assert_eq!(check_lifecycle_gate(&boundary, now, false, false, None), Ok(()));
+        assert_eq!(
+            check_lifecycle_gate(&boundary, now, false, false, None),
+            Ok(())
+        );
 
         // Regular event: id_deleted -> Deleted, exists -> Duplicate, fresh -> Ok.
         let note = signed_event(&alice, KIND_TEXT_NOTE, 900, vec![], "hi").await;

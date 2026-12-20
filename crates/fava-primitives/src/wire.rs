@@ -118,7 +118,9 @@ impl fmt::Display for WireError {
             Self::MalformedJson(detail) => write!(formatter, "malformed JSON frame: {detail}"),
             Self::NotAnArray => formatter.write_str("wire frame must be a JSON array"),
             Self::EmptyFrame => formatter.write_str("wire frame array is empty"),
-            Self::InvalidMessageType => formatter.write_str("wire frame message type must be a string"),
+            Self::InvalidMessageType => {
+                formatter.write_str("wire frame message type must be a string")
+            }
             Self::UnknownMessageType(kind) => write!(formatter, "unknown message type `{kind}`"),
             Self::MissingField {
                 message_type,
@@ -132,9 +134,13 @@ impl fmt::Display for WireError {
                 formatter,
                 "{message_type} frame field {index} is invalid: {detail}"
             ),
-            Self::EmptySubscriptionId => formatter.write_str("REQ subscription id must not be empty"),
+            Self::EmptySubscriptionId => {
+                formatter.write_str("REQ subscription id must not be empty")
+            }
             Self::EmptyFilters => formatter.write_str("REQ frame must contain at least one filter"),
-            Self::Serialize(detail) => write!(formatter, "failed to serialize wire frame: {detail}"),
+            Self::Serialize(detail) => {
+                write!(formatter, "failed to serialize wire frame: {detail}")
+            }
         }
     }
 }

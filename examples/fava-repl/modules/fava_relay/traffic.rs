@@ -142,11 +142,7 @@ fn received_body(raw: &str) -> Option<String> {
             event_id,
             accepted,
             message,
-        } => format!(
-            "OK {} {accepted} {}",
-            short(event_id),
-            flat(&message)
-        ),
+        } => format!("OK {} {accepted} {}", short(event_id), flat(&message)),
         RelayMessage::Notice { message } => format!("NOTICE {}", flat(&message)),
         RelayMessage::Auth { challenge } => format!("AUTH {}", flat(&challenge)),
     })
@@ -995,8 +991,14 @@ mod tests {
             .sign(
                 fava_event_builder::EventBuilder::new()
                     .kind(fava_primitives::KIND_AUTH)
-                    .tag(fava_primitives::Tag::custom("relay", ["wss://relay.example"]))
-                    .tag(fava_primitives::Tag::custom("challenge", ["live-challenge"]))
+                    .tag(fava_primitives::Tag::custom(
+                        "relay",
+                        ["wss://relay.example"],
+                    ))
+                    .tag(fava_primitives::Tag::custom(
+                        "challenge",
+                        ["live-challenge"],
+                    ))
                     .created_at(fava_primitives::Timestamp::from_secs(1))
                     .finalize(account.public_key())
                     .unwrap(),
