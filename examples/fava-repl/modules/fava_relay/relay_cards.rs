@@ -633,6 +633,8 @@ impl Widget for RelayCard {
 
 #[cfg(test)]
 mod tests {
+    use fava_transport_mock::MockTransport;
+
     use super::*;
 
     #[test]
@@ -673,18 +675,53 @@ mod tests {
             .collect()
     }
 
-    fn test_pool() -> fava_relay_pools::FavaRelayPools {
-        let transport = Arc::new(fava_transport_mock::MockTransport::new());
+    fn test_pool(transport: MockTransport) -> fava_relay_pools::FavaRelayPools {
         let input = fava_event_model::EventInput {
             record: Arc::new(|_, _| {}),
             settled: Arc::new(|task| task()),
         };
-        fava_relay_pools::FavaRelayPools::builder(transport).build(input)
+        fava_relay_pools::FavaRelayPools::builder(Arc::new(transport)).build(input)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pool_card_renders_connecting_retrying_and_connected() {
+        let transport = MockTransport::new();
+        let url: RelayUrl = "wss://relay.example".parse().unwrap();
+        let fixture = transport.relay(&url);
+        fixture.stepped(true);
+        let pool = test_pool(transport);
+        let relay = pool.relay(url, None);
+        let mut connection = relay.connection();
+        let rendered =
+            || lines_text(&PoolCard::lines(&pool.relays().snapshot(), None, 120)).join("\n");
+        let _req = relay.request(
+            vec![fava_primitives::FilterSnapshot::new()],
+            fava_relay::ReqOptions::default(),
+        );
+
+        let dial = fixture.next_connect().await;
+        let connecting = rendered();
+        assert!(connecting.contains("1 connecting"), "{connecting}");
+        dial.refuse();
+
+        while *connection.snapshot() != Connection::Retrying {
+            connection.changed().await.unwrap();
+        }
+        let retrying = rendered();
+        assert!(retrying.contains("1 retrying"), "{retrying}");
+        assert!(retrying.contains("connection refused"), "{retrying}");
+
+        let _session = fixture.next_connect().await.accept();
+        while *connection.snapshot() != Connection::Connected {
+            connection.changed().await.unwrap();
+        }
+        let connected = rendered();
+        assert!(connected.contains("1 OF 1 CONNECTED"), "{connected}");
     }
 
     #[tokio::test]
     async fn pool_card_renders_multiple_sockets_per_url_and_auth_badges() {
-        let pool = test_pool();
+        let pool = test_pool(MockTransport::new());
         let url: RelayUrl = "wss://relay.example".parse().unwrap();
         let bob = fava_primitives::PublicKey::from_byte_array([0x11; 32]);
         let alice = fava_primitives::PublicKey::from_byte_array([0x22; 32]);
@@ -726,7 +763,7 @@ mod tests {
 
     #[tokio::test]
     async fn relay_card_renders_auth_badge_in_header_only_when_non_unauthenticated() {
-        let pool = test_pool();
+        let pool = test_pool(MockTransport::new());
         let url: RelayUrl = "wss://relay.example".parse().unwrap();
         let bob = fava_primitives::PublicKey::from_byte_array([0xab; 32]);
         let relay = pool.relay(url, Some(bob));
