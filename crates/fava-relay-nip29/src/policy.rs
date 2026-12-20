@@ -205,10 +205,32 @@ impl RelayPolicy for Nip29Relay {
             if group_ids.len() != 1 {
                 return false;
             }
-            let Some(group) = state.groups.get(group_ids[0].as_str()) else {
+            let group_id = group_ids[0].as_str();
+            let Some(group) = state.groups.get(group_id) else {
                 return false;
             };
-            return is_authenticated_admin(ctx, group);
+            let snapshot = group.snapshot(Timestamp::now());
+            let action = Nip29Action::CreateInvite {
+                group_id: group_id.to_owned(),
+                code: String::new(),
+                expires_at: None,
+            };
+            return ctx.authenticated_pubkeys.iter().any(|&actor| {
+                let actor_roles = snapshot.member_roles(&actor).unwrap_or(&[]);
+                let actx = ActionContext {
+                    group: Some(&snapshot),
+                    actor,
+                    actor_roles,
+                    actor_is_member: snapshot.is_member(&actor),
+                    action: &action,
+                    event,
+                    connection: ctx,
+                };
+                matches!(
+                    self.inner.authorizer.allow_action(&actx),
+                    WriteDecision::Accept
+                )
+            });
         }
 
         let Ok(group_ids) = extract_group_ids(event) else {
@@ -1345,12 +1367,6 @@ fn is_authenticated_member(ctx: &ConnectionContext, group: &GroupState) -> bool 
     ctx.authenticated_pubkeys
         .iter()
         .any(|pk| group.members.contains_key(pk))
-}
-
-fn is_authenticated_admin(ctx: &ConnectionContext, group: &GroupState) -> bool {
-    ctx.authenticated_pubkeys
-        .iter()
-        .any(|pk| group.members.get(pk).is_some_and(|roles| !roles.is_empty()))
 }
 
 fn admin_roster(members: &BTreeMap<PublicKey, Vec<String>>) -> BTreeMap<PublicKey, Vec<String>> {

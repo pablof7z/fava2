@@ -905,15 +905,19 @@ impl OpenSource {
         // that returns nothing, the relay has no more.
         if self.pages.asked(&lane) == Some((until, limit)) {
             let Some(below) = until.as_secs().checked_sub(1) else {
+                self.pages.mark_exhausted(&lane);
+                self.shared.bump_relays();
                 return;
             };
             until = Timestamp::from_secs(below);
             limit = limit_at(until);
         }
         // The request has one filter (the cursor says so). A filter whose `since` is above the
-        // cursor selects nothing older: it gets no page.
+        // cursor selects nothing older: it gets no page and is exhausted.
         let filter = request.filters[0].clone();
         if filter.since.is_some_and(|since| since > until) {
+            self.pages.mark_exhausted(&lane);
+            self.shared.bump_relays();
             return;
         }
         let filter = bounded(&filter, until, limit);
@@ -1553,6 +1557,13 @@ impl Pages {
     fn asked(&self, lane: &Lane) -> Option<(Timestamp, usize)> {
         let set = self.0.lock().expect("feed pages poisoned");
         set.lanes.get(lane).and_then(|answered| answered.asked)
+    }
+
+    /// Marks `lane` exhausted when no older timestamp can be requested (at `t = 0` or below
+    /// `filter.since`), preventing `Feed::boundary()` from remaining pinned at this lane.
+    fn mark_exhausted(&self, lane: &Lane) {
+        let mut set = self.0.lock().expect("feed pages poisoned");
+        set.lanes.entry(lane.clone()).or_default().exhausted = true;
     }
 
     /// The `count` the page `key` was asked with.

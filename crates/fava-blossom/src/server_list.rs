@@ -126,7 +126,7 @@ pub(crate) async fn resolve_author_servers(
         .get()
         && let Some(best) = cached
             .into_iter()
-            .max_by_key(|event| (event.created_at, event.id))
+            .max_by_key(|event| (event.created_at, std::cmp::Reverse(event.id)))
     {
         return Ok(ServerList::from(&*best).servers());
     }

@@ -38,14 +38,13 @@ impl SimpleGroupAdmins {
             .filter(|tag| tag.kind() == "p")
             .filter_map(|tag| {
                 let pubkey = PublicKey::from_hex(tag.content()?).ok()?;
-                Some(SimpleGroupAdmin {
-                    pubkey,
-                    roles: tag.as_slice()[2..]
-                        .iter()
-                        .filter(|role| !role.is_empty())
-                        .cloned()
-                        .collect(),
-                })
+                let mut roles = Vec::new();
+                for role in tag.as_slice()[2..].iter().filter(|role| !role.is_empty()) {
+                    if !roles.iter().any(|existing: &String| existing == role) {
+                        roles.push(role.clone());
+                    }
+                }
+                Some(SimpleGroupAdmin { pubkey, roles })
             })
             .collect();
         Some(Self {

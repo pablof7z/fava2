@@ -150,7 +150,8 @@ impl Write {
                     || !change.replaces.is_empty()
                     || !change.mark_deleted.is_empty()
             }
-            Self::Stop { .. } | Self::Flush(_) => false,
+            Self::Stop { stopped, unmark } => stopped.coordinate().is_some() || !unmark.is_empty(),
+            Self::Flush(_) => false,
         }
     }
 
@@ -364,6 +365,12 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
                         }
                         Write::Stop { stopped, unmark } => {
                             let _ = backend.stop(stopped, unmark);
+                            let _visibility = write.changes_multiple_facts().then(|| {
+                                overlay
+                                    .visibility
+                                    .write()
+                                    .expect("cache visibility lock poisoned")
+                            });
                             overlay
                                 .pending
                                 .lock()
