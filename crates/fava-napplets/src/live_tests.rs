@@ -594,7 +594,10 @@ async fn cache_only_resolution_and_one_shot_query_work_without_relay_requests() 
         .tag(Tag::identifier("calendar"))
         .tag(Tag::custom("x", [HASH_V1]))
         .tag(Tag::custom("title", ["Calendar"]));
-    let _ = fava.publish(draft).start();
+    fava.publish(draft)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
 
     let reference = NappletRef::named(author.public_key(), "calendar").unwrap();
 

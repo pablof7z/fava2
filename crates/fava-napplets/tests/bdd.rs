@@ -809,7 +809,10 @@ fn publish_locally(
         .tag(Tag::identifier(&identifier))
         .tag(Tag::custom("x", [hash_fixture(&hash_name)]))
         .tag(Tag::custom("title", [title.as_str()]));
-    let _ = fava.publish(draft).start();
+    fava.publish(draft)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
 }
 
 #[when(
