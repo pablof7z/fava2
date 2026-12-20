@@ -30,9 +30,9 @@ CREATE TABLE IF NOT EXISTS events (
     tags TEXT NOT NULL,
     expires_at BLOB
 );
-CREATE INDEX IF NOT EXISTS events_author_kind_time ON events(pubkey, kind, created_at);
-CREATE INDEX IF NOT EXISTS events_kind_time ON events(kind, created_at);
-CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
+CREATE INDEX IF NOT EXISTS events_author_kind_time ON events(pubkey, kind, created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS events_kind_time ON events(kind, created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS events_time ON events(created_at DESC, id ASC);
 CREATE TABLE IF NOT EXISTS event_tags (
     name TEXT NOT NULL,
     value TEXT NOT NULL,
@@ -922,6 +922,80 @@ mod tests {
                     .unwrap(),
                 1,
                 "{table} should hold only the replacement"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn limited_read_breaks_equal_timestamp_ties_by_ascending_id_regardless_of_insert_order() {
+        let author = TestAccount::new("tie-author");
+        let first = EventWithRelays {
+            event: Arc::new(author.note("alpha", 100).await),
+            relays: Default::default(),
+        };
+        let second = EventWithRelays {
+            event: Arc::new(author.note("beta", 100).await),
+            relays: Default::default(),
+        };
+        assert_eq!(first.event.created_at, second.event.created_at);
+        let (smaller, larger) = if first.id() < second.id() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+
+        for order in [[smaller.clone(), larger.clone()], [larger, smaller.clone()]] {
+            let backend = SqliteStoreBackend::open(":memory:").unwrap();
+            for item in order {
+                backend.write(&[change(&item)]).unwrap();
+            }
+            let found = backend
+                .read(&[FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(1)])
+                .unwrap();
+            assert_eq!(found, vec![smaller.clone()]);
+        }
+    }
+
+    #[test]
+    fn limited_time_kind_and_author_kind_queries_use_index_order_without_temp_btree() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let connection = backend.connection.lock().unwrap();
+        let pubkey = vec![1u8; 32];
+        let now = values::timestamp(Timestamp::now()).to_vec();
+
+        let queries: [(&str, Vec<rusqlite::types::Value>); 3] = [
+            (
+                "EXPLAIN QUERY PLAN SELECT seq, id, pubkey, created_at, kind, content, sig, tags \
+                 FROM events WHERE (expires_at IS NULL OR expires_at >= ?1) \
+                 ORDER BY created_at DESC, id ASC LIMIT ?2",
+                vec![now.clone().into(), 10i64.into()],
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT seq, id, pubkey, created_at, kind, content, sig, tags \
+                 FROM events WHERE kind = ?1 AND (expires_at IS NULL OR expires_at >= ?2) \
+                 ORDER BY created_at DESC, id ASC LIMIT ?3",
+                vec![1i64.into(), now.clone().into(), 10i64.into()],
+            ),
+            (
+                "EXPLAIN QUERY PLAN SELECT seq, id, pubkey, created_at, kind, content, sig, tags \
+                 FROM events WHERE pubkey = ?1 AND kind = ?2 AND (expires_at IS NULL OR expires_at >= ?3) \
+                 ORDER BY created_at DESC, id ASC LIMIT ?4",
+                vec![pubkey.into(), 1i64.into(), now.into(), 10i64.into()],
+            ),
+        ];
+
+        for (sql, params) in queries {
+            let mut stmt = connection.prepare(sql).unwrap();
+            let details: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect();
+            assert!(
+                details.iter().all(|line| !line.contains("TEMP B-TREE")),
+                "query should use index order without TEMP B-TREE: {details:?}"
             );
         }
     }

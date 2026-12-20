@@ -1064,13 +1064,13 @@ relay policy write. Physical persistence can remain asynchronous, as agreed abov
     it (an agent decision: the cap stops unbounded backfills). An explicit limit wins even when
     larger, and the default applies to every query, one-shot queries included.
   - **Ordered, limited read.** `StoreBackend::read` honours each filter's `limit`: the newest
-    matches, `created_at` descending. The SQLite backend reads
-    `... WHERE <conditions> ORDER BY created_at DESC, seq DESC LIMIT ?`, which `events_time`,
-    `events_kind_time` and `events_author_kind_time` serve without a sort when the filter fixes
-    one kind (or author and kind) or only bounds time; `seq` is the rowid every index carries, so
-    it breaks ties inside the index order (an `id` tie-break would force a full scan and sort of
-    the unconditioned case). A filter with several kinds or authors, or a tag condition, takes a
-    temporary sort. The memory backend sorts matches and truncates.
+    matches, `created_at` descending and `id` ascending (matching NIP-01). The SQLite backend reads
+    `... WHERE <conditions> ORDER BY created_at DESC, id ASC LIMIT ?`, which `events_time`,
+    `events_kind_time` and `events_author_kind_time` (each ending in `created_at DESC, id ASC`)
+    serve without a temporary sort when the filter fixes one kind (or author and kind) or only
+    bounds time. A filter with several kinds or authors, or a tag condition, takes a temporary
+    sort. The memory backend sorts matches by the same `(created_at DESC, id ASC)` order and
+    truncates.
   - **Fewer is fine.** The limited read comes first; the cache then drops non-current versions,
     expired events and events neither confirmed on nor currently intended for `admitted_relays`, and reads nothing more to fill
     the vacated places. The answer is not a guarantee that fewer than `limit` means no more

@@ -179,9 +179,10 @@ fn query(filter: &FilterSnapshot, now: Timestamp) -> (String, Vec<Value>) {
         sql.push_str(&conditions.join(" AND "));
     }
     if let Some(limit) = filter.limit {
-        // The newest `limit` matches. `seq` (the rowid every index carries) breaks ties, so a
-        // `created_at` index serves the whole order and the scan stops after `limit` rows.
-        sql.push_str(" ORDER BY created_at DESC, seq DESC LIMIT ?");
+        // The newest `limit` matches, breaking equal-timestamp ties by ascending event ID
+        // (matching `fava-event-store-memory` and NIP-01). The `(..., created_at DESC, id ASC)`
+        // indexes serve this order directly without a temporary sort.
+        sql.push_str(" ORDER BY created_at DESC, id ASC LIMIT ?");
         parameters.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
     }
     (sql, parameters)
