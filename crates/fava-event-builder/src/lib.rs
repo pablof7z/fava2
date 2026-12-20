@@ -337,6 +337,8 @@ impl From<Event> for EventBuilder {
 /// ```
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
+// Public Rust API and `uniffi::Enum` (`by_value!(EventBuilder)`) carry `EventBuilder` by value.
+#[allow(clippy::large_enum_variant)]
 pub enum Publishable {
     /// A draft, finalized when it is published.
     Builder(EventBuilder),

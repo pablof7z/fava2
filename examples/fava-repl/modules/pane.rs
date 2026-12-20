@@ -490,7 +490,7 @@ mod tests {
         std::fs::write(&hook_file, "cmd!(\"echo cleaned > ${1}\")\n").unwrap();
 
         let (console, asks) = crate::console::Console::new(false);
-        let lines = vec![
+        let lines = [
             "$p = pane!(\"Alice\", { init: null })".to_owned(),
             format!(
                 "$p.eval(\"hook!(\\\"on_exit\\\", \\\"touch_marker\\\", \\\"{}\\\")\")",

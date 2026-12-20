@@ -441,7 +441,7 @@ async fn session(
         }
     };
     enum Next {
-        Control(Control),
+        Control(Box<Control>),
         Input(String),
     }
     let mut number = 0usize;
@@ -451,7 +451,7 @@ async fn session(
             biased;
             command = async { control.as_mut().unwrap().recv().await }, if control.is_some() => {
                 match command {
-                    Some(command) => Next::Control(command),
+                    Some(command) => Next::Control(Box::new(command)),
                     None => break,
                 }
             }
@@ -465,7 +465,7 @@ async fn session(
         match next {
             Next::Control(command) => {
                 if let Some(reply) =
-                    handle_control(engine, console, accept_input, &mut number, command).await
+                    handle_control(engine, console, accept_input, &mut number, *command).await
                 {
                     close_reply = Some(reply);
                     break;

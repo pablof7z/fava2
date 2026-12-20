@@ -746,6 +746,7 @@ async fn read_per_relay_admins_and_members(w: &mut W, id: String) {
 #[when(
     expr = "relay {string} pushes admin {word} with role {string} and member {word} for {word} signed by {word} at time {int}"
 )]
+#[allow(clippy::too_many_arguments)]
 async fn relay_pushes_admins_and_members(
     w: &mut W,
     relay_str: String,

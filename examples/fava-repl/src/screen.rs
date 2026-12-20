@@ -2319,23 +2319,23 @@ impl Screen {
                 return;
             }
         }
-        if self.fullscreen && !self.panes.is_empty() {
-            if let Event::Key(key) = &event
-                && key.kind != KeyEventKind::Release
-            {
-                let count = self.panes.len() + 1;
-                if key.code == KeyCode::Char('o') && key.modifiers == KeyModifiers::CONTROL {
-                    self.active = (self.active + 1) % count;
-                    return;
-                }
-                if key.code == KeyCode::Right && key.modifiers == KeyModifiers::ALT {
-                    self.active = (self.active + 1) % count;
-                    return;
-                }
-                if key.code == KeyCode::Left && key.modifiers == KeyModifiers::ALT {
-                    self.active = (self.active + count - 1) % count;
-                    return;
-                }
+        if self.fullscreen
+            && !self.panes.is_empty()
+            && let Event::Key(key) = &event
+            && key.kind != KeyEventKind::Release
+        {
+            let count = self.panes.len() + 1;
+            if key.code == KeyCode::Char('o') && key.modifiers == KeyModifiers::CONTROL {
+                self.active = (self.active + 1) % count;
+                return;
+            }
+            if key.code == KeyCode::Right && key.modifiers == KeyModifiers::ALT {
+                self.active = (self.active + 1) % count;
+                return;
+            }
+            if key.code == KeyCode::Left && key.modifiers == KeyModifiers::ALT {
+                self.active = (self.active + count - 1) % count;
+                return;
             }
         }
         let inline = !self.fullscreen;
@@ -3015,7 +3015,7 @@ mod tests {
             ]
         );
         assert!(pane.question.is_none());
-        assert_eq!(rx.try_recv().unwrap(), true);
+        assert!(rx.try_recv().unwrap());
         // Echoed command lands in `recent` with SLASH_COMMAND highlight on `/chat`.
         assert_eq!(pane.recent.len(), 1);
         let OutputEntry::Lines(lines) = &pane.recent[0] else {
