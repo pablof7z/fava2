@@ -810,7 +810,7 @@ impl FavaPublications {
     /// relay can be answered for, and an `Accepted` answer for a relay outside `targets` still
     /// counts as an accepting relay without adding it to `targets`. Only the *first* answer for
     /// a given relay is kept: calling this again for a relay already in `answers` leaves `answers`
-    /// unchanged and emits nothing; it still re-saves the identical record. A first factual answer
+    /// unchanged and emits nothing. A first factual answer
     /// also clears any prior local give-up for `relay`. See [`FavaPublications::open`]'s example
     /// for this in use.
     pub fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer) {
@@ -836,7 +836,6 @@ impl FavaPublications {
     pub fn stop(&self, id: PublicationId) {
         self.update_inner(id, true, |state| {
             state.record.stopped = true;
-            let _ = self.inner.store.save(&state.record);
             false
         });
         if let Some(cancellation) = self
@@ -850,15 +849,11 @@ impl FavaPublications {
         }
     }
 
-    /// Applies `change` to one record, saves it, and emits the event when `change` returns
+    /// Applies `change` to one record, saves any changes, and emits the event when `change` returns
     /// `true`: it signed the event or recorded a new acceptance. Intended-relay changes are
     /// projected separately, including target additions, refusals, give-ups and stops.
     fn change(&self, id: PublicationId, change: impl FnOnce(&mut PublicationRecord) -> bool) {
-        self.update(id, |state| {
-            let emits = change(&mut state.record);
-            let _ = self.inner.store.save(&state.record);
-            emits
-        });
+        self.update(id, |state| change(&mut state.record));
     }
 
     fn update(&self, id: PublicationId, update: impl FnOnce(&mut PublicationState) -> bool) {
@@ -883,6 +878,9 @@ impl FavaPublications {
             let before = value.snapshot();
             let mut state = (*before).clone();
             let emits = update(&mut state);
+            if state.record != before.record {
+                let _ = self.inner.store.save(&state.record);
+            }
             let notification = (state != *before).then(|| {
                 value
                     .set_notify_later(state.clone())
@@ -1314,7 +1312,6 @@ async fn signed_event(weak: Weak<Inner>, id: PublicationId, event: Arc<Event>) -
                     let event = signed.clone();
                     publications.update_inner(id, true, |state| {
                         state.record.event = Arc::new(event);
-                        let _ = publications.inner.store.save(&state.record);
                         true
                     });
                     return Some(signed);
@@ -1765,6 +1762,20 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
+    struct RecordingStore(Arc<Mutex<Vec<PublicationRecord>>>);
+
+    impl PublicationStore for RecordingStore {
+        fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+            Ok(Vec::new())
+        }
+
+        fn save(&self, record: &PublicationRecord) -> Result<(), StoreFailure> {
+            self.0.lock().unwrap().push(record.clone());
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Default)]
     struct FailingUpdatesStore(Arc<AtomicUsize>);
 
     impl PublicationStore for FailingUpdatesStore {
@@ -2006,8 +2017,18 @@ mod tests {
             },
         );
         let routing = FavaRouting::new();
-        routing.install(Routers::new().with(StaticRelay(added.clone())));
-        assert!(publications.apply_route(id, &routing.route(route_request)));
+        routing.install(Routers::new().with(RacingRouter {
+            observation: Value::new(RouterObservation {
+                destinations: vec![Destination {
+                    relay: added.clone(),
+                    filters: Vec::new(),
+                    covers: BTreeSet::new(),
+                }],
+                finished: false,
+            }),
+            passes: Arc::default(),
+        }));
+        assert!(!publications.apply_route(id, &routing.route(route_request)));
         assert!(
             publications
                 .publication(id)
@@ -2722,20 +2743,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repeated_answers_and_stops_do_not_save_an_unchanged_record() {
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let event = TestAccount::new("alice").note("already recorded", 1).await;
+        let store = RecordingStore::default();
+        let publications = FavaPublications::open(store.clone()).unwrap();
+        let id = publications
+            .publish(
+                event,
+                Scope::default().with_exclusive_relays([relay.clone()]),
+            )
+            .unwrap();
+
+        let answer = RelayAnswer::Accepted {
+            message: "accepted".into(),
+        };
+        publications.answer(id, relay.clone(), answer.clone());
+        publications.answer(id, relay, answer);
+        publications.stop(id);
+        publications.stop(id);
+
+        let saves = store.0.lock().unwrap();
+        let stages: Vec<_> = saves
+            .iter()
+            .map(|record| (record.answers.len(), record.stopped))
+            .collect();
+        assert_eq!(stages, [(0, false), (1, false), (1, true)]);
+    }
+
+    #[tokio::test]
     async fn a_finished_route_saves_its_new_destinations_and_completion_together() {
-        struct RecordingStore(Arc<Mutex<Vec<PublicationRecord>>>);
-
-        impl PublicationStore for RecordingStore {
-            fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-                Ok(Vec::new())
-            }
-
-            fn save(&self, record: &PublicationRecord) -> Result<(), StoreFailure> {
-                self.0.lock().unwrap().push(record.clone());
-                Ok(())
-            }
-        }
-
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let transport = MockTransport::new();
         transport.silent(true);
@@ -2747,9 +2784,9 @@ mod tests {
         .build();
         let routing = FavaRouting::new();
         routing.install(Routers::new().with(StaticRelay(relay.clone())));
-        let saves = Arc::new(Mutex::new(Vec::new()));
+        let store = RecordingStore::default();
         let publications = open_with_delivery(
-            RecordingStore(Arc::clone(&saves)),
+            store.clone(),
             routing,
             move |_, _| runtime.clone(),
             discarded(),
@@ -2760,7 +2797,7 @@ mod tests {
 
         written_events(&transport, 1).await;
 
-        let saves = saves.lock().unwrap();
+        let saves = store.0.lock().unwrap();
         assert_eq!(saves.len(), 2, "one admission and one route update");
         assert!(saves[0].targets.is_empty());
         assert!(!saves[0].routing_finished);
