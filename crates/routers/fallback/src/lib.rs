@@ -178,12 +178,23 @@ fn covered_for_author_filter(
     requested: &FilterSnapshot,
 ) -> BTreeSet<PublicKey> {
     let mut covered = BTreeSet::new();
+    let Some(requested_authors) = &requested.authors else {
+        return covered;
+    };
     for destination in earlier {
         if destination.covers.is_empty() {
             continue;
         }
         for earlier_filter in &destination.filters {
             if !non_basis_constraints_cover(earlier_filter, requested, false) {
+                continue;
+            }
+            if earlier_filter.limit.is_some()
+                && !earlier_filter
+                    .authors
+                    .as_ref()
+                    .is_some_and(|authors| authors.is_subset(requested_authors))
+            {
                 continue;
             }
             for &key in &destination.covers {
@@ -205,6 +216,9 @@ fn covered_for_tagged_p_filter(
     requested: &FilterSnapshot,
 ) -> BTreeSet<PublicKey> {
     let mut covered = BTreeSet::new();
+    let Some(requested_p) = requested.generic_tags.get(&SingleLetterTag::LOWERCASE_P) else {
+        return covered;
+    };
     for destination in earlier {
         if destination.covers.is_empty() {
             continue;
@@ -218,6 +232,11 @@ fn covered_for_tagged_p_filter(
             let earlier_p = earlier_filter
                 .generic_tags
                 .get(&SingleLetterTag::LOWERCASE_P);
+            if earlier_filter.limit.is_some()
+                && !earlier_p.is_some_and(|values| values.is_subset(requested_p))
+            {
+                continue;
+            }
             for &key in &destination.covers {
                 if earlier_p.is_none_or(|values| values.contains(&key.to_hex())) {
                     covered.insert(key);
@@ -233,6 +252,29 @@ fn non_basis_constraints_cover(
     requested: &FilterSnapshot,
     skip_p_tag: bool,
 ) -> bool {
+    if earlier.limit.is_some() {
+        // Under a limit, any broader dimension can admit newer events that displace `requested`'s
+        // matches out of the top `limit`, so only an equal (or earlier-`since` / larger-`limit`)
+        // filter can cover `requested`.
+        let same_non_basis_tags = earlier
+            .generic_tags
+            .iter()
+            .filter(|(tag, _)| !(skip_p_tag && **tag == SingleLetterTag::LOWERCASE_P))
+            .eq(requested
+                .generic_tags
+                .iter()
+                .filter(|(tag, _)| !(skip_p_tag && **tag == SingleLetterTag::LOWERCASE_P)));
+        return earlier.ids == requested.ids
+            && earlier.kinds == requested.kinds
+            && earlier.until == requested.until
+            && earlier
+                .since
+                .is_none_or(|since| requested.since.is_some_and(|req| since <= req))
+            && earlier
+                .limit
+                .is_none_or(|limit| requested.limit.is_some_and(|req| limit >= req))
+            && same_non_basis_tags;
+    }
     earlier
         .ids
         .as_ref()
@@ -249,9 +291,6 @@ fn non_basis_constraints_cover(
         && earlier
             .until
             .is_none_or(|until| requested.until.is_some_and(|req| until >= req))
-        && earlier
-            .limit
-            .is_none_or(|limit| requested.limit.is_some_and(|req| limit >= req))
         && earlier.generic_tags.iter().all(|(tag, values)| {
             if skip_p_tag && *tag == SingleLetterTag::LOWERCASE_P {
                 return true;

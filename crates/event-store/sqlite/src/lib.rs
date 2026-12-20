@@ -30,9 +30,12 @@ CREATE TABLE IF NOT EXISTS events (
     tags TEXT NOT NULL,
     expires_at BLOB
 );
-CREATE INDEX IF NOT EXISTS events_author_kind_time ON events(pubkey, kind, created_at DESC, id ASC);
-CREATE INDEX IF NOT EXISTS events_kind_time ON events(kind, created_at DESC, id ASC);
-CREATE INDEX IF NOT EXISTS events_time ON events(created_at DESC, id ASC);
+DROP INDEX IF EXISTS events_author_kind_time;
+DROP INDEX IF EXISTS events_kind_time;
+DROP INDEX IF EXISTS events_time;
+CREATE INDEX IF NOT EXISTS events_author_kind_time_id ON events(pubkey, kind, created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS events_kind_time_id ON events(kind, created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS events_time_id ON events(created_at DESC, id ASC);
 CREATE TABLE IF NOT EXISTS event_tags (
     name TEXT NOT NULL,
     value TEXT NOT NULL,
@@ -998,5 +1001,63 @@ mod tests {
                 "query should use index order without TEMP B-TREE: {details:?}"
             );
         }
+    }
+
+    #[test]
+    fn opening_existing_database_upgrades_legacy_time_indexes() {
+        let dir = std::env::temp_dir().join(format!(
+            "fava-sqlite-index-upgrade-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE events (
+                    seq INTEGER PRIMARY KEY,
+                    id BLOB NOT NULL UNIQUE,
+                    pubkey BLOB NOT NULL,
+                    created_at BLOB NOT NULL,
+                    kind INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    sig BLOB,
+                    tags TEXT NOT NULL,
+                    expires_at BLOB
+                );
+                CREATE INDEX events_author_kind_time ON events(pubkey, kind, created_at);
+                CREATE INDEX events_kind_time ON events(kind, created_at);
+                CREATE INDEX events_time ON events(created_at);",
+            )
+            .unwrap();
+        }
+
+        let backend = SqliteStoreBackend::open(&path).unwrap();
+        let connection = backend.connection.lock().unwrap();
+        let now = values::timestamp(Timestamp::now()).to_vec();
+        let mut stmt = connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT seq, id, pubkey, created_at, kind, content, sig, tags \
+                 FROM events WHERE kind = ?1 AND (expires_at IS NULL OR expires_at >= ?2) \
+                 ORDER BY created_at DESC, id ASC LIMIT ?3",
+            )
+            .unwrap();
+        let details: Vec<String> = stmt
+            .query_map(params![1i64, now, 10i64], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert!(
+            details.iter().all(|line| !line.contains("TEMP B-TREE")),
+            "upgraded DB should use index order without TEMP B-TREE: {details:?}"
+        );
+        drop(stmt);
+        drop(connection);
+        drop(backend);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

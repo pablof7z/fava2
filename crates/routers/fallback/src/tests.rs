@@ -744,3 +744,46 @@ async fn covering_one_filter_for_a_pubkey_does_not_suppress_fallback_for_distinc
     assert!(fallback_filters.contains(&reactions));
     assert!(fallback_filters.contains(&mentions));
 }
+
+#[tokio::test]
+async fn limited_broader_earlier_filter_does_not_suppress_narrower_requested_filter() {
+    let alice = TestAccount::new("alice").public_key();
+    let broader = FilterSnapshot::new()
+        .kind(KIND_TEXT_NOTE)
+        .author(alice)
+        .limit(5);
+    let tagged = FilterSnapshot::new()
+        .kind(KIND_TEXT_NOTE)
+        .author(alice)
+        .hashtag("rust")
+        .limit(5);
+    let bounded_until = FilterSnapshot::new()
+        .kind(KIND_TEXT_NOTE)
+        .author(alice)
+        .until(fava_primitives::Timestamp::from_secs(1_700_000_000))
+        .limit(5);
+
+    let earlier = vec![Destination {
+        relay: relay("alice-write"),
+        filters: vec![broader],
+        covers: BTreeSet::from([alice]),
+    }];
+
+    let request = RouteRequest::read([tagged.clone(), bounded_until.clone()]);
+    let observation = fallback("fallback").open(&request).routes(&earlier);
+    assert_eq!(
+        observation.destinations,
+        vec![
+            Destination {
+                relay: relay("fallback"),
+                filters: vec![tagged],
+                covers: BTreeSet::from([alice]),
+            },
+            Destination {
+                relay: relay("fallback"),
+                filters: vec![bounded_until],
+                covers: BTreeSet::from([alice]),
+            },
+        ]
+    );
+}

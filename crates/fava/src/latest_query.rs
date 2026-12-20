@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, RelayUrl, Timestamp};
-use fava_relay::ReqState;
 use fava_subscriptions::{Backfill, RelayRequest};
 
 use crate::{Session, SubscribeBuilder, Subscription};
@@ -226,29 +225,7 @@ impl<T: Send + Sync + 'static> LatestSubscription<T> {
     /// with its current error (`CLOSED` message or connection error), or `None` when healthy.
     /// Consumers apply their own error, absence, and cancellation policies on top of these facts.
     pub fn relay_errors(&self) -> Live<Vec<Arc<RelayReadError>>> {
-        self.subscription
-            .requests()
-            .map(|requests| {
-                requests
-                    .iter()
-                    .map(|request| {
-                        let url = request.relay.url().clone();
-                        request.progress.zip(&request.relay.connect_error()).map(
-                            move |(progress, error)| {
-                                let message = match &progress.state {
-                                    ReqState::Closed(message) => Some(message.clone()),
-                                    _ => error.as_ref().as_ref().map(ToString::to_string),
-                                };
-                                RelayReadError {
-                                    url: url.clone(),
-                                    message,
-                                }
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .all()
+        self.subscription.relay_errors()
     }
 
     /// Releases relay demand now while keeping cache observation alive. Idempotent.

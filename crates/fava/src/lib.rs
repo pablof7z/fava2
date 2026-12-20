@@ -1240,6 +1240,34 @@ impl Subscription {
             .keep_alive(Arc::clone(&self.owner))
     }
 
+    /// Per-relay request error facts, live: each entry pairs a relay URL from [`Self::requests`]
+    /// with its current error (`CLOSED` message or connection error), or `None` when healthy.
+    /// Consumers apply their own error, absence, and cancellation policies on top of these facts.
+    pub fn relay_errors(&self) -> Live<Vec<Arc<RelayReadError>>> {
+        self.requests()
+            .map(|requests| {
+                requests
+                    .iter()
+                    .map(|request| {
+                        let url = request.relay.url().clone();
+                        request.progress.zip(&request.relay.connect_error()).map(
+                            move |(progress, error)| {
+                                let message = match &progress.state {
+                                    ReqState::Closed(message) => Some(message.clone()),
+                                    _ => error.as_ref().as_ref().map(ToString::to_string),
+                                };
+                                RelayReadError {
+                                    url: url.clone(),
+                                    message,
+                                }
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .all()
+    }
+
     /// The observation's effective filters, live independently of relay demand. They continue
     /// following their inputs after `close()`, while `stop()` ends the observation.
     pub fn filters(&self) -> Live<Vec<fava_primitives::FilterSnapshot>> {
