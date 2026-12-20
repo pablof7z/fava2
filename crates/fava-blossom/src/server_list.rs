@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use fava::{Backfill, Fava, Filter, ReqState};
+use fava::{Backfill, Fava, Filter};
 use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_nip51::List;
 use fava_primitives::{Event, PublicKey, Tag};
@@ -133,28 +133,9 @@ pub(crate) async fn resolve_author_servers(
 
     let subscription = fava.blossom_servers(author).close_on_eose().start();
     let live_list = subscription.live();
-    let failed_requests = subscription
-        .requests()
-        .map(|requests| {
-            requests
-                .iter()
-                .map(|request| {
-                    request
-                        .progress
-                        .zip(&request.relay.connect_error())
-                        .map(|(progress, error)| {
-                            matches!(&progress.state, ReqState::Closed(_))
-                                || error.as_ref().is_some()
-                        })
-                })
-                .collect::<Vec<_>>()
-        })
-        .all();
+    let errors = subscription.relay_errors();
 
-    let state = subscription
-        .backfill()
-        .zip(&failed_requests)
-        .zip(&live_list);
+    let state = subscription.backfill().zip(&errors).zip(&live_list);
     let mut changes = state.changes();
 
     loop {
@@ -163,7 +144,7 @@ pub(crate) async fn resolve_author_servers(
         }
         {
             let snapshot = state.snapshot();
-            let ((backfill, failures), list) = (&*snapshot.0, &*snapshot.1);
+            let ((backfill, errors), list) = (&*snapshot.0, &*snapshot.1);
             if let Some(list) = list {
                 return Ok(list.servers());
             }
@@ -171,7 +152,7 @@ pub(crate) async fn resolve_author_servers(
                 Backfill::NoRelays | Backfill::Complete => return Ok(Vec::new()),
                 Backfill::Pending => {}
             }
-            if !failures.is_empty() && failures.iter().all(|failed| **failed) {
+            if !errors.is_empty() && errors.iter().all(|entry| entry.1.is_some()) {
                 return Ok(Vec::new());
             }
         }

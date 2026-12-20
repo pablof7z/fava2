@@ -4,7 +4,6 @@
 use fava::{Backfill, Fava, Filter, LatestQuery};
 use fava_event_builder::{EventBuilder, EventBuilderExt};
 use fava_primitives::{Event, KIND_METADATA, PublicKey, RelayUrl, Tag};
-use fava_relay::ReqState;
 use serde_json::{Map, Value};
 
 #[cfg(test)]
@@ -75,33 +74,14 @@ impl std::error::Error for ProfileReadError {}
 pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, ProfileReadError> {
     let subscription = fava.profile(key).close_on_eose().start();
     let profile = subscription.live();
-    let failures = subscription
-        .requests()
-        .map(|requests| {
-            requests
-                .iter()
-                .map(|request| {
-                    let url = request.relay.url().clone();
-                    request.progress.zip(&request.relay.connect_error()).map(
-                        move |(progress, error)| {
-                            let message = match &progress.state {
-                                ReqState::Closed(message) => message.clone(),
-                                _ => error.as_ref().as_ref()?.to_string(),
-                            };
-                            Some((url.clone(), message))
-                        },
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .all();
+    let errors = subscription.relay_errors();
     // Sample the profile after backfill. The EOSE hook is delivered after prior observations,
     // so an event that completes the read cannot be hidden by an earlier empty snapshot.
-    let result = subscription.backfill().zip(&failures).zip(&profile);
+    let result = subscription.backfill().zip(&errors).zip(&profile);
     let mut changes = result.changes();
     loop {
         let snapshot = result.snapshot();
-        let ((backfill, failures), profile) = (&*snapshot.0, &*snapshot.1);
+        let ((backfill, errors), profile) = (&*snapshot.0, &*snapshot.1);
         if let Some(profile) = profile {
             return Ok(profile.clone());
         }
@@ -110,9 +90,10 @@ pub async fn profile_for_edit(fava: &Fava, key: PublicKey) -> Result<Profile, Pr
             Backfill::Complete => return Ok(Profile::new()),
             Backfill::Pending => {}
         }
-        if let Some((url, message)) = failures
+        if let Some((url, Some(message))) = errors
             .iter()
-            .find_map(|failure| failure.as_ref().as_ref())
+            .map(std::sync::Arc::as_ref)
+            .find(|(_, error)| error.is_some())
         {
             return Err(ProfileReadError::Relay {
                 url: url.clone(),
