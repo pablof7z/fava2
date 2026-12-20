@@ -848,10 +848,12 @@ async fn a_read_only_session_reads_as_its_key_and_cannot_sign_or_publish() {
     let bob = TestAccount::new("bob");
     fava.log_in(alice.signer());
 
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
     // One publish can run as a read-only session while a signer is logged in.
     assert!(matches!(
         fava.publish(unsigned_note(bob.public_key()))
             .with_session(bob.public_key())
+            .only_on_relays([relay.clone()])
             .start(),
         Err(fava_publications::PublishError::NoSigner)
     ));
@@ -863,7 +865,9 @@ async fn a_read_only_session_reads_as_its_key_and_cannot_sign_or_publish() {
         Err(SignError::NoSigner)
     );
     assert!(matches!(
-        fava.publish(unsigned_note(bob.public_key())).start(),
+        fava.publish(unsigned_note(bob.public_key()))
+            .only_on_relays([relay])
+            .start(),
         Err(fava_publications::PublishError::NoSigner)
     ));
 }
@@ -1226,7 +1230,10 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     assert_eq!(reading.events.snapshot().len(), 1);
 
     let later = sign("later").await;
-    fava.publish(later.clone()).start().unwrap();
+    fava.publish(later.clone())
+        .only_on_relays([RelayUrl::parse("wss://relay.example").unwrap()])
+        .start()
+        .unwrap();
     wait_for(|| {
         skipping
             .1

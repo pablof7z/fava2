@@ -36,7 +36,10 @@ async fn event(author: &TestAccount, kind: u16, at: u64, tags: Vec<Tag>) -> Arc<
 }
 
 fn put(fava: &Fava, event: Arc<Event>) {
-    fava.publish(event).start().unwrap();
+    fava.publish(event)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
 }
 
 async fn until<T: Send + Sync + 'static>(mut live: Live<T>, matches: impl Fn(&T) -> bool) {

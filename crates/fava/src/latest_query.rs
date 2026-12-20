@@ -367,8 +367,12 @@ mod tests {
         let live = sub.live();
         assert_eq!(*live.snapshot(), None);
 
+        let target = relay_url("target");
         let e1 = note(&alice, "first", 10).await;
-        fava.publish(e1.clone()).start().unwrap();
+        fava.publish(e1.clone())
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
         wait_until(|| {
             *live.snapshot()
                 == Some(NonOrdSummary {
@@ -380,7 +384,10 @@ mod tests {
         // Older event does not displace newer winner, and emits no spurious change.
         let rev_before_older = live.revision();
         let e0 = note(&alice, "older", 5).await;
-        fava.publish(e0.clone()).start().unwrap();
+        fava.publish(e0.clone())
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(live.revision(), rev_before_older);
         assert_eq!(
@@ -392,13 +399,19 @@ mod tests {
 
         // Unmappable newer event is ignored.
         let e_skip = note(&alice, "skip", 30).await;
-        fava.publish(e_skip).start().unwrap();
+        fava.publish(e_skip)
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(live.revision(), rev_before_older);
 
         // Newer mappable event replaces winner.
         let e2 = note(&alice, "second", 20).await;
-        fava.publish(e2.clone()).start().unwrap();
+        fava.publish(e2.clone())
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
         wait_until(|| {
             *live.snapshot()
                 == Some(NonOrdSummary {
@@ -409,7 +422,10 @@ mod tests {
 
         // Deleting the winner falls back to next-newest remaining matched event (`e1`, not `e0`).
         let del_e2 = author_delete(&alice, &[e2.id], 25).await;
-        fava.publish(del_e2).start().unwrap();
+        fava.publish(del_e2)
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
         wait_until(|| {
             *live.snapshot()
                 == Some(NonOrdSummary {
@@ -420,7 +436,10 @@ mod tests {
 
         // Deleting remaining matched events returns `None`.
         let del_rest = author_delete(&alice, &[e1.id, e0.id], 26).await;
-        fava.publish(del_rest).start().unwrap();
+        fava.publish(del_rest)
+            .only_on_relays([target])
+            .start()
+            .unwrap();
         wait_until(|| live.snapshot().is_none()).await;
     }
 

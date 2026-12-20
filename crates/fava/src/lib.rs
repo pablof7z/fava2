@@ -1693,7 +1693,10 @@ mod tests {
         drop(fava);
         let event = TestAccount::new("alice").note("still observed", 1).await;
         let id = event.id;
-        producer.publish(event, Default::default()).unwrap();
+        let target = RelayUrl::parse("wss://target.example").unwrap();
+        producer
+            .publish(event, Scope::default().with_exclusive_relays([target]))
+            .unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1801,7 +1804,11 @@ mod tests {
             .start();
         let event = TestAccount::new("alice").note("forwarded", 1).await;
         let id = event.id;
-        fava.publish(event).start().unwrap();
+        let target = RelayUrl::parse("wss://target.example").unwrap();
+        fava.publish(event)
+            .only_on_relays([target])
+            .start()
+            .unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1834,7 +1841,11 @@ mod tests {
         subscription.close();
         let first = TestAccount::new("alice").note("after close", 1).await;
         let first_id = first.id;
-        fava.publish(first).start().unwrap();
+        let target = RelayUrl::parse("wss://target.example").unwrap();
+        fava.publish(first)
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -1851,10 +1862,30 @@ mod tests {
         subscription.stop();
         subscription.stop();
         let second = TestAccount::new("alice").note("after stop", 2).await;
-        fava.publish(second).start().unwrap();
+        fava.publish(second)
+            .only_on_relays([target])
+            .start()
+            .unwrap();
         let next =
             tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
         assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");
+    }
+
+    #[tokio::test]
+    async fn publish_without_routers_or_explicit_relays_is_refused_with_no_delivery_path() {
+        let fava = quiet_fava();
+        let event = TestAccount::new("alice").note("nowhere", 1).await;
+        assert!(matches!(
+            fava.publish(event.clone()).start(),
+            Err(fava_publications::PublishError::NoDeliveryPath)
+        ));
+        assert!(fava.publications().is_empty());
+        assert!(
+            fava.query(Filter::new().kinds(KIND_TEXT_NOTE))
+                .get()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[derive(Clone, Default)]

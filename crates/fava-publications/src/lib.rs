@@ -719,6 +719,18 @@ impl FavaPublications {
         if !scope.has_delivery_path() {
             return Err(PublishError::NoDeliveryPath);
         }
+        if scope.work_relays().is_empty()
+            && scope.uses_routers()
+            && self
+                .inner
+                .delivery
+                .lock()
+                .expect("publication delivery lock poisoned")
+                .as_ref()
+                .is_some_and(|delivery| !delivery.routing.can_route())
+        {
+            return Err(PublishError::NoDeliveryPath);
+        }
         let event = match event.into() {
             Publishable::Event(event) => event,
             Publishable::Builder(builder) => {

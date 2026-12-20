@@ -1717,9 +1717,10 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
   intents and in-session publications — ordered by `PublicationId`. There is no separate pending
   list, `PublicationsSnapshot` wrapper, `for_event` lookup, or cursor pagination. The event input
   (`Publishable`) carries only the event; relays and account come from the scope ([fava-scope](scope.md)).
-- A17. **Store errors only at `open` and `publish` (reconciled 2026-12-05).** A publish needs relay
-  work enabled and either a non-empty exclusive set or no exclusive set (so routers may discover
-  destinations). Otherwise it returns `PublishError::NoDeliveryPath` before anything is retained.
+- A17. **Store errors only at `open` and `publish` (reconciled 2026-12-20).** A publish needs relay
+  work enabled and either a non-empty work relay set or routers permitted and able to route
+  (installed with at least one router, or not yet installed). Otherwise it returns
+  `PublishError::NoDeliveryPath` before anything is retained.
   Admission saves the newly admitted publication record; if the store fails that write, `publish`
   returns `PublishError::Store(StoreFailure)` and retains nothing. That (plus startup `open`) is
   the only place a store failure reaches a caller: post-admission transitions (`stop`, `answer`,

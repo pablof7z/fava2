@@ -141,7 +141,10 @@ async fn each_relay_ends_at_its_own_eose_after_its_events_and_the_observation_st
 
     // Only the relay demand ended: the observation still takes in what reaches the cache.
     let later = author.note("published later", 2).await;
-    fava.publish(later.clone()).start().unwrap();
+    fava.publish(later.clone())
+        .only_on_relays([r1.clone()])
+        .start()
+        .unwrap();
     until(|| {
         log.lock()
             .unwrap()

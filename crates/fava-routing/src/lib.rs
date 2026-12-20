@@ -524,6 +524,15 @@ impl FavaRouting {
             route.start(&routers);
         }
     }
+    /// Whether this routing owner can still produce destinations: `true` before [`Self::install`]
+    /// or when at least one router is installed, `false` once an empty [`Routers`] is installed.
+    pub fn can_route(&self) -> bool {
+        let state = self.owner.state.lock().expect("routing owner poisoned");
+        state
+            .routers
+            .as_ref()
+            .is_none_or(|routers| !routers.0.is_empty())
+    }
     /// The installed router of type `R`, the first one in routing order, as a clone of the
     /// handle the app installed: for a router whose clones share state, a handle to the live
     /// router. `None` if no router of type `R` is installed, routers not installed yet included.

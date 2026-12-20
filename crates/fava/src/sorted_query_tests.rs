@@ -40,7 +40,10 @@ async fn naming_events(author: &TestAccount, at: u64, named: &[EventId]) -> Arc<
 }
 
 fn publish(fava: &Fava, event: &Arc<Event>) {
-    fava.publish(Arc::clone(event)).start().unwrap();
+    fava.publish(Arc::clone(event))
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
 }
 
 async fn wait_until(mut condition: impl FnMut() -> bool) {

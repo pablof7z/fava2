@@ -221,7 +221,10 @@ async fn reply_filter_passes_directly_to_fava_subscribe_and_query() {
         .flat_map(|event| [event.id])
         .start();
 
-    fava.publish(Arc::new(comment.clone())).start().unwrap();
+    fava.publish(Arc::new(comment.clone()))
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
 
     let mut ids = sub.live();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
