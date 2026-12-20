@@ -818,24 +818,29 @@ async fn a_relay_that_caps_the_limit_is_probed_below_the_second_it_cannot_finish
     eventually("head", || times(&events) == [110, 108]).await;
     head_answered(&feed).await;
 
-    for (calls, wanted) in [
-        (1, vec![110, 108, 108]),
-        (2, vec![110, 108, 108]),
-        (3, vec![110, 108, 108, 106]),
-    ] {
-        feed.load_older(2);
-        eventually("page asked", || {
-            harness.transport.page_requests().len() == calls
-        })
-        .await;
-        eventually("page done", || {
+    feed.load_older(2);
+    eventually("the probe reaches the older note", || {
+        times(&events) == [110, 108, 108, 106]
+    })
+    .await;
+
+    // The first page fills one more slot at 108. The next still cannot move the cursor, so the
+    // feed probes below 108, all from the one load_older call.
+    let filters: Vec<_> = harness
+        .transport
+        .page_requests()
+        .into_iter()
+        .flat_map(|(_, _, filters)| filters)
+        .collect();
+    assert_eq!(
+        filters,
+        [(108, 3), (108, 4), (107, 2)].map(|(until, limit)| {
             harness
-                .transport
-                .closed(&harness.transport.page_requests()[calls - 1].1)
+                .alice_snapshot()
+                .until(Timestamp::from_secs(until))
+                .limit(limit)
         })
-        .await;
-        eventually("list", || times(&events) == wanted).await;
-    }
+    );
 }
 
 #[tokio::test]
