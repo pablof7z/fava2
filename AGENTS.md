@@ -74,8 +74,6 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
   Briefs state the outcome, the question, and the goal, not the method, and pass the user's words as
   said. Steer the agent that has the context; wait to be woken; close idle agents.
 - Scope a new workflow to one thing first, to see that it works, before running it wide.
-- Sonnet codes and searches; Opus designs and reviews. An Opus subagent primed with these rules
-  reviews every design decision before the user sees it, without bike-shedding.
 - Work in a git worktree and leave the shared checkout on `master`. Commit and merge finished work
   yourself; unmerged work is not finished.
   Remove worktrees with `tools/worktree-rm <path>`: it expunges the worktree's Bazel output base too.
@@ -86,6 +84,3 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
 - No bureaucracy that stops work. A red build, even on `master` for a while, is fine while work lands.
 - Do not add security guardrails nobody asked for; test data, keys included, is test data.
 - Requested behavior works by default, never behind a runtime feature flag.
-- Fix tooling structurally, not with workarounds. Edit files with the editor tools, never with
-  scripts.
-- Remove an item from the `/Users/pablofernandez/Work/fava2/pads/loose-ends` pad when it lands.
