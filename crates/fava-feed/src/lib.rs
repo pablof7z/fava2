@@ -411,38 +411,6 @@ fn replacement(
     filters
 }
 
-/// A fixed `Filter` for each one-instant filter: every set field through the setter of its name.
-fn handles(filters: &[FilterSnapshot]) -> Vec<Filter> {
-    filters
-        .iter()
-        .map(|snapshot| {
-            let filter = Filter::new();
-            if let Some(ids) = &snapshot.ids {
-                filter.ids(ids.clone());
-            }
-            if let Some(authors) = &snapshot.authors {
-                filter.authors(authors.clone());
-            }
-            if let Some(kinds) = &snapshot.kinds {
-                filter.kinds(kinds.clone());
-            }
-            for (letter, values) in &snapshot.generic_tags {
-                filter.custom_tags(*letter, values.clone());
-            }
-            if let Some(since) = snapshot.since {
-                filter.since(since);
-            }
-            if let Some(until) = snapshot.until {
-                filter.until(until);
-            }
-            if let Some(limit) = snapshot.limit {
-                filter.limit(limit);
-            }
-            filter
-        })
-        .collect()
-}
-
 /// The callback that feeds the observation `key` into the feed.
 fn collector(shared: &Arc<Shared>, key: Key) -> impl Fn(ObservationChange) + Send + Sync + 'static {
     let shared = Arc::clone(shared);
@@ -993,7 +961,7 @@ impl OpenSource {
         let pinned = lane.relay.clone();
         // The page is a fixed list of filters. When the head's request to its relay changes,
         // `reconcile` replaces the page by one over the new request (A21).
-        let window = handles(&[filter]);
+        let window = Filter::from(filter);
         let (eose_lane, closed_lane) = (lane.clone(), lane);
         let (eose_ids, closed_ids) = (Arc::clone(&last), last);
         let done_check = Arc::clone(&done);
@@ -1163,7 +1131,10 @@ impl OpenSource {
             .lock()
             .expect("feed state poisoned")
             .held_by(stale.key);
-        let filters = replacement(&stale.filters, stale.until, stale.limit, &held);
+        let filters = replacement(&stale.filters, stale.until, stale.limit, &held)
+            .into_iter()
+            .map(Filter::from)
+            .collect::<Vec<_>>();
         let key = Key {
             source: self.index,
             id: self.shared.next_key.fetch_add(1, Ordering::Relaxed),
@@ -1178,7 +1149,7 @@ impl OpenSource {
             .clone()
             .only_on_relays([stale.lane.relay.clone()])
             .use_relays(false)
-            .with_filters(handles(&filters))
+            .with_filters(filters)
             .on_change(collector(&self.shared, key));
         let subscription = Arc::new(if self.shared.is_open() {
             builder.start()
