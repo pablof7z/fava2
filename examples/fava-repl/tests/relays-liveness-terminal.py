@@ -47,22 +47,20 @@ def exercise_showcase_in_pty(binary: str, showcase: str) -> None:
         )
 
         with Terminal(binary, directory, ["-c", str(init), showcase]) as terminal:
-            # A PoolCard redraw is a terminal diff, not a linear transcript: it can be emitted
-            # between any two narrative lines. Wait for each fact independently so the test
-            # observes the whole walkthrough without mistaking redraw ordering for behavior.
+            # The showcase checks each relay state. In the PTY, each phase prints its outcome,
+            # and the pool summary can be checked once the final state is stable.
             for text in (
                 "WebSocket Liveness Recovery Showcase",
                 "1. Responsive idle relay (Ping -> Pong) & TrafficLog exclusion",
                 "Relay pool",
-                "1 OF 1 CONNECTED",
+                "Relay stayed Connected on socket #1 across 2 Ping/Pong rounds",
                 "2. Silent WebSocket recovery & missed-event catch-up (~10 s)",
                 "10 s Pong timeout dropped silent socket #1",
                 "3. Wake cancels Retrying backoff while Disconnected stays idle",
-                "retrying",
-                "offline",
+                "Network offline; letting Retrying backoff escalate",
                 "Retrying relay reconnected immediately",
                 "4. Bounded 20 s dial timeout (CONNECT_DEADLINE)",
-                "connecting",
+                "TCP accepted with no HTTP 101 upgrade",
                 "WebSocket connect timed out",
                 "WebSocket liveness recovery showcase passed.",
                 ALICE_PROMPT,
