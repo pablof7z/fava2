@@ -144,8 +144,10 @@ crypto and its `fava-signer` dependency go. He answered "ok, go ahead". This sup
   `Event`) starts from an event that was not decrypted, for public edits; its encrypted items are
   known only when the content is empty. `List` implements `EventBuilderExt`
   ([fava-event-builder](event-builder.md) A22), so every event-builder setter, `encrypt`
-  included, works on it and returns the `List`. On a list, `set_content` sets the raw encrypted
-  section and leaves the known rows as they were. It adds `add_item(tag)`, `remove_item(tag)`,
+  included, works on it and returns the `List`. On a list (or any typed wrapper built on it),
+  `set_content` replaces the raw content: nonempty or pending-encryption content makes the private
+  items unknown so a later private edit is refused instead of restaging stale rows, while empty
+  content makes the private items known-empty. It adds `add_item(tag)`, `remove_item(tag)`,
   `add_item_matching(tag, pred)`, and `remove_items_matching(pred)` for public items, and
   `add_private_item(tag)`, `remove_private_item(tag)`, `add_private_item_matching(tag, pred)`,
   and `remove_private_items_matching(pred)` for encrypted ones

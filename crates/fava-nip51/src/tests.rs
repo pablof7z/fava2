@@ -391,3 +391,63 @@ fn predicate_helpers_apply_custom_matching_preserve_non_tag_json_and_refuse_unkn
         ));
     }
 }
+
+#[test]
+fn raw_content_replacement_invalidates_stale_private_rows_on_list_and_wrappers() {
+    let base = event(list().add_private_item(p(1)));
+    let known = List::from(&decrypted(base));
+    assert_eq!(known.private_items(), Some(vec![p(1)]));
+
+    // Nonempty raw replacement makes private rows unknown and refuses subsequent private edits.
+    let overwritten = known.clone().set_content("opaque-ciphertext");
+    assert_eq!(overwritten.private_items(), None);
+    for edited in [
+        overwritten.clone().add_private_item(p(2)),
+        overwritten.clone().remove_private_item(p(1)),
+    ] {
+        assert!(matches!(
+            EventBuilder::from(edited).finalize(key(1)),
+            Err(BuildError::Refused(_))
+        ));
+    }
+    // Public edits still keep the replaced raw content untouched.
+    let public_only = event(overwritten.add_item(p(3)));
+    assert_eq!(public_only.content, "opaque-ciphertext");
+    assert_eq!(rows(&public_only), vec![p(3)]);
+
+    // Raw pending encryption also makes private rows unknown.
+    let raw_encrypted = known
+        .clone()
+        .set_content(fava_event_builder::Encrypted::to_self("raw"));
+    assert_eq!(raw_encrypted.private_items(), None);
+    assert!(matches!(
+        EventBuilder::from(raw_encrypted.add_private_item(p(2))).finalize(key(1)),
+        Err(BuildError::Refused(_))
+    ));
+
+    // Empty raw replacement makes private rows known-empty so stale rows are not restaged.
+    let cleared = known.clone().set_content("");
+    assert_eq!(cleared.private_items(), Some(Vec::new()));
+    let after_clear = event(cleared.add_private_item(p(2)));
+    assert_eq!(
+        List::from(&decrypted(after_clear)).private_items(),
+        Some(vec![p(2)])
+    );
+
+    // A typed wrapper forwarding EventBuilderExt to the inner List inherits the same authority.
+    struct TypedList(List);
+    impl EventBuilderExt for TypedList {
+        fn event_builder_mut(&mut self) -> &mut EventBuilder {
+            self.0.event_builder_mut()
+        }
+        fn event_builder(&self) -> &EventBuilder {
+            self.0.event_builder()
+        }
+    }
+    let wrapped = TypedList(known).set_content("wrapper-opaque");
+    assert_eq!(wrapped.0.private_items(), None);
+    assert!(matches!(
+        EventBuilder::from(wrapped.0.add_private_item(p(2))).finalize(key(1)),
+        Err(BuildError::Refused(_))
+    ));
+}

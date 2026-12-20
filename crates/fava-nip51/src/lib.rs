@@ -31,13 +31,18 @@ pub struct List {
     builder: EventBuilder,
     /// The encrypted section's rows, `None` when the content was not decrypted.
     private: Option<Vec<Value>>,
+    /// The `builder.content_revision()` for which `private` is authoritative.
+    private_revision: u64,
 }
 
 impl Default for List {
     fn default() -> Self {
+        let builder = EventBuilder::new();
+        let private_revision = builder.content_revision();
         Self {
-            builder: EventBuilder::new(),
+            builder,
             private: Some(Vec::new()),
+            private_revision,
         }
     }
 }
@@ -65,9 +70,12 @@ impl From<List> for EventBuilder {
 /// content is empty; edit them from a [`Decrypted`] event instead.
 impl From<&Event> for List {
     fn from(event: &Event) -> Self {
+        let builder = EventBuilder::from(event);
+        let private_revision = builder.content_revision();
         Self {
-            builder: EventBuilder::from(event),
+            builder,
             private: event.content.is_empty().then(Vec::new),
+            private_revision,
         }
     }
 }
@@ -91,9 +99,12 @@ impl From<&Decrypted> for List {
                 _ => None,
             }
         };
+        let builder = EventBuilder::from(&decrypted.event);
+        let private_revision = builder.content_revision();
         Self {
-            builder: EventBuilder::from(&decrypted.event),
+            builder,
             private,
+            private_revision,
         }
     }
 }
@@ -105,9 +116,20 @@ impl List {
     }
 
     /// The encrypted items, `None` when they are unknown: the list came from an event that was
-    /// not decrypted. A row that is not an array of strings is skipped.
+    /// not decrypted, or its content was overwritten directly via [`EventBuilderExt::set_content`].
+    /// A row that is not an array of strings is skipped.
     pub fn private_items(&self) -> Option<Vec<Tag>> {
-        Some(self.private.as_ref()?.iter().filter_map(row_tag).collect())
+        Some(self.private_rows()?.iter().filter_map(row_tag).collect())
+    }
+
+    fn private_rows(&self) -> Option<&[Value]> {
+        if self.builder.content_revision() == self.private_revision {
+            self.private.as_deref()
+        } else if self.builder.content().is_empty() && !self.builder.has_pending_encryption() {
+            Some(&[])
+        } else {
+            None
+        }
     }
 
     /// Adds `tag` to the public items unless one already matches it. Single-letter tags match on
@@ -184,10 +206,12 @@ impl List {
     }
 
     fn edit_private(self, edit: impl FnOnce(&mut Vec<Value>)) -> Self {
-        let Some(mut rows) = self.private else {
+        let Some(mut rows) = self.private_rows().map(ToOwned::to_owned) else {
+            let private_revision = self.builder.content_revision();
             return Self {
                 builder: self.builder.refuse(UNKNOWN_PRIVATE_ITEMS),
                 private: None,
+                private_revision,
             };
         };
         edit(&mut rows);
@@ -197,9 +221,11 @@ impl List {
             self.builder
                 .set_content(Encrypted::to_self(Value::Array(rows.clone()).to_string()))
         };
+        let private_revision = builder.content_revision();
         Self {
             builder,
             private: Some(rows),
+            private_revision,
         }
     }
 }

@@ -258,6 +258,9 @@ pub struct EventBuilder {
     /// Why an edit cannot be applied; set by [`EventBuilder::refuse`], and finalization fails with it.
     #[serde(skip)]
     refused: Option<&'static str>,
+    /// Monotonic counter incremented whenever [`EventBuilderExt::set_content`] replaces content.
+    #[serde(skip)]
+    content_revision: u64,
 }
 
 /// A draft from a JSON object the caller has already constructed. Recognized fields are the
@@ -569,6 +572,17 @@ impl EventBuilder {
         EventBuilderExt::content(self)
     }
 
+    /// Monotonic counter incremented on every [`Self::set_content`] call (not on [`Self::encrypt`]).
+    /// Wrappers caching parsed content can compare against it to detect raw content overwrites.
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
+    /// Whether the draft holds an [`Encrypted`] payload waiting for [`Self::encrypt`].
+    pub fn has_pending_encryption(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Marks the draft as an edit that cannot be applied: [`Self::finalize`] fails with
     /// [`BuildError::Refused`] and `reason`, whatever is edited afterwards.
     pub fn refuse(self, reason: &'static str) -> Self {
@@ -718,6 +732,7 @@ pub trait EventBuilderExt: Sized {
         let draft = self.event_builder_mut();
         draft.content = text;
         draft.pending = pending;
+        draft.content_revision = draft.content_revision.wrapping_add(1);
         for tag in tags {
             if !draft.references(&tag) {
                 draft.tags.push(tag);
