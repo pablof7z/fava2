@@ -2270,11 +2270,11 @@ fn receive(
                 } else {
                     SendOutcome::Refused { message: msg }
                 };
-                for waiter in pending.answers {
-                    let _ = waiter.sender.send(answer.clone());
-                }
                 if accepted {
                     emit(inner, pending.event, None);
+                }
+                for waiter in pending.answers {
+                    let _ = waiter.sender.send(answer.clone());
                 }
             }
         }

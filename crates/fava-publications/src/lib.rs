@@ -826,6 +826,16 @@ impl FavaPublications {
     /// also clears any prior local give-up for `relay`. See [`FavaPublications::open`]'s example
     /// for this in use.
     pub fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer) {
+        self.record_answer(id, relay, answer, true);
+    }
+
+    fn record_answer(
+        &self,
+        id: PublicationId,
+        relay: RelayUrl,
+        answer: RelayAnswer,
+        emit_event: bool,
+    ) {
         self.change(id, |publication| {
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 publication.answers.entry(relay.clone())
@@ -833,7 +843,7 @@ impl FavaPublications {
                 let accepted = matches!(answer, RelayAnswer::Accepted { .. });
                 entry.insert(answer);
                 publication.gave_up.remove(&relay);
-                return accepted;
+                return emit_event && accepted;
             }
             false
         });
@@ -1063,20 +1073,15 @@ impl FavaPublications {
         }
     }
 
-    fn record_relay_answer(
-        &self,
-        id: PublicationId,
-        relay: RelayUrl,
-        answer: SendOutcome,
-        accepted: &tokio::sync::watch::Sender<bool>,
-    ) {
+    fn record_relay_answer(&self, id: PublicationId, relay: RelayUrl, answer: SendOutcome) {
+        // `fava-relay` already emits the accepted event with relay provenance before waking
+        // `SendHandle`, so automatic delivery records the receipt without emitting a second time.
         match answer {
             SendOutcome::Accepted { message } => {
-                self.answer(id, relay, RelayAnswer::Accepted { message });
-                accepted.send_replace(true);
+                self.record_answer(id, relay, RelayAnswer::Accepted { message }, false);
             }
             SendOutcome::Refused { message } => {
-                self.answer(id, relay, RelayAnswer::Refused { message });
+                self.record_answer(id, relay, RelayAnswer::Refused { message }, false);
             }
         }
     }
@@ -1112,7 +1117,6 @@ impl FavaPublications {
         event: &Event,
         started: &mut BTreeSet<RelayUrl>,
         sends: &mut tokio::task::JoinSet<Option<(RelayUrl, SendResult)>>,
-        accepted: &tokio::sync::watch::Sender<bool>,
     ) {
         let Some(delivery) = self
             .inner
@@ -1138,9 +1142,9 @@ impl FavaPublications {
             let relay_handle = (delivery.relay_for)(relay.clone(), record.session);
             started.insert(relay.clone());
             let send = relay_handle.send(event.clone(), record.session);
-            let accepted_elsewhere = accepted.subscribe();
+            let publication = progress.clone();
             sends.spawn(async move {
-                wait_for_send(send, accepted_elsewhere)
+                wait_for_send(send, publication)
                     .await
                     .map(|result| (relay, result))
             });
@@ -1152,7 +1156,7 @@ async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: Cancellatio
     if cancellation.is_cancelled() {
         return;
     }
-    let (initial_event, initial_accepted, mut route, mut route_progress) = {
+    let (initial_event, mut route, mut route_progress) = {
         let Some(inner) = weak.upgrade() else {
             return;
         };
@@ -1193,16 +1197,7 @@ async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: Cancellatio
             route = None;
             route_progress = None;
         }
-        let initial_accepted = record
-            .answers
-            .values()
-            .any(|answer| matches!(answer, RelayAnswer::Accepted { .. }));
-        (
-            Arc::clone(&record.event),
-            initial_accepted,
-            route,
-            route_progress,
-        )
+        (Arc::clone(&record.event), route, route_progress)
     };
     let signing = signed_event(Weak::clone(&weak), id, initial_event);
     tokio::pin!(signing);
@@ -1210,7 +1205,6 @@ async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: Cancellatio
     let mut sends = tokio::task::JoinSet::new();
     let mut replies = tokio::task::JoinSet::new();
     let mut started = BTreeSet::new();
-    let accepted = tokio::sync::watch::channel(initial_accepted).0;
     loop {
         if cancellation.is_cancelled() {
             sends.abort_all();
@@ -1224,7 +1218,7 @@ async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: Cancellatio
                 return;
             };
             let publications = FavaPublications { inner };
-            publications.start_sends(id, event, &mut started, &mut sends, &accepted);
+            publications.start_sends(id, event, &mut started, &mut sends);
         }
         if route.is_none() && event.is_some() && sends.is_empty() && replies.is_empty() {
             return;
@@ -1272,7 +1266,7 @@ async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: Cancellatio
                     let publications = FavaPublications { inner };
                     match result {
                         SendResult::Answer(outcome) => {
-                            publications.record_relay_answer(id, relay, outcome, &accepted);
+                            publications.record_relay_answer(id, relay, outcome);
                         }
                         SendResult::GaveUp(reply) => {
                             publications.record_give_up(id, relay.clone());
@@ -1289,7 +1283,7 @@ async fn deliver(weak: Weak<Inner>, id: PublicationId, cancellation: Cancellatio
                         return;
                     };
                     let publications = FavaPublications { inner };
-                    publications.record_relay_answer(id, relay, answer, &accepted);
+                    publications.record_relay_answer(id, relay, answer);
                 }
             }
         }
@@ -1353,18 +1347,24 @@ async fn signed_event(weak: Weak<Inner>, id: PublicationId, event: Arc<Event>) -
 
 async fn wait_for_send(
     mut send: SendHandle,
-    mut accepted_elsewhere: tokio::sync::watch::Receiver<bool>,
+    mut publication: Live<PublicationState>,
 ) -> Option<SendResult> {
     let mut progress = send.progress();
     loop {
         let attempts = progress.snapshot().attempts;
-        if attempts >= 20 && *accepted_elsewhere.borrow() {
+        let accepted_elsewhere = publication
+            .snapshot()
+            .record
+            .answers
+            .values()
+            .any(|answer| matches!(answer, RelayAnswer::Accepted { .. }));
+        if attempts >= 20 && accepted_elsewhere {
             return Some(SendResult::GaveUp(send.release()));
         }
         tokio::select! {
             answer = &mut send => return answer.map(SendResult::Answer),
             _ = progress.changed() => {},
-            changed = accepted_elsewhere.changed() => {
+            changed = publication.changed() => {
                 if changed.is_err() {
                     return send.await.map(SendResult::Answer);
                 }
@@ -4508,5 +4508,168 @@ mod tests {
             0,
             "bind_signer must not bind an already-signed publication"
         );
+    }
+
+    #[tokio::test]
+    async fn automatic_relay_acceptance_emits_once_from_relay_before_withdrawing_intention() {
+        let relay = RelayUrl::parse("wss://once.example").unwrap();
+        let transport = MockTransport::new();
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let relay_log = Arc::clone(&log);
+        let relay_runtime = Relay::builder(
+            relay.clone(),
+            Arc::new(transport),
+            relay_input(Arc::new(move |record| {
+                relay_log
+                    .lock()
+                    .unwrap()
+                    .push(format!("relay:{:?}", record.relays));
+            })),
+        )
+        .build();
+
+        let pub_event_log = Arc::clone(&log);
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |_, _| relay_runtime.clone(),
+            Arc::new(move |record| {
+                pub_event_log
+                    .lock()
+                    .unwrap()
+                    .push(format!("pub_event:{:?}", record.relays));
+            }),
+        )
+        .unwrap();
+        let intended_log = Arc::clone(&log);
+        publications.on_intended_relays(Arc::new(move |_, relays| {
+            intended_log
+                .lock()
+                .unwrap()
+                .push(format!("intended:{relays:?}"));
+        }));
+
+        let event = TestAccount::new("alice").note("single handoff", 1).await;
+        let id = publications
+            .publish(
+                event,
+                Scope::default().with_exclusive_relays([relay.clone()]),
+            )
+            .unwrap();
+
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !progress.snapshot().record.answers.contains_key(&relay) {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        let entries = log.lock().unwrap().clone();
+        let relay_pos = entries
+            .iter()
+            .position(|entry| entry.starts_with("relay:"))
+            .expect("relay must emit confirmed acceptance");
+        let withdraw_pos = entries
+            .iter()
+            .position(|entry| entry == "intended:{}")
+            .expect("publications must withdraw intention after acceptance");
+        assert!(
+            relay_pos < withdraw_pos,
+            "confirmed relay emission must precede intention withdrawal: {entries:?}"
+        );
+        assert_eq!(
+            entries.iter().filter(|e| e.starts_with("relay:")).count(),
+            1,
+            "relay must emit acceptance exactly once: {entries:?}"
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.starts_with("pub_event:"))
+                .count(),
+            1,
+            "publications must only emit initial publish, not a duplicate acceptance: {entries:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manual_acceptance_wakes_retry_loop_through_durable_receipt() {
+        let unreachable_relay = RelayUrl::parse("wss://unreachable.example").unwrap();
+        let manual = RelayUrl::parse("wss://manual.example").unwrap();
+        let transport = MockTransport::new();
+        let unreachable = transport.relay(&unreachable_relay);
+        unreachable.silent(true);
+
+        let relay_runtime = Relay::builder(
+            unreachable_relay.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let publications = open_with_delivery(
+            MemoryStore::default(),
+            FavaRouting::new(),
+            move |_, _| relay_runtime.clone(),
+            discarded(),
+        )
+        .unwrap();
+
+        let event = TestAccount::new("alice").note("manual wake", 1).await;
+        let id = publications
+            .publish(
+                event,
+                Scope::default().with_exclusive_relays([unreachable_relay.clone()]),
+            )
+            .unwrap();
+
+        // Drive 20 send attempts while no relay has accepted yet.
+        for expected in 1..=20 {
+            for _ in 0..20 {
+                if unreachable.connects() >= expected && unreachable.held() >= expected {
+                    break;
+                }
+                tokio::time::advance(Duration::from_secs(60)).await;
+                tokio::task::yield_now().await;
+            }
+            if expected < 20 {
+                unreachable.disconnect();
+            }
+        }
+        assert!(unreachable.connects() >= 20);
+        assert!(
+            !publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .gave_up
+                .contains(&unreachable_relay),
+            "must not give up before another relay accepts"
+        );
+
+        // A manual acceptance updates the durable receipt and wakes the retry loop to give up.
+        publications.answer(
+            id,
+            manual,
+            RelayAnswer::Accepted {
+                message: "manual ok".into(),
+            },
+        );
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !progress
+                .snapshot()
+                .record
+                .gave_up
+                .contains(&unreachable_relay)
+            {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("manual acceptance must wake retry loop to give up after 20 attempts");
     }
 }

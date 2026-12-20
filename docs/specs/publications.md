@@ -1453,8 +1453,11 @@ the 2026-10-23 confirmed-only handoff rather than persisting intended relays as 
   They are the union of unanswered targets across that event's unstopped publications, so
   stopping one publication does not withdraw another's intention. Publish, newly discovered
   route destinations, answers and stop update this projection. A refusal removes that relay's
-  intention; acceptance supplies confirmed provenance, keeping admission. An unreachable relay
-  stays intended while its destination remains unanswered. New route targets reach the ordered
+  intention; acceptance supplies confirmed provenance once from `fava-relay` (emitted before
+  `SendHandle` wakes, so confirmation enters `fava-events` before intention withdrawal) while
+  manual `answer(...)` and `restore_events()` still emit through `on_event`. Retry wakeups
+  observe the publication's own `Live<PublicationState>` receipt rather than a separate watch
+  channel. An unreachable relay stays intended while its destination remains unanswered. New route targets reach the ordered
   cache handoff before their sends start. `targets` remains the durable destination history;
   the current intended set is derived from it and `answers`/`stopped`, not a second plan owner.
   Stopping requests the existing event undo only when no other unfinished publication of that

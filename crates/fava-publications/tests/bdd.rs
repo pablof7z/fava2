@@ -209,9 +209,11 @@ fn discarded() -> EventCallback {
     Arc::new(|_| {})
 }
 
-fn relay_input() -> EventInput {
+fn relay_input(emitted: Arc<Mutex<Vec<EventWithRelays>>>) -> EventInput {
     EventInput {
-        record: Arc::new(|_, _| {}),
+        record: Arc::new(move |record, _| {
+            emitted.lock().unwrap().push(record);
+        }),
         settled: Arc::new(|task| task()),
     }
 }
@@ -296,11 +298,17 @@ impl W {
         let routing = self.routing.clone().unwrap_or_default();
         let transport = self.transport.clone();
         let relays = Arc::clone(&self.relays);
+        let emitted = Arc::clone(&self.emitted);
         self.pubs().start_delivery(routing, move |url, _account| {
             let mut map = relays.lock().unwrap();
             map.entry(url.clone())
                 .or_insert_with(|| {
-                    Relay::builder(url, Arc::new(transport.clone()), relay_input()).build()
+                    Relay::builder(
+                        url,
+                        Arc::new(transport.clone()),
+                        relay_input(Arc::clone(&emitted)),
+                    )
+                    .build()
                 })
                 .clone()
         });
