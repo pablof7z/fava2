@@ -823,6 +823,21 @@ async fn a_relay_that_caps_the_limit_is_probed_below_the_second_it_cannot_finish
         times(&events) == [110, 108, 108, 106]
     })
     .await;
+    eventually("the probe finishes at the new cursor", || {
+        let relay = row(&feed, "a");
+        relay.status == RelayStatus::Ready
+            && relay.pages == 3
+            && relay.cursor == Some(Timestamp::from_secs(106))
+    })
+    .await;
+    eventually("all three page requests closed", || {
+        let requests = harness.transport.page_requests();
+        requests.len() == 3
+            && requests
+                .iter()
+                .all(|(_, id, _)| harness.transport.closed(id))
+    })
+    .await;
 
     // The first page fills one more slot at 108. The next still cannot move the cursor, so the
     // feed probes below 108, all from the one load_older call.
@@ -830,15 +845,17 @@ async fn a_relay_that_caps_the_limit_is_probed_below_the_second_it_cannot_finish
         .transport
         .page_requests()
         .into_iter()
-        .flat_map(|(_, _, filters)| filters)
+        .map(|(_, _, filters)| filters)
         .collect();
     assert_eq!(
         filters,
         [(108, 3), (108, 4), (107, 2)].map(|(until, limit)| {
-            harness
-                .alice_snapshot()
-                .until(Timestamp::from_secs(until))
-                .limit(limit)
+            vec![
+                harness
+                    .alice_snapshot()
+                    .until(Timestamp::from_secs(until))
+                    .limit(limit),
+            ]
         })
     );
 }
