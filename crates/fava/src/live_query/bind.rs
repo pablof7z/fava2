@@ -3,14 +3,14 @@ use fava_observations::Witnesses;
 use fava_primitives::{EventId, Timestamp};
 
 type Events = BTreeMap<EventId, Timestamp>;
-type Row<O> = (O, Events);
+type Row<V, O> = (V, O, Events);
 type ChildFactory<V, W> = dyn Fn(&V) -> SortedQuery<W> + Send + Sync;
 type Project<V, W, O> = dyn Fn(&V, Option<&W>) -> O + Send + Sync;
 
-struct Child<W, O> {
+struct Child<V, W, O> {
     space: Arc<NestedQueries>,
     _query: SortedQuery<W>,
-    row: Live<Row<O>>,
+    row: Live<Row<V, O>>,
     current: Live<bool>,
 }
 
@@ -20,8 +20,8 @@ struct Enrichment<V, W, O> {
     config: Config,
     factory: Arc<ChildFactory<V, W>>,
     project: Arc<Project<V, W, O>>,
-    children: Mutex<BTreeMap<V, Child<W, O>>>,
-    rows: Value<Vec<Live<Row<O>>>>,
+    children: Mutex<BTreeMap<V, Child<V, W, O>>>,
+    rows: Value<Vec<Live<Row<V, O>>>>,
     currents: Value<Vec<Live<bool>>>,
     reconciled: Value<BTreeSet<V>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -122,49 +122,34 @@ where
                     })
                     .collect()
             });
-            let outer = self
-                .parent
-                .witnesses
-                .clone()
-                .unwrap_or_else(|| Live::fixed(Witnesses::new()));
-            let row = Live::derived(
-                [
-                    Input::from(&seen),
-                    Input::from(&witnesses),
-                    Input::from(&outer),
-                ],
-                {
-                    let value = value.clone();
-                    let by = query.by;
-                    let project = Arc::clone(&self.project);
-                    let cache = Mutex::new(None::<(Option<W>, O)>);
-                    move || {
-                        let ordered = by.order(&seen.snapshot());
-                        let first = ordered.first().map(|(value, _)| value.clone());
-                        let output = {
-                            let mut cache = cache.lock().expect("bound projection poisoned");
-                            if !cache
-                                .as_ref()
-                                .is_some_and(|(previous, _)| previous == &first)
-                            {
-                                *cache = Some((first.clone(), project(&value, first.as_ref())));
-                            }
-                            cache
-                                .as_ref()
-                                .expect("a bound projection is initialized")
-                                .1
-                                .clone()
-                        };
-                        let mut events = outer.snapshot().get(&value).cloned().unwrap_or_default();
-                        if let Some(first) = first
-                            && let Some(child_events) = witnesses.snapshot().get(&first)
+            let row = Live::derived([Input::from(&seen), Input::from(&witnesses)], {
+                let value = value.clone();
+                let by = query.by;
+                let project = Arc::clone(&self.project);
+                let cache = Mutex::new(None::<(Option<W>, O)>);
+                move || {
+                    let ordered = by.order(&seen.snapshot());
+                    let first = ordered.first().map(|(value, _)| value.clone());
+                    let output = {
+                        let mut cache = cache.lock().expect("bound projection poisoned");
+                        if !cache
+                            .as_ref()
+                            .is_some_and(|(previous, _)| previous == &first)
                         {
-                            events.extend(child_events.iter().map(|(id, at)| (*id, *at)));
+                            *cache = Some((first.clone(), project(&value, first.as_ref())));
                         }
-                        (output, events)
-                    }
-                },
-            );
+                        cache
+                            .as_ref()
+                            .expect("a bound projection is initialized")
+                            .1
+                            .clone()
+                    };
+                    let child_events = first
+                        .and_then(|first| witnesses.snapshot().get(&first).cloned())
+                        .unwrap_or_default();
+                    (value.clone(), output, child_events)
+                }
+            });
             children.insert(
                 value.clone(),
                 Child {
@@ -176,15 +161,17 @@ where
             );
         }
         if changed {
-            let _ = self
-                .rows
-                .set(children.values().map(|child| child.row.clone()).collect());
+            // Update `currents` before `rows` so `meet::gated` sees the new moving count on
+            // `0 -> N` transitions and cannot transiently release un-current child rows.
             let _ = self.currents.set(
                 children
                     .values()
                     .map(|child| child.current.clone())
                     .collect(),
             );
+            let _ = self
+                .rows
+                .set(children.values().map(|child| child.row.clone()).collect());
         }
         *self.children.lock().expect("bound children poisoned") = children;
         if self.reconciled.snapshot().as_ref() != values.as_ref() {
@@ -271,23 +258,35 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
                     }
                 },
             );
+            let outer = parent
+                .witnesses
+                .clone()
+                .unwrap_or_else(|| Live::fixed(Witnesses::new()));
             let witnesses = meet::gated(
-                vec![Input::from(&rows), Input::from(&current)],
+                vec![
+                    Input::from(&rows),
+                    Input::from(&current),
+                    Input::from(&currents),
+                    Input::from(&outer),
+                ],
                 {
                     let currents = currents.clone();
-                    move || 1 + currents.snapshot().len()
+                    let rows = rows.clone();
+                    move || 1 + currents.snapshot().len().max(rows.snapshot().len())
                 },
                 {
                     let current = current.clone();
                     move || *current.snapshot()
                 },
                 move || {
+                    let parent_witnesses = outer.snapshot();
                     let mut witnesses = Witnesses::new();
                     for row in rows.snapshot().iter() {
-                        witnesses
-                            .entry(row.0.clone())
-                            .or_default()
-                            .extend(row.1.iter().map(|(id, at)| (*id, *at)));
+                        let entry = witnesses.entry(row.1.clone()).or_default();
+                        if let Some(parent_events) = parent_witnesses.get(&row.0) {
+                            entry.extend(parent_events.iter().map(|(id, at)| (*id, *at)));
+                        }
+                        entry.extend(row.2.iter().map(|(id, at)| (*id, *at)));
                     }
                     witnesses
                 },

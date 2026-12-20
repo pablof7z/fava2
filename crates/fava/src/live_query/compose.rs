@@ -194,9 +194,8 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
                 keys.bindings.as_ref(),
             ]));
             let current = meet::all_true(vec![rows.current.clone(), keys.current.clone()]);
-            let mut moving = meet::moving(std::slice::from_ref(&rows));
-            moving.add(&meet::moving(&key_pieces));
-            let moving = moving.count();
+            let mut moving_parts = meet::moving(std::slice::from_ref(&rows));
+            moving_parts.add(&meet::moving(&key_pieces));
             let inputs = vec![
                 Input::from(&rows.values),
                 Input::from(&rows.current),
@@ -219,27 +218,26 @@ impl<V: Ord + Clone + Send + Sync + 'static> LiveQuery<V> {
                 let current = current.clone();
                 move || *current.snapshot()
             };
-            let values = meet::gated(inputs.clone(), move || moving, whole.clone(), {
+            let moving = {
+                let moving_parts = moving_parts.clone();
+                move || moving_parts.count()
+            };
+            let values = meet::gated(inputs.clone(), moving.clone(), whole.clone(), {
                 let kept = Arc::clone(&kept);
                 move || kept()
             });
             let witnesses = rows.witnesses.map(|witnesses| {
                 let mut inputs = inputs;
                 inputs.push(Input::from(&witnesses));
-                meet::gated(
-                    inputs,
-                    move || moving,
-                    whole,
-                    move || {
-                        let kept = kept();
-                        witnesses
-                            .snapshot()
-                            .iter()
-                            .filter(|(row, _)| kept.contains(*row))
-                            .map(|(row, events)| (row.clone(), events.clone()))
-                            .collect()
-                    },
-                )
+                meet::gated(inputs, moving, whole, move || {
+                    let kept = kept();
+                    witnesses
+                        .snapshot()
+                        .iter()
+                        .filter(|(row, _)| kept.contains(*row))
+                        .map(|(row, events)| (row.clone(), events.clone()))
+                        .collect()
+                })
             });
             Started {
                 piece: composed(values, current, witnesses, bindings),

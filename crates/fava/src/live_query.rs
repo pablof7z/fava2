@@ -534,12 +534,34 @@ struct State {
 struct Entry {
     /// Tells a query that was dropped (a field rebound away from it) from one still held.
     node: Weak<dyn Any + Send + Sync>,
+    /// True when a non-filter consumer (`without`, `intersect_by`, `bind_first`, etc.) started
+    /// this entry; pinned entries are never reaped by `FilterLease` drops.
+    pinned: bool,
+    /// Per-operation leases acquired by `Filter::under` slots referencing this entry.
+    filter_leases: Vec<Weak<()>>,
+    /// True once at least one `Filter::under` slot has leased this entry.
+    was_filter_leased: bool,
     /// The query's `Piece<V>`, for the `V` it was started with.
     piece: Arc<dyn Any + Send + Sync>,
     bindings: Arc<Bindings>,
     subscriptions: Vec<Arc<Subscription>>,
     /// The key space of a `without` or `intersect` with its own settings.
     child: Option<Arc<NestedQueries>>,
+}
+
+/// Active lease held by a `Filter::under` slot for one nested query entry.
+/// Dropping the lease releases its token and triggers a sweep so rebinding a filter away from a
+/// retained `LiveQuery` stops its subscriptions immediately.
+pub(crate) struct FilterLease {
+    nested: Arc<NestedQueries>,
+    token: Option<Arc<()>>,
+}
+
+impl Drop for FilterLease {
+    fn drop(&mut self) {
+        self.token.take();
+        self.nested.sweep();
+    }
 }
 
 impl NestedQueries {
@@ -568,8 +590,31 @@ impl NestedQueries {
     where
         V: Ord + Clone + Send + Sync + 'static,
     {
+        self.started_inner(query, true)
+    }
+
+    pub(crate) fn started_for_filter<V>(
+        self: &Arc<Self>,
+        query: &LiveQuery<V>,
+    ) -> (Piece<V>, Option<FilterLease>)
+    where
+        V: Ord + Clone + Send + Sync + 'static,
+    {
+        let piece = self.started_inner(query, false);
+        let lease = piece.query.and_then(|(space_ptr, key)| {
+            (space_ptr == Arc::as_ptr(self) as usize)
+                .then(|| self.acquire_filter_lease(key))
+                .flatten()
+        });
+        (piece, lease)
+    }
+
+    fn started_inner<V>(self: &Arc<Self>, query: &LiveQuery<V>, pin: bool) -> Piece<V>
+    where
+        V: Ord + Clone + Send + Sync + 'static,
+    {
         let key = Arc::as_ptr(&query.0) as *const () as usize;
-        if let Some(piece) = self.held::<V>(key) {
+        if let Some(piece) = self.held_with_pin::<V>(key, pin) {
             return piece;
         }
         if let Some(piece) = self.bound.get::<V>(key) {
@@ -597,8 +642,9 @@ impl NestedQueries {
         started.piece.bindings = Arc::new(bindings);
         self.sweep();
         let mut state = self.state.lock().expect("nested queries poisoned");
-        if let Some(entry) = state.started.get(&key) {
+        if let Some(entry) = state.started.get_mut(&key) {
             // Another thread started it first: keep that one.
+            entry.pinned |= pin;
             let piece = entry
                 .piece
                 .downcast_ref::<Piece<V>>()
@@ -619,6 +665,9 @@ impl NestedQueries {
             key,
             Entry {
                 node: weak,
+                pinned: pin,
+                filter_leases: Vec::new(),
+                was_filter_leased: false,
                 piece: Arc::new(started.piece.clone()),
                 bindings: Arc::clone(&started.piece.bindings),
                 subscriptions: started.subscriptions,
@@ -642,6 +691,20 @@ impl NestedQueries {
         started.piece
     }
 
+    /// Acquires a per-operation filter lease for an entry started in this `NestedQueries`.
+    pub(crate) fn acquire_filter_lease(self: &Arc<Self>, key: usize) -> Option<FilterLease> {
+        let mut state = self.state.lock().expect("nested queries poisoned");
+        let entry = state.started.get_mut(&key)?;
+        entry.filter_leases.retain(|lease| lease.strong_count() > 0);
+        let token = Arc::new(());
+        entry.filter_leases.push(Arc::downgrade(&token));
+        entry.was_filter_leased = true;
+        Some(FilterLease {
+            nested: Arc::clone(self),
+            token: Some(token),
+        })
+    }
+
     /// Stops and forgets the queries no field holds any more (a field rebound away from them),
     /// with the key spaces they made.
     pub(crate) fn sweep(&self) {
@@ -650,7 +713,15 @@ impl NestedQueries {
             let dead: Vec<_> = state
                 .started
                 .iter()
-                .filter(|(_, entry)| entry.node.strong_count() == 0)
+                .filter(|(_, entry)| {
+                    entry.node.strong_count() == 0
+                        || (!entry.pinned
+                            && entry.was_filter_leased
+                            && entry
+                                .filter_leases
+                                .iter()
+                                .all(|lease| lease.strong_count() == 0))
+                })
                 .map(|(key, _)| *key)
                 .collect();
             let removed: Vec<_> = dead
@@ -697,19 +768,20 @@ impl NestedQueries {
     }
 
     /// A hit only while the query is alive: a dead one's address may belong to a new query.
-    fn held<V: Send + Sync + 'static>(&self, key: usize) -> Option<Piece<V>> {
-        let state = self.state.lock().expect("nested queries poisoned");
+    fn held_with_pin<V: Send + Sync + 'static>(&self, key: usize, pin: bool) -> Option<Piece<V>> {
+        let mut state = self.state.lock().expect("nested queries poisoned");
         let entry = state
             .started
-            .get(&key)
-            .filter(|entry| entry.node.strong_count() > 0);
-        entry.map(|entry| {
+            .get_mut(&key)
+            .filter(|entry| entry.node.strong_count() > 0)?;
+        entry.pinned |= pin;
+        Some(
             entry
                 .piece
                 .downcast_ref::<Piece<V>>()
                 .expect("a query keeps its value type")
-                .clone()
-        })
+                .clone(),
+        )
     }
 
     /// The key space a `without` or `intersect` with its own settings starts its parts in. It is
@@ -861,6 +933,30 @@ impl NestedQueries {
 }
 
 /// The parts of a field, started in `space`: each query part through it.
+pub(crate) fn pieces_for_filter<V>(
+    parts: Vec<Part<V>>,
+    space: &Arc<NestedQueries>,
+) -> (Vec<Piece<V>>, Vec<FilterLease>)
+where
+    V: Ord + Clone + Send + Sync + 'static,
+{
+    let mut out = Vec::with_capacity(parts.len());
+    let mut leases = Vec::new();
+    for part in parts {
+        match part {
+            Part::Live(values) => out.push(Piece::plain(values)),
+            Part::Query(query) => {
+                let (piece, lease) = space.started_for_filter(&query);
+                out.push(piece);
+                if let Some(lease) = lease {
+                    leases.push(lease);
+                }
+            }
+        }
+    }
+    (out, leases)
+}
+
 pub(crate) fn pieces<V>(parts: Vec<Part<V>>, space: &Arc<NestedQueries>) -> Vec<Piece<V>>
 where
     V: Ord + Clone + Send + Sync + 'static,

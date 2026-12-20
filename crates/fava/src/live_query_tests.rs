@@ -468,6 +468,34 @@ async fn rebinding_away_from_a_without_with_settings_stops_its_parts() {
     assert!(outer.owner.nested.subscriptions().is_empty());
 }
 
+#[tokio::test]
+async fn rebinding_a_field_away_from_a_retained_live_query_stops_it() {
+    let fava = quiet();
+    let owner = TestAccount::new("lq-retained").public_key();
+    // Retain `follows` in a local variable so its global strong count stays > 0 after rebind.
+    let follows = fava
+        .subscribe(Filter::new().kinds(LIST).authors(owner))
+        .flat_map(public_keys);
+    let filter = Filter::new().kinds(KIND_TEXT_NOTE).authors(follows.clone());
+    let outer = fava
+        .subscribe(&filter)
+        .only_on_relays([relay("outer")])
+        .start();
+    let before = outer.owner.nested.subscriptions();
+    assert_eq!(before.len(), 1);
+
+    filter.authors([owner]);
+    wait_until(|| {
+        before
+            .iter()
+            .all(|subscription| subscription.requests().snapshot().is_empty())
+    })
+    .await;
+    assert!(outer.owner.nested.subscriptions().is_empty());
+    // Keep `follows` alive past the assertions to prove per-operation lease cleanup works.
+    drop(follows);
+}
+
 // No mixed instants: where two or more inputs that can change meet, the filters an operation
 // reads are those of one account or of the other, never a mix.
 

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use fava_live::{Input, Live, Value};
 use fava_primitives::{Coordinate, EventId, FilterSnapshot, PublicKey, SingleLetterTag, Timestamp};
 
-use crate::live_query::{LiveQuery, NestedQueries, pieces};
+use crate::live_query::{FilterLease, LiveQuery, NestedQueries, pieces_for_filter};
 use crate::meet::{self, Moving, Piece};
 use crate::values::Values;
 
@@ -203,6 +203,8 @@ struct Started {
     current: Live<bool>,
     /// How many of the field's parts can change.
     moving: Moving,
+    /// Active per-operation leases for nested queries started by this slot.
+    _leases: Vec<FilterLease>,
 }
 
 type StartField = Arc<dyn Fn(&Arc<NestedQueries>) -> Started + Send + Sync>;
@@ -244,13 +246,15 @@ impl Slot {
         let start: Option<StartField> = (!queries.is_empty()).then(|| {
             Arc::new(move |nested: &Arc<NestedQueries>| {
                 let mut all = plain_pieces.clone();
-                all.extend(pieces(queries.clone(), nested));
+                let (query_pieces, leases) = pieces_for_filter(queries.clone(), nested);
+                all.extend(query_pieces);
                 let all = meet::fold_closed(all);
                 let wrap = wrap.clone();
                 Started {
                     field: meet::union(&all).map(move |values| wrap(values.clone())),
                     current: meet::all_current(&all),
                     moving: meet::moving(&all),
+                    _leases: leases,
                 }
             }) as StartField
         });
@@ -268,6 +272,7 @@ impl Slot {
                 field: self.plain.clone(),
                 current: Live::fixed(true),
                 moving: self.plain_moving.clone(),
+                _leases: Vec::new(),
             },
         }
     }
