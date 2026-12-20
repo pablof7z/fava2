@@ -1419,12 +1419,29 @@ mod tests {
             ))
         };
 
-        // Persist an unfinished routed publication with no routers installed yet.
+        struct PendingRouter;
+        impl Router for PendingRouter {
+            fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+                struct Work;
+                impl RouterWork for Work {
+                    fn routes(&self, _: &[Destination]) -> RouterObservation {
+                        RouterObservation {
+                            destinations: Vec::new(),
+                            finished: false,
+                        }
+                    }
+                }
+                Box::new(Work)
+            }
+        }
+
+        // Persist an unfinished routed publication before restarting with OutboxRouter.
         let initial = Fava::builder(
             store.clone(),
             make_cache(),
             FavaRelayPools::builder(Arc::new(MockTransport::new())),
         )
+        .routers([fava::PreparedRouter::new(|_| PendingRouter)])
         .build()
         .unwrap();
         let id = initial.publish(note.clone()).start().unwrap();

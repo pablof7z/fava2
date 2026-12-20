@@ -954,13 +954,17 @@ to invoke other routes, and instead reuse the existing `fava-events`, `fava-obse
 - A17. A router's own lookups are structurally unrouted: `RouterContext::subscribe` calls
   `FavaSubscriptions::subscribe_unrouted` with `routing: None` (A39, [fava-subscriptions](subscriptions.md)
   A51), so routers cannot invoke routing even if they omit `.only_on_relays(...)`.
-- A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers: read
-  authors (narrowing `authors` to remaining uncovered authors, preserving any `limit`), authorless
-  reads with valid hex `#p` pubkeys (narrowing `#p` to remaining uncovered pubkeys and emitting
+- A18. `FallbackRouter` covers, on its relays, every pubkey no earlier destination covers for that
+  specific filter (or for the publication): read authors (narrowing `authors` to remaining
+  uncovered authors for that filter, preserving any `limit`), authorless reads with valid hex `#p`
+  pubkeys (narrowing `#p` to remaining uncovered pubkeys for that filter and emitting
   `covers: remaining`, preserving any `limit`), and a publication's author and recipients
-  (`recipients(&Event)`, A36–A38).
+  (`recipients(&Event)`, A36–A38). An earlier destination covers a read filter's pubkey only when
+  `destination.covers` contains the pubkey and one of `destination.filters` covers that filter's
+  constraints (so covering Alice's notes never suppresses fallback for Alice's reactions or
+  `#p`-mentions).
   It falls back to its exact-filter containment check (`!earlier.iter().any(|d| d.filters.contains(filter))`)
-  only for authorless read filters with no valid `#p` pubkeys (updated 2026-12-03).
+  only for authorless read filters with no valid `#p` pubkeys (updated 2026-12-20).
 - A19. Router order is the app's policy and is not checked.
 - A21. Reads that name pubkeys only in `#p` get outbox relays (A13); reads that name events in `#e`
   or `#q` get the relays where those events were seen (A12). The user said the gap is real and

@@ -91,10 +91,6 @@ struct FallbackWork {
 impl RouterWork for FallbackWork {
     fn routes(&self, earlier: &[Destination]) -> RouterObservation {
         let relays = self.relays.snapshot();
-        let covered = earlier
-            .iter()
-            .flat_map(|destination| destination.covers.iter().copied())
-            .collect::<BTreeSet<_>>();
         let mut destinations = Vec::new();
         let mut include = |filters: Vec<FilterSnapshot>, covers: BTreeSet<PublicKey>| {
             for relay in relays.iter() {
@@ -111,6 +107,7 @@ impl RouterWork for FallbackWork {
                 for filter in read.filters() {
                     match &filter.authors {
                         Some(authors) => {
+                            let covered = covered_for_author_filter(earlier, filter);
                             let remaining: BTreeSet<_> =
                                 authors.difference(&covered).copied().collect();
                             if remaining.is_empty() {
@@ -129,6 +126,7 @@ impl RouterWork for FallbackWork {
                                 .filter_map(|value| PublicKey::from_hex(value).ok())
                                 .collect();
                             if !tagged.is_empty() {
+                                let covered = covered_for_tagged_p_filter(earlier, filter);
                                 let remaining: BTreeSet<_> =
                                     tagged.difference(&covered).copied().collect();
                                 if remaining.is_empty() {
@@ -151,6 +149,10 @@ impl RouterWork for FallbackWork {
                 }
             }
             RouteRequest::Publication(event) => {
+                let covered = earlier
+                    .iter()
+                    .flat_map(|destination| destination.covers.iter().copied())
+                    .collect::<BTreeSet<_>>();
                 let mut pubkeys = recipients(event);
                 pubkeys.insert(event.pubkey);
                 let remaining: BTreeSet<_> = pubkeys.difference(&covered).copied().collect();
@@ -169,6 +171,96 @@ impl RouterWork for FallbackWork {
     fn changes(&self) -> Option<Changes> {
         Some(self.relays.live().changes())
     }
+}
+
+fn covered_for_author_filter(
+    earlier: &[Destination],
+    requested: &FilterSnapshot,
+) -> BTreeSet<PublicKey> {
+    let mut covered = BTreeSet::new();
+    for destination in earlier {
+        if destination.covers.is_empty() {
+            continue;
+        }
+        for earlier_filter in &destination.filters {
+            if !non_basis_constraints_cover(earlier_filter, requested, false) {
+                continue;
+            }
+            for &key in &destination.covers {
+                if earlier_filter
+                    .authors
+                    .as_ref()
+                    .is_none_or(|authors| authors.contains(&key))
+                {
+                    covered.insert(key);
+                }
+            }
+        }
+    }
+    covered
+}
+
+fn covered_for_tagged_p_filter(
+    earlier: &[Destination],
+    requested: &FilterSnapshot,
+) -> BTreeSet<PublicKey> {
+    let mut covered = BTreeSet::new();
+    for destination in earlier {
+        if destination.covers.is_empty() {
+            continue;
+        }
+        for earlier_filter in &destination.filters {
+            if earlier_filter.authors.is_some()
+                || !non_basis_constraints_cover(earlier_filter, requested, true)
+            {
+                continue;
+            }
+            let earlier_p = earlier_filter
+                .generic_tags
+                .get(&SingleLetterTag::LOWERCASE_P);
+            for &key in &destination.covers {
+                if earlier_p.is_none_or(|values| values.contains(&key.to_hex())) {
+                    covered.insert(key);
+                }
+            }
+        }
+    }
+    covered
+}
+
+fn non_basis_constraints_cover(
+    earlier: &FilterSnapshot,
+    requested: &FilterSnapshot,
+    skip_p_tag: bool,
+) -> bool {
+    earlier
+        .ids
+        .as_ref()
+        .is_none_or(|ids| requested.ids.as_ref().is_some_and(|req| req.is_subset(ids)))
+        && earlier.kinds.as_ref().is_none_or(|kinds| {
+            requested
+                .kinds
+                .as_ref()
+                .is_some_and(|req| req.is_subset(kinds))
+        })
+        && earlier
+            .since
+            .is_none_or(|since| requested.since.is_some_and(|req| since <= req))
+        && earlier
+            .until
+            .is_none_or(|until| requested.until.is_some_and(|req| until >= req))
+        && earlier
+            .limit
+            .is_none_or(|limit| requested.limit.is_some_and(|req| limit >= req))
+        && earlier.generic_tags.iter().all(|(tag, values)| {
+            if skip_p_tag && *tag == SingleLetterTag::LOWERCASE_P {
+                return true;
+            }
+            requested
+                .generic_tags
+                .get(tag)
+                .is_some_and(|req| req.is_subset(values))
+        })
 }
 
 #[cfg(feature = "uniffi")]

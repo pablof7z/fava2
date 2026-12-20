@@ -439,11 +439,28 @@ async fn fallback_router_build_relays_apply_before_restored_publication_delivery
     let author = TestAccount::new("author");
     let note = author.note("restored to fallback", 1).await;
 
+    struct PendingRouter;
+    impl Router for PendingRouter {
+        fn open(&self, _: &RouteRequest) -> Box<dyn RouterWork> {
+            struct Work;
+            impl RouterWork for Work {
+                fn routes(&self, _: &[Destination]) -> RouterObservation {
+                    RouterObservation {
+                        destinations: Vec::new(),
+                        finished: false,
+                    }
+                }
+            }
+            Box::new(Work)
+        }
+    }
+
     let initial = Fava::builder(
         JsonPublicationStore::new(&dir),
         make_cache(),
         FavaRelayPools::builder(Arc::new(MockTransport::new())),
     )
+    .routers([fava::PreparedRouter::new(|_| PendingRouter)])
     .build()
     .unwrap();
     let id = initial.publish(note).start().unwrap();
@@ -679,4 +696,51 @@ async fn limited_tagged_p_reads_narrow_to_uncovered_pubkeys_preserving_limit() {
         filters_on(&route, &relay("fallback")),
         vec![tagged_p_filter([bob]).limit(20)]
     );
+}
+
+#[tokio::test]
+async fn covering_one_filter_for_a_pubkey_does_not_suppress_fallback_for_distinct_filters() {
+    let alice = TestAccount::new("alice").public_key();
+    let notes = FilterSnapshot::new().kind(KIND_TEXT_NOTE).author(alice);
+    let reactions = FilterSnapshot::new().kind(7).author(alice);
+    let mentions = FilterSnapshot::new().kind(KIND_TEXT_NOTE).pubkey(alice);
+
+    // An earlier router covers only Alice's kind-1 author notes (e.g. a NIP-65 write relay
+    // without a read relay, or a router covering notes but not reactions).
+    let earlier = vec![Destination {
+        relay: relay("alice-write"),
+        filters: vec![notes.clone()],
+        covers: BTreeSet::from([alice]),
+    }];
+
+    let request = RouteRequest::read([notes, reactions.clone(), mentions.clone()]);
+    let observation = fallback("fallback").open(&request).routes(&earlier);
+
+    assert_eq!(
+        observation.destinations,
+        vec![
+            Destination {
+                relay: relay("fallback"),
+                filters: vec![reactions.clone()],
+                covers: BTreeSet::from([alice]),
+            },
+            Destination {
+                relay: relay("fallback"),
+                filters: vec![mentions.clone()],
+                covers: BTreeSet::from([alice]),
+            },
+        ]
+    );
+
+    let routing = FavaRouting::new();
+    routing.install(
+        Routers::new()
+            .with(FixedEarlier(earlier))
+            .with(fallback("fallback")),
+    );
+    let route = routing.route(request);
+    let fallback_filters = filters_on(&route, &relay("fallback"));
+    assert_eq!(fallback_filters.len(), 2);
+    assert!(fallback_filters.contains(&reactions));
+    assert!(fallback_filters.contains(&mentions));
 }
