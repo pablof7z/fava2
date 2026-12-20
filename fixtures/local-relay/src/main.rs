@@ -55,15 +55,7 @@ fn write_ready_fifo(path: &Path, line: &str) -> io::Result<()> {
     std::fs::write(path, format!("{sanitized}\n"))
 }
 
-struct RunningRelay {
-    handle: RelayHandle,
-    #[cfg(unix)]
-    sigterm: tokio::signal::unix::Signal,
-}
-
-async fn bind_relay(args: &Args) -> io::Result<RunningRelay> {
-    #[cfg(unix)]
-    let sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+async fn bind_relay(args: &Args) -> io::Result<RelayHandle> {
     let store = open_store(args.dir.as_deref())?;
     let info = RelayInfo {
         name: Some(args.name.clone()),
@@ -84,17 +76,21 @@ async fn bind_relay(args: &Args) -> io::Result<RunningRelay> {
         builder = builder.auth(AuthConfig::default());
     }
 
-    let handle = builder.build().bind(&args.listen).await?;
-    Ok(RunningRelay {
-        handle,
-        #[cfg(unix)]
-        sigterm,
-    })
+    builder.build().bind(&args.listen).await
 }
 
-async fn start_relay(args: &Args, ready_fifo: Option<&Path>) -> io::Result<RunningRelay> {
-    let running = match bind_relay(args).await {
-        Ok(running) => running,
+async fn start_relay<T>(
+    args: &Args,
+    ready_fifo: Option<&Path>,
+    setup: io::Result<T>,
+) -> io::Result<(RelayHandle, T)> {
+    let started: io::Result<_> = async {
+        let setup = setup?;
+        Ok((bind_relay(args).await?, setup))
+    }
+    .await;
+    let (handle, setup) = match started {
+        Ok(started) => started,
         Err(err) => {
             if let Some(path) = ready_fifo {
                 let _ = write_ready_fifo(path, &format!("ERROR:{err}"));
@@ -104,21 +100,22 @@ async fn start_relay(args: &Args, ready_fifo: Option<&Path>) -> io::Result<Runni
     };
 
     if let Some(path) = ready_fifo
-        && let Err(err) = write_ready_fifo(path, &format!("BOUND:{}", running.handle.local_addr()))
+        && let Err(err) = write_ready_fifo(path, &format!("BOUND:{}", handle.local_addr()))
     {
-        running.handle.shutdown().await;
+        handle.shutdown().await;
         return Err(err);
     }
 
-    Ok(running)
+    Ok((handle, setup))
 }
 
 async fn run(args: Args, ready_fifo: Option<PathBuf>) -> io::Result<()> {
-    let RunningRelay {
-        handle,
-        #[cfg(unix)]
-        mut sigterm,
-    } = start_relay(&args, ready_fifo.as_deref()).await?;
+    #[cfg(unix)]
+    let sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    #[cfg(unix)]
+    let (handle, mut sigterm) = start_relay(&args, ready_fifo.as_deref(), sigterm).await?;
+    #[cfg(not(unix))]
+    let (handle, ()) = start_relay(&args, ready_fifo.as_deref(), Ok(())).await?;
 
     #[cfg(unix)]
     tokio::select! {
@@ -177,10 +174,9 @@ mod tests {
         let args = Args::try_parse_from(["fava-local-relay", "--auth", "--name", "smoke-relay"])
             .expect("parse CLI args");
 
-        let handle = start_relay(&args, Some(&ready))
+        let (handle, ()) = start_relay(&args, Some(&ready), Ok(()))
             .await
-            .expect("bind relay")
-            .handle;
+            .expect("bind relay");
         let addr = handle.local_addr();
         assert_eq!(
             std::fs::read_to_string(&ready).expect("read ready file"),
@@ -203,7 +199,7 @@ mod tests {
         ] {
             let args = Args::try_parse_from(arguments).expect("parse CLI args");
             assert_eq!(args.nip29, expected);
-            let handle = start_relay(&args, None).await.expect("bind relay").handle;
+            let (handle, ()) = start_relay(&args, None, Ok(())).await.expect("bind relay");
             let response = fetch_nip11(handle.local_addr()).await;
             let body = response.split_once("\r\n\r\n").expect("HTTP body").1;
             let info: serde_json::Value = serde_json::from_str(body).expect("NIP-11 JSON");
@@ -226,10 +222,9 @@ mod tests {
         ])
         .expect("parse CLI args");
 
-        let handle = start_relay(&args, None)
+        let (handle, ()) = start_relay(&args, None, Ok(()))
             .await
-            .expect("bind sqlite relay")
-            .handle;
+            .expect("bind sqlite relay");
         let response = fetch_nip11(handle.local_addr()).await;
         assert!(
             response.contains("\"name\":\"fava-local-relay\""),
@@ -247,12 +242,26 @@ mod tests {
         let args = Args::try_parse_from(["fava-local-relay", "--listen", "invalid:addr"])
             .expect("parse CLI args");
 
-        let err = start_relay(&args, Some(&ready))
+        let err = start_relay(&args, Some(&ready), Ok(()))
             .await
             .err()
             .expect("invalid listen address must fail");
         assert!(!err.to_string().is_empty());
         let line = std::fs::read_to_string(&ready).expect("read error line");
         assert!(line.starts_with("ERROR:"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn writes_error_to_ready_file_on_setup_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready");
+        let args = Args::try_parse_from(["fava-local-relay"]).expect("parse CLI args");
+        let setup = Err::<(), _>(io::Error::other("could not register signal"));
+
+        assert!(start_relay(&args, Some(&ready), setup).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(&ready).expect("read ready file"),
+            "ERROR:could not register signal\n"
+        );
     }
 }
