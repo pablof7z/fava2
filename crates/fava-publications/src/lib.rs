@@ -1080,29 +1080,20 @@ impl FavaPublications {
         });
     }
 
-    fn add_targets(&self, id: PublicationId, targets: impl IntoIterator<Item = RelayUrl>) {
-        self.change(id, |publication| {
-            publication.targets.extend(targets);
-            false
-        });
-    }
-
     fn apply_route(&self, id: PublicationId, route: &fava_routing::Route) -> bool {
         let snapshot = route.snapshot();
-        self.add_targets(
-            id,
-            snapshot
-                .destinations()
-                .iter()
-                .map(|destination| destination.relay().clone()),
-        );
-        if snapshot.finished() {
-            self.change(id, |publication| {
-                publication.routing_finished = true;
-                false
-            });
-        }
-        snapshot.finished()
+        let finished = snapshot.finished();
+        self.change(id, |publication| {
+            publication.targets.extend(
+                snapshot
+                    .destinations()
+                    .iter()
+                    .map(|destination| destination.relay().clone()),
+            );
+            publication.routing_finished |= finished;
+            false
+        });
+        finished
     }
 
     fn start_sends(
@@ -1999,6 +1990,7 @@ mod tests {
         let event = TestAccount::new("alice").note("quiet", 1).await;
         let (emitted, mut records) = mpsc::unbounded_channel();
         let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
+        let route_request = RouteRequest::publication(event.clone());
         let id = publications
             .publish(
                 Arc::new(event),
@@ -2013,7 +2005,9 @@ mod tests {
                 message: "no".into(),
             },
         );
-        publications.add_targets(id, [added.clone()]);
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(StaticRelay(added.clone())));
+        assert!(publications.apply_route(id, &routing.route(route_request)));
         assert!(
             publications
                 .publication(id)
@@ -2725,6 +2719,53 @@ mod tests {
             publication.answers.get(&direct),
             Some(RelayAnswer::Accepted { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_finished_route_saves_its_new_destinations_and_completion_together() {
+        struct RecordingStore(Arc<Mutex<Vec<PublicationRecord>>>);
+
+        impl PublicationStore for RecordingStore {
+            fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+                Ok(Vec::new())
+            }
+
+            fn save(&self, record: &PublicationRecord) -> Result<(), StoreFailure> {
+                self.0.lock().unwrap().push(record.clone());
+                Ok(())
+            }
+        }
+
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let transport = MockTransport::new();
+        transport.silent(true);
+        let runtime = Relay::builder(
+            relay.clone(),
+            Arc::new(transport.clone()),
+            relay_input(discarded()),
+        )
+        .build();
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(StaticRelay(relay.clone())));
+        let saves = Arc::new(Mutex::new(Vec::new()));
+        let publications = open_with_delivery(
+            RecordingStore(Arc::clone(&saves)),
+            routing,
+            move |_, _| runtime.clone(),
+            discarded(),
+        )
+        .unwrap();
+        let event = TestAccount::new("alice").note("routed", 1).await;
+        publications.publish(event, Scope::default()).unwrap();
+
+        written_events(&transport, 1).await;
+
+        let saves = saves.lock().unwrap();
+        assert_eq!(saves.len(), 2, "one admission and one route update");
+        assert!(saves[0].targets.is_empty());
+        assert!(!saves[0].routing_finished);
+        assert_eq!(saves[1].targets, BTreeSet::from([relay]));
+        assert!(saves[1].routing_finished);
     }
 
     #[tokio::test]
