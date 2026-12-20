@@ -1,15 +1,15 @@
 filters:
   and:
-    - 'file.ext == "md"'
-    - 'file.hasProperty("audit_concern")'
-    - 'file.hasProperty("audit_crates")'
-    - 'file.hasProperty("audit_subsystem")'
-    - 'file.hasProperty("audit_violation")'
-    - 'file.hasProperty("audit_summary")'
-    - 'file.hasProperty("audit_severity")'
+    - file.ext == "md"
+    - file.hasProperty("audit_concern")
+    - file.hasProperty("audit_crates")
+    - file.hasProperty("audit_subsystem")
+    - file.hasProperty("audit_violation")
+    - file.hasProperty("audit_summary")
+    - file.hasProperty("audit_severity")
 formulas:
-  crates: 'if(note.audit_crates.isEmpty(), "—", note.audit_crates.join(", "))'
-  issue: 'file.asLink(note.audit_summary)'
+  crates: if(note.audit_crates.isEmpty(), "—", note.audit_crates.join(", "))
+  issue: file.asLink(note.audit_summary)
 properties:
   formula.crates:
     displayName: Crate
@@ -27,18 +27,19 @@ views:
   - type: table
     name: Issues
     groupBy:
-      property: audit_severity
+      property: audit_subsystem
       direction: ASC
-      groupOrder: [High, Medium, Low]
     order:
       - formula.crates
-      - note.audit_violation
-      - note.audit_subsystem
+      - audit_violation
+      - audit_subsystem
       - formula.issue
-      - note.audit_severity
-      - note.audit_concern
+      - audit_severity
+      - audit_concern
     sort:
+      - property: audit_severity
+        direction: ASC
       - property: formula.crates
         direction: ASC
-      - property: note.audit_summary
+      - property: audit_summary
         direction: ASC
