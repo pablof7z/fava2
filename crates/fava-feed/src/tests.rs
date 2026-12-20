@@ -1225,25 +1225,36 @@ async fn relays_show_the_head_the_pages_the_cursor_and_the_end() {
     .await;
     assert_eq!(row(&feed, "a").cursor, Some(Timestamp::from_secs(106)));
 
-    // The relay repeats its page, then answers the probe with nothing: the end.
-    for _ in 0..2 {
-        let asked = harness.transport.page_requests().len();
-        feed.load_older(2);
-        eventually("page asked", || {
-            harness.transport.page_requests().len() > asked
-        })
-        .await;
-        let page = harness.transport.page_requests().len();
-        eventually("page done", || {
-            harness
-                .transport
-                .closed(&harness.transport.page_requests()[page - 1].1)
-        })
-        .await;
-    }
+    // The relay repeats the cursor row, then the feed probes below it without another call.
+    feed.load_older(2);
     eventually("ended", || row(&feed, "a").status == RelayStatus::Ended).await;
     assert_eq!(row(&feed, "a").cursor, None);
     assert_eq!(row(&feed, "a").pages, 3);
+    eventually("all three page requests closed", || {
+        let requests = harness.transport.page_requests();
+        requests.len() == 3
+            && requests
+                .iter()
+                .all(|(_, id, _)| harness.transport.closed(id))
+    })
+    .await;
+    let filters: Vec<_> = harness
+        .transport
+        .page_requests()
+        .into_iter()
+        .map(|(_, _, filters)| filters)
+        .collect();
+    assert_eq!(
+        filters,
+        [(108, 3), (106, 3), (105, 2)].map(|(until, limit)| {
+            vec![
+                harness
+                    .alice_snapshot()
+                    .until(Timestamp::from_secs(until))
+                    .limit(limit),
+            ]
+        })
+    );
 }
 
 #[tokio::test]
