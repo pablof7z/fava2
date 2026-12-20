@@ -587,7 +587,11 @@ fn publish_server_list(w: &mut W, _author: String, step: &Step) {
     for server in table_servers(step) {
         list = list.add_server(&server);
     }
-    w.fava().publish(list).start().unwrap();
+    w.fava()
+        .publish(list)
+        .only_on_relays([RelayUrl::parse("wss://relay.example").unwrap()])
+        .start()
+        .unwrap();
 }
 
 #[then(expr = "opening a live blossom server list for {word} shows")]

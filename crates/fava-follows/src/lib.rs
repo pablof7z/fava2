@@ -225,8 +225,15 @@ mod tests {
             .follow(bob)
             .tag(Tag::parse(["p", "not-hex"]).unwrap());
         let mutes = EventBuilder::new().kind(10000).tag(Tag::public_key(carol));
-        fava.publish(contacts).start().unwrap();
-        fava.publish(mutes).start().unwrap();
+        let target = fava_primitives::RelayUrl::parse("wss://relay.example").unwrap();
+        fava.publish(contacts)
+            .only_on_relays([target.clone()])
+            .start()
+            .unwrap();
+        fava.publish(mutes)
+            .only_on_relays([target])
+            .start()
+            .unwrap();
 
         let following = fava.follows(alice.public_key()).start();
         let live = following.live();

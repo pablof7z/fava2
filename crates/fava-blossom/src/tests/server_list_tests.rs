@@ -171,7 +171,10 @@ async fn publish_server_list_surfaces_in_blossom_servers() {
 
     fava.log_in(me.signer());
     let list = ServerList::new().add_server(&server);
-    fava.publish(list).start().unwrap();
+    fava.publish(list)
+        .only_on_relays([fava_primitives::RelayUrl::parse("wss://relay.example").unwrap()])
+        .start()
+        .unwrap();
 
     let live = fava.blossom_servers(me.public_key()).start().live();
     wait_for_servers(&live, &[server]).await;

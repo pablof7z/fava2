@@ -282,6 +282,7 @@ async fn cache_signed_notes(w: &mut W, step: &Step) {
             .await;
         fava(w)
             .publish(Publishable::Event(Arc::new(note)))
+            .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
             .start()
             .ok();
     }
@@ -317,7 +318,11 @@ fn publish_non_contact_event(w: &mut W, _author: String, kind: u16, target: Stri
     let draft = EventBuilder::new()
         .kind(kind)
         .tag(Tag::public_key(key(&target)));
-    fava(w).publish(draft).start().unwrap();
+    fava(w)
+        .publish(draft)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
 }
 
 #[when(
@@ -338,7 +343,11 @@ fn publish_follow_list_with_malformed_tag(
     let built = EventBuilder::from(list.clone())
         .finalize(key(&author))
         .unwrap();
-    fava(w).publish(list).start().unwrap();
+    fava(w)
+        .publish(list)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
     w.latest_published_list = Some(built);
 }
 
@@ -351,7 +360,11 @@ fn publish_new_follow_list(w: &mut W, author: String, targets_csv: String, secon
     let built = EventBuilder::from(list.clone())
         .finalize(key(&author))
         .unwrap();
-    fava(w).publish(list).start().unwrap();
+    fava(w)
+        .publish(list)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
     w.latest_published_list = Some(built);
 }
 
@@ -376,7 +389,11 @@ fn edit_and_publish_follow_list(
     let built = EventBuilder::from(edited.clone())
         .finalize(key(&author))
         .unwrap();
-    fava(w).publish(edited).start().unwrap();
+    fava(w)
+        .publish(edited)
+        .only_on_relays([RelayUrl::parse("wss://target.example").unwrap()])
+        .start()
+        .unwrap();
     w.latest_published_list = Some(built);
 }
 

@@ -70,7 +70,11 @@ let notes = fava
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
 fava.log_in(viewer.signer());
-fava.publish(FollowList::new().follow(followed)).start().unwrap();
+let relay = fava_primitives::RelayUrl::parse("wss://relay.example").unwrap();
+fava.publish(FollowList::new().follow(followed))
+    .only_on_relays([relay])
+    .start()
+    .unwrap();
 
 let following = fava.follows(viewer.public_key()).start();
 # let mut live = following.live();
