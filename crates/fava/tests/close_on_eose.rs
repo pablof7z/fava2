@@ -120,12 +120,14 @@ async fn each_relay_ends_at_its_own_eose_after_its_events_and_the_observation_st
         .position(|line| line == &format!("eose {r1}"))
         .unwrap();
     assert!(event < eose, "{log_now:?}");
-    assert!(
+    // The logical request disappears before the relay task writes CLOSE.
+    until(|| {
         transport
             .sent()
             .iter()
             .any(|sent| matches!(sent, Sent::Close { relay, .. } if relay == &r1))
-    );
+    })
+    .await;
     assert!(
         !transport
             .sent()
