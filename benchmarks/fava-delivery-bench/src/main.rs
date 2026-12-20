@@ -241,7 +241,7 @@ fn pct(sorted: &[u64], p: f64) -> f64 {
 
 struct Setup {
     cache: Arc<Timed>,
-    flushed: Box<dyn Fn(&EventId) -> bool>,
+    contains_stored: Box<dyn Fn(&EventId) -> bool>,
     dir: Option<std::path::PathBuf>,
 }
 fn setup(backend: &str, tag: &str) -> Setup {
@@ -254,7 +254,7 @@ fn setup(backend: &str, tag: &str) -> Setup {
             let reader = b.clone();
             Setup {
                 cache: Arc::new(Timed::new(Arc::new(EventStore::new(b)))),
-                flushed: Box::new(move |id| {
+                contains_stored: Box::new(move |id| {
                     !reader
                         .read(&[FilterSnapshot::new().id(*id)])
                         .unwrap()
@@ -268,7 +268,7 @@ fn setup(backend: &str, tag: &str) -> Setup {
             let reader = b.clone();
             Setup {
                 cache: Arc::new(Timed::new(Arc::new(EventStore::new(b)))),
-                flushed: Box::new(move |id| {
+                contains_stored: Box::new(move |id| {
                     !reader
                         .read(&[FilterSnapshot::new().id(*id)])
                         .unwrap()
@@ -422,11 +422,13 @@ fn run(
     }
     let worker_done = t0.elapsed();
     let cbs = total_cb.load(Ordering::Relaxed) - cb0;
-    let last = burst_events.last().unwrap().id;
-    while !(s.flushed)(&last) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    s.cache.flush();
     let flushed = t0.elapsed();
+    let last = burst_events.last().unwrap().id;
+    assert!(
+        (s.contains_stored)(&last),
+        "the last burst event {last} is missing from the {backend} backend after flush"
+    );
     let (w1, d1, l1, q1) = (
         s.cache.write_ns.load(Ordering::Relaxed),
         s.cache.deleted_ns.load(Ordering::Relaxed),

@@ -62,8 +62,8 @@ microseconds.
   worker has handled them.
 - `burst_n`, `burst_worker_us_per_ev`, `burst_ev_per_s`: worker time per event for the unpaced burst.
 - `send_only_us_per_ev`: cost to the caller of queueing one event.
-- `flushed_us_per_ev`, `flushed_ev_per_s`: time until the store backend holds the last burst event,
-  that is the backend writer's throughput.
+- `flushed_us_per_ev`, `flushed_ev_per_s`: time until the store writer has finished the burst.
+  The benchmark then checks that the backend holds the last event.
 - `cb_per_s`: observer callbacks per second during the burst.
 - `cache_write_us`, `cache_deleted_us`, `cache_latest_us`, `cache_query_us`: per-event time the
   worker spends in each store-cache call.
