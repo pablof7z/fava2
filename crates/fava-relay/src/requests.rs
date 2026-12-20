@@ -61,6 +61,9 @@ pub(crate) struct Request {
     pub(crate) filters: Vec<FilterSnapshot>,
     /// The connection it was written on; 0 while it is not on the current one.
     pub(crate) sent_on: u64,
+    /// Monotonic write generation on this subscription; advances on reconnect and on post-AUTH
+    /// rewrites so stale `EOSE`/`CLOSED` closures queued in `settled` cannot corrupt a newer write.
+    pub(crate) write_epoch: u64,
     /// Written at least once, on any connection. From then on no pending filter is merged into
     /// it, and it is never written again under the same id on one connection (A7).
     pub(crate) written: bool,
@@ -218,6 +221,7 @@ impl Requests {
             Request {
                 filters,
                 sent_on: 0,
+                write_epoch: 0,
                 written: false,
                 replaces: BTreeSet::new(),
                 fold_for: None,
@@ -527,9 +531,14 @@ impl Requests {
         let mut sole: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let mut waiting = BTreeSet::new();
         for (id, subscription) in &self.subscriptions {
-            let [demand] = subscription.holders.iter().copied().collect::<Vec<_>>()[..] else {
+            if subscription.holders.len() != 1 {
                 continue;
-            };
+            }
+            let demand = *subscription
+                .holders
+                .iter()
+                .next()
+                .expect("checked len == 1");
             if self.foldable(*id) {
                 if !self.refused.contains(id) {
                     sole.entry(demand).or_default().push(*id);
@@ -592,6 +601,7 @@ impl Requests {
             Request {
                 filters: vec![asked],
                 sent_on: 0,
+                write_epoch: 0,
                 // Written at once, not after the debounce.
                 written: true,
                 replaces: members.into_iter().collect(),
@@ -667,6 +677,7 @@ impl Requests {
         }
         for subscription in self.subscriptions.values_mut() {
             subscription.sent_on = 0;
+            subscription.write_epoch = subscription.write_epoch.wrapping_add(1);
             subscription.progress = ReqProgress::default();
             subscription.waiting_auth = None;
         }
@@ -716,13 +727,16 @@ impl Requests {
     }
 
     /// Marks every open subscription on this connection to be rewritten under its id after AUTH
-    /// succeeds (A15), clearing any `waiting_auth` marker.
+    /// succeeds (A15), clearing any `waiting_auth` marker and advancing `write_epoch` so stale
+    /// pre-AUTH `EOSE`/`CLOSED` closures queued in `settled` cannot corrupt the rewritten request.
     pub(crate) fn rewrite_all_open(&mut self) {
         for subscription in self.subscriptions.values_mut() {
             if !matches!(subscription.progress.state, ReqState::Closed(_))
                 && (!subscription.holders.is_empty() || !subscription.replaces.is_empty())
             {
                 subscription.waiting_auth = None;
+                subscription.progress = ReqProgress::default();
+                subscription.write_epoch = subscription.write_epoch.wrapping_add(1);
                 if subscription.sent_on != 0 {
                     subscription.sent_on = 0;
                 }

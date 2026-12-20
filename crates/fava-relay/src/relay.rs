@@ -1623,7 +1623,11 @@ async fn write_pending(
             },
             None => ClientMessage::Close { subscription_id },
         };
-        writer.write(message).await.map_err(|_| ())?;
+        if writer.write(message).await.is_err() {
+            let requests = inner.requests.lock().expect("relay requests lock poisoned");
+            publish_subscriptions(inner, &requests);
+            return Err(());
+        }
         let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
         let Some(request) = requests.subscriptions.get_mut(&id) else {
             continue;
@@ -1643,8 +1647,9 @@ async fn write_pending(
                 },
             );
         }
-        publish_subscriptions(inner, &requests);
     }
+    let requests = inner.requests.lock().expect("relay requests lock poisoned");
+    publish_subscriptions(inner, &requests);
     Ok(())
 }
 
@@ -1663,6 +1668,16 @@ fn receive_progress(
     let Some(id) = parse_id(&subscription_id) else {
         return;
     };
+    let Some(epoch) = ({
+        let requests = inner.requests.lock().expect("relay requests lock poisoned");
+        requests
+            .subscriptions
+            .get(&id)
+            .filter(|request| request.sent_on == connection)
+            .map(|request| request.write_epoch)
+    }) else {
+        return;
+    };
     let apply = {
         let inner = Arc::clone(inner);
         move || {
@@ -1671,7 +1686,7 @@ fn receive_progress(
                 let Some(request) = requests.subscriptions.get(&id) else {
                     return;
                 };
-                if request.sent_on != connection {
+                if request.sent_on != connection || request.write_epoch != epoch {
                     return;
                 }
                 let holders: Vec<u64> = request.holders.iter().copied().collect();

@@ -203,13 +203,19 @@ impl FavaRelayPools {
             }
         };
 
-        if changed {
+        let notification = if changed {
             let snapshot: Arc<[Relay]> = by_url
                 .values()
                 .flat_map(|relays| relays.iter().cloned())
                 .collect::<Vec<_>>()
                 .into();
-            let _ = self.inner.relays.set(snapshot);
+            self.inner.relays.set_notify_later(snapshot).ok()
+        } else {
+            None
+        };
+        drop(by_url);
+        if let Some(notification) = notification {
+            notification.notify();
         }
 
         selected
