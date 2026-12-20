@@ -145,17 +145,6 @@ fn addresses(filter: &FilterSnapshot) -> Option<Addresses> {
     (!list.is_empty()).then_some(Addresses { list, complete })
 }
 
-/// Whether `filters` ask for `author`'s `address`.
-fn holds(filters: &[FilterSnapshot], author: &PublicKey, address: &(u16, Option<String>)) -> bool {
-    filters.iter().any(|filter| {
-        filter
-            .authors
-            .as_ref()
-            .is_some_and(|authors| authors.contains(author))
-            && addresses(filter).is_some_and(|found| found.list.contains(address))
-    })
-}
-
 /// When each relay last finished showing a replaceable address, in memory.
 struct Checks {
     latest: Mutex<LruCache<CheckKey, Instant>>,
@@ -200,6 +189,17 @@ impl Checks {
         held: &[FilterSnapshot],
         staleness: Duration,
     ) -> Vec<FilterSnapshot> {
+        let mut held_addresses = std::collections::HashSet::new();
+        for filter in held {
+            let (Some(authors), Some(found)) = (&filter.authors, addresses(filter)) else {
+                continue;
+            };
+            for author in authors {
+                for address in &found.list {
+                    held_addresses.insert((*author, address.0, address.1.clone()));
+                }
+            }
+        }
         let now = Instant::now();
         let mut latest = self.latest.lock().expect("recent checks lock poisoned");
         filters
@@ -213,7 +213,7 @@ impl Checks {
                     .iter()
                     .filter(|author| {
                         found.list.iter().any(|address| {
-                            holds(held, author, address)
+                            held_addresses.contains(&(**author, address.0, address.1.clone()))
                                 || !latest
                                     .get(&CheckKey {
                                         relay: relay.clone(),
@@ -640,7 +640,7 @@ impl FavaSubscriptions {
             hooks,
         } = input;
         let scope = SubscriptionScope::from_scope(&scope);
-        let mut filter_changes = filters.changes();
+        let filter_changes = filters.changes();
         let current = sendable(&filters.snapshot());
         let mut route = routing
             .as_ref()
@@ -677,22 +677,56 @@ impl FavaSubscriptions {
         );
         let relay_for = Arc::clone(&self.relay_for);
         let retained = Arc::clone(&demands);
-        let task = scope.uses_relays.then(|| tokio::spawn(async move {
-            loop {
-                let inputs_changed = tokio::select! {
-                    result = filter_changes.changed() => if result.is_err() { return; } else { true },
-                    result = async { match &mut route_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { false },
-                };
-                let current = sendable(&filters.snapshot());
-                if inputs_changed
-                    && let Some(routing) = &routing
-                {
-                    route = (!current.is_empty()).then(|| routing.route(RouteRequest::read(current.clone())));
-                    route_changes = route.as_ref().map(|route| route.live().changes());
+        let mut filter_changes = Some(filter_changes);
+        let task = scope.uses_relays.then(|| {
+            tokio::spawn(async move {
+                loop {
+                    if filter_changes.is_none() && route_changes.is_none() {
+                        return;
+                    }
+                    let inputs_changed = tokio::select! {
+                        result = async {
+                            match &mut filter_changes {
+                                Some(changes) => changes.changed().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            if result.is_err() {
+                                filter_changes = None;
+                                continue;
+                            }
+                            true
+                        }
+                        result = async {
+                            match &mut route_changes {
+                                Some(changes) => changes.changed().await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            if result.is_err() {
+                                route_changes = None;
+                                continue;
+                            }
+                            false
+                        }
+                    };
+                    let current = sendable(&filters.snapshot());
+                    if inputs_changed && let Some(routing) = &routing {
+                        route = (!current.is_empty())
+                            .then(|| routing.route(RouteRequest::read(current.clone())));
+                        route_changes = route.as_ref().map(|route| route.live().changes());
+                    }
+                    refresh(
+                        &current,
+                        &scope,
+                        route.as_ref(),
+                        &relay_for,
+                        &retained,
+                        staleness,
+                    );
                 }
-                refresh(&current, &scope, route.as_ref(), &relay_for, &retained, staleness);
-            }
-        }));
+            })
+        });
         *owner
             .task
             .lock()
@@ -815,15 +849,20 @@ fn refresh(
             .collect();
     }
     let now = Instant::now();
-    // A relay no longer wanted drops its REQ; a held relay's REQ is moved to its new filters by
-    // `fava-relay`, which decides what that means on the wire.
-    held.retain(|relay, request| {
-        let keep = wanted.contains_key(relay);
-        if !keep {
-            release(&demand_set.checks, relay, request, now);
+    // A relay no longer wanted drops its REQ (outside the lock); a held relay's REQ is moved to
+    // its new filters by `fava-relay`, which decides what that means on the wire.
+    let mut dropped = Vec::new();
+    let unwanted: Vec<RelayUrl> = held
+        .keys()
+        .filter(|relay| !wanted.contains_key(*relay))
+        .cloned()
+        .collect();
+    for relay in unwanted {
+        if let Some(request) = held.remove(&relay) {
+            release(&demand_set.checks, &relay, &request, now);
+            dropped.push(request);
         }
-        keep
-    });
+    }
     // `set_filters` and `request` can run `fava-relay` callbacks inline (a late joiner's `on_eose`
     // through an inline `settled`), and a callback may close this subscription, which takes the
     // lock. They run unlocked: the moves and opens are decided here, then applied below.
@@ -857,6 +896,7 @@ fn refresh(
         }
     }
     drop(guard);
+    drop(dropped);
     for (request, filters) in moves {
         request.set_filters(filters);
     }
@@ -975,18 +1015,24 @@ impl Owner {
         {
             task.abort();
         }
-        let mut held = self
-            .demands
-            .held
-            .lock()
-            .expect("subscription demands lock poisoned");
-        // Dropping the map drops every `Req`, which detaches it and wakes its relay.
-        if let Some(released) = held.take() {
-            let now = Instant::now();
-            for (relay, request) in &released.requests {
-                release(&self.demands.checks, relay, request, now);
+        let released = {
+            let mut held = self
+                .demands
+                .held
+                .lock()
+                .expect("subscription demands lock poisoned");
+            let released = held.take();
+            if let Some(released) = &released {
+                let now = Instant::now();
+                for (relay, request) in &released.requests {
+                    release(&self.demands.checks, relay, request, now);
+                }
             }
-        }
+            released
+        };
+        // Drop every `Req` and close live views outside `held` so destructors and retention hooks
+        // cannot re-enter the lock.
+        drop(released);
         let _ = self.demands.live.set(Arc::from([]));
         self.demands.live.close();
         if let Some(backfill) = &self.demands.backfill {
@@ -2827,5 +2873,95 @@ mod tests {
 
         sub.close();
         mock.disconnect();
+    }
+
+    #[tokio::test]
+    async fn fixed_filters_still_observe_async_router_updates_and_complete_backfill() {
+        use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
+
+        struct DynamicRouter(Live<Vec<RelayUrl>>);
+        impl Router for DynamicRouter {
+            fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
+                let filters = request
+                    .as_read()
+                    .map(|read| read.filters().to_vec())
+                    .unwrap_or_default();
+                Box::new(DynamicWork {
+                    relays: self.0.clone(),
+                    filters,
+                })
+            }
+        }
+        struct DynamicWork {
+            relays: Live<Vec<RelayUrl>>,
+            filters: Vec<FilterSnapshot>,
+        }
+        impl RouterWork for DynamicWork {
+            fn routes(&self, _: &[Destination]) -> RouterObservation {
+                let relays = self.relays.snapshot();
+                let finished = !relays.is_empty();
+                RouterObservation {
+                    destinations: relays
+                        .iter()
+                        .map(|relay| Destination {
+                            relay: relay.clone(),
+                            filters: self.filters.clone(),
+                            covers: BTreeSet::new(),
+                        })
+                        .collect(),
+                    finished,
+                }
+            }
+            fn changes(&self) -> Option<fava_live::Changes> {
+                Some(self.relays.changes())
+            }
+        }
+
+        let later_relay = RelayUrl::parse("wss://late-route.example").unwrap();
+        let transport = MockTransport::new();
+        let transport_for_relay = transport.clone();
+        let owner = FavaSubscriptions::builder(
+            Arc::new(move |url: &RelayUrl, _| {
+                fava_relay::Relay::builder(
+                    url.clone(),
+                    Arc::new(transport_for_relay.clone()),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_, _| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+                .build()
+            }),
+            Arc::new(|task| task()),
+        )
+        .build();
+
+        let picks = Value::new(Vec::<RelayUrl>::new());
+        let routing = FavaRouting::new();
+        routing.install(Routers::new().with(DynamicRouter(picks.live())));
+
+        // Closed/fixed filter input: filter_changes is immediately closed, yet route updates
+        // must still be observed by the refilter task.
+        let fixed_filters = Value::new(vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        let live_filters = fixed_filters.live();
+        fixed_filters.close();
+        assert!(live_filters.is_closed());
+
+        let mut input = SubscribeInput::new(live_filters, Scope::default());
+        input.close_on_eose = true;
+        let sub = owner.subscribe(input, &routing);
+        assert_eq!(*sub.backfill().snapshot(), Backfill::Pending);
+
+        picks
+            .set(vec![later_relay.clone()])
+            .expect("dynamic router picks stay open");
+        until(|| *sub.backfill().snapshot() == Backfill::Complete).await;
+        assert!(
+            transport
+                .sent()
+                .iter()
+                .any(|sent| matches!(sent, fava_transport_mock::Sent::Req { relay, .. } if relay == &later_relay)),
+            "late routed relay must be queried even when filter input is fixed/closed"
+        );
     }
 }
