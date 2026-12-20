@@ -28,7 +28,7 @@ rust_test(
     edition = crate_edition(),
     use_libtest_harness = False,
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + ["@crates//:tempfile"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     data = [":fava-cli"] + glob(["tests/features/**/*.feature"]),
     env = {
